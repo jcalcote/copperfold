@@ -88,6 +88,11 @@ pub enum Edit {
         report: eda_model::outputs::Report,
         flags: Vec<eda_model::project::AssemblyOutput>,
     },
+    ConfigureCopper {
+        registration: eda_model::outputs::Registration,
+        layers: Vec<String>,
+        all_copper: bool,
+    },
     ConfigurePlots {
         registration: eda_model::outputs::Registration,
         layers: Vec<String>,
@@ -209,12 +214,17 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
         edit,
         DuplicateJob { .. } | DuplicatePdf { .. } | DuplicateFolder { .. }
     );
+    let intent = match &edit {
+        ConfigureCopper { all_copper, .. } => Some(*all_copper),
+        _ => None,
+    };
     match edit {
         AddJob { name } | DuplicateJob { name } => {
             let mut next = j.clone();
             next.name = name;
             let mut next_profile = Profile::new(Id::new_v4(), Id::new_v4());
             if duplicate {
+                next_profile.all_copper = p.all_copper;
                 next_profile.copies = p.copies.clone();
                 next_profile.prints = p.prints.clone();
                 next_profile.publication = p.publication.clone();
@@ -410,7 +420,12 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             }
             crate::assembly::configure(j, p, generator, report, &flags)?;
         }
-        ConfigurePlots {
+        ConfigureCopper {
+            registration,
+            layers,
+            ..
+        }
+        | ConfigurePlots {
             registration,
             layers,
         } => {
@@ -426,6 +441,23 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                 .any(|l| l.bit() & s.pcb.board.mask() == 0)
             {
                 return Err("Reselect missing copper layers".into());
+            }
+            if let Some(all) = intent {
+                if all
+                    && !s
+                        .pcb
+                        .board
+                        .layers()
+                        .iter()
+                        .all(|l| layers.contains(&l.gerber()))
+                {
+                    return Err(
+                        "Select every copper layer before enabling automatic expansion".into(),
+                    );
+                }
+                p.all_copper = Some(all);
+            } else if layers != j.gerber_layers && p.all_copper.is_some() {
+                p.all_copper = Some(false);
             }
             j.registration = Some(registration);
             j.gerber_layers = layers;

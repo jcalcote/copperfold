@@ -10,6 +10,7 @@ pub(super) struct Registry {
     registered: BTreeSet<PathBuf>,
     schematic: Option<Source>,
     pcb: Option<Source>,
+    job: Option<Source>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Source {
@@ -31,6 +32,159 @@ pub(super) fn schematic(path: &Path) -> bool {
 pub(super) fn pcb(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("edapcb"))
+}
+
+pub(super) fn job(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("edaoutjob"))
+}
+pub(in super::super) struct JobReview {
+    source: Source,
+    snapshot: storage::Snapshot,
+    pub(in super::super) job: eda_model::OutputJob,
+}
+
+impl JobReview {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(
+            path.is_absolute() && path.to_str().is_some() && job(path),
+            "Choose a local .edaoutjob with an absolute UTF-8 path"
+        );
+        let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
+        let source = Source {
+            path: path.into(),
+            fingerprint: snapshot.fingerprint()?,
+        };
+        let job = eda_engine::job_default::read(&snapshot.bytes)?;
+        Ok(Self {
+            source,
+            snapshot,
+            job,
+        })
+    }
+
+    pub(in super::super) fn verify(&self) -> Result<()> {
+        let settings = Settings::load()?;
+        ensure!(
+            settings.visibility != Visibility::Server
+                && settings.registry.job.as_ref() == Some(&self.source),
+            "Output Job default changed. Review Preferences and retry."
+        );
+        self.snapshot.verify(&self.source.path)
+    }
+
+    pub(in super::super) fn map_layers(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &eda_model::ProjectState,
+    ) -> bool {
+        if s.manifest.has(eda_model::DocumentKind::Pcb) {
+            let stack = s
+                .pcb
+                .board
+                .stackup()
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("L{} {} ({})", i + 1, l.name, l.layer.gerber()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.label(format!("Destination stack · {stack}"));
+        } else {
+            ui.label("PCB pending · top_copper and bottom_copper. All copper includes future inner layers.");
+        }
+        ui.label("Match by layer key. PCB print layers stay fixed. Confirm the mapping against your design before adding.");
+        let mut ready = true;
+        let j = &mut self.job;
+        let mut l = j.layout.take().unwrap();
+        for (p, job) in std::iter::once((&mut l.active, &*j))
+            .chain(l.inactive.iter_mut().map(|(p, j)| (p, &*j)))
+        {
+            let omitted = s
+                .pcb
+                .board
+                .layers()
+                .iter()
+                .map(|k| k.gerber())
+                .filter(|k| !job.gerber_layers.contains(k))
+                .collect::<Vec<_>>();
+            ui.strong(format!("{} · {}", job.name, job.gerber_layers.join(", ")));
+            if !omitted.is_empty() {
+                ui.label(format!("Explicit list omits {}", omitted.join(", ")));
+            }
+            if eda_engine::job_default::both_outer(job) {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut p.all_copper, Some(true), "All destination copper");
+                    ui.radio_value(&mut p.all_copper, Some(false), "Explicit list only");
+                });
+                ready &= p.all_copper.is_some();
+            }
+            for (g, v) in &p.prints {
+                ui.label(format!("{g:?} · {v}"));
+            }
+            if let Some(raw) = job
+                .extensions
+                .get("extension.documentation")
+                .and_then(|section| section.get("book"))
+                && let Ok(json) = serde_json::from_str::<String>(raw)
+                && let Ok(book) = serde_json::from_str::<eda_engine::publishing::Book>(&json)
+            {
+                ui.label(format!(
+                    "Documentation PCB print · {}",
+                    book.board.layers.join(", ")
+                ));
+            }
+        }
+        j.layout = Some(l);
+        self.summary(ui);
+        ready
+    }
+
+    pub(in super::super) fn summary(&self, ui: &mut egui::Ui) {
+        ui.strong("Review Output Job File");
+        ui.label(self.source.path.display().to_string());
+        ui.label("Use destination documents and Base population. No files, results, IDs or output destination copied. Add missing sources before generating linked outputs.");
+        for (i, (p, j)) in eda_engine::job_default::profiles(&self.job).enumerate() {
+            ui.separator();
+            ui.strong(format!(
+                "{}{}",
+                j.name,
+                if i == 0 { " · active" } else { "" }
+            ));
+            ui.label(format!("Generators in order · {:?}", p.rows));
+            for f in &p.folders {
+                ui.label(format!(
+                    "{}{} · {} · {} · linked {:?}{}",
+                    f.name,
+                    if p.selected == f.id {
+                        " (selected)"
+                    } else {
+                        ""
+                    },
+                    if f.child.is_empty() { "root" } else { &f.child },
+                    if f.managed() { "release" } else { "manual" },
+                    f.links,
+                    f.pdf.as_ref().map_or_else(String::new, |pdf| format!(
+                        " · PDF {} · separate {}",
+                        pdf.filename, pdf.separate
+                    ))
+                ));
+            }
+            ui.label(format!(
+                "Gerber · {} · {}\nGerber and NC · {:?}",
+                j.gerber_layers.join(", "),
+                match p.all_copper {
+                    Some(true) => "all copper",
+                    Some(false) => "explicit",
+                    None if eda_engine::job_default::both_outer(j) => "choose at addition",
+                    None => "explicit",
+                },
+                j.registration.unwrap_or_default()
+            ));
+            ui.collapsing(format!("Settings · {}",j.name), |ui|{
+                ui.label(format!("Population and reports · {:?}\nPrints · {:?}\nAssembly, fabrication and documentation · {:?}",p.publication,p.prints,j.extensions));
+            });
+        }
+    }
 }
 
 struct BoardReview {
@@ -191,6 +345,14 @@ impl Source {
 
 impl Settings {
     pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.job
+            && saved.registry.job.as_ref() != Some(source)
+        {
+            ensure!(
+                JobReview::read(&source.path)?.source == *source,
+                "Output Job default changed. Review it again."
+            );
+        }
         if let Some(source) = &self.registry.pcb
             && saved.registry.pcb.as_ref() != Some(source)
         {
@@ -202,6 +364,20 @@ impl Settings {
             source.load()?;
         }
         Ok(())
+    }
+    pub(in super::super) fn new_job(&self) -> Result<Option<JobReview>> {
+        if self.visibility != Visibility::Server
+            && let Some(source) = &self.registry.job
+        {
+            let review = JobReview::read(&source.path)
+                .with_context(|| format!("Cannot use {}", source.path.display()))?;
+            ensure!(
+                review.source == *source,
+                "Output Job default changed. Review it again in Preferences."
+            );
+            return Ok(Some(review));
+        }
+        Ok(None)
     }
     pub(in super::super) fn new_board(&self) -> Result<Option<eda_model::Board>> {
         if self.visibility == Visibility::Server {
@@ -231,6 +407,7 @@ impl Settings {
 #[derive(Default)]
 pub(super) struct Editor {
     board: Option<BoardReview>,
+    job: Option<JobReview>,
     preview: Option<Review>,
     reveal: bool,
     delete: Option<Review>,
@@ -240,6 +417,8 @@ pub(super) struct Editor {
 enum Action {
     Pick,
     PickBoard,
+    PickJob,
+    RevokeJob,
     RevokeBoard,
     Set(PathBuf),
     Revoke,
@@ -254,6 +433,10 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
                 *choice = Some(Action::PickBoard);
                 ui.close();
             }
+            if ui.button("Output Job File…").clicked() {
+                *choice = Some(Action::PickJob);
+                ui.close();
+            }
             if ui.button("Schematic…").clicked() {
                 *choice = Some(Action::Pick);
                 ui.close();
@@ -264,11 +447,24 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
 
 impl Editor {
     pub(super) fn pending(&self) -> bool {
-        self.board.is_some() || self.preview.is_some() || self.delete.is_some()
+        self.job.is_some()
+            || self.board.is_some()
+            || self.preview.is_some()
+            || self.delete.is_some()
     }
     fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
         self.error.clear();
         match action {
+            Action::PickJob => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Output Job File", &["edaoutjob"])
+                    .pick_file()
+                {
+                    self.job = Some(JobReview::read(&path)?);
+                }
+            }
+            Action::RevokeJob => s.registry.job = None,
+            Action::Set(path) if job(&path) => self.job = Some(JobReview::read(&path)?),
             Action::PickBoard => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("PCB", &["edapcb"])
@@ -303,6 +499,22 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) -> Result<()> {
+        if let Some(review) = &self.job {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                let review = self.job.take().unwrap();
+                review.snapshot.verify(&review.source.path)?;
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.job = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Cancel preview").clicked() {
+                self.job = None;
+            }
+            return Ok(());
+        }
         if let Some(review) = &self.board {
             if std::mem::take(&mut self.reveal) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -370,7 +582,6 @@ impl Editor {
         let mut action = None;
         let default = s.registry.schematic.as_ref().map(|x| &x.path);
         if let Some(browser) = browser {
-            ui.strong("Local · Schematic");
             let local = &browser.catalog.sheets;
             let mut paths = s.registry.registered.clone();
             paths.extend(local.iter().cloned());
@@ -378,65 +589,75 @@ impl Editor {
             if paths.is_empty() {
                 ui.weak("Use Defaults > Add for files outside the folder or inside projects.");
             }
-            for path in paths {
-                ui.push_id(&path, |ui| {
-                    let active = default == Some(&path);
-                    let registered = s.registry.registered.contains(&path);
-                    let source = if local.contains(&path) {
-                        "Folder"
-                    } else {
-                        "Registered"
-                    };
-                    let row = ui.horizontal_top(|ui| {
-                        let size = egui::vec2(104., ui.spacing().interact_size.y);
-                        let hover = ui.rect_contains_pointer(egui::Rect::from_min_size(
-                            ui.next_widget_position(),
-                            size,
-                        ));
-                        let caption = if hover {
-                            "Set as Default"
-                        } else if active {
-                            "My Default"
+            for (label, default, is_job) in [
+                ("Schematic", default, false),
+                (
+                    "Output Job File",
+                    s.registry.job.as_ref().map(|s| &s.path),
+                    true,
+                ),
+            ] {
+                ui.strong(format!("Local · {label}"));
+                for path in paths.iter().filter(|path| job(path) == is_job) {
+                    ui.push_id(path, |ui| {
+                        let active = default == Some(path);
+                        let registered = s.registry.registered.contains(path);
+                        let source = if local.contains(path) {
+                            "Folder"
                         } else {
-                            "Default"
+                            "Registered"
                         };
-                        let button = ui.add_sized(size, egui::Button::new(caption));
-                        if button.clicked() {
-                            action = Some(Action::Set(path.clone()));
-                        }
-                        button.union(
-                            ui.add(
-                                egui::Label::new(format!("{source} · {}", path.display()))
-                                    .wrap()
-                                    .sense(egui::Sense::click()),
-                            ),
-                        )
+                        let row = ui.horizontal_top(|ui| {
+                            let size = egui::vec2(104., ui.spacing().interact_size.y);
+                            let hover = ui.rect_contains_pointer(egui::Rect::from_min_size(
+                                ui.next_widget_position(),
+                                size,
+                            ));
+                            let caption = if hover {
+                                "Set as Default"
+                            } else if active {
+                                "My Default"
+                            } else {
+                                "Default"
+                            };
+                            let button = ui.add_sized(size, egui::Button::new(caption));
+                            if button.clicked() {
+                                action = Some(Action::Set(path.clone()));
+                            }
+                            button.union(
+                                ui.add(
+                                    egui::Label::new(format!("{source} · {}", path.display()))
+                                        .wrap()
+                                        .sense(egui::Sense::click()),
+                                ),
+                            )
+                        });
+                        row.inner.context_menu(|ui| {
+                            if ui.button("Set as Default").clicked() {
+                                action = Some(Action::Set(path.clone()));
+                            }
+                            if registered
+                                && !active
+                                && ui
+                                    .button("Remove registration")
+                                    .on_hover_text("Keep the source file")
+                                    .clicked()
+                            {
+                                action = Some(Action::Forget(path.clone()));
+                            }
+                            if !registered
+                                && page_file(path)
+                                && s == saved
+                                && ui.button("Delete…").clicked()
+                            {
+                                action = Some(Action::Delete(path.clone()));
+                            }
+                            if action.is_some() {
+                                ui.close();
+                            }
+                        });
                     });
-                    row.inner.context_menu(|ui| {
-                        if ui.button("Set as Default").clicked() {
-                            action = Some(Action::Set(path.clone()));
-                        }
-                        if registered
-                            && !active
-                            && ui
-                                .button("Remove registration")
-                                .on_hover_text("Keep the source file")
-                                .clicked()
-                        {
-                            action = Some(Action::Forget(path.clone()));
-                        }
-                        if !registered
-                            && page_file(&path)
-                            && s == saved
-                            && ui.button("Delete…").clicked()
-                        {
-                            action = Some(Action::Delete(path.clone()));
-                        }
-                        if action.is_some() {
-                            ui.close();
-                        }
-                    });
-                });
+                }
             }
             if !boards.is_empty() {
                 ui.strong("Local · PCB · choose via Defaults > Add > From File");
@@ -492,6 +713,13 @@ impl Editor {
                     Action::PickBoard,
                     Action::RevokeBoard,
                     "No PCB default · standard 6 × 4 inch board",
+                ),
+                (
+                    "Output Job File",
+                    s.registry.job.as_ref().map(|s| &s.path),
+                    Action::PickJob,
+                    Action::RevokeJob,
+                    "No Output Job default · standard settings",
                 ),
             ] {
                 let mut replace = false;
@@ -573,6 +801,42 @@ mod tests {
         schematic::{DrawingKind, SheetGraphic, SymbolText, TextAnchor, ZoneOrigin},
     };
     use std::fs;
+
+    #[test]
+    fn job_registration_survives_revoke_but_not_source_substitution() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("Fab.edaoutjob");
+        let original = eda_format::manifest::write_output_job(&fixture::power_io().output_job)?;
+        fs::write(&path, &original)?;
+        assert_eq!(
+            storage::discover(tmp.path()).sheets,
+            std::slice::from_ref(&path)
+        );
+        fs::write(tmp.path().join("Board.edaproj"), "broken")?;
+        assert!(storage::discover(tmp.path()).sheets.is_empty());
+        let mut s = Settings::default();
+        s.registry.registered.insert(path.clone());
+        s.registry.job = Some(JobReview::read(&path)?.source);
+        s.validate_change(&Settings::default())?;
+        let mut s: Settings = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        let r = s.new_job()?.unwrap();
+        s.visibility = Visibility::Server;
+        assert!(s.new_job()?.is_none());
+        s.visibility = Visibility::Local;
+        fs::rename(&path, path.with_extension("old"))?;
+        fs::write(&path, &original)?;
+        assert!(r.snapshot.verify(&path).is_err());
+        assert!(s.new_job().is_err());
+        s.registry.job = Some(JobReview::read(&path)?.source);
+        fs::write(&path, format!("{original}\n# changed"))?;
+        assert!(s.new_job().is_err());
+        Editor::default().act(Action::RevokeJob, &mut s)?;
+        let s: Settings = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        assert!(s.registry.registered.contains(&path));
+        assert!(s.new_job()?.is_none());
+        assert!(path.exists());
+        Ok(())
+    }
 
     #[test]
     fn replacement_visibility_and_restart() -> Result<()> {

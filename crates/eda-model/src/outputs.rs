@@ -90,6 +90,9 @@ pub struct Folder {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    /// None preserves legacy stack migration until standalone adoption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_copper: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -106,6 +109,7 @@ impl Profile {
         Self {
             id,
             selected,
+            all_copper: None,
             copies: vec![],
             prints: Default::default(),
             publication: Publication::default(),

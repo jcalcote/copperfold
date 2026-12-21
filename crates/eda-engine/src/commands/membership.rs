@@ -45,11 +45,19 @@ impl Engine {
         name: Option<&str>,
         page: Option<eda_model::schematic::SheetDefaults>,
     ) -> Result<DocumentRef> {
-        self.add_root(manifest, kind, name, page, None)
+        self.add_root(manifest, kind, name, page, None, None)
     }
 
     pub fn add_pcb(&mut self, manifest: &Path, board: &eda_model::Board) -> Result<DocumentRef> {
-        self.add_root(manifest, Kind::Pcb, None, None, Some(board))
+        self.add_root(manifest, Kind::Pcb, None, None, Some(board), None)
+    }
+
+    pub fn add_job_default(
+        &mut self,
+        manifest: &Path,
+        job: eda_model::OutputJob,
+    ) -> Result<DocumentRef> {
+        self.add_root(manifest, Kind::OutputJob, None, None, None, Some(job))
     }
 
     /// Editing an unrelated job in the same session does not make it
@@ -70,10 +78,16 @@ impl Engine {
         // If the user edited away the new foils, leaving the old complete
         // selection on disk would silently turn it into a subset.
         let layers = self.state.pcb.board.layers();
-        let needs_expansion = jobs(&self.saved.output_job).any(|j| {
-            ["top_copper", "bottom_copper"]
-                .iter()
-                .all(|key| j.gerber_layers.iter().any(|name| name == key))
+        let saved = &self.saved.output_job;
+        let needs_expansion = jobs(saved).enumerate().any(|(i, j)| {
+            let intent = saved.layout.as_ref().and_then(|l| {
+                if i == 0 {
+                    l.active.all_copper
+                } else {
+                    l.inactive[i - 1].0.all_copper
+                }
+            });
+            intent.unwrap_or_else(|| crate::job_default::both_outer(j))
                 && layers
                     .iter()
                     .any(|l| !j.gerber_layers.contains(&l.gerber()))
@@ -88,6 +102,7 @@ impl Engine {
         name: Option<&str>,
         page: Option<eda_model::schematic::SheetDefaults>,
         board: Option<&eda_model::Board>,
+        job: Option<eda_model::OutputJob>,
     ) -> Result<DocumentRef> {
         use Kind::*;
         ensure!(
@@ -143,7 +158,12 @@ impl Engine {
                     Point::new(0, 40_000_000),
                 ];
             }
-            OutputJob => next.output_job = seed.output_job,
+            OutputJob => {
+                next.output_job = match job {
+                    Some(j) => crate::job_default::instantiate(&next, j, doc.id)?,
+                    None => seed.output_job,
+                }
+            }
             _ => anyhow::bail!("Unsupported document type"),
         }
         if let Some(board) = board {

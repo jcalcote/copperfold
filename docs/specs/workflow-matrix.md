@@ -1811,3 +1811,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design.** Reused a four-layer Power IO configuration with negative outline offsets, asymmetric mask, routed voids and an inner keepout. Verified source preservation, fresh identities, no electrical transfer, expanded job, stack and Gerber/NC output. A second PCB received 17 components and seven nets by ECO, retained a moved J3 and reopened with empty ECO. KiCad Dual import retained its own stack and shape with identical import report including estimated stack and unsupported scoped rule notices.
 - **Interaction.** Startup and editor Preferences, Defaults button and context Add, context Replace and Cancel, Revoke and restart. File menu, Project menu and Projects right-click creation. Edited PCB1, canceled first save, observed selected layers, invalid name, retry and reopened output. Design → Update PCB, Validate, Execute, drag, Undo and Redo. Exact Altium inheritance, live comparison, macOS and Windows interaction remain unverified.
+
+### W01 / W10 / PRJ-001 / MFG-001 · Local Output Job defaults · 2026-12-21
+
+[Sources and requirements](retro-01-job-default.md) · [J1–5 evidence](../verification/retro-01-job-default.md). Linux X11 disposable fixtures.
+
+- **Design.** Two logical jobs with contrasting all-copper and explicit choices. Fresh identities, correct links/order, save before PCB and multilayer adoption, direct unchecked vs assigned release validation, selected DRC folder, Gerber/NC, BOM and placement checked. Desktop/CLI/MCP agreement and independent CAM on the original release fixture. Changed resistor value and position verified in separate destination outputs.
+- **Interaction.** Startup Preferences Set as Default, project context, File and Project creation, identity substitution, mapping confirmation, Settings Save As cancel and retry, root and entry Save, tab Close and discard, reopen without template, Add Job, Duplicate, F9 and Tools → Run. Second physical file remains a logical job. Workspace, native Windows/macOS and live Altium interactions unverified.

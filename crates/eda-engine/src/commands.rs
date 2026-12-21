@@ -4840,6 +4840,12 @@ pub(crate) fn apply_with_options(
                     "Unlink Gerber before clearing every layer".into(),
                 ));
             }
+            if let Some(l) = &mut state.output_job.layout
+                && l.active.all_copper.is_some()
+                && gerber_layers != state.output_job.gerber_layers
+            {
+                l.active.all_copper = Some(false);
+            }
             state.output_job.gerber_layers = gerber_layers;
             crate::outputs::link(
                 &mut state.output_job,
@@ -5206,13 +5212,15 @@ fn migrate_layers(
     b: &eda_model::Board,
 ) -> Result<bool, EngineError> {
     let mut changed = false;
-    let mut adjust = |job: &mut eda_model::OutputJob| -> Result<(), EngineError> {
+    let mut adjust = |job: &mut eda_model::OutputJob,
+                      intent: Option<bool>|
+     -> Result<(), EngineError> {
         let old = job.gerber_layers.clone();
         job.gerber_layers
             .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
-        if before.iter().all(|l| old.contains(&l.gerber())) {
+        if intent.unwrap_or_else(|| before.iter().all(|l| old.contains(&l.gerber()))) {
             for l in b.layers() {
-                if !before.contains(&l) && !job.gerber_layers.contains(&l.gerber()) {
+                if !job.gerber_layers.contains(&l.gerber()) {
                     job.gerber_layers.push(l.gerber());
                 }
             }
@@ -5227,10 +5235,11 @@ fn migrate_layers(
         }
         Ok(())
     };
-    adjust(job)?;
+    let intent = job.layout.as_ref().and_then(|l| l.active.all_copper);
+    adjust(job, intent)?;
     if let Some(layout) = &mut job.layout {
-        for (_, j) in &mut layout.inactive {
-            adjust(j)?
+        for (p, j) in &mut layout.inactive {
+            adjust(j, p.all_copper)?
         }
     }
 

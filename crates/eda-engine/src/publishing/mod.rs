@@ -79,7 +79,7 @@ fn paper(size: XY) -> bool {
     size.iter().all(|v| (10.0..=3000.).contains(v))
 }
 impl Print {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         ensure!(
             self.paper.is_none_or(paper)
                 && self.scale.is_none_or(|s| (0.001..=100.).contains(&s))

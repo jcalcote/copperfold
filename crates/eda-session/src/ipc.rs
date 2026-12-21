@@ -25,6 +25,10 @@ pub enum Operation {
         stamp: String,
         expected_revision: ProjectRevision,
     },
+    AddJobDefault {
+        expected_revision: ProjectRevision,
+        job: Box<eda_model::OutputJob>,
+    },
     AddPcbDefault {
         expected_revision: ProjectRevision,
         board: Box<eda_model::Board>,

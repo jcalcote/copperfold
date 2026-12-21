@@ -13,7 +13,7 @@ impl DrawingOutput {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
-    fn layout(&self) -> Print {
+    pub(crate) fn layout(&self) -> Print {
         Print {
             paper: self.paper,
             margin: self.margin,

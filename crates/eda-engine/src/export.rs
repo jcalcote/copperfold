@@ -29,6 +29,8 @@ pub enum ExportError {
     DrillDiameter,
     #[error("Electrical netlist: {0}")]
     Netlist(String),
+    #[error("{0}")]
+    Input(String),
     #[error("Assembly variant: {0}")]
     Variant(String),
     #[error("unrecognized or duplicate Gerber layer")]
@@ -1037,7 +1039,7 @@ impl DirectReport {
         revision: ProjectRevision,
         destination: &Path,
     ) -> Result<OutputManifest, ExportError> {
-        let s = self.snapshot(state).map_err(ExportError::Variant)?;
+        let s = self.snapshot(state).map_err(ExportError::Input)?;
         generate_set(&s, revision, destination, Some(self.generator), None)
     }
 }
@@ -1054,7 +1056,7 @@ pub(crate) fn generate_set(
         state
             .manifest
             .require(&[DocumentKind::OutputJob])
-            .map_err(ExportError::Variant)?;
+            .map_err(ExportError::Input)?;
     }
     let job = &state.output_job;
     job.check_layout().map_err(ExportError::Layout)?;
@@ -1100,17 +1102,32 @@ pub(crate) fn generate_set(
     for g in &order {
         let required: &[_] = match g {
             G::CopyFiles => &[],
+            G::Draftsman => {
+                let book = crate::publishing::Book::read(state)
+                    .map_err(|e| ExportError::Documentation(e.to_string()))?;
+                if book.documents.is_empty() {
+                    return Err(ExportError::Layout(
+                        "Add a drawing before generating Draftsman output",
+                    ));
+                }
+                &[DocumentKind::Pcb]
+            }
             G::SchematicPrints | G::Erc | G::Bom | G::Consolidated | G::Variants => {
                 &[DocumentKind::Schematic]
             }
             G::Pdf => {
                 let b = crate::publishing::Book::read(state)
                     .map_err(|e| ExportError::Documentation(e.to_string()))?;
+                if b.drawing_pdf && b.documents.is_empty() {
+                    return Err(ExportError::Layout(
+                        "Add a drawing before generating drawing output",
+                    ));
+                }
                 if b.schematic_pdf {
                     state
                         .manifest
                         .require(&[DocumentKind::Schematic])
-                        .map_err(ExportError::Variant)?;
+                        .map_err(ExportError::Input)?;
                 }
                 if b.board_pdf || b.drawing_pdf {
                     &[DocumentKind::Pcb]
@@ -1123,7 +1140,7 @@ pub(crate) fn generate_set(
         state
             .manifest
             .require(required)
-            .map_err(ExportError::Variant)?;
+            .map_err(ExportError::Input)?;
     }
     let destination = &actual;
     reject_links(destination)?;

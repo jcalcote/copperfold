@@ -690,3 +690,61 @@ fn direct_outputs_only_require_their_real_sources() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn reviewed_job_is_revision_checked_and_desktop_owned() {
+    let root = std::env::temp_dir().join(format!("job-default-{}", Id::new_v4()));
+    let path = root.join("Job.edaproj");
+    save_all(&path, &fixture::project_only("Job")).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let agent = Client::attach_as(&path, Origin::Mcp).unwrap();
+    let rev = || c.request(Operation::ProjectGet).unwrap().project_revision;
+    let stale = rev();
+    let mut job = eda_engine::job_default::read(include_bytes!(
+        "../../../fixtures/power_io_routed/fabrication.edaoutjob"
+    ))
+    .unwrap();
+    job.layout.as_mut().unwrap().active.all_copper = Some(false);
+    let adopt = |expected_revision| Operation::AddJobDefault {
+        expected_revision,
+        job: Box::new(job.clone()),
+    };
+    assert!(agent.request(adopt(stale)).unwrap().error_message.is_some());
+    assert_eq!(rev(), stale);
+    assert_eq!(
+        c.request(Operation::AddDocument {
+            expected_revision: stale,
+            kind: Schematic,
+            name: None,
+            page: None
+        })
+        .unwrap()
+        .error_message,
+        None
+    );
+    assert_eq!(
+        c.request(adopt(stale)).unwrap().error_code.as_deref(),
+        Some("StaleRevision")
+    );
+    assert_eq!(c.request(adopt(rev())).unwrap().error_message, None);
+    let s = agent.snapshot().unwrap();
+    assert_ne!(s.output_job.id, job.id);
+    assert!(s.manifest.has(OutputJob));
+    assert!(!load_project(&path).unwrap().manifest.has(OutputJob));
+    let out = root.join("missing");
+    assert!(
+        agent
+            .request(Operation::OutputsGenerate {
+                destination: out.clone(),
+                checked_revision: rev()
+            })
+            .unwrap()
+            .error_message
+            .unwrap()
+            .contains("PCB")
+    );
+    assert!(!out.exists());
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}

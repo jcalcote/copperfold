@@ -30,6 +30,7 @@ struct Rename {
 
 struct DefaultRecovery {
     pcb: bool,
+    job: bool,
     revision: ProjectRevision,
     child: Option<(Id, String, Point)>,
     error: String,
@@ -38,6 +39,7 @@ struct DefaultRecovery {
 
 pub(super) struct Documents {
     recovery: Option<DefaultRecovery>,
+    job_review: Option<(ProjectRevision, templates::JobReview, bool)>,
     naming: Option<Naming>,
     pub coupled_job: Option<Id>,
     pub pending: std::collections::BTreeMap<Id, bool>,
@@ -64,6 +66,7 @@ impl Default for Documents {
             dirty: Default::default(),
             naming: None,
             recovery: None,
+            job_review: None,
             coupled_job: None,
             pending: Default::default(),
             rename: None,
@@ -629,6 +632,7 @@ impl DesktopApp {
                         Err(e) => {
                             self.documents.recovery = Some(DefaultRecovery {
                                 pcb: true,
+                                job: false,
                                 revision: expected_revision,
                                 child: None,
                                 error: format!("{e:#}"),
@@ -637,7 +641,21 @@ impl DesktopApp {
                         }
                     }
                 } else {
-                    self.add_root(expected_revision, kind, tab, label, None);
+                    let review = preferences::Preferences::load()
+                        .and_then(|p| p.templates.new_job())
+                        .and_then(|review| {
+                            if let Some(r) = &review {
+                                eda_engine::job_default::validate(&r.job, self.state.as_ref())?;
+                            }
+                            Ok(review)
+                        });
+                    match review {
+                        Ok(Some(r)) => {
+                            self.documents.job_review = Some((expected_revision, r, false))
+                        }
+                        Ok(None) => self.add_root(expected_revision, kind, tab, label, None),
+                        Err(e) => self.job_error(expected_revision, e),
+                    }
                 }
             }
         }
@@ -657,6 +675,7 @@ impl DesktopApp {
             Err(e) => {
                 self.documents.recovery = Some(DefaultRecovery {
                     pcb: false,
+                    job: false,
                     revision,
                     child,
                     error: format!("{e:#}"),
@@ -666,7 +685,68 @@ impl DesktopApp {
         }
     }
 
+    fn job_error(&mut self, revision: ProjectRevision, e: anyhow::Error) {
+        self.documents.recovery = Some(DefaultRecovery {
+            job: true,
+            pcb: false,
+            revision,
+            child: None,
+            error: format!("{e:#}"),
+            standard: Default::default(),
+        });
+    }
+    fn review_job(&mut self, ctx: &egui::Context) {
+        let Some((revision, mut review, mut confirmed)) = self.documents.job_review.take() else {
+            return;
+        };
+        let Some(s) = &self.state else { return };
+        if self.revision != Some(revision) {
+            self.status =
+                "Project changed. Add the Output Job File again to review the current stack."
+                    .into();
+            return;
+        }
+        let mut add = false;
+        let mut cancel = false;
+        let dialog = surface::dialog(ctx, "map job layers").show(ctx, |ui| {
+            ui.set_width(540.);
+            ui.heading("Add Output Job File");
+            let ready = egui::ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.68)
+                .show(ui, |ui| review.map_layers(ui, s))
+                .inner;
+            ui.checkbox(
+                &mut confirmed,
+                "I confirm the layer mappings for every job and print",
+            );
+            ui.horizontal(|ui| {
+                add = ui
+                    .add_enabled(ready && confirmed, egui::Button::new("Add Output Job File"))
+                    .clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || dialog.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        if add {
+            match review.verify() {
+                Ok(()) => self.request_root(
+                    Operation::AddJobDefault {
+                        expected_revision: revision,
+                        job: Box::new(review.job),
+                    },
+                    Tab::OutputJob,
+                    "Output Job File",
+                ),
+                Err(e) => self.job_error(revision, e),
+            }
+        } else {
+            self.documents.job_review = Some((revision, review, confirmed));
+        }
+    }
     pub(super) fn sheet_recovery(&mut self, ctx: &egui::Context) {
+        self.review_job(ctx);
         let Some(r) = self.documents.recovery.as_ref() else {
             return;
         };
@@ -675,7 +755,9 @@ impl DesktopApp {
         let mut cancel = false;
         let dialog = surface::dialog(ctx, "document default").show(ctx, |ui| {
             ui.set_width(360.);
-            ui.heading(if r.pcb {
+            ui.heading(if r.job {
+                "Output Job default unavailable"
+            } else if r.pcb {
                 "PCB default unavailable"
             } else {
                 "Schematic default unavailable"
@@ -699,6 +781,14 @@ impl DesktopApp {
             let r = self.documents.recovery.take().unwrap();
             if preferences {
                 self.open_template_preferences();
+            } else if fallback && r.job {
+                self.add_root(
+                    r.revision,
+                    DocumentKind::OutputJob,
+                    Tab::OutputJob,
+                    "Output Job File",
+                    None,
+                );
             } else if fallback && r.pcb {
                 self.add_root(r.revision, DocumentKind::Pcb, Tab::Pcb, "PCB", None);
             } else if fallback {
@@ -770,6 +860,12 @@ impl DesktopApp {
             Ok(r) if r.error_code.is_none() => {
                 self.refresh();
                 self.select_tab(tab);
+                if tab == Tab::OutputJob {
+                    self.inspected_output = None;
+                    self.output_result = None;
+                    self.output_generated_dir = None;
+                    self.output_ui = Default::default();
+                }
                 self.status = format!(
                     "Added {label}. Save As to name all new documents and save project settings together."
                 );

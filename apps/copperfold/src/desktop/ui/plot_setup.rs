@@ -11,6 +11,7 @@ struct Choices {
     destination: String,
 }
 pub(super) struct Draft {
+    intent: Option<bool>,
     revision: ProjectRevision,
     direct: Option<PathBuf>,
     drill: bool,
@@ -176,6 +177,14 @@ impl Draft {
                         });
                     }
                 });
+            if let Some(all) = &mut self.intent {
+                let full = b.layers().iter().all(|l| selected.contains(&l.gerber()));
+                *all &= full;
+                ui.add_enabled(
+                    full,
+                    egui::Checkbox::new(all, "Include all copper when the stack expands"),
+                );
+            }
             if selected.iter().any(|l| !all.contains(l)) {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -220,9 +229,16 @@ impl Draft {
         let Some(path) = &self.direct else {
             anyhow::ensure!(
                 app.execute_result(Command::EditOutputs {
-                    edit: eda_engine::outputs::Edit::ConfigurePlots {
-                        registration,
-                        layers
+                    edit: match self.intent {
+                        Some(all_copper) => eda_engine::outputs::Edit::ConfigureCopper {
+                            registration,
+                            layers,
+                            all_copper
+                        },
+                        None => eda_engine::outputs::Edit::ConfigurePlots {
+                            registration,
+                            layers
+                        },
                     }
                 }),
                 "{}",
@@ -345,6 +361,14 @@ impl DesktopApp {
             .origin_nm
             .map(|n| (n as f64 / 1e6).to_string());
         self.plot_setup = Some(Draft {
+            intent: if direct.is_none() && !drill {
+                s.output_job
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.active.all_copper)
+            } else {
+                None
+            },
             revision,
             direct: path,
             drill,

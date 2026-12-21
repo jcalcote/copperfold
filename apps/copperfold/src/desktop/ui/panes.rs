@@ -188,6 +188,13 @@ impl DesktopApp {
             self.request(Operation::SaveAll);
             ui.close();
         }
+        if ui
+            .button(format!("Close {}", self.document_name(tab)))
+            .clicked()
+        {
+            self.start_close(ui.ctx(), CloseTarget::Tab(tab));
+            ui.close();
+        }
         if tab.is_design()
             && self.document_id(Tab::Schematic).is_some()
             && self.document_id(Tab::Pcb).is_some()

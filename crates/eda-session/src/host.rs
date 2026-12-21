@@ -456,6 +456,24 @@ fn dispatch_editor(
     request: Request,
 ) -> Response {
     let revision = engine.revision();
+    if let Operation::AddJobDefault {
+        expected_revision,
+        job,
+    } = request.operation
+    {
+        if expected_revision != revision || request.origin != eda_engine::undo::Origin::Desktop {
+            return Response::error(
+                request.request_id,
+                revision,
+                "StaleRevision",
+                "Review Output Job settings in the current editor",
+            );
+        }
+        return match engine.add_job_default(manifest_path, *job) {
+            Ok(doc) => Response::ok(request.request_id, engine.revision(), doc),
+            Err(e) => Response::error(request.request_id, revision, "AddFailed", e.to_string()),
+        };
+    }
     if let Operation::AddPcbDefault {
         expected_revision,
         board,
@@ -576,7 +594,8 @@ fn dispatch_editor(
         }
     }
     match request.operation {
-        Operation::AddPcbDefault { .. }
+        Operation::AddJobDefault { .. }
+        | Operation::AddPcbDefault { .. }
         | Operation::SaveNamed { .. }
         | Operation::AddDocument { .. } => Response::error(
             request.request_id,

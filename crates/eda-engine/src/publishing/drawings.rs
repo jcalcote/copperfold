@@ -742,17 +742,21 @@ impl Book {
                 }
             }
         }
-        b.check()?;
+        b.check_settings()?;
         Ok(b)
     }
     pub fn check(&self) -> Result<()> {
         ensure!(
-            self.version == 1 && self.documents.len() <= 64,
-            "Unsupported documentation format or too many drawings"
-        );
-        ensure!(
             !self.drawing_pdf || !self.documents.is_empty(),
             "Add a drawing before enabling drawing output"
+        );
+        self.check_settings()
+    }
+    // Standalone jobs can bind to all drawings before the first exists.
+    pub(crate) fn check_settings(&self) -> Result<()> {
+        ensure!(
+            self.version == 1 && self.documents.len() <= 64,
+            "Unsupported documentation format or too many drawings"
         );
         self.drawing_output.check(&self.documents)?;
         self.schematic.check()?;

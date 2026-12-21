@@ -366,6 +366,61 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
     Ok(out)
 }
 
+pub fn parse_output_template(source: &str) -> Result<OutputJob, FormatError> {
+    // BTreeMap and Value otherwise keep the last occurrence. A shadowed
+    // attachment, filter or print setting would disappear before review.
+    if let Some(layout) = parse_sections(source)?.get("layout") {
+        serde_json::from_str::<UniqueKeys>(&get_string(layout, "jobs")?)
+            .map_err(|e| FormatError::Invalid(format!("Output layout: {e}")))?;
+    }
+    parse_output_job(source)
+}
+
+struct UniqueKeys;
+impl<'de> serde::Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(Self)
+    }
+}
+impl<'de> serde::de::Visitor<'de> for UniqueKeys {
+    type Value = Self;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON with distinct keys")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut keys = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(serde::de::Error::custom("duplicate setting"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+}
+
 pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
     let mut sections = parse_sections(source)?;
     let job = sections

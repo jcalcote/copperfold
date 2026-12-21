@@ -635,7 +635,7 @@ pub fn required(g: G) -> &'static [&'static str] {
         &["Designator", "Footprint ID"]
     }
 }
-fn validate_coordinates(
+pub(crate) fn validate_coordinates(
     r: &Report,
     enabled: impl Fn(AssemblyOutput) -> bool,
 ) -> Result<(), String> {
