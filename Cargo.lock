@@ -838,11 +838,14 @@ dependencies = [
 name = "eda-session"
 version = "0.10.0"
 dependencies = [
+ "anyhow",
+ "directories",
  "eda-engine",
  "eda-format",
  "eda-model",
  "fs2",
  "interprocess",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.10.9",

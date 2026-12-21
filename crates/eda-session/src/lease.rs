@@ -1,0 +1,175 @@
+use anyhow::{Context, Result, ensure};
+use same_file::Handle;
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+pub fn normalized(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .ok()
+        .or_else(|| {
+            path.parent()?
+                .canonicalize()
+                .ok()
+                .map(|d| d.join(path.file_name().unwrap_or_default()))
+        })
+        .unwrap_or_else(|| path.into())
+}
+
+// Advisory desktop reservations survive replace-by-rename via the path key,
+// and hard links via an independent identity key. Never lock native data
+// (mandatory Windows locks would prevent reading it).
+#[derive(Clone)]
+pub struct Lease {
+    pub path: PathBuf,
+    pub identity: Option<Arc<Handle>>,
+    _locks: Vec<Arc<Reservation>>,
+}
+// A forked process may briefly retain the same open file description
+// before exec. Unlock when the last application owner drops, even if the
+// OS still has another descriptor. Lease clones and replacement path
+// reservations share this guard, not just the underlying file.
+struct Reservation(File);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(key: impl std::hash::Hash, write: bool) -> Result<Arc<Reservation>> {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    let folder = directories::BaseDirs::new()
+        .context("User directory unavailable")?
+        .data_local_dir()
+        .join("copperfold/file-owners");
+    std::fs::create_dir_all(&folder)?;
+    let f = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join(format!("{:x}", h.finish())))?;
+    if write {
+        f.try_lock()
+    } else {
+        f.try_lock_shared()
+    }
+    .context("File is in use. Close its editor or project first.")?;
+    Ok(Arc::new(Reservation(f)))
+}
+impl Lease {
+    pub fn acquire(path: &Path, write: bool) -> Result<Self> {
+        let path = normalized(path);
+        let mut locks = vec![lock(("path", &path), write)?];
+        let identity = if path.try_exists()? {
+            ensure!(path.is_file(), "Expected a regular file");
+            let handle = Handle::from_path(&path)?;
+            locks.push(lock(("file", &handle), write)?);
+            Some(Arc::new(handle))
+        } else {
+            None
+        };
+        Ok(Self {
+            path,
+            identity,
+            _locks: locks,
+        })
+    }
+    // Drop shared reservations only while attempting promotion. A failed
+    // promotion leaves an inspection snapshot, never a writable editor.
+    pub fn promote(&mut self) -> Result<()> {
+        self._locks.clear();
+        match Self::acquire(&self.path, true) {
+            Ok(writer) if writer.identity == self.identity => {
+                *self = writer;
+                Ok(())
+            }
+            Ok(_) => anyhow::bail!("File changed · reopen it or use Save As"),
+            Err(err) => {
+                if let Ok(reader) = Self::acquire(&self.path, false) {
+                    self._locks = reader._locks;
+                }
+                Err(err)
+            }
+        }
+    }
+    pub fn inspect(path: &Path) -> Result<Self> {
+        if let Ok(reader) = Self::acquire(path, false) {
+            return Ok(reader);
+        }
+        Ok(Self {
+            path: path.canonicalize()?,
+            identity: Some(Arc::new(Handle::from_path(path)?)),
+            _locks: vec![],
+        })
+    }
+    pub fn saved(&self, file: &Path) -> Result<Self> {
+        let h = Handle::from_path(file)?;
+        Ok(Self {
+            path: self.path.clone(),
+            _locks: vec![self._locks[0].clone(), lock(("file", &h), true)?],
+            identity: Some(Arc::new(h)),
+        })
+    }
+    pub fn matches(&self, path: &Path) -> bool {
+        self.path == normalized(path)
+            || self
+                .identity
+                .as_deref()
+                .is_some_and(|h| Handle::from_path(path).is_ok_and(|x| x == *h))
+            || same_file::is_same_file(&self.path, path).unwrap_or(false)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn final_lease_unlocks_path_and_identity_despite_inherited_descriptors() -> Result<()> {
+    use std::{fs, thread};
+    let root = std::env::temp_dir().join(format!("lease-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root)?;
+    let path = root.join("symbols.edaschlib");
+    let alias = root.join("alias.edaschlib");
+    let staged = root.join("staged");
+    File::create_new(&path)?;
+    File::create_new(&staged)?;
+    let first = Lease::acquire(&path, true)?;
+    let saved = first.saved(&staged)?;
+    fs::rename(&staged, &path)?;
+    fs::hard_link(&path, &alias)?;
+    drop(first);
+    // try_clone duplicates the same open file description, like fork.
+    let inherited = saved
+        ._locks
+        .iter()
+        .map(|l| l.0.try_clone())
+        .collect::<std::io::Result<Vec<_>>>()?;
+    thread::scope(|scope| -> Result<()> {
+        let editor = saved.clone();
+        drop(saved);
+        let contend = || {
+            assert!(Lease::acquire(&path, true).is_err());
+            assert!(Lease::acquire(&alias, true).is_err());
+        };
+        scope.spawn(contend).join().unwrap();
+        drop(editor);
+        let reopened = scope
+            .spawn(|| Lease::acquire(&path, true))
+            .join()
+            .unwrap()?;
+        drop(inherited);
+        contend();
+        drop(reopened);
+        let mut reader = Lease::acquire(&path, false)?;
+        let inherited = reader._locks[0].0.try_clone()?;
+        reader.promote()?;
+        drop(inherited);
+        contend();
+        Ok(())
+    })?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

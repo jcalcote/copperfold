@@ -394,6 +394,15 @@ impl DesktopApp {
         }
     }
     pub(super) fn start_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
+        if matches!(target, CloseTarget::Window) && self.free.has_dirty() {
+            if self.closing() || !self.documents.dirty.is_empty() || self.flow.pending().is_some() {
+                free::mixed_warning();
+                return;
+            }
+            if !self.free.confirm_exit() {
+                return;
+            }
+        }
         if !matches!(target, CloseTarget::Tab(_))
             && let Some(i) = self.flow.pending()
         {

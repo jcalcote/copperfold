@@ -71,6 +71,10 @@ Baseline 96b20ed · [contract](../specs/retro-02-libraries.md) · [record](../ve
 
 Baseline 3e68ecd · [contract](../specs/retro-02-files.md) · [record](../verification/retro-02-files.md). Design 9f9b46a0 approved after four findings on 1b24acc1. F1–5 approved on ce5aeadc, Linux integrated. Stale undelivered X11 input tracked for R03. F6 requires separate review before R02b4.
 
+### R02b3b · Independent editing and save
+
+Baseline 241be08 · [contract](../specs/retro-02-edit-files.md) · [record](../verification/retro-02-edit-files.md). E1–4 design cf12438b approved after five findings on 726d1686. Independent review approved 7be3d2ae after three major findings and a parallel gate correction. Linux checks passed. E5–6 required next.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.

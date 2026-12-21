@@ -7,11 +7,7 @@ use anyhow::{Context, Result, ensure};
 use eda_format::{cfb, model_codec as codec};
 use egui::Key;
 use same_file::Handle;
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 const TYPES: [(&str, &str); 7] = [
     ("edasch", "Schematic"),
@@ -38,23 +34,20 @@ pub(super) fn pick() -> Vec<PathBuf> {
         .pick_files()
         .unwrap_or_default()
 }
-pub(super) fn shortcut(ui: &mut egui::Ui) -> bool {
-    ui.input_mut(|i| {
-        let Some(m) = i.events.iter().find_map(|e| match e {
-            egui::Event::Key {
-                key: Key::O,
-                pressed: true,
-                modifiers,
-                ..
-            } if modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd => {
-                Some(*modifiers)
-            }
-            _ => None,
-        }) else {
-            return false;
-        };
-        i.consume_key(m, Key::O)
+// egui's consume_key deliberately ignores extra Shift/Alt. Match the
+// individual event (including modifiers released in the same frame).
+pub(super) fn exact_key(ui: &egui::Ui, key: Key, accept: impl Fn(egui::Modifiers) -> bool) -> bool {
+    ui.input_mut(|i|{
+        let count=i.events.len();
+        i.events.retain(|e|!matches!(e,egui::Event::Key{key:k,pressed:true,modifiers:m,..} if *k==key && !m.mac_cmd && accept(*m)));
+        count!=i.events.len()
     })
+}
+fn ctrl(ui: &egui::Ui, key: Key) -> bool {
+    exact_key(ui, key, |m| m.ctrl && !m.shift && !m.alt)
+}
+pub(super) fn shortcut(ui: &mut egui::Ui) -> bool {
+    ctrl(ui, Key::O)
 }
 pub(super) fn quick(ui: &mut egui::Ui) -> bool {
     let r = ui
@@ -83,85 +76,12 @@ pub(super) fn menu(ui: &mut egui::Ui) -> bool {
     }
 }
 
-fn normalized(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .ok()
-        .or_else(|| {
-            path.parent()?
-                .canonicalize()
-                .ok()
-                .map(|d| d.join(path.file_name().unwrap_or_default()))
-        })
-        .unwrap_or_else(|| path.into())
-}
+pub(super) use eda_session::lease::Lease;
+use eda_session::lease::normalized;
+mod edit;
+use edit::*;
+pub(super) use edit::{Action, mixed_warning, save_menu};
 
-// Advisory desktop reservations survive replace-by-rename via the path key,
-// and hard links via an independent identity key. Never lock native data
-// (mandatory Windows locks would prevent reading it).
-#[derive(Clone)]
-pub(super) struct Lease {
-    path: PathBuf,
-    identity: Option<Arc<Handle>>,
-    _locks: Vec<Arc<File>>,
-}
-fn lock(key: impl std::hash::Hash, write: bool) -> Result<Arc<File>> {
-    use std::hash::Hasher;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut h);
-    let folder = directories::BaseDirs::new()
-        .context("User directory unavailable")?
-        .data_local_dir()
-        .join("copperfold/file-owners");
-    std::fs::create_dir_all(&folder)?;
-    let f = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(folder.join(format!("{:x}", h.finish())))?;
-    if write {
-        f.try_lock()
-    } else {
-        f.try_lock_shared()
-    }
-    .context("File is in use. Close its editor or project first.")?;
-    Ok(Arc::new(f))
-}
-impl Lease {
-    pub(super) fn acquire(path: &Path, write: bool) -> Result<Self> {
-        let path = normalized(path);
-        let mut locks = vec![lock(("path", &path), write)?];
-        let identity = if path.try_exists()? {
-            ensure!(path.is_file(), "Expected a regular file");
-            let handle = Handle::from_path(&path)?;
-            locks.push(lock(("file", &handle), write)?);
-            Some(Arc::new(handle))
-        } else {
-            None
-        };
-        Ok(Self {
-            path,
-            identity,
-            _locks: locks,
-        })
-    }
-    pub(super) fn saved(&self, file: &Path) -> Result<Self> {
-        let h = Handle::from_path(file)?;
-        Ok(Self {
-            path: self.path.clone(),
-            _locks: vec![self._locks[0].clone(), lock(("file", &h), true)?],
-            identity: Some(Arc::new(h)),
-        })
-    }
-    fn matches(&self, path: &Path) -> bool {
-        self.path == normalized(path)
-            || self
-                .identity
-                .as_deref()
-                .is_some_and(|h| Handle::from_path(path).is_ok_and(|x| x == *h))
-            || same_file::is_same_file(&self.path, path).unwrap_or(false)
-    }
-}
 #[derive(Default)]
 pub(super) struct Files {
     tabs: Vec<Snapshot>,
@@ -177,6 +97,7 @@ struct Snapshot {
     lease: Lease,
     kind: usize,
     data: Content,
+    draft: Option<Draft>,
 }
 enum Content {
     Library(Box<(ProjectState, project_library::Browser)>),
@@ -192,7 +113,11 @@ impl Snapshot {
                     .is_some_and(|x| x.eq_ignore_ascii_case(ext))
             })
             .context("Unsupported type. Choose a native Copperfold file.")?;
-        let lease = Lease::acquire(path, false)?;
+        let lease = if kind < 2 {
+            Lease::inspect(path)?
+        } else {
+            Lease::acquire(path, false)?
+        };
         let file = lease.identity.as_ref().context("File not found")?.as_file();
         ensure!(
             file.metadata()?.len() <= 256 * 1024 * 1024,
@@ -203,6 +128,7 @@ impl Snapshot {
             Handle::from_path(&lease.path)? == **lease.identity.as_ref().unwrap(),
             "File changed during open"
         );
+        let mut draft = None;
         let data = match kind {
             0 => {
                 let sch = codec::decode_schematic(&cfb::read_bytes(&bytes)?)?;
@@ -211,15 +137,18 @@ impl Snapshot {
                 for sheet in &sch.sheets {
                     pages.push((sheet.name.clone(), Design::sheet(&sch, sheet)?));
                 }
+                let mut state = eda_engine::fixture::project_only("");
+                state.schematic = sch;
+                draft = Some(Draft::open(path, &lease, bytes, state, false));
                 Content::Design(pages, 0)
             }
-            1 => Content::Design(
-                vec![(
-                    "PCB".into(),
-                    Design::board(codec::decode_pcb(&cfb::read_bytes(&bytes)?)?)?,
-                )],
-                0,
-            ),
+            1 => {
+                let mut state = eda_engine::fixture::project_only("");
+                state.pcb = codec::decode_pcb(&cfb::read_bytes(&bytes)?)?;
+                let d = Design::board(&state.pcb)?;
+                draft = Some(Draft::open(path, &lease, bytes, state, true));
+                Content::Design(vec![("PCB".into(), d)], 0)
+            }
             2 | 3 => {
                 // The library browser reads only the supplied library and its peer.
                 // Keep the peer inactive, even for copied records with identical IDs.
@@ -324,12 +253,14 @@ impl Snapshot {
             kind,
             lease,
             data,
+            draft,
         })
     }
     fn label(&self) -> String {
         let path = &self.lease.path;
         format!(
-            "{} · {}",
+            "{}{} · {}",
+            if self.dirty() { "* " } else { "" },
             path.file_name().unwrap_or_default().to_string_lossy(),
             path.parent().unwrap_or(path).display()
         )
@@ -337,7 +268,11 @@ impl Snapshot {
     fn show(&mut self, ui: &mut egui::Ui) -> bool {
         let mut open = false;
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("{} · Read-only snapshot", TYPES[self.kind].1));
+            if let Some(d) = &self.draft {
+                d.header(ui);
+            } else {
+                ui.strong(format!("{} · Read-only snapshot", TYPES[self.kind].1));
+            }
             open = ui
                 .button("Open Project…")
                 .on_hover_text("Select the owning project to resolve references and edit")
@@ -362,7 +297,8 @@ impl Snapshot {
                             }
                         });
                 }
-                pages[*index].1.show(ui);
+                let draft = self.draft.as_mut().unwrap();
+                pages[*index].1.show(ui, draft, &mut self.lease, *index);
             }
             Content::Library(pair) => pair.1.snapshot(ui, &pair.0, self.kind == 3),
             Content::Settings(text, size) => {
@@ -372,9 +308,11 @@ impl Snapshot {
                     }
                     ui.add(egui::Slider::new(size, 9.0..=28.0).text("Text size"));
                 });
-                egui::ScrollArea::both().show(ui, |ui| {
-                    ui.label(egui::RichText::new(&*text).monospace().size(*size))
-                });
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(&*text).monospace().size(*size))
+                    });
             }
         });
         open
@@ -388,6 +326,7 @@ struct Design {
     selected: Option<usize>,
 }
 struct Shape {
+    route: Option<Id>,
     path: Vec<Point>,
     label: String,
     color: Color32,
@@ -418,6 +357,7 @@ impl Design {
         );
         if !path.is_empty() {
             self.objects.push(Shape {
+                route: None,
                 path: path.into(),
                 label,
                 color,
@@ -457,6 +397,9 @@ impl Design {
         }
         for w in s.wires.iter().filter(|record| record.sheet_id == page.id) {
             d.add(&w.vertices, String::new(), Color32::LIGHT_GREEN, 0, w)?;
+            if w.vertices.len() > 1 {
+                d.objects.last_mut().unwrap().route = Some(w.id);
+            }
         }
         for j in s
             .junctions
@@ -483,7 +426,7 @@ impl Design {
         }
         Ok(d)
     }
-    fn board(b: eda_model::Pcb) -> Result<Self> {
+    fn board(b: &eda_model::Pcb) -> Result<Self> {
         let mut d = Self::new(format!(
             "PCB {}\n{} components · {} pads\n{} nets · {} routes · {} vias\n{} copper layers",
             b.id,
@@ -525,6 +468,9 @@ impl Design {
                 t.width,
                 t,
             )?;
+            if t.vertices.len() > 1 {
+                d.objects.last_mut().unwrap().route = Some(t.id);
+            }
         }
         for v in &b.vias {
             d.add(&[v.position], String::new(), Color32::GOLD, v.diameter, v)?;
@@ -545,32 +491,39 @@ impl Design {
         }
         Ok(d)
     }
-    fn show(&mut self, ui: &mut egui::Ui) {
+    fn show(&mut self, ui: &mut egui::Ui, draft: &mut Draft, lease: &mut Lease, index: usize) {
         egui::Panel::right("snapshot_props")
-            .resizable(true)
-            .default_size(280.)
+            .resizable(false)
+            .exact_size(280.)
             .show(ui, |ui| {
                 ui.heading("Properties");
                 if ui.button("Document summary").clicked() {
                     self.selected = None;
                 }
                 ui.small("Coordinates in native units");
-                egui::ScrollArea::both().show(ui, |ui| {
-                    if let Some(i) = self.selected {
-                        let info = &self.objects[i].info;
-                        let text = serde_json::from_str::<serde_json::Value>(info)
-                            .and_then(|v| serde_json::to_string_pretty(&v));
-                        ui.monospace(text.as_deref().unwrap_or(info));
-                    } else {
-                        ui.label(&self.properties);
-                    }
-                });
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(i) = self.selected {
+                            let info = &self.objects[i].info;
+                            let text = serde_json::from_str::<serde_json::Value>(info)
+                                .and_then(|v| serde_json::to_string_pretty(&v));
+                            ui.monospace(text.as_deref().unwrap_or(info));
+                        } else {
+                            ui.label(&self.properties);
+                        }
+                    });
             });
         ui.horizontal(|ui| {
             if ui.button("Fit").clicked() {
                 self.camera = None;
             }
-            ui.label("Wheel to zoom · Drag to pan · Click to inspect");
+            ui.label(format!(
+                "Grid {} mil · Drag background to pan",
+                draft.grid(index) as f64 / 1e4
+            ));
+            ui.add(egui::Label::new(&draft.message).truncate())
+                .on_hover_text(&draft.message);
         });
         let (r, p) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = r.rect;
@@ -589,11 +542,13 @@ impl Design {
                 (rect.width() * 0.15).clamp(0., 92.),
                 (rect.height() * 0.12).clamp(0., 25.),
             );
-            Camera::fit(rect.shrink2(pad), (lo, hi))
+            let mut camera = Camera::fit(rect.shrink2(pad), (lo, hi));
+            if draft.pcb {
+                camera.vertical = -1.;
+            }
+            camera
         });
-        if r.dragged() {
-            cam.pan(r.drag_delta());
-        }
+
         if let Some(pos) = r.hover_pos() {
             cam.zoom_at(
                 rect,
@@ -602,6 +557,18 @@ impl Design {
             );
         }
         let v = View { rect, camera: *cam };
+        let pan_id = r.id.with("pan");
+        if ui.is_enabled()
+            && r.contains_pointer()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            let pan = !draft.pick(self, &v, pos, ui.input(|i| i.modifiers.ctrl));
+            ui.data_mut(|d| d.insert_temp(pan_id, pan));
+        }
+        if r.dragged() && ui.data(|d| d.get_temp::<bool>(pan_id) == Some(true)) {
+            self.camera.as_mut().unwrap().pan(r.drag_delta());
+        }
         let mut hit = None;
         let mut best = 9.;
         for (i, o) in self.objects.iter().enumerate() {
@@ -610,7 +577,7 @@ impl Design {
             } else {
                 o.color
             };
-            let width = (o.width as f32 / NATIVE_PER_MM * cam.scale).max(1.5);
+            let width = (o.width as f32 / NATIVE_PER_MM * v.camera.scale).max(1.5);
             let start = v.screen(o.path[0]);
             if o.path.len() == 1 {
                 p.circle_filled(start, (width / 2.).max(3.), color);
@@ -644,6 +611,12 @@ impl Design {
         }
         if r.clicked() {
             self.selected = hit;
+            draft.pickup = None;
+        }
+        if draft.preview(ui, &v, &p, lease, index)
+            && let Err(e) = draft.refresh(self, index)
+        {
+            draft.message = e.to_string();
         }
     }
 }
@@ -674,10 +647,11 @@ impl Files {
             }
             suffix = Path::new(dir.as_os_str()).join(suffix);
         }
+        let name = format!("{}{}", if tab.dirty() { "* " } else { "" }, name);
         if let Some(dir) = suffix.parent().filter(|d| !d.as_os_str().is_empty()) {
             format!("{} · {}", name, dir.display())
         } else {
-            name.into_owned()
+            name
         }
     }
     pub fn views(&self) -> impl Iterator<Item = EditorView> + '_ {
@@ -759,10 +733,7 @@ impl Files {
                             focus = Some(s.key);
                             action = Tree::Focus;
                         }
-                        if r.double_clicked()
-                            || r.secondary_clicked()
-                            || r.clicked() && prefs.click_mode != 0
-                        {
+                        if r.double_clicked() || r.clicked() && prefs.click_mode != 0 {
                             action = Tree::Open(vec![s.key]);
                         }
                         if focus == Some(s.key) {
@@ -774,6 +745,11 @@ impl Files {
                             );
                         }
                         r.context_menu(|ui| {
+                            if s.draft.is_some()
+                                && let Some(a) = save_menu(ui)
+                            {
+                                action = Tree::Save(s.key, a);
+                            }
                             if ui.button("Open").clicked() {
                                 action = Tree::Open(vec![s.key]);
                                 ui.close();
@@ -801,6 +777,7 @@ enum Tree {
     Focus,
     Open(Vec<Id>),
     Close(Vec<Id>),
+    Save(Id, Action),
 }
 fn category(ui: &mut egui::Ui, ids: Vec<Id>) -> Tree {
     if ui.button("Open All").clicked() {
@@ -815,17 +792,26 @@ fn category(ui: &mut egui::Ui, ids: Vec<Id>) -> Tree {
 }
 
 impl DesktopApp {
-    pub(super) fn activate_free(&mut self, key: Id) {
+    fn can_activate_free(&mut self) -> bool {
         if self.tool != Tool::Select || self.dragging {
             self.open_feedback(
                 "Finish or cancel the current command before switching documents.".into(),
             );
-            return;
+            return false;
         }
         if self.free.active.is_none() && !self.can_activate() {
             self.open_feedback(self.status.clone());
-            return;
+            return false;
         }
+        true
+    }
+    pub(super) fn activate_free(&mut self, key: Id) {
+        if self.can_activate_free() {
+            self.select_free(key);
+        }
+    }
+    fn select_free(&mut self, key: Id) {
+        self.free.cancel_drag();
         self.flow.active = None;
         self.free.active = Some(key);
         self.free.focus = Some(key);
@@ -856,9 +842,13 @@ impl DesktopApp {
                     }
                 }
             }
+            Tree::Save(id, a) => self.free_action(id, a),
             Tree::Close(ids) => {
+                if !self.free.confirm(&ids) {
+                    return;
+                }
                 for id in ids {
-                    self.close_view(ui.ctx(), Free(id));
+                    self.remove_free(id);
                 }
             }
             _ => {}
@@ -897,10 +887,19 @@ impl DesktopApp {
             .find(|m| m.id == id)
             .map(|m| m.view)
     }
+    pub(super) fn conflicting_draft(&self, files: &Files) -> bool {
+        files
+            .tabs
+            .iter()
+            .any(|s| s.dirty() && self.owner(&s.lease.path).is_some())
+    }
     pub(super) fn adopt(&mut self, mut files: Files) {
+        files.cancel_drag();
         let mut promote = vec![];
         files.tabs.retain(|s| {
-            if let Some(v) = self.owner(&s.lease.path) {
+            if !s.dirty()
+                && let Some(v) = self.owner(&s.lease.path)
+            {
                 promote.push(v);
                 false
             } else {
@@ -941,14 +940,21 @@ impl DesktopApp {
     }
     pub(super) fn free_ui(&mut self, ui: &mut egui::Ui) {
         if ui.is_enabled() && !self.closing() && ui.memory(|m| m.top_modal_layer().is_none()) {
+            self.free.shortcuts(ui);
             self.navigation_keys(ui);
+        } else {
+            self.free.cancel_drag();
         }
         egui::Panel::top("menu").show(ui, |ui| {
-            if quick(ui) {
-                self.pick_files();
-            }
+            ui.horizontal(|ui| {
+                if quick(ui) {
+                    self.pick_files();
+                }
+                self.free.quick_save(ui, true);
+            });
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    self.free.file_menu(ui, true);
                     if menu(ui) {
                         self.pick_files();
                     }
@@ -969,6 +975,7 @@ impl DesktopApp {
                         ui.close();
                     }
                 });
+                self.free.edit_menu(ui);
                 ui.menu_button("Project", |ui| {
                     self.project_documents_button(ui);
                     self.project_close_menu(ui);
@@ -993,13 +1000,16 @@ impl DesktopApp {
             .resizable(true)
             .show(ui, |ui| {
                 ui.heading("Projects");
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if let Some(s) = &self.state {
-                        ui.strong(&s.manifest.name)
-                            .context_menu(|ui| self.project_close_menu(ui));
-                    }
-                    self.member_tree(ui);
-                });
+                self.free.project_button(ui);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(s) = &self.state {
+                            ui.strong(&s.manifest.name)
+                                .context_menu(|ui| self.project_close_menu(ui));
+                        }
+                        self.member_tree(ui);
+                    });
             });
         egui::CentralPanel::default().show(ui, |ui| {
             self.document_strip(ui, None);
@@ -1106,11 +1116,18 @@ impl Batch {
 
 impl Files {
     fn select(&mut self, nav: &mut Navigation, id: Id) {
+        self.cancel_drag();
         self.active = Some(id);
         self.focus = Some(id);
         nav.sync(self.views().collect(), Some(Free(id)));
     }
     fn close(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
+        if !self.confirm(&[id]) {
+            return;
+        }
+        self.remove_tab(nav, prefs, id);
+    }
+    fn remove_tab(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
         let was = self.active == Some(id);
         let next = prefs
             .previous_close
@@ -1138,6 +1155,7 @@ impl Files {
         error: &str,
     ) {
         nav.sync(self.views().collect(), self.active.map(Free));
+        self.shortcuts(ui);
         if ui.is_enabled()
             && ui.memory(|m| m.top_modal_layer().is_none())
             && let Some(id) = self.active
@@ -1154,7 +1172,7 @@ impl Files {
                 })
             });
             if let Some(m) = event {
-                let key = |k| ui.input_mut(|i| i.consume_key(m, k));
+                let key = |k| exact_key(ui, k, |mods| mods == m);
                 if m.ctrl && !m.alt && !m.shift && key(Key::F4) {
                     self.close(nav, prefs, id);
                 } else if !ui.ctx().text_edit_focused() && !ui.input(|i| i.pointer.any_down()) {
@@ -1186,6 +1204,7 @@ impl Files {
         egui::Panel::top("standalone").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    self.file_menu(ui, false);
                     if menu(ui) {
                         self.requests = pick();
                     }
@@ -1200,6 +1219,7 @@ impl Files {
                         ui.close();
                     }
                 });
+                self.edit_menu(ui);
                 ui.menu_button("Window", |ui| {
                     let order = nav.order.clone();
                     let mut rows = |ui: &mut egui::Ui, start, end| {
@@ -1224,6 +1244,7 @@ impl Files {
                         });
                     }
                 });
+                self.quick_save(ui, false);
                 if quick(ui) {
                     self.requests = pick();
                 }
@@ -1238,34 +1259,45 @@ impl Files {
             .size_range(165.0..=380.0)
             .show(ui, |ui| {
                 ui.heading("Projects");
+                self.project_button(ui);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut nav.search)
                             .hint_text("Search")
-                            .desired_width(ui.available_width() - 30.),
+                            .desired_width((ui.available_width() - 58.).max(32.)),
                     );
                     if ui.small_button("×").clicked() {
                         nav.search.clear();
                     }
                 });
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    match self.tree(ui, &nav.search.trim().to_lowercase(), prefs) {
-                        Tree::Open(ids) => {
-                            if ids.len() > 1 {
-                                self.progress = Some((ids.len(), std::time::Instant::now()));
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        match self.tree(ui, &nav.search.trim().to_lowercase(), prefs) {
+                            Tree::Open(ids) => {
+                                if ids.len() > 1 {
+                                    self.progress = Some((ids.len(), std::time::Instant::now()));
+                                }
+                                for id in ids {
+                                    self.select(nav, id);
+                                }
                             }
-                            for id in ids {
-                                self.select(nav, id);
+                            Tree::Save(id, a) => {
+                                if self.execute(id, a) && a == Action::As {
+                                    self.select(nav, id);
+                                }
                             }
+                            Tree::Close(ids) => {
+                                if !self.confirm(&ids) {
+                                    return;
+                                }
+                                for id in ids {
+                                    self.remove_tab(nav, prefs, id);
+                                }
+                            }
+                            _ => {}
                         }
-                        Tree::Close(ids) => {
-                            for id in ids {
-                                self.close(nav, prefs, id);
-                            }
-                        }
-                        _ => {}
-                    }
-                });
+                    });
             });
         egui::CentralPanel::default().show(ui, |ui| {
             let reveal = reveal_active(ui, self.active.map(Free));
@@ -1290,6 +1322,13 @@ impl Files {
                                 }
                                 let mut close = false;
                                 r.context_menu(|ui| {
+                                    if self.design(id)
+                                        && let Some(a) = save_menu(ui)
+                                        && self.execute(id, a)
+                                        && a == Action::As
+                                    {
+                                        self.select(nav, id);
+                                    }
                                     if ui.button("Close").clicked() {
                                         close = true;
                                         ui.close();

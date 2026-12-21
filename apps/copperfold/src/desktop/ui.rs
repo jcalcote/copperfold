@@ -1275,6 +1275,7 @@ impl DesktopApp {
         if (self.tab != tab || self.flow.editing()) && !self.can_activate() {
             return;
         }
+        self.free.cancel_drag();
         self.free.active = None;
         self.free.focus = None;
         self.flow.active = None;
@@ -1423,6 +1424,10 @@ impl DesktopApp {
     }
 
     fn request(&mut self, operation: Operation) {
+        if matches!(operation, Operation::SaveAll) && self.free.has_dirty() {
+            free::mixed_warning();
+            return;
+        }
         if matches!(operation,Operation::SaveDocument{document_id} if self.state.as_ref().is_some_and(|s|[s.symbols.id,s.footprints.id].contains(&document_id)))
         {
             self.status = "Project libraries are paired. Use Save All or Undo.".into();
@@ -2292,7 +2297,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 project_name
             };
             self.git.summary(ui);
-            if ui
+            if self.free.focus.is_some() {
+                self.free.project_button(ui);
+            } else if ui
                 .add_enabled(self.free.focus.is_none(), egui::Button::new("Save").small())
                 .clicked()
             {

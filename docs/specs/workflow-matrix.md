@@ -1881,3 +1881,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Independent copies retained separate identities across twelve open files, seven native kinds and a project switch. Two single-file sheets stayed distinct. An attached edit survived cancelled and failed handoffs, then saved on a successful switch. Existing member aliases selected the current project document. Original source hashes matched.
 - **Interaction.** GTK picker via File, Ctrl+O and Quick Access, drop with multiple errors, Project Documents, mixed tabs, keyboard history and reverse traversal, Close Project Documents and Ctrl+F4. Free inspection reports missing resources explicitly. F6 editing and R02d mixed close remain required. No native macOS or Windows observations.
+
+### W01 W02 W03 W10 · R02b3b · Independent geometry editing · 2026-12-21
+
+[Public sources and E1–4](retro-02-edit-files.md) · [Linux X11 checks](../verification/retro-02-edit-files.md) · PRJ-001.
+
+- **Design result.** Saved and decoded a schematic segment at x=1600 mil and a PCB slide at y=750 mil. Identity, endpoints and optional data survived. A background host and a loose editor could not overwrite one another. Recovery to a new path preserved both versions.
+- **Interaction.** GTK picker and drop, select then drag, unselected slide, Undo across sheets, tree and tab Save, Save Copy As, Save As, Ctrl+F4, toolbar Save All and staged OS exit checks. Mixed dirty projects require individual resolution pending R02d. E5–6 library editing and placement remain open. Native Windows, macOS and grouped tabs unverified.

@@ -117,19 +117,40 @@ impl Drop for Host {
     }
 }
 
+struct Disk {
+    stamp: Mutex<String>,
+    members: Arc<Mutex<Vec<crate::lease::Lease>>>,
+}
+impl Disk {
+    fn published(&self, path: &Path, engine: &eda_engine::Engine) {
+        // Acquire before retiring the previous set. Atomic replacements
+        // change physical identity even though the path remains the same.
+        if let Ok(next) = crate::owner::reserve_members(path, &engine.saved_snapshot().manifest) {
+            *self.members.lock().unwrap() = next;
+            *self.stamp.lock().unwrap() =
+                vcs::fingerprint(path, engine.saved_snapshot()).unwrap_or_default();
+        } else {
+            // Keep the old reservations and force external-change review.
+            self.stamp.lock().unwrap().clear();
+        }
+    }
+}
 fn serve(
     owner: ProjectOwner,
     accepting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ready: &std::sync::mpsc::SyncSender<io::Result<()>>,
 ) -> io::Result<()> {
-    let disk = Arc::new(Mutex::new(
-        vcs::fingerprint(
-            owner.manifest_path(),
-            owner.engine.lock().unwrap().snapshot(),
-        )
-        .map_err(io::Error::other)?,
-    ));
+    let disk = Arc::new(Disk {
+        members: owner.members.clone(),
+        stamp: Mutex::new(
+            vcs::fingerprint(
+                owner.manifest_path(),
+                owner.engine.lock().unwrap().snapshot(),
+            )
+            .map_err(io::Error::other)?,
+        ),
+    });
     let name = socket_name(&owner.record.endpoint)?;
     let listener = match ListenerOptions::new().name(name).create_sync() {
         Ok(listener) => {
@@ -196,7 +217,7 @@ fn dispatch(
     engine: &Mutex<eda_engine::Engine>,
     accepting: &AtomicBool,
     manifest_path: &Path,
-    disk: &Mutex<String>,
+    disk: &Disk,
     review: &Mutex<Review>,
     request: Request,
 ) -> Response {
@@ -353,7 +374,7 @@ fn dispatch(
     ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} | Operation::PrepareClose{save,..} if !save.is_empty());
     let changed = || {
         vcs::fingerprint(manifest_path, engine.saved_snapshot())
-            .map_or(true, |h| h != *disk.lock().unwrap())
+            .map_or(true, |h| h != *disk.stamp.lock().unwrap())
     };
     if let Operation::Release {
         expected_revision,
@@ -479,7 +500,7 @@ fn dispatch(
                 }
             };
             let status = vcs::Status {
-                changed_on_disk: stamp != *disk.lock().unwrap(),
+                changed_on_disk: stamp != *disk.stamp.lock().unwrap(),
                 stamp,
                 ..Default::default()
             };
@@ -533,9 +554,7 @@ fn dispatch(
         return match repo.run(action, &mut engine, &stamp, external, request.origin) {
             Ok(report) => {
                 if reload {
-                    *disk.lock().unwrap() =
-                        vcs::fingerprint(manifest_path, engine.saved_snapshot())
-                            .unwrap_or_default();
+                    disk.published(manifest_path, &engine);
                 }
                 Response::ok(request.request_id, engine.revision(), report)
             }
@@ -557,7 +576,7 @@ fn dispatch(
         && changed()
         && !(saving_pair
             && verified_prior(manifest_path, engine.saved_snapshot(), pair)
-                .is_some_and(|h| h == *disk.lock().unwrap()))
+                .is_some_and(|h| h == *disk.stamp.lock().unwrap()))
     {
         return Response::error(
             request.request_id,
@@ -578,8 +597,7 @@ fn dispatch(
         ));
     }
     if saving && response.error_code.is_none() {
-        *disk.lock().unwrap() =
-            vcs::fingerprint(manifest_path, engine.saved_snapshot()).unwrap_or_default();
+        disk.published(manifest_path, &engine);
     }
     response
 }

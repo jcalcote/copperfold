@@ -91,6 +91,7 @@ pub struct ProjectOwner {
     manifest_path: PathBuf,
     record_path: PathBuf,
     _lock: ProjectLock,
+    pub(crate) members: Arc<Mutex<Vec<crate::lease::Lease>>>,
 }
 
 /// Owns only the exclusive lock acquired on this open file description.
@@ -127,11 +128,35 @@ pub fn lock_project(manifest_path: &Path) -> Result<ProjectLock, OwnerError> {
     Ok(ProjectLock(lock))
 }
 
+pub(crate) fn reserve_members(
+    manifest_path: &Path,
+    manifest: &eda_model::Manifest,
+) -> std::io::Result<Vec<crate::lease::Lease>> {
+    manifest.documents.iter().map(|d|{
+        let path=manifest_path.parent().unwrap().join(&d.path);
+        crate::lease::Lease::acquire(&path,false).map_err(|e| std::io::Error::other(
+            format!("Cannot reserve {} · Save As or discard and close the free editor before opening the project. {e:#}",path.display())))
+    }).collect()
+}
+
 impl ProjectOwner {
     pub fn acquire(manifest_path: &Path, mode: SessionMode) -> Result<Self, OwnerError> {
         let manifest_path = manifest_path.canonicalize()?;
         let lock = lock_project(&manifest_path)?;
+        // Standby and background owners need the same protection as a visible
+        // editor. Reserve before decoding, and reject a changing membership.
+        let manifest = eda_format::manifest::parse_project(&fs::read_to_string(&manifest_path)?)?;
+        let members = reserve_members(&manifest_path, &manifest)?;
         let state = load_project(&manifest_path)?;
+        if state.manifest.documents != manifest.documents
+            || members.iter().zip(&manifest.documents).any(|(lease, d)| {
+                let path = manifest_path.parent().unwrap().join(&d.path);
+                lease.path != crate::lease::normalized(&path)
+                    || lease.identity.as_deref() != same_file::Handle::from_path(path).ok().as_ref()
+            })
+        {
+            return Err(std::io::Error::other("Membership changed during open. Retry.").into());
+        }
         let engine = Engine::new(state);
         let ProjectRevision { session_id, .. } = engine.revision();
         let record_path = record_path(&manifest_path)?;
@@ -186,6 +211,7 @@ impl ProjectOwner {
             manifest_path,
             record_path,
             _lock: lock,
+            members: Arc::new(Mutex::new(members)),
         })
     }
 

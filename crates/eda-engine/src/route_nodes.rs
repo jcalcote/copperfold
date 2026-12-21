@@ -145,7 +145,7 @@ fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
     result
 }
 
-pub(super) fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
+pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
     crate::copper_lock::check(&original.pcb, &trial.pcb)?;
     let changed: HashSet<_> = ids.iter().copied().collect();
     let shapes = copper(trial);

@@ -469,7 +469,12 @@ impl DesktopApp {
                                         self.activate(v);
                                     }
                                     response.context_menu(|ui| match v {
-                                        EditorView::Free(_) => {
+                                        EditorView::Free(id) => {
+                                            if self.free.design(id)
+                                                && let Some(a) = free::save_menu(ui)
+                                            {
+                                                self.free_action(id, a);
+                                            }
                                             if ui.button("Close").clicked() {
                                                 self.close_view(ui.ctx(), v);
                                                 ui.close();

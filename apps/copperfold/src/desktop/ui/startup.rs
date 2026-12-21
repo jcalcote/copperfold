@@ -711,6 +711,11 @@ impl Startup {
                     self.open_failed(format!("{e:#}"));
                     return;
                 }
+                if next.conflicting_draft(self.editor.as_ref().map_or(&self.files, |app| &app.free))
+                {
+                    self.open_failed("Save As or discard and close the conflicting free document before switching projects.".into());
+                    return;
+                }
                 let path = &next.client.record.manifest_path;
                 let mut warnings = Vec::new();
                 if let Some(editor) = &mut self.editor {
@@ -806,6 +811,20 @@ pub(super) fn notice(ui: &mut egui::Ui, message: &str) {
 
 impl eframe::App for Startup {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.editor.is_none()
+            && self.files.has_dirty()
+            && ui.input(|i| i.viewport().close_requested())
+        {
+            if self.opening.is_some()
+                || self.batch.is_some()
+                || self.picker.is_some()
+                || !self.files.confirm_exit()
+            {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            return;
+        }
         if self.opening.is_some() {
             if ui.ctx().input(|i| i.viewport().close_requested()) && self.editor.is_some() {
                 ui.ctx()
@@ -884,6 +903,7 @@ impl eframe::App for Startup {
             }
         }
         if !paths.is_empty() {
+            files.cancel_drag();
             if !allowed {
                 self.open_failed(
                     "Finish or cancel the current command or dialog, then retry Open.".into(),

@@ -1,0 +1,911 @@
+//! One document per editor. The partial state supplies only that document to
+//! existing engine operations. No project session, peer files or inferred rules.
+use super::*;
+use cfb::NativeDocument;
+use sha2::{Digest, Sha256};
+use std::{fs, io::Write, sync::Arc};
+
+fn no_links(path: &Path) -> Result<()> {
+    for p in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        ensure!(
+            !p.is_symlink(),
+            "Symbolic link · use Save As to an independent path"
+        );
+    }
+    Ok(())
+}
+
+fn independent(path: &Path, existing: bool) -> Result<()> {
+    no_links(path)?;
+    if existing {
+        let m = path.symlink_metadata()?;
+        ensure!(
+            m.is_file() && !m.permissions().readonly(),
+            "Read-only file · use Save As"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                m.nlink() == 1,
+                "Hard links · use Save As to an independent path"
+            );
+        }
+        #[cfg(windows)]
+        {
+            let file = winsafe::File::open(
+                path.to_str().context("Invalid path")?,
+                winsafe::FileAccess::ExistingReadOnly,
+            )?;
+            ensure!(
+                file.hfile().GetFileInformationByHandle()?.nNumberOfLinks == 1,
+                "Hard links · use Save As"
+            );
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .context("Read-only file · use Save As")?;
+    }
+    let parent = path.parent().context("Missing folder")?;
+    ensure!(
+        !parent.metadata()?.permissions().readonly(),
+        "Read-only folder · use Save As"
+    );
+    for folder in parent.ancestors() {
+        for entry in fs::read_dir(folder)
+            .with_context(|| format!("Cannot check ownership in {}", folder.display()))?
+        {
+            let p = entry?.path();
+            if !p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("edaproj"))
+            {
+                continue;
+            }
+            let owner = fs::read_to_string(&p)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| Ok(eda_format::manifest::parse_project(&text)?))
+                .with_context(|| format!("Cannot verify owner {}", p.display()))?;
+            for d in owner.documents {
+                let member = folder.join(&d.path);
+                ensure!(
+                    normalized(&member) != path
+                        && !same_file::is_same_file(path, &member).unwrap_or(false),
+                    "Project member · open {} or use Save As",
+                    p.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn archive(path: &Path, id: Id, bytes: &[u8]) -> Result<()> {
+    let key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    let dir = path
+        .parent()
+        .unwrap()
+        .join(".eda/free-history")
+        .join(key)
+        .join(id.to_string());
+    no_links(&dir)?;
+    fs::create_dir_all(&dir)?;
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let backup = dir.join(format!("{time}-{}.bak", Id::new_v4()));
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(backup)?;
+    #[cfg(unix)]
+    for d in dir.ancestors().take(5) {
+        fs::File::open(d)?.sync_all()?;
+    }
+    let mut versions = vec![];
+    for entry in fs::read_dir(&dir)? {
+        let p = entry?.path();
+        if p.extension().is_some_and(|e| e == "bak")
+            && p.file_stem()
+                .and_then(|x| x.to_str())
+                .and_then(|n| n.split_once('-'))
+                .is_some_and(|(t, u)| t.parse::<u128>().is_ok() && Id::parse_str(u).is_ok())
+        {
+            versions.push(p);
+        }
+    }
+    versions.sort();
+    for old in versions.iter().rev().skip(10) {
+        fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pickup {
+    id: Id,
+    segment: usize,
+    origin: Point,
+    press: egui::Pos2,
+}
+
+pub(super) struct Draft {
+    pub(super) pcb: bool,
+    bytes: Vec<u8>,
+    history: Vec<Arc<ProjectState>>,
+    cursor: usize,
+    saved: Arc<ProjectState>,
+    writer: bool,
+    restricted: Option<String>,
+    reason: Option<String>,
+    uncertain: bool,
+    pub(super) pickup: Option<Pickup>,
+    pub(super) message: String,
+}
+
+impl Draft {
+    pub(super) fn open(
+        path: &Path,
+        lease: &Lease,
+        bytes: Vec<u8>,
+        state: ProjectState,
+        pcb: bool,
+    ) -> Self {
+        let restricted = no_links(path)
+            .and_then(|_| independent(&lease.path, true))
+            .err()
+            .map(|e| format!("{e:#}"));
+        let reason = Self::supported(&state, pcb).err().map(|e| e.to_string());
+        let saved = Arc::new(state);
+        Self {
+            pcb,
+            bytes,
+            history: vec![saved.clone()],
+            cursor: 0,
+            saved,
+            writer: false,
+            restricted,
+            reason,
+            uncertain: false,
+            pickup: None,
+            message: String::new(),
+        }
+    }
+    fn supported(state: &ProjectState, pcb: bool) -> Result<()> {
+        if pcb {
+            let b = &state.pcb;
+            ensure!(
+                b.components.is_empty()
+                    && b.pads.is_empty()
+                    && b.nets.iter().all(|n| n.member_pad_ids.is_empty()),
+                "Missing footprint or pad dependencies"
+            );
+            ensure!(
+                b.board.pours.polygons.is_empty() && b.board.primitives.is_empty(),
+                "Unsupported polygon or primitive obstacles"
+            );
+            ensure!(
+                b.tracks.iter().all(|t| t.width > 0
+                    && t.vertices.len() >= 2
+                    && b.nets.iter().any(|n| n.id == t.net_id))
+                    && b.vias
+                        .iter()
+                        .all(|v| b.nets.iter().any(|n| n.id == v.net_id)),
+                "Invalid track geometry or missing net"
+            );
+        } else {
+            let s = &state.schematic;
+            ensure!(
+                s.components.is_empty() && s.bindings.is_empty(),
+                "Missing symbol definitions"
+            );
+            ensure!(
+                s.sheets
+                    .iter()
+                    .all(|p| p.symbols.is_empty() && p.file.is_none()),
+                "Hierarchy needs its owning project"
+            );
+            ensure!(
+                s.wires
+                    .iter()
+                    .all(|w| w.vertices.len() >= 2 && s.sheets.iter().any(|p| p.id == w.sheet_id)),
+                "Invalid wire geometry or missing sheet"
+            );
+        }
+        Ok(())
+    }
+    fn current(&self) -> &ProjectState {
+        &self.history[self.cursor]
+    }
+    pub(super) fn dirty(&self) -> bool {
+        self.uncertain || *self.saved != *self.current()
+    }
+    fn check_source(&self, lease: &Lease) -> Result<()> {
+        ensure!(
+            normalized(&lease.path) == lease.path
+                && Handle::from_path(&lease.path).ok().as_ref() == lease.identity.as_deref()
+                && fs::read(&lease.path)? == self.bytes,
+            "File changed externally · review disk or use Save As"
+        );
+        Ok(())
+    }
+    fn authorize(&mut self, lease: &mut Lease) -> Result<()> {
+        if let Some(reason) = self.reason.as_ref().or(self.restricted.as_ref()) {
+            anyhow::bail!("{reason} · open the owning project or use Save As")
+        }
+        independent(&lease.path, true)?;
+        if !self.writer {
+            lease.promote()?;
+            self.writer = true;
+        }
+        self.check_source(lease)
+    }
+    fn encoded(&self) -> Result<NativeDocument> {
+        // Patch only fields changed by the operation. The original record
+        // order, opaque fields (including nested settings) and optional tags
+        // remain byte-for-byte intact even on older native documents.
+        let mut doc = cfb::read_bytes(&self.bytes)?;
+        let encode = |state: &ProjectState| {
+            if self.pcb {
+                codec::encode_pcb(&state.pcb)
+            } else {
+                codec::encode_schematic(&state.schematic)
+            }
+        };
+        let before = encode(&self.saved)?;
+        let after = encode(self.current())?;
+        for (name, rows) in &before.streams {
+            let original = doc.streams.get_mut(name).context("Missing native stream")?;
+            let mut indexes = HashMap::new();
+            for (i, r) in original.iter().enumerate() {
+                ensure!(
+                    indexes.insert((r.tag, r.id), i).is_none(),
+                    "Duplicate record identity"
+                );
+            }
+            let next = &after.streams[name];
+            ensure!(rows.len() == next.len(), "Edit would lose record context");
+            for (old, new) in rows.iter().zip(next) {
+                if old == new {
+                    continue;
+                }
+                ensure!(
+                    old.tag == new.tag && old.id == new.id && old.fields.len() == new.fields.len(),
+                    "Edit would change record identity"
+                );
+                let i = *indexes
+                    .get(&(old.tag, old.id))
+                    .context("Missing native record")?;
+                for (a, b) in old.fields.iter().zip(&new.fields) {
+                    if a == b {
+                        continue;
+                    }
+                    let mut fields = original[i].fields.iter_mut().filter(|f| f.id == a.id);
+                    let f = fields.next().context("Missing field context")?;
+                    ensure!(
+                        fields.next().is_none() && a.id == b.id && *f == *a,
+                        "Cannot safely preserve extended record"
+                    );
+                    *f = b.clone();
+                }
+            }
+        }
+        doc.revision = doc
+            .revision
+            .checked_add(1)
+            .context("Native revision exhausted")?;
+        if self.pcb {
+            let mut expected = self.current().pcb.clone();
+            expected.revision = doc.revision;
+            ensure!(
+                codec::decode_pcb(&doc)? == expected,
+                "PCB cannot round-trip"
+            );
+        } else {
+            let mut expected = self.current().schematic.clone();
+            expected.revision = doc.revision;
+            ensure!(
+                codec::decode_schematic(&doc)? == expected,
+                "Schematic cannot round-trip"
+            );
+        }
+        Ok(doc)
+    }
+
+    // A successful rename is a publication even if the directory sync fails.
+    // Keep that baseline so retry never blindly overwrites a later disk edit.
+    pub(super) fn publish(
+        &mut self,
+        lease: &mut Lease,
+        dest: Option<&Path>,
+        copy: bool,
+    ) -> Result<()> {
+        self.publish_with_sync(lease, dest, copy, |parent| {
+            #[cfg(unix)]
+            fs::File::open(parent)?.sync_all()?;
+            #[cfg(not(unix))]
+            let _ = parent;
+            Ok(())
+        })
+    }
+    fn publish_with_sync(
+        &mut self,
+        lease: &mut Lease,
+        dest: Option<&Path>,
+        copy: bool,
+        sync: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<()> {
+        let mut target = None;
+        if let Some(p) = dest {
+            no_links(p)?;
+            if p == lease.path {
+                ensure!(!copy, "Copy requires a separate path");
+            } else {
+                ensure!(
+                    !p.try_exists()? && !p.is_symlink(),
+                    "Destination exists · choose an unused name"
+                );
+                let l = Lease::acquire(p, true)?;
+                ensure!(
+                    l.identity.is_none(),
+                    "Destination changed · choose an unused name"
+                );
+                independent(&l.path, false)?;
+                target = Some(l);
+            }
+        }
+        let current_source = target.is_some() && self.check_source(lease).is_ok();
+        if target.is_none() {
+            if !self.dirty() {
+                return Ok(());
+            }
+            self.authorize(lease)?;
+        }
+        let out = target.as_ref().unwrap_or(lease);
+        let path = out.path.clone();
+        let parent = path.parent().unwrap();
+        let changed = *self.saved != *self.current();
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        if changed {
+            let doc = self.encoded()?;
+            cfb::write(temp.path(), &doc)?;
+            ensure!(
+                cfb::read(temp.path())? == doc,
+                "Cannot verify staged native data"
+            );
+        } else {
+            temp.write_all(&self.bytes)?;
+        }
+        temp.as_file().sync_all()?;
+        let bytes = fs::read(temp.path())?;
+        let next = out.saved(temp.path())?;
+        if target.is_some() {
+            if current_source {
+                self.check_source(lease)?;
+            }
+            independent(&path, false)?;
+            ensure!(normalized(dest.unwrap()) == path, "Destination changed");
+            temp.persist_noclobber(&path)?;
+        } else {
+            archive(&path, cfb::read_bytes(&self.bytes)?.id, &self.bytes)?;
+            self.authorize(lease)?;
+            temp.persist(&path)?;
+        }
+        let published = Handle::from_path(&path).ok().as_ref() == next.identity.as_deref()
+            && fs::read(&path).is_ok_and(|disk| disk == bytes);
+        ensure!(
+            published,
+            "Published file changed externally · verify destination before retry"
+        );
+        if !copy {
+            *lease = next;
+            self.writer = true;
+            self.restricted = None;
+            self.saved = self.history[self.cursor].clone();
+            self.bytes = bytes;
+            self.uncertain = true;
+        }
+        sync(parent).with_context(|| {
+            format!(
+                "{} replaced but durability uncertain · verify or retry",
+                path.display()
+            )
+        })?;
+        if !copy {
+            self.uncertain = false;
+        }
+        Ok(())
+    }
+}
+
+impl Draft {
+    pub(super) fn grid(&self, index: usize) -> i64 {
+        if self.pcb {
+            100_000
+        } else {
+            self.current().schematic.sheets[index]
+                .snap_grid_native
+                .clamp(1, 400_000_000)
+        }
+    }
+    pub(super) fn header(&self, ui: &mut egui::Ui) {
+        if let Some(reason) = self.reason.as_ref().or(self.restricted.as_ref()) {
+            ui.label(format!(
+                "Inspection only · {reason} · open project or Save As"
+            ));
+        } else if self.pcb {
+            ui.label("Slide track · hold Ctrl after pickup for no grid");
+        } else {
+            ui.label("Select wire then drag a segment");
+        }
+    }
+    fn trial(&self, pick: Pickup, target: Point) -> Result<ProjectState> {
+        let mut state = self.current().clone();
+        if self.pcb {
+            let offset = Point::new(target.x - pick.origin.x, target.y - pick.origin.y);
+            let changed = eda_engine::route_nodes::slide_tracks(
+                &mut state,
+                pick.id,
+                pick.segment,
+                offset,
+                false,
+            )?;
+            eda_engine::route_nodes::validate(self.current(), &state, &changed)?;
+            for t in &self.current().pcb.tracks {
+                ensure!(!t.locked || state.pcb.tracks.contains(t), "Locked track");
+            }
+        } else {
+            eda_engine::commands::move_schematic_wire_segment(
+                &mut state,
+                pick.id,
+                pick.segment,
+                target,
+            )?;
+        }
+        ensure!(state != *self.current(), "No change");
+        Ok(state)
+    }
+    pub(super) fn travel(&mut self, redo: bool, lease: &mut Lease) -> Result<()> {
+        self.pickup = None;
+        let next = if redo {
+            self.cursor + 1
+        } else {
+            self.cursor.wrapping_sub(1)
+        };
+        ensure!(next < self.history.len(), "No further history");
+        self.authorize(lease)?;
+        self.cursor = next;
+        Ok(())
+    }
+    fn commit(&mut self, state: ProjectState, lease: &mut Lease) -> Result<()> {
+        self.authorize(lease)?;
+        self.cursor += 1;
+        self.history.truncate(self.cursor);
+        self.history.push(Arc::new(state));
+        Ok(())
+    }
+    pub(super) fn refresh(&self, d: &mut Design, index: usize) -> Result<()> {
+        let state = self.current();
+        let mut next = if self.pcb {
+            Design::board(&state.pcb)?
+        } else {
+            Design::sheet(&state.schematic, &state.schematic.sheets[index])?
+        };
+        next.camera = d.camera;
+        next.selected = d.selected.and_then(|i| {
+            let shape = d.objects.get(i)?;
+            if let Some(id) = shape.route {
+                next.objects.iter().position(|s| s.route == Some(id))
+            } else {
+                (i < next.objects.len()).then_some(i)
+            }
+        });
+        *d = next;
+        Ok(())
+    }
+    pub(super) fn pick(&mut self, d: &Design, v: &View, pos: egui::Pos2, ctrl: bool) -> bool {
+        let mut best = 9.;
+        let mut found = None;
+        for (i, o) in d.objects.iter().enumerate() {
+            let Some(id) = o.route else { continue };
+            for (segment, pair) in o.path.windows(2).enumerate() {
+                let a = v.screen(pair[0]);
+                let b = v.screen(pair[1]);
+                let delta = b - a;
+                let t = ((pos - a).dot(delta) / delta.length_sq().max(0.00001)).clamp(0., 1.);
+                let dist = pos.distance(a + delta * t);
+                if dist <= best {
+                    best = dist;
+                    found = Some((i, id, segment, pos.distance(a).min(pos.distance(b)) <= 5.));
+                }
+            }
+        }
+        let Some((i, id, segment, end)) = found else {
+            return false;
+        };
+        self.message = if self.pcb && ctrl {
+            "Ctrl pickup move unavailable · drag without Ctrl".into()
+        } else if !self.pcb && d.selected != Some(i) {
+            "Click to select before dragging a wire segment".into()
+        } else if end {
+            "Vertex editing unavailable · drag inside a segment".into()
+        } else if let Some(reason) = self.reason.as_ref().or(self.restricted.as_ref()) {
+            format!("{reason} · use Save As")
+        } else if self.pcb
+            && self
+                .current()
+                .pcb
+                .tracks
+                .iter()
+                .any(|t| t.id == id && t.locked)
+        {
+            "Locked track · unlock in project".into()
+        } else {
+            self.pickup = Some(Pickup {
+                id,
+                segment,
+                origin: d.objects[i].path[segment],
+                press: pos,
+            });
+            "Drag segment · Esc cancels".into()
+        };
+        true
+    }
+
+    pub(super) fn preview(
+        &mut self,
+        ui: &egui::Ui,
+        v: &View,
+        p: &egui::Painter,
+        lease: &mut Lease,
+        index: usize,
+    ) -> bool {
+        let Some(pick) = self.pickup else {
+            return false;
+        };
+        let (pos, down, released, ctrl, abort) = ui.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.modifiers.ctrl,
+                i.key_pressed(Key::Escape)
+                    || i.key_pressed(Key::Tab)
+                    || i.modifiers.shift && i.key_pressed(Key::R)
+                    || i.pointer.secondary_pressed()
+                    || !i.focused,
+            )
+        });
+        self.pickup = None;
+        if abort
+            || !ui.is_enabled()
+            || ui.memory(|m| m.top_modal_layer().is_some())
+            || !down && !released
+        {
+            self.message =
+                "Slide cancelled · Tab properties and Shift+R routing modes unavailable".into();
+            return false;
+        }
+        let Some(pos) = pos else { return false };
+        if down {
+            self.pickup = Some(pick);
+        }
+        if pos.distance(pick.press) < 2. {
+            return false;
+        }
+        let step = if self.pcb && ctrl {
+            1
+        } else {
+            self.grid(index)
+        };
+        let target = v.native_at_step(pos, step);
+        p.circle_stroke(v.screen(target), 5., (1., Color32::YELLOW));
+        let mut applied = false;
+        let result = (|| -> Result<()> {
+            let state = self.trial(pick, target)?;
+            if !self.writer {
+                self.authorize(lease)?;
+            }
+            let draw = |points: &[Point]| {
+                for edge in points.windows(2) {
+                    p.line_segment(
+                        [v.screen(edge[0]), v.screen(edge[1])],
+                        (3., Color32::YELLOW),
+                    );
+                }
+            };
+            if self.pcb {
+                for (t, old) in state.pcb.tracks.iter().zip(&self.current().pcb.tracks) {
+                    if t != old {
+                        draw(&t.vertices);
+                    }
+                }
+            } else {
+                for (w, old) in state
+                    .schematic
+                    .wires
+                    .iter()
+                    .zip(&self.current().schematic.wires)
+                {
+                    if w != old {
+                        draw(&w.vertices);
+                    }
+                }
+            }
+            if released {
+                self.commit(state, lease)?;
+                applied = true;
+            }
+            Ok(())
+        })();
+        let detail = match result {
+            Err(e) => format!("{e:#}"),
+            Ok(()) if applied => "Committed".into(),
+            Ok(()) => "Release to apply".into(),
+        };
+        self.message = format!(
+            "({:.2}, {:.2}) mil · {detail}",
+            target.x as f64 / 1e4,
+            target.y as f64 / 1e4
+        );
+        ui.ctx().request_repaint();
+        applied
+    }
+}
+
+#[derive(Copy, Clone, PartialEq)]
+pub(in crate::desktop::ui) enum Action {
+    Save,
+    As,
+    Copy,
+    Undo,
+    Redo,
+}
+use Action::*;
+
+impl Snapshot {
+    pub(super) fn dirty(&self) -> bool {
+        self.draft.as_ref().is_some_and(Draft::dirty)
+    }
+    fn execute(&mut self, action: Action) -> Result<bool> {
+        let Some(draft) = &mut self.draft else {
+            anyhow::bail!("Inspection only · open the project")
+        };
+        draft.pickup = None;
+        if matches!(action, Undo | Redo) {
+            draft.travel(action == Redo, &mut self.lease)?;
+            if let Content::Design(pages, _) = &mut self.data {
+                for (i, (_, page)) in pages.iter_mut().enumerate() {
+                    draft.refresh(page, i)?;
+                }
+            }
+            draft.message = if action == Undo { "Undo" } else { "Redo" }.into();
+            return Ok(true);
+        }
+        let dest = if action == Save {
+            None
+        } else {
+            let (ext, name) = TYPES[self.kind];
+            let Some(mut p) = rfd::FileDialog::new()
+                .set_title(if action == Copy {
+                    "Save Copy As"
+                } else {
+                    "Save As"
+                })
+                .set_directory(self.lease.path.parent().unwrap())
+                .add_filter(name, &[ext])
+                .save_file()
+            else {
+                return Ok(false);
+            };
+            if p.extension().is_none() {
+                p.set_extension(ext);
+            }
+            ensure!(
+                p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)),
+                "Choose a .{ext} file"
+            );
+            Some(p)
+        };
+        draft.publish(&mut self.lease, dest.as_deref(), action == Copy)?;
+        draft.message = if action == Copy {
+            "Copy saved"
+        } else {
+            "Saved"
+        }
+        .into();
+        Ok(true)
+    }
+}
+
+pub(in crate::desktop::ui) fn save_menu(ui: &mut egui::Ui) -> Option<Action> {
+    for (name, action) in [("Save", Save), ("Save As…", As), ("Save Copy As…", Copy)] {
+        if ui.button(name).clicked() {
+            ui.close();
+            return Some(action);
+        }
+    }
+    None
+}
+impl Files {
+    pub(in crate::desktop::ui) fn has_dirty(&self) -> bool {
+        self.tabs.iter().any(Snapshot::dirty)
+    }
+    pub(in crate::desktop::ui) fn cancel_drag(&mut self) {
+        for tab in &mut self.tabs {
+            if let Some(d) = &mut tab.draft {
+                d.pickup = None;
+            }
+        }
+    }
+    pub(in crate::desktop::ui) fn design(&self, id: Id) -> bool {
+        self.tabs.iter().any(|s| s.key == id && s.draft.is_some())
+    }
+    pub(in crate::desktop::ui) fn execute(&mut self, id: Id, action: Action) -> bool {
+        let Some(s) = self.tabs.iter_mut().find(|s| s.key == id) else {
+            return false;
+        };
+        match s.execute(action) {
+            Ok(done) => done,
+            Err(e) if matches!(action, Undo | Redo) => {
+                if let Some(d) = &mut s.draft {
+                    d.message = format!("{e:#}");
+                }
+                false
+            }
+            Err(e) => {
+                rfd::MessageDialog::new()
+                    .set_title("Free Documents")
+                    .set_description(format!(
+                        "{}\n{e:#}\nKeep inspecting, retry or use Save As to an unused path.",
+                        s.label()
+                    ))
+                    .show();
+                false
+            }
+        }
+    }
+
+    // Discards are staged by leaving drafts in place until the whole close
+    // succeeds. Explicit saves remain clean if a later decision is cancelled.
+    pub(in crate::desktop::ui) fn confirm(&mut self, ids: &[Id]) -> bool {
+        self.cancel_drag();
+        for &id in ids {
+            let Some(s) = self.tabs.iter().find(|s| s.key == id && s.dirty()) else {
+                continue;
+            };
+            let answer = rfd::MessageDialog::new()
+                .set_title("Close Free Document")
+                .set_description(format!("Save changes to {}?", s.label()))
+                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                    "Save".into(),
+                    "Discard".into(),
+                    "Cancel".into(),
+                ))
+                .show();
+            use rfd::MessageDialogResult::*;
+            match answer {
+                Yes => {
+                    if !self.execute(id, Save) {
+                        return false;
+                    }
+                }
+                No => (),
+                Custom(s) if s == "Save" => {
+                    if !self.execute(id, Save) {
+                        return false;
+                    }
+                }
+                Custom(s) if s == "Discard" => (),
+                _ => return false,
+            }
+        }
+        true
+    }
+    pub(in crate::desktop::ui) fn confirm_exit(&mut self) -> bool {
+        self.confirm(&self.tabs.iter().map(|s| s.key).collect::<Vec<_>>())
+    }
+    fn active_action(&mut self, a: Action) {
+        if let Some(id) = self.active {
+            self.execute(id, a);
+        }
+    }
+    pub(in crate::desktop::ui) fn project_button(&mut self, ui: &mut egui::Ui) {
+        if let Some(id) = self.focus
+            && ui
+                .add_enabled(self.design(id), egui::Button::new("Save").small())
+                .clicked()
+        {
+            self.execute(id, Save);
+        }
+    }
+    fn save_all(&mut self, mixed: bool) {
+        if mixed {
+            mixed_warning();
+            return;
+        }
+        for id in self
+            .tabs
+            .iter()
+            .filter(|s| s.dirty())
+            .map(|s| s.key)
+            .collect::<Vec<_>>()
+        {
+            if !self.execute(id, Save) {
+                break;
+            }
+        }
+    }
+    pub(super) fn quick_save(&mut self, ui: &mut egui::Ui, mixed: bool) {
+        if ui
+            .add_enabled(
+                self.active.is_some_and(|id| self.design(id)),
+                egui::Button::new("Save").small(),
+            )
+            .on_hover_text("Save active document (Ctrl+S)")
+            .clicked()
+        {
+            self.active_action(Save)
+        }
+        if ui.small_button("Save All").clicked() {
+            self.save_all(mixed)
+        }
+    }
+    pub(super) fn file_menu(&mut self, ui: &mut egui::Ui, mixed: bool) {
+        if self.active.is_some_and(|id| self.design(id))
+            && let Some(a) = save_menu(ui)
+        {
+            self.active_action(a)
+        }
+        if ui.button("Save All").clicked() {
+            ui.close();
+            self.save_all(mixed)
+        }
+    }
+    pub(super) fn edit_menu(&mut self, ui: &mut egui::Ui) {
+        if self.active.is_some_and(|id| self.design(id)) {
+            ui.menu_button("Edit", |ui| {
+                for (label, a) in [("Undo    Ctrl+Z", Undo), ("Redo    Ctrl+Y", Redo)] {
+                    if ui.button(label).clicked() {
+                        ui.close();
+                        self.active_action(a);
+                    }
+                }
+            });
+        }
+    }
+    pub(super) fn shortcuts(&mut self, ui: &egui::Ui) {
+        if !ui.is_enabled()
+            || ui.memory(|m| m.top_modal_layer().is_some())
+            || ui.ctx().text_edit_focused()
+            || !self.active.is_some_and(|id| self.design(id))
+        {
+            return;
+        }
+        for (key, a) in [(Key::S, Save), (Key::Z, Undo), (Key::Y, Redo)] {
+            if ctrl(ui, key) {
+                self.active_action(a);
+                return;
+            }
+        }
+    }
+}
+pub(in crate::desktop::ui) fn mixed_warning() {
+    rfd::MessageDialog::new().set_title("Free Documents").set_description("Save or close free documents individually before saving or closing the entire workspace.").show();
+}
+impl DesktopApp {
+    pub(in crate::desktop::ui) fn free_action(&mut self, id: Id, a: Action) {
+        // Both context menus can target an inactive tab. Save As must be
+        // able to select its replacement before the picker can publish it.
+        if a == As && !self.can_activate_free() {
+            return;
+        }
+        if self.free.execute(id, a) && a == As {
+            self.select_free(id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

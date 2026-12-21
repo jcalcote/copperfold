@@ -269,12 +269,17 @@ impl DesktopApp {
             }
         }
     }
+    pub(super) fn remove_free(&mut self, id: Id) {
+        self.closed_view(Free(id));
+        self.free.remove(id);
+        self.sync_navigation();
+    }
     pub(super) fn close_view(&mut self, ctx: &egui::Context, v: EditorView) {
         match v {
             Free(id) => {
-                self.closed_view(v);
-                self.free.remove(id);
-                self.sync_navigation();
+                if self.free.confirm(&[id]) {
+                    self.remove_free(id);
+                }
             }
             Document(t) => self.start_close(ctx, CloseTarget::Tab(t)),
             Constraint(i) => self.review_requirement(i, true),
@@ -310,7 +315,7 @@ impl DesktopApp {
         }) else {
             return false;
         };
-        let key = |k| ui.input_mut(|i| i.consume_key(mods, k));
+        let key = |k| free::exact_key(ui, k, |m| m == mods);
         use egui::Key;
         if mods.ctrl && mods.alt && !mods.shift && key(Key::O) {
             self.launch_chooser();
@@ -512,7 +517,7 @@ impl DesktopApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.documents.nav.search)
                     .hint_text("Search project")
-                    .desired_width((ui.available_width() - 32.).max(40.)),
+                    .desired_width((ui.available_width() - 58.).max(40.)),
             );
             if ui.small_button("×").on_hover_text("Clear search").clicked() {
                 self.documents.nav.search.clear();

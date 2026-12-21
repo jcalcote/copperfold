@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+directories = "6.0.0"
+same-file = "1.0.6"
+anyhow.workspace = true
 eda-engine = { path = "../eda-engine" }
 eda-format = { path = "../eda-format" }
 eda-model = { path = "../eda-model" }
