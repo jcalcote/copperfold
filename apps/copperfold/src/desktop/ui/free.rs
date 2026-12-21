@@ -79,6 +79,8 @@ pub(super) fn menu(ui: &mut egui::Ui) -> bool {
 pub(super) use eda_session::lease::Lease;
 use eda_session::lease::normalized;
 mod edit;
+mod parts;
+mod place;
 use edit::*;
 pub(super) use edit::{Action, mixed_warning, save_menu};
 
@@ -100,7 +102,7 @@ struct Snapshot {
     draft: Option<Draft>,
 }
 enum Content {
-    Library(Box<(ProjectState, project_library::Browser)>),
+    Library(Box<parts::Library>),
     Design(Vec<(String, Design)>, usize),
     Settings(String, f32),
 }
@@ -131,7 +133,8 @@ impl Snapshot {
         let mut draft = None;
         let data = match kind {
             0 => {
-                let sch = codec::decode_schematic(&cfb::read_bytes(&bytes)?)?;
+                let doc = cfb::read_bytes(&bytes)?;
+                let sch = codec::decode_schematic(&doc)?;
                 ensure!(!sch.sheets.is_empty(), "Missing sheet");
                 let mut pages = vec![];
                 for sheet in &sch.sheets {
@@ -139,7 +142,12 @@ impl Snapshot {
                 }
                 let mut state = eda_engine::fixture::project_only("");
                 state.schematic = sch;
-                draft = Some(Draft::open(path, &lease, bytes, state, false));
+                let mut d = Draft::open(path, &lease, bytes, state, false);
+                d.restore(&doc);
+                for (i, (_, page)) in pages.iter_mut().enumerate() {
+                    d.details(page, i)?;
+                }
+                draft = Some(d);
                 Content::Design(pages, 0)
             }
             1 => {
@@ -159,7 +167,10 @@ impl Snapshot {
                 } else {
                     state.footprints = codec::decode_footprints(&native)?;
                 }
-                Content::Library(Box::new((state, Default::default())))
+                let mut d = Draft::open(path, &lease, bytes, state, false);
+                d.library(kind == 3, &native);
+                draft = Some(d);
+                Content::Library(Default::default())
             }
             _ => {
                 use std::fmt::Write;
@@ -280,9 +291,9 @@ impl Snapshot {
             ui.label("Close and reopen to refresh disk changes.");
         });
         ui.label(match self.kind{
- 0=>"Unresolved symbols marked ? at their saved locations. Pin geometry, hierarchy and connectivity require the owning project. Decorative graphics, notes and directives are omitted.",
+ 0=>"Embedded symbols are unbound. ? requires the owning project. Decorative graphics, notes and directives are omitted.",
  1=>"Unresolved footprints marked ? at their saved locations. Land geometry and computed fills require the owning project. Only outline, copper boundaries, routes, vias and placement anchors shown.",
- 2|3=>"External models and paired library links unresolved. Open the owning project for editing and placement.",
+ 2|3=>"External models and paired links unresolved. Free sheet placements are unbound.",
  _=>"Saved definition only. Project references unresolved. Open the owning project to calculate or export."
  });
         ui.separator();
@@ -300,7 +311,12 @@ impl Snapshot {
                 let draft = self.draft.as_mut().unwrap();
                 pages[*index].1.show(ui, draft, &mut self.lease, *index);
             }
-            Content::Library(pair) => pair.1.snapshot(ui, &pair.0, self.kind == 3),
+            Content::Library(lib) => lib.show(
+                ui,
+                self.draft.as_mut().unwrap(),
+                &mut self.lease,
+                self.kind == 3,
+            ),
             Content::Settings(text, size) => {
                 ui.horizontal(|ui| {
                     if ui.button("Fit").clicked() {
@@ -321,6 +337,7 @@ impl Snapshot {
 
 struct Design {
     objects: Vec<Shape>,
+    extents: Vec<Point>,
     properties: String,
     camera: Option<Camera>,
     selected: Option<usize>,
@@ -337,6 +354,7 @@ impl Design {
     fn new(properties: String) -> Self {
         Self {
             objects: vec![],
+            extents: vec![],
             properties,
             camera: None,
             selected: None,
@@ -492,6 +510,7 @@ impl Design {
         Ok(d)
     }
     fn show(&mut self, ui: &mut egui::Ui, draft: &mut Draft, lease: &mut Lease, index: usize) {
+        draft.controls(ui, lease, index);
         egui::Panel::right("snapshot_props")
             .resizable(false)
             .exact_size(280.)
@@ -529,7 +548,11 @@ impl Design {
         let rect = r.rect;
         p.rect_filled(rect, 0., Color32::from_rgb(21, 30, 41));
         let cam = self.camera.get_or_insert_with(|| {
-            let mut points = self.objects.iter().flat_map(|o| &o.path);
+            let mut points = self
+                .objects
+                .iter()
+                .flat_map(|o| &o.path)
+                .chain(&self.extents);
             let mut lo = points.next().copied().unwrap_or(Point::new(0, 0));
             let mut hi = lo;
             for q in points {
@@ -537,6 +560,18 @@ impl Design {
                 lo.y = lo.y.min(q.y);
                 hi.x = hi.x.max(q.x);
                 hi.y = hi.y.max(q.y);
+            }
+            if !draft.pcb && self.objects.is_empty() {
+                let sheet = &draft.current().schematic.sheets[index];
+                hi = Point::new(
+                    sheet.width.clamp(1, 1 << 50),
+                    sheet.height.clamp(1, 1 << 50),
+                );
+                if draft.placing.is_some() {
+                    // Start close enough to see pins. Fit after Escape shows the page.
+                    hi.x = hi.x.min(30_000_000);
+                    hi.y = hi.y.min(20_000_000);
+                }
             }
             let pad = egui::vec2(
                 (rect.width() * 0.15).clamp(0., 92.),
@@ -558,7 +593,8 @@ impl Design {
         }
         let v = View { rect, camera: *cam };
         let pan_id = r.id.with("pan");
-        if ui.is_enabled()
+        if draft.placing.is_none()
+            && ui.is_enabled()
             && r.contains_pointer()
             && ui.input(|i| i.pointer.primary_pressed())
             && let Some(pos) = ui.input(|i| i.pointer.press_origin())
@@ -608,6 +644,15 @@ impl Design {
                 best = distance;
                 hit = Some(i);
             }
+        }
+        draft.draw_components(&v, &p, index);
+        if draft.placing.is_some() {
+            if draft.float(&v, &p, &r, index, lease)
+                && let Err(e) = draft.refresh(self, index)
+            {
+                draft.message = format!("{e:#}");
+            }
+            return;
         }
         if r.clicked() {
             self.selected = hit;
@@ -660,7 +705,7 @@ impl Files {
     pub fn existing(&self, path: &Path) -> Option<Id> {
         self.tabs
             .iter()
-            .find(|s| s.lease.matches(path))
+            .find(|s| s.lease.identity.is_some() && s.lease.matches(path))
             .map(|s| s.key)
     }
     pub fn remove(&mut self, key: Id) {
@@ -891,7 +936,7 @@ impl DesktopApp {
         files
             .tabs
             .iter()
-            .any(|s| s.dirty() && self.owner(&s.lease.path).is_some())
+            .any(|s| s.dirty() && s.lease.identity.is_some() && self.owner(&s.lease.path).is_some())
     }
     pub(super) fn adopt(&mut self, mut files: Files) {
         files.cancel_drag();
@@ -1013,12 +1058,17 @@ impl DesktopApp {
             });
         egui::CentralPanel::default().show(ui, |ui| {
             self.document_strip(ui, None);
+            self.check_placement(ui);
             if self.free.content(ui) {
                 self.picker = Some(project_picker::Picker::recent(Some(
                     &self.client.record.manifest_path,
                 )));
             }
         });
+        if let Some((key, p)) = self.free.requested(&self.documents.nav) {
+            self.select_free(key);
+            self.free.start(p)
+        }
         self.close_dialog(ui.ctx());
         self.naming_dialog(ui.ctx());
         self.requirement_prompts(ui.ctx());
@@ -1345,6 +1395,10 @@ impl Files {
                     })
                 });
             *open |= self.content(ui);
+            if let Some((key, p)) = self.requested(nav) {
+                self.select(nav, key);
+                self.start(p)
+            }
         });
     }
 }

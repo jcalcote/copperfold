@@ -69,11 +69,15 @@ Baseline 96b20ed · [contract](../specs/retro-02-libraries.md) · [record](../ve
 
 ### R02b3 · Open files outside the project
 
-Baseline 3e68ecd · [contract](../specs/retro-02-files.md) · [record](../verification/retro-02-files.md). Design 9f9b46a0 approved after four findings on 1b24acc1. F1–5 approved on ce5aeadc, Linux integrated. Stale undelivered X11 input tracked for R03. F6 requires separate review before R02b4.
+Baseline 3e68ecd · [contract](../specs/retro-02-files.md) · [record](../verification/retro-02-files.md). Design 9f9b46a0 approved after four findings on 1b24acc1. F1–5 approved on ce5aeadc, Linux integrated. Stale undelivered X11 input tracked for R03. F6 covered by R02b3b and R02b3c.
 
 ### R02b3b · Independent editing and save
 
-Baseline 241be08 · [contract](../specs/retro-02-edit-files.md) · [record](../verification/retro-02-edit-files.md). E1–4 design cf12438b approved after five findings on 726d1686. Independent review approved 7be3d2ae after three major findings and a parallel gate correction. Linux checks passed. E5–6 required next.
+Baseline 241be08 · [contract](../specs/retro-02-edit-files.md) · [record](../verification/retro-02-edit-files.md). E1–4 design cf12438b approved after five findings on 726d1686. Independent review approved 7be3d2ae after three major findings and a parallel gate correction. Linux checks passed. E5–6 covered by R02b3c.
+
+### R02b3c · Edit libraries and place free symbols
+
+Baseline c04360b · [contract](../specs/retro-02-free-parts.md) · [record](../verification/retro-02-free-parts.md). E5–6 design approved on b1c2004f after five amendments to f1fa958a. Implementation afbcb847 independently approved after fixes. Integrated on Linux. R04 to examine a triangular gap in imported 74HC02 NOR artwork at high zoom.
 
 ### Required follow-on coverage
 

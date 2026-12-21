@@ -279,3 +279,28 @@ Footprint record 30 field 7 optionally includes `physical.recipe.calculation` wi
 Project constraints and applied PCB constraints with project scope follow the new project UUID. This changes the PCB data used in a drawing’s source hash. A previously current drawing gets its corresponding new hash. A stale drawing keeps its prior hash. Native schematic links use stable IDs. The copier updates constituent manifest paths and matching Copy Files references in all jobs. It expands literal `[ProjectName]` once in document basenames when creating a project. Adding a reusable template preserves the tokens. Files without changes retain their bytes. A changed native PCB passes through the ordinary encoder with optional-field preservation.
 
 The desktop scans at most 4,096 directory entries down to 24 levels and lists up to 256 projects with a 32 MiB manifest budget. Preview uses a 256 MiB input budget for documents and supporting files. It includes local simulation setups and required Copy Files resources. Other eligible documentation, configuration, image and STEP attachments require explicit selection. Runtime and generated directories are excluded. Filename filtering cannot identify confidential text inside project files or attachments. Review their contents before sharing. The destination must use portable filenames and fit within the desktop’s 259-byte path limit.
+
+### Free schematic symbol snapshots · R02b3c · 2026-12-21
+
+[Free placement E6](retro-02-free-parts.md) uses the ordinary schematic
+component records in `Main`, without footprint IDs or pin-to-pad bindings.
+A free sheet with placed symbols also has a `Copperfold/FreeSymbols` CFB
+extension stream covered by the document integrity manifest. Its bytes are
+ASCII `CFSY`, version byte 1, a 32-byte SHA-256 digest of the remaining bytes,
+then at most 16 MiB of compact UTF-8 JSON. Version 1 uses the writer's Serde
+field order and omitted defaults. The payload is a two-element array holding
+the schematic document UUID and a list of definitions. Each definition holds
+`library` (logical library UUID), `basename` (display only) and `symbol` (native
+Symbol, including its original name, ID, unit/style, pin identities, graphics
+and import attribution). Imported physical model IDs are cleared to nil, and
+alternate footprints, datasheet bytes, bodies, STEP and SPICE assets are
+omitted. No path is used to locate a library.
+
+Only referenced definitions are written, once per symbol ID. Undo of the last
+use removes the definition on save. Redo restores it from document history.
+The in-memory tab retains the original source identity across undo so a
+divergent definition cannot replace it silently. No stream is needed for an
+empty sheet. Missing dependencies, conflicting identities, unknown versions,
+unexpected payload fields and invalid integrity block free editing. Older
+project schematics continue to resolve their libraries through the project
+session. Transfer into a project must reconcile these definitions first.

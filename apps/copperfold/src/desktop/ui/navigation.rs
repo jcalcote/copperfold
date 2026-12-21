@@ -15,7 +15,6 @@ use self::EditorView::*;
 pub(super) struct Navigation {
     pub order: Vec<EditorView>,
     recent: Vec<EditorView>,
-    last_sheet: Option<Tab>,
     pub history: Vec<EditorView>,
     pub cursor: usize,
     pub search: String,
@@ -51,11 +50,6 @@ impl Navigation {
             self.history = history;
         }
         if let Some(v) = active.filter(|v| self.order.contains(v)) {
-            if let Document(t) = v
-                && t.is_schematic()
-            {
-                self.last_sheet = Some(t);
-            }
             self.recent.retain(|t| *t != v);
             self.recent.push(v);
             if self.history.get(self.cursor) != Some(&v) {
@@ -65,15 +59,21 @@ impl Navigation {
             }
         }
     }
-    pub(super) fn placement_sheet(&self) -> Option<Tab> {
-        self.recent
+    pub(super) fn placement_sheet(&self, free: impl Fn(Id) -> bool) -> Option<EditorView> {
+        self.recent.iter().rev().copied().find(|v| match *v {
+            Document(t) => t.is_schematic(),
+            Free(id) => free(id),
+            _ => false,
+        })
+    }
+    // Newly opened project tabs come after the prior owner's free views.
+    pub(super) fn inherit_free(&mut self, prior: &Self) {
+        let free = prior
+            .recent
             .iter()
-            .rev()
-            .find_map(|v| match *v {
-                Document(t) if t.is_schematic() => Some(t),
-                _ => None,
-            })
-            .or(self.last_sheet)
+            .copied()
+            .filter(|v| matches!(v, Free(_)));
+        self.recent.splice(..0, free);
     }
     pub(super) fn into_standalone(self, files: &mut free::Files) -> Self {
         // Preserve free tab order, activation and travel. No pending project dialog,
@@ -1069,13 +1069,19 @@ mod tests {
             app.select_tab(t);
             assert_eq!(app.active_view(), Some(Document(t)));
             assert_eq!(app.documents.tabs.iter().filter(|x| **x == t).count(), 1);
-            assert_eq!(app.documents.nav.placement_sheet(), Some(child));
+            assert_eq!(
+                app.documents.nav.placement_sheet(|_| false),
+                Some(Document(child))
+            );
         }
         let ctx = egui::Context::default();
         app.close_view(&ctx, Document(child));
-        assert_eq!(app.documents.nav.placement_sheet(), Some(Tab::Schematic));
+        assert_eq!(
+            app.documents.nav.placement_sheet(|_| false),
+            Some(Document(Tab::Schematic))
+        );
         app.close_view(&ctx, Document(Tab::Schematic));
-        assert_eq!(app.documents.nav.placement_sheet(), Some(child));
+        assert_eq!(app.documents.nav.placement_sheet(|_| false), None);
         assert_eq!(app.document_status(), before);
         assert!(app.documents.dirty.is_empty());
     }

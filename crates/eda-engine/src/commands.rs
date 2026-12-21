@@ -2658,6 +2658,31 @@ pub(crate) fn apply_with_options(
     command: Command,
     optimize_wires: bool,
 ) -> Result<ApplyEffects, EngineError> {
+    apply_with_binding(state, command, optimize_wires, true)
+}
+
+/// Loose sheets have symbol snapshots only. Do not infer a physical binding
+/// from the imported source's library metadata.
+pub fn place_unbound(state: &mut ProjectState, command: Command) -> Result<(), EngineError> {
+    if !matches!(
+        command,
+        Command::AddComponent {
+            catalog_part: None,
+            footprint_id: None,
+            cut_wire: None,
+            ..
+        }
+    ) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    apply_with_binding(state, command, true, false).map(|_| ())
+}
+fn apply_with_binding(
+    state: &mut ProjectState,
+    command: Command,
+    optimize_wires: bool,
+    bind: bool,
+) -> Result<ApplyEffects, EngineError> {
     match command {
         Command::PlaceSheetInstance {
             parent,
@@ -4005,8 +4030,13 @@ pub(crate) fn apply_with_options(
             {
                 return Err(EngineError::MissingLibraryObject);
             }
-            let footprint_id =
-                footprint_id.or_else(|| symbol.import.as_ref().map(|o| o.footprint_id));
+            let footprint_id = footprint_id.or_else(|| {
+                symbol
+                    .import
+                    .as_ref()
+                    .filter(|_| bind)
+                    .map(|o| o.footprint_id)
+            });
             if let Some(selected) = catalog_part
                 && !state.symbols.catalog_parts.iter().any(|p| {
                     p.id == selected

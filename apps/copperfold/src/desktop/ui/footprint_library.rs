@@ -103,7 +103,7 @@ impl Editor {
         ensure!(!lib.footprints.is_empty(), "No footprints in this library");
         Ok(Self::from_library(lib, Some(file)))
     }
-    fn blank(lib: &FootprintLibrary) -> Footprint {
+    pub(super) fn blank(lib: &FootprintLibrary) -> Footprint {
         let mut f = eda_engine::library::authoring::blank().footprint;
         f.pads.clear();
         f.name = (1..)

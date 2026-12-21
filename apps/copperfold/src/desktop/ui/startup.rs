@@ -768,6 +768,11 @@ impl Startup {
                 } else {
                     std::mem::take(&mut self.files)
                 };
+                next.documents.nav.inherit_free(
+                    self.editor
+                        .as_ref()
+                        .map_or(&self.nav, |app| &app.documents.nav),
+                );
                 next.adopt(files);
                 next.free.requests = std::mem::take(&mut next.free.pending);
                 self.editor = Some(next);

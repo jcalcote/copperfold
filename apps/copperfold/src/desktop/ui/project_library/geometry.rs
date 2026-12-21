@@ -785,6 +785,9 @@ impl Browser {
         let context_hit = self.context_hit.filter(|&i| self.filter.allowed(i));
         r.context_menu(|ui| {
             ui.menu_button("Tools", |ui| {
+                if self.loose && sym.is_none() {
+                    footprint_library::tools(ui, &mut self.tools);
+                }
                 for (label, key) in [
                     ("First", Key::Home),
                     ("Next", Key::ArrowDown),

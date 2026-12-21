@@ -11,6 +11,8 @@ const TITLES: [&str; 2] = ["SCH Library", "PCB Library"];
 #[derive(Default)]
 pub(super) struct Browser {
     readonly: bool,
+    loose: bool,
+    pub(super) tools: Option<footprint_library::Request>,
     hidden: bool,
     entries: List<Id>,
     details: List<usize>,
@@ -42,7 +44,7 @@ struct Row<K> {
     family: Option<Id>,
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Action {
+pub(super) enum Action {
     Add,
     Edit,
     Delete,
@@ -612,22 +614,18 @@ impl DesktopApp {
             return;
         }
         let name = sym.name.clone();
-        if s.manifest.has(DocumentKind::Schematic) {
-            let target = self
-                .documents
-                .nav
-                .placement_sheet()
-                .filter(|t| self.document_id(*t).is_some())
-                .unwrap_or(Tab::Schematic);
-            self.select_tab(target);
-            if self.tab != target {
-                return;
-            }
-        } else {
-            self.create_sheet(None);
-            if !self.tab.is_schematic() {
-                return;
-            }
+        let Some(navigation::EditorView::Document(target)) = self.free.target(&self.documents.nav)
+        else {
+            self.project_to_free(id);
+            return;
+        };
+        if self.document_id(target).is_none() {
+            self.open_feedback("Unresolved target · activate another sheet".into());
+            return;
+        }
+        self.select_tab(target);
+        if self.tab != target {
+            return;
         }
         let Some(s) = self.state.as_ref() else { return };
         self.designator = next_designator(
@@ -714,17 +712,35 @@ fn actions(readonly: bool, ui: &mut egui::Ui, pcb: bool, selected: bool) -> Opti
     None
 }
 impl Browser {
-    pub(super) fn snapshot(&mut self, ui: &mut egui::Ui, s: &ProjectState, pcb: bool) {
-        self.readonly = true;
+    pub(super) fn select(&mut self, id: Id) {
+        self.entries.click(id, &[id], Modifiers::NONE, false);
+        self.owner = None;
+        self.camera = None;
+    }
+    pub(super) fn snapshot(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        pcb: bool,
+    ) -> Option<(Action, Vec<Id>)> {
+        self.loose = true;
         if self.hidden && ui.button("Show library panel").clicked() {
             self.hidden = false;
         }
-        if matches!(self.show(ui, s, pcb), Some(Properties | Edit))
+        let action = self.show(ui, s, pcb);
+        if action == Some(Properties)
             && let Some(id) = self.entries.active
         {
             self.inspection = Some(properties(s, id, pcb));
         }
         self.inspection_dialog(ui.ctx());
+        let a = action?;
+        let ids = match a {
+            Delete if self.entries.active.is_some() => self.entries.selected.clone(),
+            Add => vec![],
+            _ => vec![self.entries.active?],
+        };
+        Some((a, ids))
     }
     fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, pcb: bool) -> Option<Action> {
         let mut action = None;
@@ -784,9 +800,12 @@ impl Browser {
                                 self.detail_focus = false;
                             }
                             if r.double_clicked() {
-                                action = Some(if pcb { Properties } else { Edit });
+                                action = Some(if pcb && !self.loose { Properties } else { Edit });
                             }
                             r.context_menu(|ui| {
+                                if self.loose && pcb {
+                                    footprint_library::tools(ui, &mut self.tools);
+                                }
                                 if let Some(a) = actions(self.readonly, ui, pcb, true) {
                                     action = Some(a);
                                     ui.close();

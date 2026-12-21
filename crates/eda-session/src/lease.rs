@@ -62,6 +62,14 @@ fn lock(key: impl std::hash::Hash, write: bool) -> Result<Arc<Reservation>> {
     Ok(Arc::new(Reservation(f)))
 }
 impl Lease {
+    /// Display name only. No reservation exists before the first Save As.
+    pub fn unnamed(name: String) -> Self {
+        Self {
+            path: name.into(),
+            identity: None,
+            _locks: vec![],
+        }
+    }
     pub fn acquire(path: &Path, write: bool) -> Result<Self> {
         let path = normalized(path);
         let mut locks = vec![lock(("path", &path), write)?];

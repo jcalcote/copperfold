@@ -116,7 +116,7 @@ impl General {
         .inner
     }
 }
-fn blank(name: String) -> Symbol {
+pub(super) fn blank(name: String) -> Symbol {
     Symbol {
         id: Id::new_v4(),
         name,
@@ -402,7 +402,7 @@ impl Editor {
         close
     }
 }
-fn linked(lib: &SymbolLibrary, s: &Symbol) -> bool {
+pub(super) fn linked(lib: &SymbolLibrary, s: &Symbol) -> bool {
     s.import.is_some()
         || s.unit.is_some()
         || lib.swap_groups.contains_key(&s.id)

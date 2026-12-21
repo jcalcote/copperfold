@@ -1888,3 +1888,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Saved and decoded a schematic segment at x=1600 mil and a PCB slide at y=750 mil. Identity, endpoints and optional data survived. A background host and a loose editor could not overwrite one another. Recovery to a new path preserved both versions.
 - **Interaction.** GTK picker and drop, select then drag, unselected slide, Undo across sheets, tree and tab Save, Save Copy As, Save As, Ctrl+F4, toolbar Save All and staged OS exit checks. Mixed dirty projects require individual resolution pending R02d. E5–6 library editing and placement remain open. Native Windows, macOS and grouped tabs unverified.
+
+### W01 W02 W03 · R02b3c · Independent libraries · 2026-12-21
+
+[Public inventory E5–6](retro-02-free-parts.md) · [Linux X11 results](../verification/retro-02-free-parts.md) · PRJ-001 CMP-002.
+
+- **Design result.** Independent decode verified a renamed pin, an edited pad beside unchanged BGA, two wizard footprints and a shared multipart package after offline reopen. Verified hidden power, a mirrored endpoint pair and a wire edit after removing the source. Library placement creates an independent sheet when no sheet is open. This supersedes the temporary L6 closed-sheet rule.
+- **Interaction.** Tested SCH and PCB Library controls, Tools, list context wizard, double-click, Delete, Cancel Edits, Save As, placement with Tab, Resume, Space, Shift+Space, X, repeated click, right-click and Escape. Additional authoring, updates from source, clipboard transfer and the unfilled triangle in the imported NOR body at high zoom need R04 review. Free views retain template graphics without displaying them. PCB library placement remains under R10. Native Windows and macOS gestures unverified.

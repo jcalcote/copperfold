@@ -130,15 +130,25 @@ pub(super) struct Pickup {
     press: egui::Pos2,
 }
 
+// A library canvas can branch from a point with redo entries. Keep references
+// to that whole branch so cancelling cannot expose any discarded changes.
+pub(super) struct Checkpoint {
+    history: Vec<Arc<ProjectState>>,
+    cursor: usize,
+}
 pub(super) struct Draft {
     pub(super) pcb: bool,
+    pub(super) library: Option<bool>,
+    pub(super) unsaved: bool,
+    pub(super) sources: HashMap<Id, place::Definition>,
+    pub(super) placing: Option<place::Placement>,
     bytes: Vec<u8>,
     history: Vec<Arc<ProjectState>>,
     cursor: usize,
     saved: Arc<ProjectState>,
     writer: bool,
     restricted: Option<String>,
-    reason: Option<String>,
+    pub(super) reason: Option<String>,
     uncertain: bool,
     pub(super) pickup: Option<Pickup>,
     pub(super) message: String,
@@ -160,6 +170,10 @@ impl Draft {
         let saved = Arc::new(state);
         Self {
             pcb,
+            library: None,
+            unsaved: false,
+            sources: HashMap::new(),
+            placing: None,
             bytes,
             history: vec![saved.clone()],
             cursor: 0,
@@ -172,7 +186,43 @@ impl Draft {
             message: String::new(),
         }
     }
-    fn supported(state: &ProjectState, pcb: bool) -> Result<()> {
+    pub(super) fn unnamed(name: String, state: ProjectState) -> Result<Snapshot> {
+        let mut doc = codec::encode_schematic(&state.schematic)?;
+        doc.revision = 1;
+        let tmp = tempfile::NamedTempFile::new()?;
+        cfb::write(tmp.path(), &doc)?;
+        let lease = Lease::unnamed(name);
+        let page = &state.schematic.sheets[0];
+        let pages = vec![(page.name.clone(), Design::sheet(&state.schematic, page)?)];
+        let mut d = Self::open(&lease.path, &lease, fs::read(tmp.path())?, state, false);
+        d.unsaved = true;
+        d.restricted = None;
+        Ok(Snapshot {
+            key: Id::new_v4(),
+            lease,
+            kind: 0,
+            data: Content::Design(pages, 0),
+            draft: Some(d),
+        })
+    }
+    pub(super) fn library(&mut self, pcb: bool, doc: &NativeDocument) {
+        self.library = Some(pcb);
+        self.reason = parts::supported(self.current(), pcb, doc)
+            .err()
+            .map(|e| format!("{e:#}"));
+    }
+    pub(super) fn restore(&mut self, doc: &NativeDocument) {
+        match place::decode(self.current(), doc) {
+            Ok((state, sources)) => {
+                self.sources = sources;
+                self.reason = Self::supported(&state, false).err().map(|e| e.to_string());
+                self.saved = Arc::new(state);
+                self.history[0] = self.saved.clone();
+            }
+            Err(e) => self.reason = Some(format!("{e:#}")),
+        }
+    }
+    pub(super) fn supported(state: &ProjectState, pcb: bool) -> Result<()> {
         if pcb {
             let b = &state.pcb;
             ensure!(
@@ -197,7 +247,12 @@ impl Draft {
         } else {
             let s = &state.schematic;
             ensure!(
-                s.components.is_empty() && s.bindings.is_empty(),
+                s.components.iter().all(|c| state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .any(|sym| sym.id == c.symbol_id))
+                    && s.bindings.is_empty(),
                 "Missing symbol definitions"
             );
             ensure!(
@@ -215,13 +270,16 @@ impl Draft {
         }
         Ok(())
     }
-    fn current(&self) -> &ProjectState {
+    pub(super) fn current(&self) -> &ProjectState {
         &self.history[self.cursor]
     }
     pub(super) fn dirty(&self) -> bool {
-        self.uncertain || *self.saved != *self.current()
+        self.unsaved || self.uncertain || *self.saved != *self.current()
     }
-    fn check_source(&self, lease: &Lease) -> Result<()> {
+    pub(super) fn source_digest(&self) -> [u8; 32] {
+        Sha256::digest(&self.bytes).into()
+    }
+    pub(super) fn check_source(&self, lease: &Lease) -> Result<()> {
         ensure!(
             normalized(&lease.path) == lease.path
                 && Handle::from_path(&lease.path).ok().as_ref() == lease.identity.as_deref()
@@ -230,7 +288,10 @@ impl Draft {
         );
         Ok(())
     }
-    fn authorize(&mut self, lease: &mut Lease) -> Result<()> {
+    pub(super) fn authorize(&mut self, lease: &mut Lease) -> Result<()> {
+        if self.unsaved {
+            return Ok(());
+        }
         if let Some(reason) = self.reason.as_ref().or(self.restricted.as_ref()) {
             anyhow::bail!("{reason} · open the owning project or use Save As")
         }
@@ -246,6 +307,14 @@ impl Draft {
         // order, opaque fields (including nested settings) and optional tags
         // remain byte-for-byte intact even on older native documents.
         let mut doc = cfb::read_bytes(&self.bytes)?;
+        if let Some(pcb) = self.library {
+            let mut next = parts::encoded(self.current(), &self.saved, pcb)?;
+            next.revision = doc
+                .revision
+                .checked_add(1)
+                .context("Native revision exhausted")?;
+            return Ok(next);
+        }
         let encode = |state: &ProjectState| {
             if self.pcb {
                 codec::encode_pcb(&state.pcb)
@@ -257,6 +326,19 @@ impl Draft {
         let after = encode(self.current())?;
         for (name, rows) in &before.streams {
             let original = doc.streams.get_mut(name).context("Missing native stream")?;
+            let next = &after.streams[name];
+            let component = |r: &cfb::Record| !self.pcb && r.tag == 2;
+            if !self.pcb {
+                let keep: HashSet<_> = next.iter().filter(|r| component(r)).map(|r| r.id).collect();
+                original.retain(|r| !component(r) || keep.contains(&r.id));
+                let known: HashSet<_> =
+                    rows.iter().filter(|r| component(r)).map(|r| r.id).collect();
+                original.extend(
+                    next.iter()
+                        .filter(|r| component(r) && !known.contains(&r.id))
+                        .cloned(),
+                );
+            }
             let mut indexes = HashMap::new();
             for (i, r) in original.iter().enumerate() {
                 ensure!(
@@ -264,9 +346,11 @@ impl Draft {
                     "Duplicate record identity"
                 );
             }
-            let next = &after.streams[name];
-            ensure!(rows.len() == next.len(), "Edit would lose record context");
-            for (old, new) in rows.iter().zip(next) {
+            for (old, new) in rows
+                .iter()
+                .filter(|r| !component(r))
+                .zip(next.iter().filter(|r| !component(r)))
+            {
                 if old == new {
                     continue;
                 }
@@ -303,6 +387,7 @@ impl Draft {
                 "PCB cannot round-trip"
             );
         } else {
+            self.embed(&mut doc)?;
             let mut expected = self.current().schematic.clone();
             expected.revision = doc.revision;
             ensure!(
@@ -321,6 +406,7 @@ impl Draft {
         dest: Option<&Path>,
         copy: bool,
     ) -> Result<()> {
+        ensure!(!self.unsaved || dest.is_some(), "Choose a destination");
         self.publish_with_sync(lease, dest, copy, |parent| {
             #[cfg(unix)]
             fs::File::open(parent)?.sync_all()?;
@@ -339,7 +425,7 @@ impl Draft {
         let mut target = None;
         if let Some(p) = dest {
             no_links(p)?;
-            if p == lease.path {
+            if !self.unsaved && p == lease.path {
                 ensure!(!copy, "Copy requires a separate path");
             } else {
                 ensure!(
@@ -355,10 +441,10 @@ impl Draft {
                 target = Some(l);
             }
         }
-        let current_source = target.is_some() && self.check_source(lease).is_ok();
+        let current_source = !self.unsaved && target.is_some() && self.check_source(lease).is_ok();
         if target.is_none() {
             if !self.dirty() {
-                return Ok(());
+                return self.check_source(lease);
             }
             self.authorize(lease)?;
         }
@@ -398,21 +484,29 @@ impl Draft {
             published,
             "Published file changed externally · verify destination before retry"
         );
+        // A failed Save As must keep the old writer and its undo history.
+        if let Err(e) = sync(parent) {
+            if target.is_some() {
+                return Err(e).with_context(||format!("{} published but durability uncertain · inspect it before retrying under another name",path.display()));
+            }
+            *lease = next;
+            self.saved = self.history[self.cursor].clone();
+            self.bytes = bytes;
+            self.uncertain = true;
+            return Err(e).with_context(|| {
+                format!(
+                    "{} replaced but durability uncertain · verify or retry",
+                    path.display()
+                )
+            });
+        }
         if !copy {
+            self.unsaved = false;
             *lease = next;
             self.writer = true;
             self.restricted = None;
             self.saved = self.history[self.cursor].clone();
             self.bytes = bytes;
-            self.uncertain = true;
-        }
-        sync(parent).with_context(|| {
-            format!(
-                "{} replaced but durability uncertain · verify or retry",
-                path.display()
-            )
-        })?;
-        if !copy {
             self.uncertain = false;
         }
         Ok(())
@@ -434,6 +528,8 @@ impl Draft {
             ui.label(format!(
                 "Inspection only · {reason} · open project or Save As"
             ));
+        } else if self.library.is_some() {
+            ui.label("Local library");
         } else if self.pcb {
             ui.label("Slide track · hold Ctrl after pickup for no grid");
         } else {
@@ -478,7 +574,30 @@ impl Draft {
         self.cursor = next;
         Ok(())
     }
-    fn commit(&mut self, state: ProjectState, lease: &mut Lease) -> Result<()> {
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            history: self.history.clone(),
+            cursor: self.cursor,
+        }
+    }
+    pub(super) fn rollback(&mut self, checkpoint: Checkpoint) {
+        self.history = checkpoint.history;
+        self.cursor = checkpoint.cursor;
+    }
+    pub(super) fn edit_entry(
+        &mut self,
+        s: ProjectState,
+        lease: &mut Lease,
+        merge: bool,
+    ) -> Result<()> {
+        if !merge || self.cursor == 0 || self.saved == self.history[self.cursor] {
+            return self.commit(s, lease);
+        }
+        self.authorize(lease)?;
+        self.history[self.cursor] = Arc::new(s);
+        Ok(())
+    }
+    pub(super) fn commit(&mut self, state: ProjectState, lease: &mut Lease) -> Result<()> {
         self.authorize(lease)?;
         self.cursor += 1;
         self.history.truncate(self.cursor);
@@ -492,6 +611,9 @@ impl Draft {
         } else {
             Design::sheet(&state.schematic, &state.schematic.sheets[index])?
         };
+        if !self.pcb {
+            self.details(&mut next, index)?;
+        }
         next.camera = d.camera;
         next.selected = d.selected.and_then(|i| {
             let shape = d.objects.get(i)?;
@@ -674,6 +796,7 @@ impl Snapshot {
         };
         draft.pickup = None;
         if matches!(action, Undo | Redo) {
+            draft.placing = None;
             draft.travel(action == Redo, &mut self.lease)?;
             if let Content::Design(pages, _) = &mut self.data {
                 for (i, (_, page)) in pages.iter_mut().enumerate() {
@@ -683,7 +806,7 @@ impl Snapshot {
             draft.message = if action == Undo { "Undo" } else { "Redo" }.into();
             return Ok(true);
         }
-        let dest = if action == Save {
+        let dest = if action == Save && !draft.unsaved {
             None
         } else {
             let (ext, name) = TYPES[self.kind];
@@ -693,7 +816,11 @@ impl Snapshot {
                 } else {
                     "Save As"
                 })
-                .set_directory(self.lease.path.parent().unwrap())
+                .set_directory(if draft.unsaved {
+                    startup::default_parent()
+                } else {
+                    self.lease.path.parent().unwrap().into()
+                })
                 .add_filter(name, &[ext])
                 .save_file()
             else {
@@ -709,6 +836,11 @@ impl Snapshot {
             Some(p)
         };
         draft.publish(&mut self.lease, dest.as_deref(), action == Copy)?;
+        if action != Copy
+            && let Content::Library(lib) = &mut self.data
+        {
+            lib.checkpoint(draft);
+        }
         draft.message = if action == Copy {
             "Copy saved"
         } else {
@@ -736,6 +868,7 @@ impl Files {
         for tab in &mut self.tabs {
             if let Some(d) = &mut tab.draft {
                 d.pickup = None;
+                d.placing = None;
             }
         }
     }

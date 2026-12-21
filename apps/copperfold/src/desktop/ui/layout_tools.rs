@@ -805,10 +805,27 @@ pub(super) struct Wizard(
 );
 impl DesktopApp {
     pub(super) fn package_dialog(&mut self, ctx: &egui::Context) {
-        let Some(Wizard(mut g, mut omit, view, symbol, mut error)) = self.package_wizard.take()
-        else {
+        let Some(wizard) = self.package_wizard.take() else {
             return;
         };
+        self.package_wizard = wizard.show(ctx, self.library.is_some(), |part| {
+            if let Some(e) = &mut self.library {
+                e.append(part.footprint)?;
+            } else {
+                self.component_editor = Some(component_editor::Editor::from_part(part, None));
+            }
+            Ok(())
+        });
+    }
+}
+impl Wizard {
+    pub(super) fn show(
+        self,
+        ctx: &egui::Context,
+        standalone: bool,
+        mut finish: impl FnMut(eda_engine::library::LibraryPart) -> anyhow::Result<()>,
+    ) -> Option<Self> {
+        let Wizard(mut g, mut omit, view, symbol, mut error) = self;
         let mut cancel = false;
         let modal = surface::dialog(ctx, "package").show(ctx, |ui| {
             ui.set_width(540.);
@@ -941,18 +958,21 @@ impl DesktopApp {
                         f.pads.len(),
                         f.process_windows.len()
                     ));
-                    if let Some(e) = &mut self.library {
-                        if ui.button("Finish").clicked() {
-                            match e.append(part.footprint) {
-                                Ok(()) => cancel = true,
-                                Err(err) => error = err.to_string(),
-                            }
+                    if ui
+                        .button(if standalone {
+                            "Finish"
+                        } else {
+                            "Open in Component Editor"
+                        })
+                        .clicked()
+                    {
+                        match finish(part) {
+                            Ok(()) => cancel = true,
+                            Err(err) => error = format!("{err:#}"),
                         }
+                    }
+                    if !error.is_empty() {
                         ui.colored_label(Color32::ORANGE, &error);
-                    } else if ui.button("Open in Component Editor").clicked() {
-                        self.component_editor =
-                            Some(component_editor::Editor::from_part(part, None));
-                        cancel = true;
                     }
                 }
                 Err(err) => {
@@ -963,8 +983,6 @@ impl DesktopApp {
                 cancel = true
             }
         });
-        if !cancel && !modal.should_close() {
-            self.package_wizard = Some(Wizard(g, omit, view, symbol, error))
-        }
+        (!cancel && !modal.should_close()).then_some(Wizard(g, omit, view, symbol, error))
     }
 }
