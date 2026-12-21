@@ -100,6 +100,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             }],
         },
         footprints: FootprintLibrary {
+            profile: None,
             id: Id::new_v4(),
             revision: 0,
             footprints: vec![],

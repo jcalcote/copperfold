@@ -15,6 +15,7 @@ pub(super) struct Registry {
     schematic: Option<Source>,
     pcb: Option<Source>,
     job: Option<Source>,
+    footprint: Option<Source>,
     drawing: Option<Source>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +351,14 @@ impl Source {
 
 impl Settings {
     pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.footprint
+            && saved.registry.footprint.as_ref() != Some(source)
+        {
+            ensure!(
+                FootprintReview::read(&source.path)?.source == *source,
+                "Footprint default changed. Review it again."
+            );
+        }
         if let Some(source) = &self.registry.drawing
             && saved.registry.drawing.as_ref() != Some(source)
         {
@@ -421,6 +430,7 @@ impl Settings {
 pub(super) struct Editor {
     board: Option<BoardReview>,
     job: Option<JobReview>,
+    footprint: Option<FootprintReview>,
     drawing: Option<DrawingReview>,
     preview: Option<Review>,
     reveal: bool,
@@ -432,6 +442,8 @@ enum Action {
     Pick,
     PickBoard,
     PickJob,
+    PickFootprint,
+    RevokeFootprint,
     PickDrawing,
     RevokeDrawing,
     RevokeJob,
@@ -445,6 +457,10 @@ enum Action {
 fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
     ui.menu_button("Add", |ui| {
         ui.menu_button("From File", |ui| {
+            if ui.button("Footprint…").clicked() {
+                *choice = Some(Action::PickFootprint);
+                ui.close();
+            }
             if ui.button("Draftsman Document…").clicked() {
                 *choice = Some(Action::PickDrawing);
                 ui.close();
@@ -467,7 +483,8 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
 
 impl Editor {
     pub(super) fn pending(&self) -> bool {
-        self.drawing.is_some()
+        self.footprint.is_some()
+            || self.drawing.is_some()
             || self.job.is_some()
             || self.board.is_some()
             || self.preview.is_some()
@@ -476,6 +493,18 @@ impl Editor {
     fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
         self.error.clear();
         match action {
+            Action::PickFootprint => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Footprint", &["edapcblib"])
+                    .pick_file()
+                {
+                    self.footprint = Some(FootprintReview::read(&path)?);
+                }
+            }
+            Action::RevokeFootprint => s.registry.footprint = None,
+            Action::Set(path) if footprint(&path) => {
+                self.footprint = Some(FootprintReview::read(&path)?)
+            }
             Action::PickDrawing => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Draftsman Document", &["edadtemplate"])
@@ -530,6 +559,22 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) -> Result<()> {
+        if let Some(review) = &self.footprint {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                let review = self.footprint.take().unwrap();
+                review.snapshot.verify(&review.source.path)?;
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.footprint = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Cancel preview").clicked() {
+                self.footprint = None;
+            }
+            return Ok(());
+        }
         if let Some(review) = &self.drawing {
             if std::mem::take(&mut self.reveal) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -642,6 +687,11 @@ impl Editor {
                     "Output Job File",
                     s.registry.job.as_ref().map(|s| &s.path),
                     job,
+                ),
+                (
+                    "Footprint",
+                    s.registry.footprint.as_ref().map(|s| &s.path),
+                    footprint,
                 ),
                 (
                     "Draftsman Document",
@@ -774,6 +824,13 @@ impl Editor {
                     "No Output Job default · standard settings",
                 ),
                 (
+                    "Footprint",
+                    s.registry.footprint.as_ref().map(|s| &s.path),
+                    Action::PickFootprint,
+                    Action::RevokeFootprint,
+                    "No Footprint default · library settings",
+                ),
+                (
                     "Draftsman Document",
                     s.registry.drawing.as_ref().map(|s| &s.path),
                     Action::PickDrawing,
@@ -849,6 +906,99 @@ impl Editor {
     }
 }
 
+use eda_model::footprint_view::{Profile, STANDARD};
+pub(super) fn footprint(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("edapcblib"))
+}
+struct FootprintReview {
+    source: Source,
+    snapshot: storage::Snapshot,
+    profile: Profile,
+}
+impl FootprintReview {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(
+            footprint(path) && path.is_absolute() && path.to_str().is_some(),
+            "Choose a local .edapcblib"
+        );
+        let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
+        let doc = eda_format::cfb::read_bytes(&snapshot.bytes)?;
+        let profile = eda_format::model_codec::decode_footprint_template(&doc)?;
+        Ok(Self {
+            source: Source {
+                path: path.into(),
+                fingerprint: snapshot.fingerprint()?,
+            },
+            snapshot,
+            profile,
+        })
+    }
+    fn summary(&self, ui: &mut egui::Ui) {
+        ui.strong("Footprint · library default only");
+        ui.label(self.source.path.display().to_string());
+        ui.label(
+            "Layer names, types, colors and visibility. No footprints, pads or models copied.",
+        );
+        let mut row = |name: String, s: eda_model::footprint_view::Style| {
+            ui.label(format!(
+                "{name} · {} · #{:02X}{:02X}{:02X}",
+                if s.visible { "visible" } else { "hidden" },
+                s.color[0],
+                s.color[1],
+                s.color[2]
+            ));
+        };
+        for (name, s) in STANDARD.into_iter().zip(self.profile.standard) {
+            row(name.into(), s)
+        }
+        for m in &self.profile.mechanical {
+            for (side, l) in std::iter::once(&m.first).chain(&m.bottom).enumerate() {
+                row(
+                    format!(
+                        "{} {} {} · {}",
+                        m.role,
+                        if m.bottom.is_none() {
+                            ""
+                        } else if side == 0 {
+                            "Top"
+                        } else {
+                            "Bottom"
+                        },
+                        l.number,
+                        l.name
+                    ),
+                    l.style,
+                )
+            }
+        }
+    }
+}
+impl Settings {
+    pub(in crate::desktop::ui) fn footprint_default(&self) -> Result<Option<Profile>> {
+        let settings = Self::load()?;
+        ensure!(
+            settings.registry.footprint == self.registry.footprint
+                && settings.visibility == self.visibility,
+            "Preferences changed. Reopen Preferences."
+        );
+        if self.visibility == Visibility::Server {
+            return Ok(None);
+        }
+        let Some(source) = &self.registry.footprint else {
+            return Ok(None);
+        };
+        let review = FootprintReview::read(&source.path)
+            .with_context(|| format!("Cannot use {}", source.path.display()))?;
+        ensure!(
+            source == &review.source,
+            "Footprint default changed · review {} again",
+            source.path.display()
+        );
+        Ok(Some(review.profile))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,6 +1010,44 @@ mod tests {
         schematic::{DrawingKind, SheetGraphic, SymbolText, TextAnchor, ZoneOrigin},
     };
     use std::fs;
+
+    #[test]
+    fn footprint_registration_uses_persisted_library_default() -> Result<()> {
+        use eda_format::{cfb, model_codec};
+        let tmp = tempfile::tempdir()?;
+        let a = tmp.path().join("Default.edapcblib");
+        let b = tmp.path().join("other/Default.edapcblib");
+        fs::create_dir(b.parent().unwrap())?;
+        let mut lib = fixture::power_io().footprints;
+        cfb::write(&a, &model_codec::encode_footprints(&lib)?)?;
+        assert!(FootprintReview::read(&a).is_err());
+        let mut v = Profile::default();
+        v.standard[0].color = [4, 5, 6];
+        lib.profile = Some(v.clone());
+        lib.footprints[0].details.view = Some(Profile::default());
+        for path in [&a, &b] {
+            cfb::write(path, &model_codec::encode_footprints(&lib)?)?;
+        }
+        assert_eq!(storage::discover(tmp.path()).sheets, [a.clone(), b.clone()]);
+        let r = FootprintReview::read(&a)?;
+        assert_eq!(r.profile, v);
+        let mut s = Settings::default();
+        s.registry.registered.insert(a.clone());
+        s.registry.footprint = Some(r.source.clone());
+        s.validate_change(&Settings::default())?;
+        let mut restored: Settings = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        fs::remove_file(&a)?;
+        fs::copy(b, &a)?;
+        assert!(restored.validate_change(&Settings::default()).is_err());
+        Editor::default().act(Action::RevokeFootprint, &mut restored)?;
+        assert!(restored.registry.registered.contains(&a) && a.exists());
+        let mut doc = model_codec::encode_footprints(&lib)?;
+        let header = &mut doc.streams.get_mut("Footprints/Data").unwrap()[0];
+        header.fields[0].bytes = br#"{"new_version":true}"#.to_vec();
+        cfb::write(&a, &doc)?;
+        assert!(FootprintReview::read(&a).is_err());
+        Ok(())
+    }
 
     #[test]
     fn draft_registration_checks_type_identity_review_and_registry() -> Result<()> {

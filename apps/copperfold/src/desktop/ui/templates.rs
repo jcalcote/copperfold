@@ -1,7 +1,7 @@
 //! Shared local template browser for startup and editor.
 mod defaults;
 pub(super) use defaults::{DrawingReview, JobReview};
-mod storage;
+pub(super) mod storage;
 use super::{parameters::Grid, preferences::Preferences};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;

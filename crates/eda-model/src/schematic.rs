@@ -1151,6 +1151,8 @@ pub struct FixedLegendText {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::footprint_view::Profile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legend_text: Vec<FixedLegendText>,
     /// Linked, non-electrical drill feature excluded from assembly in every variant.
@@ -1175,7 +1177,8 @@ pub struct FootprintDetails {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        !self.mounting_hole
+        self.view.is_none()
+            && !self.mounting_hole
             && self.legend_text.is_empty()
             && self.physical.is_none()
             && self.drawings.is_empty()
@@ -1409,6 +1412,8 @@ pub struct SymbolLibrary {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintLibrary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::footprint_view::Profile>,
     pub id: Id,
     pub revision: u64,
     pub footprints: Vec<Footprint>,

@@ -17,6 +17,8 @@ mod diagnostics;
 mod eco_dialog;
 mod eco_nets;
 mod fixed;
+mod footprint_layers;
+mod footprint_library;
 mod graphics;
 mod hierarchy;
 mod history;
@@ -593,6 +595,9 @@ pub struct DesktopApp {
     styles: Option<symbol_styles::Styles>,
     colors: colors::Colors,
     highlight_net: Option<Id>,
+    library: Option<Box<footprint_library::Editor>>,
+    new_library: bool,
+    library_error: Option<(Option<footprint_library::Request>, String)>,
     component_editor: Option<component_editor::Editor>,
     library_browser: LibraryBrowser,
     offline: offline::Browser,
@@ -883,6 +888,9 @@ impl DesktopApp {
             styles: None,
             colors: Default::default(),
             highlight_net: None,
+            library: None,
+            new_library: false,
+            library_error: None,
             component_editor: None,
             mechanical: Default::default(),
             library_browser: LibraryBrowser::default(),
@@ -1622,10 +1630,11 @@ impl DesktopApp {
                 if active && self.tab!=Tab::OutputJob && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
                     self.new_documents(ui);
+                    if ui.button("Library…").clicked(){self.new_library=true;ui.close();}
                     if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
                     if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
                     if ui.button("Component…").clicked(){
-                        self.component_editor=Some(component_editor::Editor::new());ui.close();
+                        self.footprint_request(footprint_library::Request::Component,false);ui.close();
                     }
                     if !self.closing() && ui.button("Project…").clicked() {
                         self.new_project.begin(&mut self.new_project_open,&self.preferences.document_path);
@@ -1636,6 +1645,7 @@ impl DesktopApp {
                     ui.close();
                     self.open_project(ui.ctx());
                 }
+                self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
                 if !self.recent_projects.is_empty() {
                     ui.menu_button("Recent Projects", |ui| {
@@ -1973,7 +1983,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
- if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.package_wizard=Some(layout_tools::Wizard(eda_engine::library::packages::Family::Bga.preset(),String::new()));ui.close();}
+ if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard,false);ui.close();}
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
  if active&&self.tab==Tab::Pcb{ui.menu_button("Via Stitching / Shielding",|ui|{
 self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
@@ -2452,7 +2462,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.status = e.to_string();
             }
             if ui.button("New Component…").clicked() {
-                self.component_editor = Some(component_editor::Editor::new());
+                self.footprint_request(footprint_library::Request::Component, false);
             }
             if ui
                 .button("Open Part…")
@@ -6343,11 +6353,12 @@ impl eframe::App for DesktopApp {
                 self.new_project_open = false;
                 self.new_project.error.clear();
             }
-        } else if self.component_editor.is_none() {
+        } else if self.component_editor.is_none() && !self.library_busy() {
             self.window_close(ui.ctx());
         } else if ui.ctx().input(|i| i.viewport().close_requested()) {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request_library_discard();
             if let Some(e) = &mut self.component_editor {
                 e.request_discard();
             }
@@ -6355,6 +6366,7 @@ impl eframe::App for DesktopApp {
         let waiting_for_board =
             self.tab == Tab::Pcb && (self.preparing.is_some() || self.board_failed);
         if self.component_editor.is_none()
+            && !self.library_busy()
             && self.styles.is_none()
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
@@ -6495,6 +6507,7 @@ impl eframe::App for DesktopApp {
         self.timing_dialog(ui.ctx());
         self.signal_dialog(ui.ctx());
         self.layout_dialog(ui.ctx());
+        self.library_dialog(ui.ctx());
         self.package_dialog(ui.ctx());
         self.footprint_batch_dialog(ui.ctx());
         self.route_edit_dialog(ui.ctx());

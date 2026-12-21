@@ -25,3 +25,4 @@ pub use schematic::{
     PadShape, Pin, PinBinding, Schematic, Sheet, Symbol, SymbolLibrary, Wire,
 };
 pub use units::{Point, Unit, UnitError};
+pub mod footprint_view;

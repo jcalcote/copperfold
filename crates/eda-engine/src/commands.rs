@@ -3567,7 +3567,49 @@ pub(crate) fn apply_with_options(
             }
             Ok((vec![state.pcb.board.id], vec![state.manifest.id], vec![]))
         }
-        Command::SaveCustomPart { part, previous } => {
+        Command::SaveCustomPart { mut part, previous } => {
+            if let Some(view) = part.footprint.details.view.take() {
+                let view = state
+                    .footprints
+                    .resolve_profile(view, previous.as_ref().map(|_| part.footprint.id))
+                    .map_err(EngineError::LibraryImport)?;
+                part.footprint.details.view = Some(view);
+                if let Some(rev) = &previous
+                    && let Some(symbol) = state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| s.id == part.symbol.id)
+                    && let Some(mut old) = crate::library::authoring::open(state, symbol)
+                    && old
+                        .symbol
+                        .import
+                        .as_ref()
+                        .is_some_and(|o| &o.revision == rev)
+                    && old.footprint.details.view != part.footprint.details.view
+                {
+                    old.footprint
+                        .details
+                        .view
+                        .clone_from(&part.footprint.details.view);
+                    old.symbol.import.as_mut().unwrap().revision = part
+                        .symbol
+                        .import
+                        .as_ref()
+                        .map(|o| o.revision.clone())
+                        .unwrap_or_default();
+                    if old == *part {
+                        let f = state
+                            .footprints
+                            .footprints
+                            .iter_mut()
+                            .find(|f| f.id == old.footprint.id)
+                            .unwrap();
+                        f.details.view = part.footprint.details.view;
+                        return Ok((vec![f.id], vec![state.footprints.id], vec![]));
+                    }
+                }
+            }
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             apply(state, Command::ImportLibraryPart { part })
@@ -3593,7 +3635,15 @@ pub(crate) fn apply_with_options(
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             let mut documents = Vec::new();
             let mut objects = Vec::new();
-            for footprint in std::iter::once(part.footprint).chain(part.alternates) {
+            for mut footprint in std::iter::once(part.footprint).chain(part.alternates) {
+                if let Some(v) = footprint.details.view.take() {
+                    footprint.details.view = Some(
+                        state
+                            .footprints
+                            .resolve_profile(v, None)
+                            .map_err(EngineError::LibraryImport)?,
+                    );
+                }
                 if let Some(existing) = state
                     .footprints
                     .footprints

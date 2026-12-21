@@ -560,6 +560,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         symbols,
     };
     let footprints = FootprintLibrary {
+        profile: None,
         id: Id::new_v4(),
         revision: 0,
         footprints: footprint_list,

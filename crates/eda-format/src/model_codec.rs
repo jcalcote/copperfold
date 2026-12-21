@@ -251,6 +251,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
+        (4, "Footprints/Data", 33) => Some(&[1]),
         (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (4, "Pads/Data", 31) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
@@ -1191,9 +1192,64 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
     })
 }
 
+fn validate_library(lib: &FootprintLibrary) -> Result<(), FormatError> {
+    lib.validate_views().map_err(FormatError::Invalid)?;
+    if let Some(f) = lib.footprints.iter().find(|f| !f.valid_process_geometry()) {
+        return Err(FormatError::Invalid(format!(
+            "Check slots, copper references and process geometry in {}",
+            f.name
+        )));
+    }
+    Ok(())
+}
+
+// Nested JSON is rewritten as a unit. Outer optional-field preservation cannot
+// rescue keys ignored by serde. Allow older records to omit newer defaults.
+fn footprint_json<T: serde::de::DeserializeOwned + serde::Serialize>(
+    bytes: &[u8],
+) -> Result<T, FormatError> {
+    fn retained(source: &serde_json::Value, encoded: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match (source, encoded) {
+            (Value::Object(a), Value::Object(b)) => a
+                .iter()
+                .all(|(k, v)| b.get(k).is_some_and(|w| retained(v, w))),
+            (Value::Array(a), Value::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| retained(x, y))
+            }
+            _ => source == encoded,
+        }
+    }
+    let invalid = |e: serde_json::Error| FormatError::Invalid(e.to_string());
+    let value: T = serde_json::from_slice(bytes).map_err(invalid)?;
+    let encoded = serde_json::to_vec(&value).map_err(invalid)?;
+    if bytes != encoded
+        && !retained(
+            &serde_json::from_slice(bytes).map_err(invalid)?,
+            &serde_json::from_slice(&encoded).map_err(invalid)?,
+        )
+    {
+        return Err(FormatError::Invalid(
+            "Unsupported nested footprint data. Open with a compatible version.".into(),
+        ));
+    }
+    Ok(value)
+}
+
 pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(4, model.id)?;
     doc.revision = model.revision;
+    validate_library(model)?;
+    if let Some(v) = &model.profile {
+        stream_mut(&mut doc, "Footprints/Data").push(record(
+            33,
+            model.id,
+            vec![text(
+                1,
+                &serde_json::to_string(v).map_err(|e| FormatError::Invalid(e.to_string()))?,
+            )],
+        ));
+    }
     for footprint in &model.footprints {
         let mut fields = vec![text(1, &footprint.name)];
         if !footprint.details.is_empty() {
@@ -1307,6 +1363,36 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
     Ok(doc)
 }
 
+/// A local default must be fully understood. It cannot preserve opaque
+/// extensions in the unrelated destination library.
+pub fn decode_footprint_template(
+    doc: &NativeDocument,
+) -> Result<eda_model::footprint_view::Profile, FormatError> {
+    let lib = decode_footprints(doc)?;
+    let unsupported =
+        || FormatError::Invalid("Invalid or unsupported footprint template extension".into());
+    if doc.id.is_nil() || !doc.extra_streams.is_empty() {
+        return Err(unsupported());
+    }
+    let mut ids = std::collections::HashSet::from([doc.id]);
+    for (name, records) in &doc.streams {
+        for r in records {
+            let known = known_fields(doc.kind, name, r.tag).ok_or_else(unsupported)?;
+            if (r.tag != 33 && (r.id.is_nil() || !ids.insert(r.id)))
+                || r.fields.iter().any(|f| !known.contains(&f.id))
+            {
+                return Err(unsupported());
+            }
+        }
+    }
+    lib.profile.ok_or_else(|| {
+        FormatError::Invalid(
+            "No library default. Open the library and use current settings as library default."
+                .into(),
+        )
+    })
+}
+
 pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, FormatError> {
     validate_supported(doc)?;
     if doc.kind != 4 {
@@ -1317,10 +1403,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
         .filter(|row| row.tag == 30)
         .map(|row| {
             let process_windows: Vec<eda_model::schematic::ProcessWindow> = optional(row, 2, 5)?
-                .map(|_| {
-                    serde_json::from_str(&read_text(row, 2)?)
-                        .map_err(|e| FormatError::Invalid(e.to_string()))
-                })
+                .map(footprint_json)
                 .transpose()?
                 .unwrap_or_default();
             if process_windows.iter().any(|w| !w.valid()) {
@@ -1330,29 +1413,24 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             }
             Ok(Footprint {
                 details: optional(row, 7, 5)?
-                    .map(serde_json::from_slice)
-                    .transpose()
-                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .map(footprint_json)
+                    .transpose()?
                     .unwrap_or_default(),
                 mask_artwork: optional(row, 6, 5)?
-                    .map(serde_json::from_slice)
-                    .transpose()
-                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .map(footprint_json)
+                    .transpose()?
                     .unwrap_or_default(),
                 paste_artwork: optional(row, 5, 5)?
-                    .map(serde_json::from_slice)
-                    .transpose()
-                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .map(footprint_json)
+                    .transpose()?
                     .unwrap_or_default(),
                 keepouts: optional(row, 4, 5)?
-                    .map(serde_json::from_slice)
-                    .transpose()
-                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .map(footprint_json)
+                    .transpose()?
                     .unwrap_or_default(),
                 holes: optional(row, 3, 5)?
-                    .map(serde_json::from_slice)
-                    .transpose()
-                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .map(footprint_json)
+                    .transpose()?
                     .unwrap_or_default(),
                 process_windows,
                 legend: vec![],
@@ -1411,10 +1489,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
                 .transpose()?,
             footprint_only: optional(row, 13, 1)?.is_some_and(|b| b == [1]),
             corner_radius: read_optional_number(row, 11)?,
-            process: optional(row, 12, 5)?
-                .map(serde_json::from_slice)
-                .transpose()
-                .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            process: optional(row, 12, 5)?.map(footprint_json).transpose()?,
             mask_expansion: read_optional_number(row, 10)?,
             id: row.id,
             number: read_text(row, 2)?,
@@ -1426,11 +1501,30 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             shape,
         });
     }
-    Ok(FootprintLibrary {
+    let mut headers = stream(doc, "Footprints/Data")?
+        .iter()
+        .filter(|r| r.tag == 33);
+    let profile = if let Some(r) = headers.next() {
+        if r.id != doc.id || headers.next().is_some() || r.fields.len() != 1 {
+            return Err(FormatError::Invalid(
+                "Invalid library layer settings".into(),
+            ));
+        }
+        Some(
+            serde_json::from_str(&read_text(r, 1)?)
+                .map_err(|e| FormatError::Invalid(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let lib = FootprintLibrary {
+        profile,
         id: doc.id,
         revision: doc.revision,
         footprints,
-    })
+    };
+    validate_library(&lib)?;
+    Ok(lib)
 }
 
 fn layer_code(value: Layer) -> u16 {

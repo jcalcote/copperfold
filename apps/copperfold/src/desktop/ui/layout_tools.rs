@@ -796,10 +796,15 @@ fn diagram(ui: &mut egui::Ui, before: &ProjectState, next: &ProjectState, ids: &
         );
     }
 }
-pub(super) struct Wizard(pub Package, pub String);
+pub(super) struct Wizard(
+    pub Package,
+    pub String,
+    pub eda_model::footprint_view::Profile,
+    pub String,
+);
 impl DesktopApp {
     pub(super) fn package_dialog(&mut self, ctx: &egui::Context) {
-        let Some(Wizard(mut g, mut omit)) = self.package_wizard.take() else {
+        let Some(Wizard(mut g, mut omit, view, mut error)) = self.package_wizard.take() else {
             return;
         };
         let mut cancel = false;
@@ -866,7 +871,8 @@ impl DesktopApp {
                 });
             }
             match packages::generate(&g) {
-                Ok(part) => {
+                Ok(mut part) => {
+                    part.footprint.details.view = Some(view.clone());
                     let f = &part.footprint;
                     let (a, b) = eda_engine::geometry::footprint_bounds(f);
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(540., 270.), Sense::hover());
@@ -890,11 +896,14 @@ impl DesktopApp {
                         center
                     };
                     for pad in &f.pads {
+                        let Some(fill) = footprint_layers::pad(&view, pad) else {
+                            continue;
+                        };
                         let center = draw(
                             pad.position,
                             pad.width,
                             pad.height,
-                            Color32::from_rgb(217, 141, 71),
+                            fill,
                             pad.shape == eda_model::PadShape::Circle,
                         );
                         if pad.drill > 0 {
@@ -929,7 +938,15 @@ impl DesktopApp {
                         f.pads.len(),
                         f.process_windows.len()
                     ));
-                    if ui.button("Open in Component Editor").clicked() {
+                    if let Some(e) = &mut self.library {
+                        if ui.button("Finish").clicked() {
+                            match e.append(part.footprint) {
+                                Ok(()) => cancel = true,
+                                Err(err) => error = err.to_string(),
+                            }
+                        }
+                        ui.colored_label(Color32::ORANGE, &error);
+                    } else if ui.button("Open in Component Editor").clicked() {
                         self.component_editor =
                             Some(component_editor::Editor::from_part(part, None));
                         cancel = true;
@@ -944,7 +961,7 @@ impl DesktopApp {
             }
         });
         if !cancel && !modal.should_close() {
-            self.package_wizard = Some(Wizard(g, omit))
+            self.package_wizard = Some(Wizard(g, omit, view, error))
         }
     }
 }

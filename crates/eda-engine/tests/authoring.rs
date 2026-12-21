@@ -115,6 +115,26 @@ fn create_place_transfer_roundtrip_and_reuse() {
     assert_eq!(suggested.pins, ["2", "1"]);
     assert!(!suggested.reviewed);
     let mut modified = restored.clone();
+    let previous = std::mem::replace(
+        &mut modified.symbol.import.as_mut().unwrap().revision,
+        Id::new_v4().to_string(),
+    );
+    modified
+        .footprint
+        .details
+        .view
+        .get_or_insert_default()
+        .standard[1]
+        .visible = false;
+    modified.symbol.name = "Renamed".into();
+    let board = e.snapshot().pcb.clone();
+    e.execute(e.revision(), save(modified.clone(), Some(previous)))
+        .unwrap();
+    assert_eq!(e.snapshot().pcb, board);
+    assert_eq!(
+        open(e.snapshot(), &modified.symbol).unwrap().footprint,
+        modified.footprint
+    );
     let rev = modified.symbol.import.as_ref().unwrap().revision.clone();
     modified.footprint.pads[0].position.x += mm(0.5);
     assert!(
@@ -212,4 +232,71 @@ fn catch_pad_shorts_and_flag_reversed_library_mappings() {
     assert_eq!(assignment.mapping_warnings(&def).len(), 2);
     part.footprint.pads[1].position = part.footprint.pads[0].position;
     assert!(validate(&part).unwrap_err().to_string().contains("overlap"));
+}
+
+#[test]
+fn footprint_view_only_edits_preserve_revision_and_physical_part() {
+    use eda_model::footprint_view::Profile;
+    let mut e = Engine::new(fixture::empty_project("Views"));
+    let mut p = blank();
+    p.footprint.details.view = Some(Profile::default());
+    e.execute(e.revision(), save(p.clone(), None)).unwrap();
+    let before = e.snapshot().clone();
+    let rev = std::mem::replace(
+        &mut p.symbol.import.as_mut().unwrap().revision,
+        Id::new_v4().to_string(),
+    );
+    p.footprint.details.view.as_mut().unwrap().standard[8].visible = false;
+    e.execute(e.revision(), save(p.clone(), Some(rev))).unwrap();
+    assert_eq!(before.symbols, e.snapshot().symbols);
+    assert_eq!(before.pcb, e.snapshot().pcb);
+    let f = e
+        .snapshot()
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == p.footprint.id)
+        .unwrap();
+    assert_eq!(f, &p.footprint);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        before.footprints.footprints,
+        e.snapshot().footprints.footprints
+    );
+}
+
+#[test]
+fn footprint_hidden_layers_do_not_affect_power_io_outputs() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut state = load_project(&path).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::new(state.clone()); // Keep the report session ID constant.
+    let output = |name: &str, state: &eda_model::ProjectState| {
+        eda_engine::export::generate(state, engine.revision(), &tmp.path().join(name))
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| (f.path, f.sha256))
+            .collect::<Vec<_>>()
+    };
+    let baseline = output("before", &state);
+    assert!(baseline.iter().any(|(path, _)| path.ends_with(".drl")));
+    for f in &mut state.footprints.footprints {
+        let view = f.details.view.get_or_insert_default();
+        for s in &mut view.standard {
+            s.visible = false;
+        }
+    }
+    let dest = tmp.path().join("native.edaproj");
+    save_all(&dest, &state).unwrap();
+    let reopened = load_project(&dest).unwrap();
+    assert_eq!(state.footprints, reopened.footprints);
+    assert_eq!(baseline, output("after", &reopened));
 }

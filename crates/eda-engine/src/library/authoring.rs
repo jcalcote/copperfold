@@ -297,7 +297,7 @@ pub(crate) fn prepare_save(
         "Choose a unique component name"
     );
     if let Some(rev) = previous {
-        let old = s
+        let mut old = s
             .symbols
             .symbols
             .iter()
@@ -311,6 +311,9 @@ pub(crate) fn prepare_save(
                 && prior.device_key == sym.import.as_ref().unwrap().device_key,
             "Component changed. Reopen before saving"
         );
+        // A local view can change alongside metadata on a placed part.
+        // Compare all other fields, including the footprint identity and pad map.
+        old.footprint.details.view.clone_from(&fp.details.view);
         let placed = s
             .schematic
             .components

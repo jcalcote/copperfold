@@ -44,12 +44,12 @@ fn ordinary(path: &Path) -> Result<fs::Metadata> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Snapshot {
+pub(in crate::desktop::ui) struct Snapshot {
     handle: Handle,
-    pub(super) bytes: Vec<u8>,
+    pub(in crate::desktop::ui) bytes: Vec<u8>,
 }
 impl Snapshot {
-    pub(super) fn read(path: &Path, budget: &mut u64) -> Result<Self> {
+    pub(in crate::desktop::ui) fn read(path: &Path, budget: &mut u64) -> Result<Self> {
         let size = ordinary(path)?.len();
         ensure!(
             size <= *budget,
@@ -80,7 +80,7 @@ impl Snapshot {
             Sha256::digest(&self.bytes)
         ))
     }
-    pub(super) fn verify(&self, path: &Path) -> Result<()> {
+    pub(in crate::desktop::ui) fn verify(&self, path: &Path) -> Result<()> {
         ensure!(
             &Self::read(path, &mut (self.bytes.len() as u64))? == self,
             "{} changed. Refresh and review again.",
@@ -241,7 +241,7 @@ pub(super) struct Catalog {
     pub sheets: Vec<PathBuf>,
     pub messages: Vec<String>,
 }
-pub(super) fn project_directory(folder: &Path) -> bool {
+pub(in crate::desktop::ui) fn project_directory(folder: &Path) -> bool {
     folder.ancestors().any(|p| {
         fs::read_dir(p).map_or(true, |mut entries| {
             entries.any(|e| match e {
@@ -269,6 +269,7 @@ pub(super) fn discover(root: &Path) -> Catalog {
             || super::defaults::pcb(p)
             || super::defaults::job(p)
             || super::defaults::drawing(p)
+            || super::defaults::footprint(p)
     }) {
         let folder = path.parent().unwrap();
         if !*reserved
