@@ -6,6 +6,7 @@ impl DesktopApp {
             .as_ref()
             .is_some_and(|e| e.busy() || e.book != e.original)
     }
+    #[cfg(test)]
     pub(in crate::desktop::ui) fn remove_drawing(&mut self, i: usize) {
         if !self.flush_drawing() {
             return;

@@ -396,7 +396,7 @@ impl DesktopApp {
         };
         for (entry, label, available) in [
             (true, "Sheet Entry…", !page.symbols.is_empty()),
-            (false, "Port…", page.file.is_some()),
+            (false, "Port…", true),
         ] {
             if available && ui.button(label).clicked() {
                 self.documents.hierarchy.terminal_name = Some((entry, String::new()));

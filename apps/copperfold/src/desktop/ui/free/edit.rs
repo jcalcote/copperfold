@@ -198,6 +198,7 @@ impl Draft {
         d.unsaved = true;
         d.restricted = None;
         Ok(Snapshot {
+            settings_digest: None,
             key: Id::new_v4(),
             lease,
             kind: 0,
@@ -278,6 +279,11 @@ impl Draft {
     }
     pub(super) fn source_digest(&self) -> [u8; 32] {
         Sha256::digest(&self.bytes).into()
+    }
+    pub(super) fn released(&mut self, lease: &Lease) {
+        self.restricted = independent(&lease.path, true)
+            .err()
+            .map(|e| format!("{e:#}"));
     }
     pub(super) fn check_source(&self, lease: &Lease) -> Result<()> {
         ensure!(

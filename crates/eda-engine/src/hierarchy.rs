@@ -178,7 +178,7 @@ pub(crate) fn place_terminal(
             .schematic
             .sheets
             .iter_mut()
-            .find(|s| s.id == owner && s.file.is_some())
+            .find(|s| s.id == owner)
             .ok_or(EngineError::UnknownId)?;
         page.ports.push(term);
     }

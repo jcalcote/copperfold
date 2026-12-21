@@ -1,4 +1,4 @@
-//! Reviewed external files and panel order. No design document is decoded as an attachment.
+//! Reviewed project membership, file publication and panel order.
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use eda_format::{manifest, project_io};
@@ -14,7 +14,9 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 mod journal;
+mod native;
 pub use journal::{pending, recover};
+pub use native::kind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Addition {
@@ -130,8 +132,8 @@ fn independent(path: &Path, project: &Path) -> Result<bool> {
         "Choose an absolute source without traversal"
     );
     ensure!(
-        !native(path),
-        "Native files require a design import. Select attachments separately."
+        !native(path) || kind(path).is_some(),
+        "Select a supported native document, not a project or managed resource"
     );
     let mut local = path.starts_with(root);
     for part in path.strip_prefix(root).unwrap_or(path).iter() {
@@ -177,11 +179,14 @@ fn independent(path: &Path, project: &Path) -> Result<bool> {
             ordinary(&owner)?;
             let m = manifest::parse_project(&fs::read_to_string(&owner)?)
                 .with_context(|| format!("Cannot verify {}", owner.display()))?;
-            ensure!(
-                !m.documents.iter().any(|d| key(&d.path) == key(&rel)),
-                "Native document of {}",
-                owner.display()
-            );
+            if m.documents.iter().any(|d| key(&d.path) == key(&rel)) {
+                ensure!(
+                    kind(path).is_some(),
+                    "Native document of {}",
+                    owner.display()
+                );
+                local = false;
+            }
             if m.attachments.values().any(|n| key(n) == key(&rel)) {
                 local = false
             }
@@ -193,7 +198,7 @@ fn relative(root: &Path, path: &str) -> Result<PathBuf> {
     ensure!(
         path.split('/')
             .all(|s| super::rename::valid_stem(s) && !reserved(s))
-            && !native(Path::new(path)),
+            && (!native(Path::new(path)) || kind(Path::new(path)).is_some()),
         "Use a project-relative attachment path in an existing folder"
     );
     let mut p = root.to_owned();
@@ -237,12 +242,13 @@ impl Addition {
         };
         let (stamp, b) = inspect(&source)?;
         ensure!(
-            !b.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
-                && !std::str::from_utf8(&b).is_ok_and(|text| text
-                    .lines()
-                    .any(|line| matches!(line.trim(), "[project]" | "[output_job]" | "[job]")))
-                && serde_json::from_slice::<eda_model::project::DrawingFile>(&b).is_err()
-                && serde_json::from_slice::<eda_model::bom::Document>(&b).is_err(),
+            kind(&source).is_some()
+                || !b.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+                    && !std::str::from_utf8(&b).is_ok_and(|text| text
+                        .lines()
+                        .any(|line| matches!(line.trim(), "[project]" | "[output_job]" | "[job]")))
+                    && serde_json::from_slice::<eda_model::project::DrawingFile>(&b).is_err()
+                    && serde_json::from_slice::<eda_model::bom::Document>(&b).is_err(),
             "Native or compound data cannot be attached as text"
         );
         Ok(Self {
@@ -258,12 +264,23 @@ impl Removal {
             .manifest
             .attachments
             .get(&id)
-            .context("Unknown attachment")?
+            .or_else(|| {
+                s.manifest
+                    .documents
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| &d.path)
+            })
+            .context("Unknown member")?
             .clone();
         dependency(s, &path)?;
         let p = project.parent().unwrap().join(&path);
         ensure!(independent(&p, project)?, "File belongs to another project");
         let stamp = stamp_if_present(&p)?;
+        ensure!(
+            stamp.is_some() || s.manifest.attachments.contains_key(&id),
+            "Required native document missing"
+        );
         Ok(Self { id, path, stamp })
     }
     pub fn missing(&self) -> bool {
@@ -295,6 +312,19 @@ impl Engine {
         change: Change,
         mut reserve: impl FnMut(&Path) -> Result<()>,
     ) -> Result<()> {
+        self.apply_membership(project, change, &mut reserve, false)
+            .map(|_| ())
+    }
+    pub fn preview_membership(&mut self, project: &Path, change: Change) -> Result<Vec<String>> {
+        self.apply_membership(project, change, |_| Ok(()), true)
+    }
+    fn apply_membership(
+        &mut self,
+        project: &Path,
+        change: Change,
+        mut reserve: impl FnMut(&Path) -> Result<()>,
+        preview: bool,
+    ) -> Result<Vec<String>> {
         ensure!(
             self.dirty.is_empty() && self.pending.is_empty() && self.eco_warning().is_none(),
             "Save or discard outstanding project edits separately, then retry"
@@ -303,13 +333,16 @@ impl Engine {
         let root = project.parent().context("Project root")?;
         let before = fs::read(project)?;
         let mut next = self.state.clone();
-        let m = &mut next.manifest;
-        m.sync_display_order();
+        next.manifest.sync_display_order();
+        let mut notes = vec![];
+        let mut generated = vec![];
+        let mut design = false;
         let mut copies = vec![];
         let mut checks = vec![];
         let mut deletes = vec![];
         match change {
             Change::Move { from, to, after } => {
+                let m = &mut next.manifest;
                 ensure!(
                     from != to && category(m, from)? == category(m, to)?,
                     "Move within one category"
@@ -325,13 +358,20 @@ impl Engine {
             Change::Add(items) => {
                 ensure!(!items.is_empty(), "Select files");
                 let mut seen = HashSet::new();
+                let mut native_files = vec![];
                 for item in items {
+                    let m = &mut next.manifest;
                     let src = &item.source;
                     let dest = relative(root, &item.path).with_context(|| item.path.clone())?;
                     ensure!(
                         seen.insert(src.clone()),
                         "Duplicate source {}",
                         src.display()
+                    );
+                    ensure!(
+                        kind(src) == kind(&dest),
+                        "Keep the original document type · {}",
+                        item.path
                     );
                     reserve(src)?;
                     let checked = Addition::review(project, src.clone())
@@ -362,20 +402,55 @@ impl Engine {
                         copies.push((src.clone(), item.path.clone(), item.stamp.clone()));
                     }
                     checks.push((src.clone(), Some(item.stamp)));
-                    let id = Id::new_v4();
-                    m.display_order.push(id);
-                    m.attachments.insert(id, item.path);
+                    if let Some(k) = kind(src) {
+                        let id =
+                            native::identity(k, src).with_context(|| src.display().to_string())?;
+                        ensure!(
+                            !m.documents.iter().any(|d| d.id == id),
+                            "Duplicate native ID · {}",
+                            item.path
+                        );
+                        m.display_order.push(id);
+                        m.documents.push(eda_model::DocumentRef {
+                            id,
+                            path: item.path.clone(),
+                            kind: k,
+                            format_version: 1,
+                        });
+                        native_files.push((k, src.clone(), item.path));
+                    } else {
+                        let id = Id::new_v4();
+                        m.display_order.push(id);
+                        m.attachments.insert(id, item.path);
+                    }
+                }
+                if !native_files.is_empty() {
+                    design = true;
+                    native::add(&mut next, root, native_files, &mut notes, &mut generated)?;
+                    for (name, _) in &generated {
+                        let dest = relative(root, name)?;
+                        ensure!(independent(&dest, project)?, "Another owner · {name}");
+                        project_io::new_path(root, name)?;
+                        reserve(&dest)?;
+                    }
                 }
             }
             Change::Remove { items, delete } => {
-                ensure!(!items.is_empty(), "Choose attachments");
+                ensure!(!items.is_empty(), "Choose documents");
+                let m = &mut next.manifest;
                 for item in items {
                     let target = root.join(&item.path);
-                    ensure!(
-                        m.attachments.remove(&item.id) == Some(item.path.clone()),
-                        "Unknown attachment"
-                    );
-                    reserve(&target)?;
+                    if m.attachments.remove(&item.id) == Some(item.path.clone()) {
+                        reserve(&target)?;
+                    } else {
+                        let at = m
+                            .documents
+                            .iter()
+                            .position(|d| d.id == item.id && d.path == item.path)
+                            .context("Unknown member")?;
+                        m.documents.remove(at);
+                        design = true;
+                    }
                     let current = Removal::review(project, &self.state, item.id)
                         .with_context(|| item.path.clone())?;
                     ensure!(
@@ -391,16 +466,51 @@ impl Engine {
                     checks.push((target, item.stamp));
                 }
                 m.sync_display_order();
+                if design {
+                    native::remove(&mut next, &self.state.manifest, root, &mut notes)?;
+                }
             }
         }
+        if design {
+            next.manifest.update_membership();
+            native::dependencies(&self.state, &next, &mut notes)?;
+            if next.output_job.id != self.state.output_job.id && !next.output_job.id.is_nil() {
+                for (profile, name) in crate::release::jobs(&next) {
+                    for path in profile.copies {
+                        if self.state.manifest.attachments.values().any(|p| *p == path) {
+                            let file = relative(root, &path)?;
+                            ensure!(
+                                independent(&file, project)?,
+                                "Input owned by another project · {path}"
+                            );
+                            let stamp = file_stamp(&file).with_context(|| {
+                                format!("Missing Copy Files input · {path} · {name}")
+                            })?;
+                            checks.push((file, Some(stamp)));
+                        }
+                    }
+                }
+            }
+        }
+        let m = &mut next.manifest;
+        crate::release::check_names(
+            &m.documents
+                .iter()
+                .map(|d| d.path.clone())
+                .chain(m.attachments.values().cloned())
+                .collect::<Vec<_>>(),
+        )?;
         m.revision = self.next_membership_revision()?;
         let after = manifest::write_project(m)?;
         project_io::validate_project(&next)?;
+        if preview {
+            return Ok(notes);
+        }
         journal::publish(
             project,
             &before,
             after.as_bytes(),
-            copies,
+            (copies, generated),
             deletes,
             || {
                 for (path, stamp) in &checks {
@@ -414,6 +524,10 @@ impl Engine {
             },
             || project_io::save_one(project, &next, next.manifest.id),
         )?;
+        if design {
+            self.undo.clear();
+            self.redo.clear();
+        }
         for item in self.undo.iter_mut().chain(&mut self.redo) {
             let prev = &mut item.state.manifest;
             prev.attachments = next.manifest.attachments.clone();
@@ -423,7 +537,7 @@ impl Engine {
         self.saved = next.clone();
         self.state = next;
         self.revision = self.revision.next();
-        Ok(())
+        Ok(notes)
     }
 }
 

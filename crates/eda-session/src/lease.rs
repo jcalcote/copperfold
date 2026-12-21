@@ -92,7 +92,41 @@ pub(crate) fn reserve_recovery(paths: &[PathBuf]) -> Result<Recovery> {
     })
 }
 
+// A visible desktop and its host share one process. The desktop lends its
+// live free-file reservations only for the duration of a synchronous handoff.
+static HANDOFF: std::sync::Mutex<Vec<Lease>> = std::sync::Mutex::new(Vec::new());
+pub struct Handoff(Vec<PathBuf>);
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        HANDOFF
+            .lock()
+            .unwrap()
+            .retain(|l| !self.0.contains(&l.path));
+    }
+}
 impl Lease {
+    pub fn lend(files: Vec<Self>) -> Result<Handoff> {
+        let mut held = HANDOFF.lock().unwrap();
+        ensure!(
+            !files.iter().any(|f| held.iter().any(|l| l.path == f.path)),
+            "File handoff in progress"
+        );
+        let guard = Handoff(files.iter().map(|l| l.path.clone()).collect());
+        held.extend(files);
+        Ok(guard)
+    }
+    pub fn member(path: &Path) -> Result<Self> {
+        let path = normalized(path);
+        if let Some(lease) = HANDOFF.lock().unwrap().iter().find(|l| {
+            l.path == path
+                && !l._locks.is_empty()
+                && l.identity.as_deref() == Handle::from_path(&path).ok().as_ref()
+        }) {
+            return Ok(lease.clone());
+        }
+        Self::acquire(&path, false)
+    }
+
     /// Display name only. No reservation exists before the first Save As.
     pub fn unnamed(name: String) -> Self {
         Self {

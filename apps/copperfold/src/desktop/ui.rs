@@ -2338,6 +2338,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     && !self.documents.nav.constraint_focus,
                 egui::RichText::new(label).strong(),
             );
+            self.drop_free(&project);
             if project.clicked() || project.secondary_clicked() {
                 self.documents.nav.panel.attachment = None;
                 self.free.focus = None;

@@ -134,7 +134,7 @@ pub(crate) fn reserve_members(
 ) -> std::io::Result<Vec<crate::lease::Lease>> {
     manifest.documents.iter().map(|d|{
         let path=manifest_path.parent().unwrap().join(&d.path);
-        crate::lease::Lease::acquire(&path,false).map_err(|e| std::io::Error::other(
+        crate::lease::Lease::member(&path).map_err(|e| std::io::Error::other(
             format!("Cannot reserve {} · Save As or discard and close the free editor before opening the project. {e:#}",path.display())))
     }).collect()
 }

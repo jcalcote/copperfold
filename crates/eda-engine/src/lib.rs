@@ -26,6 +26,7 @@ pub mod eco;
 pub mod export;
 mod fixed_copper;
 pub mod fixture;
+pub mod free_symbols;
 pub mod geometry;
 mod gloss;
 pub mod hierarchy;

@@ -22,11 +22,15 @@ struct Row {
 struct Review {
     revision: ProjectRevision,
     change: Change,
+    notes: Option<Result<Vec<String>>>,
     error: String,
 }
 #[derive(Clone, Copy)]
 struct Drag(Id, egui::Id, ProjectRevision);
 
+fn file_kind(path: &Path) -> String {
+    attachments::kind(path).map_or_else(|| "Attachment".into(), |k| format!("{k:?}"))
+}
 impl Panel {
     fn launch(&mut self, path: &Path) -> Result<()> {
         let program = if cfg!(windows) {
@@ -103,7 +107,12 @@ impl DesktopApp {
                 self.review_membership(items.map(Change::Add));
             }
         }
-        let focus = self.documents.nav.panel.attachment;
+        let focus = self.documents.nav.panel.attachment.or_else(|| {
+            if self.free.focus.is_some() || self.documents.nav.constraint_focus {
+                return None;
+            }
+            self.documents.focus.and_then(|t| self.document_id(t))
+        });
         if ui
             .add_enabled(focus.is_some(), egui::Button::new("Exclude from Project…"))
             .clicked()
@@ -112,13 +121,30 @@ impl DesktopApp {
             ui.close();
         }
     }
-    fn review_remove(&mut self, ids: Vec<Id>) {
+    pub(super) fn review_remove(&mut self, ids: Vec<Id>) {
         let Some(s) = &self.state else { return };
         let items = ids
             .into_iter()
             .map(|id| {
-                Removal::review(&self.client.record.manifest_path, s, id)
-                    .with_context(|| s.manifest.attachments.get(&id).cloned().unwrap_or_default())
+                ensure!(
+                    !self.documents.pending.contains_key(&id)
+                        && !self.documents.dirty.contains(&id),
+                    "Save or discard edits separately and retry"
+                );
+                Removal::review(&self.client.record.manifest_path, s, id).with_context(|| {
+                    s.manifest
+                        .attachments
+                        .get(&id)
+                        .or_else(|| {
+                            s.manifest
+                                .documents
+                                .iter()
+                                .find(|d| d.id == id)
+                                .map(|d| &d.path)
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| id.to_string())
+                })
             })
             .collect::<Result<Vec<_>>>();
         self.review_membership(items.map(|items| Change::Remove {
@@ -126,17 +152,18 @@ impl DesktopApp {
             delete: false,
         }));
     }
-    fn review_membership(&mut self, result: Result<Change>) {
+    pub(super) fn review_membership(&mut self, result: Result<Change>) {
         if let Some(revision) = self.revision {
             match result {
                 Ok(change) => {
                     self.documents.nav.panel.review = Some(Review {
                         revision,
                         change,
+                        notes: None,
                         error: String::new(),
                     })
                 }
-                Err(e) => self.status = format!("No membership changes · {e:#}"),
+                Err(e) => self.open_feedback(format!("No membership changes · {e:#}")),
             }
         }
     }
@@ -149,6 +176,61 @@ impl DesktopApp {
                 && !self.flow.dirty(1),
             "Save or discard project drafts separately and retry"
         );
+        let root = self
+            .client
+            .record
+            .manifest_path
+            .parent()
+            .unwrap()
+            .to_owned();
+        let mut loans = vec![];
+        let mut detached = vec![];
+        let mut additions = vec![];
+        let mut promoted = None;
+        let active = self.active_view();
+        match &change {
+            Change::Add(items) => {
+                for item in items {
+                    if let Some(l) = self.free.source_lease(&item.source)? {
+                        loans.push(l);
+                    }
+                    if attachments::kind(&item.source).is_some() {
+                        let dest = root.join(&item.path);
+                        ensure!(
+                            dest == item.source || self.free.existing(&dest).is_none(),
+                            "Destination already open"
+                        );
+                        additions.push((item.path.clone(), self.free.existing(&dest)));
+                    }
+                }
+            }
+            Change::Remove { items, delete } => {
+                for i in items {
+                    if let Some(m) = self.members().into_iter().find(|m| m.id == i.id) {
+                        if m.view == EditorView::Document(Tab::Schematic) {
+                            promoted = self.documents.full_schematic.as_ref().and_then(|s| {
+                                s.sheets
+                                    .iter()
+                                    .filter_map(|p| p.file.map(|(id, _)| id))
+                                    .find(|id| !items.iter().any(|i| i.id == *id))
+                            });
+                        }
+                        if !delete && self.documents.nav.order.contains(&m.view) {
+                            let path = root.join(&i.path);
+                            let held = self
+                                .free
+                                .members
+                                .iter()
+                                .find(|(id, l)| *id == i.id && l.matches(&path))
+                                .map(|(_, l)| l.clone());
+                            detached.push((m.view, free::Snapshot::read_reserved(&path, held)?));
+                        }
+                    }
+                }
+            }
+            Change::Move { .. } => {}
+        }
+        let _handoff = free::Lease::lend(loans)?;
         let result = self.client.request(Operation::SaveMembership {
             expected_revision: revision,
             change,
@@ -157,6 +239,59 @@ impl DesktopApp {
             anyhow::bail!("{e}")
         }
         self.refresh();
+        self.reserve_members()?;
+        let mut activate = None;
+        for (view, file) in detached {
+            let key = self.free.detached(file);
+            let to = EditorView::Free(key);
+            self.documents.nav.replace(view, to);
+            if Some(view) == active {
+                activate = Some(to);
+            }
+        }
+        if let Some(id) = promoted
+            && self.document_id(Tab::Schematic) == Some(id)
+        {
+            let from = EditorView::Document(Tab::Child(id));
+            let to = EditorView::Document(Tab::Schematic);
+            self.documents.nav.replace(from, to);
+            if self.tab == Tab::Child(id) {
+                self.tab = Tab::Schematic;
+            }
+            for t in &mut self.documents.tabs {
+                if *t == Tab::Child(id) {
+                    *t = Tab::Schematic;
+                }
+            }
+            if Some(from) == active {
+                activate = Some(to);
+            }
+        }
+        for (path, free) in additions {
+            if let Some(m) = self.members().into_iter().find(|m| {
+                self.state.as_ref().is_some_and(|s| {
+                    s.manifest
+                        .documents
+                        .iter()
+                        .any(|d| d.id == m.id && d.path == path)
+                })
+            }) {
+                if let Some(id) = free {
+                    self.documents.nav.replace(EditorView::Free(id), m.view);
+                    self.free.remove(id);
+                }
+                if let EditorView::Document(tab) = m.view
+                    && !self.documents.tabs.contains(&tab)
+                {
+                    self.documents.tabs.push(tab);
+                }
+                activate = Some(m.view);
+            }
+        }
+        if let Some(view) = activate {
+            self.activate(view);
+        }
+        self.sync_navigation();
         self.documents.nav.panel.attachment = None;
         self.status = "Project membership saved".into();
         Ok(())
@@ -190,18 +325,18 @@ impl DesktopApp {
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-240.).max(100.)).show(ui,|ui|{
                 match &mut r.change{
                     Change::Add(items)=>{
-                        ui.label("Attachments only. Design formats stay as files without import. Copies are independent and will not track later source edits.");
+                        ui.label("Copies are independent and will not track later source edits. Other formats join as attachments only.");
                         for item in items{
                             ui.separator();
-                            ui.label(format!("Attachment · {}",item.source.display()));
-                            ui.text_edit_singleline(&mut item.path);
+                            ui.label(format!("{} · {}",file_kind(&item.source),item.source.display()));
+                            if ui.text_edit_singleline(&mut item.path).changed(){r.notes=None;r.error.clear();}
                             let dest=root.join(&item.path);
                             ui.label(format!("{} · {}",if dest==item.source{"Join in place"}else{"Copy to"},dest.display()));
                         }
                     }
                     Change::Remove{items,delete}=>{
                         for i in items.iter(){
-                            ui.label(format!("Attachment · {}{}",root.join(&i.path).display(),if i.missing(){" (missing)"}else{""}));
+                            ui.label(format!("{} · {}{}",file_kind(Path::new(&i.path)),root.join(&i.path).display(),if i.missing(){" (missing)"}else{""}));
                         }
                         ui.separator();
                         ui.radio_value(delete,false,"Exclude from Project · keep files on disk");
@@ -212,11 +347,29 @@ impl DesktopApp {
                     }
                     Change::Move{..}=>unreachable!()
                 }
+                if r.notes.is_none() && let Some(s)=&self.state{
+                    let mut full=s.clone();
+                    if let Some(sch)=&self.documents.full_schematic{full.schematic=sch.clone();}
+                    r.notes=Some(eda_engine::Engine::new(full).preview_membership(&self.client.record.manifest_path,r.change.clone()));
+                }
+                match &r.notes{
+                    Some(Ok(lines))=>{
+                        for line in lines{ui.label(line);}
+                        let design=match &r.change {
+                            Change::Add(items)=>items.iter().any(|i|attachments::kind(&i.source).is_some()),
+                            Change::Remove{items,..}=>items.iter().any(|i|attachments::kind(Path::new(&i.path)).is_some()),
+                            Change::Move{..}=>false
+                        };
+                        if design{ui.label("Saving design membership clears undo history.");}
+                    }
+                    Some(Err(e))=>{ui.colored_label(ui.visuals().error_fg_color,format!("{e:#}"));}
+                    None=>{}
+                }
             });
             if !r.error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&r.error);}
             ui.horizontal(|ui|{
                 cancel|=ui.button("Cancel").clicked();
-                confirm=ui.button(button).clicked();
+                confirm=ui.add_enabled(matches!(r.notes,Some(Ok(_))),egui::Button::new(button)).clicked();
             });
         });
         if !cancel && !response.should_close() {
@@ -530,4 +683,61 @@ fn toggle(ui: &egui::Ui, id: egui::Id, open: bool) -> bool {
     h.set_open(open);
     h.store(ui.ctx());
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eda_engine::fixture;
+    use eda_format::{cfb, model_codec, project_io};
+    use eda_session::owner::SessionMode;
+    #[test]
+    fn handoff_preserves_open_tab_and_reservations_on_failure_and_exclusion() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("handoff").tempdir()?;
+        let project = root.path().join("Demo.edaproj");
+        project_io::save_all(&project, &fixture::project_only("Demo"))?;
+        let host = Host::start(&project, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(
+            Client::attach_as(&project, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        );
+        let file = root.path().join("Free.edasch");
+        let sch = fixture::empty_project("Source").schematic;
+        cfb::write(&file, &model_codec::encode_schematic(&sch)?)?;
+        let id = app
+            .free
+            .detached(free::Snapshot::read_reserved(&file, None)?);
+        app.activate_free(id);
+        app.sync_navigation();
+        let rev = app.revision.unwrap();
+        let add = Addition::review(&project, file.clone())?;
+        assert!(
+            app.save_membership(rev.next(), Change::Add(vec![add.clone()]))
+                .is_err()
+        );
+        assert_eq!(app.active_view(), Some(EditorView::Free(id)));
+        assert!(free::Lease::acquire(&file, true).is_err());
+        app.save_membership(rev, Change::Add(vec![add]))?;
+        assert_eq!(app.free.existing(&file), None);
+        assert_eq!(
+            app.active_view(),
+            Some(EditorView::Document(Tab::Schematic))
+        );
+        assert!(free::Lease::acquire(&file, true).is_err());
+        let rm = Removal::review(&project, app.state.as_ref().unwrap(), sch.id)?;
+        app.save_membership(
+            app.revision.unwrap(),
+            Change::Remove {
+                items: vec![rm],
+                delete: false,
+            },
+        )?;
+        assert_eq!(
+            app.active_view(),
+            Some(EditorView::Free(app.free.existing(&file).unwrap()))
+        );
+        assert!(free::Lease::acquire(&file, true).is_err());
+        assert!(project_io::load_project(&project)?.schematic.id.is_nil());
+        Ok(())
+    }
 }

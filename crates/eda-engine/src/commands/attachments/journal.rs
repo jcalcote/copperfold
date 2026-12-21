@@ -65,13 +65,16 @@ pub fn recover<T>(project: &Path, reserve: impl FnOnce(&[PathBuf]) -> Result<T>)
         let member = relative(root, name)?;
         let staged = dir.join(idx.to_string());
         ensure!(
-            independent(&member, project)?
-                && !m.documents.iter().any(|d| key(&d.path) == key(name)),
+            independent(&member, project)?,
             "Protected attachment path · {name}"
         );
         let expected = committed != intent.delete;
         ensure!(
-            expected == m.attachments.values().any(|p| p == name),
+            expected
+                == (m.attachments.values().any(|p| p == name)
+                    || m.documents
+                        .iter()
+                        .any(|d| d.path == *name && kind(&member) == Some(d.kind))),
             "Attachment membership changed · {name}"
         );
         if !staged.try_exists()? {
@@ -111,11 +114,12 @@ pub fn recover<T>(project: &Path, reserve: impl FnOnce(&[PathBuf]) -> Result<T>)
     fs::remove_dir(retired)?;
     Ok(())
 }
+type Copies = (Vec<(PathBuf, String, String)>, Vec<(String, Vec<u8>)>);
 pub(super) fn publish(
     project: &Path,
     before: &[u8],
     after: &[u8],
-    copies: Vec<(PathBuf, String, String)>,
+    (copies, generated): Copies,
     deletes: Vec<String>,
     check: impl FnOnce() -> Result<()>,
     save: impl FnOnce() -> Result<(), eda_format::FormatError>,
@@ -140,6 +144,11 @@ pub(super) fn publish(
         let (current, b) = inspect(&src)?;
         ensure!(current == stamp, "Source changed · {name}");
         stage(&temp.path().join(i.to_string()), &b)?;
+        hashes.push(digest(&b));
+        names.push(name);
+    }
+    for (name, b) in generated {
+        stage(&temp.path().join(names.len().to_string()), &b)?;
         hashes.push(digest(&b));
         names.push(name);
     }
@@ -205,6 +214,91 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_restart_reserves_complete_batch_on_both_sides_of_commit() -> Result<()> {
+        for committed in [false, true] {
+            for delete in [false, true] {
+                let tmp = tempfile::Builder::new().prefix("mixed").tempdir()?;
+                let project = tmp.path().join("Demo.edaproj");
+                let empty = crate::fixture::project_only("Demo");
+                let mut with_files = empty.clone();
+                let source = crate::fixture::empty_project("Source");
+                with_files.output_job = source.output_job;
+                with_files.manifest.documents.push(
+                    source
+                        .manifest
+                        .documents
+                        .into_iter()
+                        .find(|d| d.kind == DocumentKind::OutputJob)
+                        .unwrap(),
+                );
+                with_files
+                    .manifest
+                    .attachments
+                    .insert(Id::new_v4(), "doc.txt".into());
+                with_files.manifest.update_membership();
+                let before = manifest::write_project(if delete {
+                    &with_files.manifest
+                } else {
+                    &empty.manifest
+                })?;
+                let after = manifest::write_project(if delete {
+                    &empty.manifest
+                } else {
+                    &with_files.manifest
+                })?;
+                fs::write(&project, if committed { &after } else { &before })?;
+                let dir = directory(&project);
+                fs::create_dir_all(&dir)?;
+                let mut i = Intent {
+                    prior: digest(before.as_bytes()),
+                    target: digest(after.as_bytes()),
+                    delete,
+                    names: vec![
+                        "doc.txt".into(),
+                        with_files.manifest.documents[0].path.clone(),
+                    ],
+                    hashes: vec![],
+                };
+                for (index, bytes) in [
+                    b"review".to_vec(),
+                    manifest::write_output_job(&with_files.output_job)?.into_bytes(),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let path = dir.join(index.to_string());
+                    fs::write(&path, &bytes)?;
+                    i.hashes.push(digest(&bytes));
+                    if !delete {
+                        fs::hard_link(path, tmp.path().join(&i.names[index]))?;
+                    }
+                }
+                fs::write(dir.join("intent"), serde_json::to_vec(&i)?)?;
+                assert!(
+                    recover(&project, |paths| -> Result<()> {
+                        assert!(paths.contains(&tmp.path().join(&i.names[1])));
+                        bail!("Held lease")
+                    })
+                    .is_err()
+                );
+                assert!(pending(&project) && dir.join("0").exists() && dir.join("1").exists());
+                recover(&project, |_| Ok(()))?;
+                assert_eq!(
+                    project_io::load_project(&project)?,
+                    if committed != delete {
+                        with_files
+                    } else {
+                        empty
+                    }
+                );
+                for n in i.names {
+                    assert_eq!(tmp.path().join(n).exists(), committed != delete);
+                }
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn restart_detects_changes_and_recovers_interrupted_delete_and_copy() -> Result<()> {
         let temp = tempfile::Builder::new().prefix("membership").tempdir()?;

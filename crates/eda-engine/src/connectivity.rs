@@ -275,6 +275,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             label.id,
         ));
     }
+    let automatic = state.manifest.automatic_root().is_some();
+    let flat = automatic && state.schematic.sheets.iter().any(|p| !p.ports.is_empty());
+    let mut horizontal = HashMap::new();
     let mut terminal_pairs = Vec::new();
     let mut terminals = Vec::new();
     for sheet in &state.schematic.sheets {
@@ -284,6 +287,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
             let node = add(sheet.id, port.position);
             terminals.push((node, port));
+            if flat && let Some(previous) = horizontal.insert(port.name.to_lowercase(), node) {
+                terminal_pairs.push((node, previous));
+            }
             if sheet.port_label_links {
                 for (label, owner, name, _) in &labels {
                     if *owner == sheet.id && *name == port.name {
@@ -387,7 +393,17 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             {
                 groups.join(previous, *node);
             }
-            if let Some(first) = name_anchor.insert((*sheet, key(name)), *node) {
+            if let Some(first) = name_anchor.insert(
+                (
+                    if automatic && !flat {
+                        Id::nil()
+                    } else {
+                        *sheet
+                    },
+                    key(name),
+                ),
+                *node,
+            ) {
                 groups.join(first, *node);
             }
         }
@@ -523,6 +539,43 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         });
         net.pins
             .sort_by_key(|pin| (pin.component_id, pin.symbol_pin_id));
+    }
+    if flat {
+        let mut counts = HashMap::new();
+        for n in &nets {
+            for name in &n.names {
+                *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+            }
+        }
+        // Use the label identity, never panel order, geometry or sheet title.
+        // A wire edit must not rename an otherwise unchanged PCB net.
+        let labels: std::collections::HashSet<_> = state
+            .schematic
+            .labels
+            .iter()
+            .filter(|l| !l.global)
+            .map(|l| l.id)
+            .collect();
+        let mut used: std::collections::HashSet<_> = counts.keys().cloned().collect();
+        nets.sort_by_key(|n| {
+            n.drawing_ids
+                .iter()
+                .find(|id| labels.contains(*id))
+                .copied()
+        });
+        for n in &mut nets {
+            if let Some(id) = n.drawing_ids.iter().find(|id| labels.contains(*id)) {
+                for name in &mut n.names {
+                    if counts[&name.to_lowercase()] > 1 {
+                        let mut candidate = format!("{name}_{:08x}", id.as_fields().0);
+                        while !used.insert(candidate.to_lowercase()) {
+                            candidate.push('_');
+                        }
+                        *name = candidate;
+                    }
+                }
+            }
+        }
     }
     nets.sort_by_key(|net| {
         net.pins

@@ -94,12 +94,13 @@ pub(super) struct Files {
     pub members: Vec<(Id, Lease)>,
     progress: Option<(usize, std::time::Instant)>,
 }
-struct Snapshot {
+pub(super) struct Snapshot {
     key: Id,
     lease: Lease,
     kind: usize,
     data: Content,
     draft: Option<Draft>,
+    settings_digest: Option<[u8; 32]>,
 }
 enum Content {
     Library(Box<parts::Library>),
@@ -108,6 +109,9 @@ enum Content {
 }
 impl Snapshot {
     fn read(path: &Path) -> Result<Self> {
+        Self::read_reserved(path, None)
+    }
+    pub(super) fn read_reserved(path: &Path, held: Option<Lease>) -> Result<Self> {
         let kind = TYPES
             .iter()
             .position(|(ext, _)| {
@@ -115,7 +119,9 @@ impl Snapshot {
                     .is_some_and(|x| x.eq_ignore_ascii_case(ext))
             })
             .context("Unsupported type. Choose a native Copperfold file.")?;
-        let lease = if kind < 2 {
+        let lease = if let Some(l) = held {
+            l
+        } else if kind < 2 {
             Lease::inspect(path)?
         } else {
             Lease::acquire(path, false)?
@@ -130,6 +136,8 @@ impl Snapshot {
             Handle::from_path(&lease.path)? == **lease.identity.as_ref().unwrap(),
             "File changed during open"
         );
+        use sha2::Digest;
+        let settings_digest = (kind >= 4).then(|| sha2::Sha256::digest(&bytes).into());
         let mut draft = None;
         let data = match kind {
             0 => {
@@ -265,6 +273,7 @@ impl Snapshot {
             lease,
             data,
             draft,
+            settings_digest,
         })
     }
     fn label(&self) -> String {
@@ -702,6 +711,36 @@ impl Files {
     pub fn views(&self) -> impl Iterator<Item = EditorView> + '_ {
         self.tabs.iter().map(|s| Free(s.key))
     }
+    pub(super) fn source_lease(&self, path: &Path) -> Result<Option<Lease>> {
+        let Some(tab) = self.tabs.iter().find(|s| s.lease.matches(path)) else {
+            return Ok(None);
+        };
+        ensure!(
+            !tab.dirty(),
+            "Save {} separately and retry Add to Project",
+            path.display()
+        );
+        if let Some(d) = &tab.draft {
+            d.check_source(&tab.lease)?;
+        } else {
+            use sha2::Digest;
+            ensure!(
+                tab.settings_digest == Some(sha2::Sha256::digest(std::fs::read(path)?).into())
+                    && Handle::from_path(path).ok().as_ref() == tab.lease.identity.as_deref(),
+                "Source changed · reopen {}",
+                path.display()
+            );
+        }
+        Ok(Some(tab.lease.clone()))
+    }
+    pub(super) fn detached(&mut self, mut file: Snapshot) -> Id {
+        if let Some(d) = &mut file.draft {
+            d.released(&file.lease);
+        }
+        let id = file.key;
+        self.tabs.push(file);
+        id
+    }
     pub fn existing(&self, path: &Path) -> Option<Id> {
         self.tabs
             .iter()
@@ -731,7 +770,13 @@ impl Files {
             .find(|s| Some(s.key) == self.active)
             .is_some_and(|s| s.show(ui))
     }
-    fn tree(&mut self, ui: &mut egui::Ui, search: &str, prefs: &Preferences) -> Tree {
+    fn tree(
+        &mut self,
+        ui: &mut egui::Ui,
+        search: &str,
+        prefs: &Preferences,
+        project: Option<&str>,
+    ) -> Tree {
         let mut action = Tree::None;
         let mut focus = self.focus;
         if self.tabs.is_empty() {
@@ -764,7 +809,8 @@ impl Files {
                                         self.active == Some(s.key),
                                         format!("     {}", self.short_label(s.key)),
                                     )
-                                    .truncate(),
+                                    .truncate()
+                                    .sense(egui::Sense::click_and_drag()),
                                 )
                                 .on_hover_text(s.label())
                             })
@@ -789,7 +835,18 @@ impl Files {
                                 egui::StrokeKind::Inside,
                             );
                         }
+                        if project.is_some() {
+                            r.dnd_set_drag_payload(Transfer(s.key));
+                        }
                         r.context_menu(|ui| {
+                            if let Some(name) = project {
+                                ui.menu_button("Add to Project", |ui| {
+                                    if ui.button(name).clicked() {
+                                        action = Tree::Add(s.key);
+                                        ui.close();
+                                    }
+                                });
+                            }
                             if s.draft.is_some()
                                 && let Some(a) = save_menu(ui)
                             {
@@ -817,7 +874,9 @@ impl Files {
         action
     }
 }
+struct Transfer(Id);
 enum Tree {
+    Add(Id),
     None,
     Focus,
     Open(Vec<Id>),
@@ -871,14 +930,51 @@ impl DesktopApp {
             .iter()
             .any(|s| Some(s.key) == self.free.active && s.kind == 3)
     }
+    pub(super) fn drop_free(&mut self, r: &egui::Response) {
+        if !self.documents.project_closed && r.dnd_hover_payload::<Transfer>().is_some() {
+            r.ctx.layer_painter(r.layer_id).rect_stroke(
+                r.rect,
+                2.,
+                (2., Color32::LIGHT_BLUE),
+                egui::StrokeKind::Inside,
+            );
+            if let Some(transfer) = r.dnd_release_payload::<Transfer>() {
+                self.transfer_free(transfer.0);
+            }
+        }
+    }
+    fn transfer_free(&mut self, id: Id) {
+        if let Some(tab) = self.free.tabs.iter().find(|s| s.key == id) {
+            if tab.dirty() {
+                self.open_feedback(
+                    "Save the Free Document separately and retry Add to Project.".into(),
+                );
+                return;
+            }
+            use eda_engine::commands::attachments::{Addition, Change};
+            let result =
+                Addition::review(&self.client.record.manifest_path, tab.lease.path.clone())
+                    .map(|item| Change::Add(vec![item]));
+            self.review_membership(result);
+        }
+    }
     pub(super) fn free_tree(&mut self, ui: &mut egui::Ui, search: &str) {
-        let action = self.free.tree(ui, search, &self.preferences);
+        let action = self.free.tree(
+            ui,
+            search,
+            &self.preferences,
+            self.state
+                .as_ref()
+                .filter(|_| !self.documents.project_closed)
+                .map(|s| s.manifest.name.as_str()),
+        );
         if !matches!(action, Tree::None) {
             self.documents.nav.panel.attachment = None;
             self.documents.focus = None;
             self.documents.nav.constraint_focus = false;
         }
         match action {
+            Tree::Add(id) => self.transfer_free(id),
             Tree::Open(ids) => {
                 if ids.len() > 1 {
                     self.free.progress = Some((ids.len(), std::time::Instant::now()));
@@ -919,7 +1015,7 @@ impl DesktopApp {
             }) {
                 lease.clone()
             } else {
-                Lease::acquire(&path, false)
+                Lease::member(&path)
                     .with_context(|| format!("Cannot reserve {}", path.display()))?
             };
             members.push((d.id, lease));
@@ -1053,8 +1149,12 @@ impl DesktopApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if let Some(s) = &self.state {
-                            ui.strong(&s.manifest.name)
-                                .context_menu(|ui| self.project_close_menu(ui));
+                            let row = ui.strong(&s.manifest.name);
+                            self.drop_free(&row);
+                            row.context_menu(|ui| {
+                                self.membership_buttons(ui);
+                                self.project_close_menu(ui);
+                            });
                         }
                         self.member_tree(ui);
                     });
@@ -1326,7 +1426,7 @@ impl Files {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        match self.tree(ui, &nav.search.trim().to_lowercase(), prefs) {
+                        match self.tree(ui, &nav.search.trim().to_lowercase(), prefs, None) {
                             Tree::Open(ids) => {
                                 if ids.len() > 1 {
                                     self.progress = Some((ids.len(), std::time::Instant::now()));

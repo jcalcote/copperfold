@@ -320,3 +320,54 @@ empty sheet. Missing dependencies, conflicting identities, unknown versions,
 unexpected payload fields and invalid integrity block free editing. Older
 project schematics continue to resolve their libraries through the project
 session. Transfer into a project must reconcile these definitions first.
+
+### Reviewed native membership · R02b4 B · 2026-12-21
+
+[Local project membership](retro-02-membership.md) extends the membership
+journal to native documents, including mixed selections and generated
+libraries. The manifest still commits the whole change. A new file keeps
+its native identity and bytes. A local independent file can join in place.
+A required native member must exist even when an attachment can be missing.
+The library pair can remain alone, including after exclusion of the last
+board or sheet. Removing the pair remains a separate reviewed action.
+Copy Files inputs listed as attachments remain required for generation.
+
+When a second independent schematic joins the project,
+`[extension.automatic]` stores the quoted primary schematic UUID in
+`primary`. Each independent file stores one page without child ownership.
+On load, the engine assigns secondary document IDs and revisions to their
+in-memory pages for editing and per-file saves. It strips those assignments
+when encoding standalone pages. Display order has no electrical meaning.
+Excluding the primary promotes a surviving page without rewriting its file.
+Automatic recomputes at compile time. A port selects Flat and equal ports
+join while ordinary labels stay local. Without ports, equal labels join
+under Global. Conflicting local PCB names use a label identity suffix.
+Legacy and hierarchical projects without this section keep existing scope.
+Automatic rejects hierarchy, imported scope flags, local power and buses.
+
+The project validates free symbol streams with the free editor decoder.
+A new library pair contains the adopted symbols directly. For an existing
+pair, each new symbol joins through `[extension.local_symbols]` under its
+UUID. Its quoted JSON value holds the base library revision, insertion
+index and definition. This keeps the existing library file unchanged during
+membership publication. At that revision the project appends missing
+definitions in insertion order. The next library save writes the integrated
+library. A newer library revision takes precedence, including deletions.
+`[extension.free_source]` records source library UUID and display basename
+per adopted symbol. This allows placed multipart slots without an unused
+first gate and imported symbol-only definitions without physical assets.
+No installed library, original source path or global lookup is needed.
+
+A reviewed transfer checks numbered electrical lands and explicit bindings
+against the destination library pair. Unsupported swapped mappings require
+resolution before transfer. An equivalent imported symbol can retain its
+complete physical metadata in the project while the new occurrence remains
+unbound. Project saves refresh the free cache for the remaining unbound
+symbols. A page that requires project bindings or has no remaining symbols
+drops the free-only cache and retains unrelated optional streams.
+
+When the pair is excluded, its supplement and source sections move under
+`extension.detached_pair.<symbol UUID>.<footprint UUID>` with SHA-256
+digests of both files. Re-adding the exact pair reactivates those definitions.
+The review identifies the retained project data. These records contain no
+path back to the source directory.

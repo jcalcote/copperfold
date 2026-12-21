@@ -28,16 +28,6 @@ impl DesktopApp {
             })
         }
     }
-    pub(in super::super) fn remove_bom(&mut self) {
-        if let Some(expected_revision) = self.revision {
-            self.request(Operation::RemoveBom { expected_revision });
-            if self.document_id(Tab::Bom).is_none() {
-                self.bom_editor = Default::default();
-                self.status =
-                    "Removed ActiveBOM from project. File and design approvals retained.".into();
-            }
-        }
-    }
     pub(in super::super) fn bom_creation(&mut self, ctx: &egui::Context) {
         let Some(mut c) = self.bom_creation.take() else {
             return;

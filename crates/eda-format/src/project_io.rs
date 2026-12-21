@@ -93,7 +93,15 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 if doc.id != reference.id {
                     return Err(FormatError::Invalid("schematic ID mismatch".into()));
                 }
-                let model = decode_schematic(&doc)?;
+                let mut model = decode_schematic(&doc)?;
+                if manifest.automatic_root().is_some_and(|id| id != doc.id) {
+                    if model.sheets.len() != 1 || model.sheets[0].file.is_some() {
+                        return Err(FormatError::Invalid(
+                            "Expected an independent schematic".into(),
+                        ));
+                    }
+                    model.sheets[0].file = Some((doc.id, doc.revision));
+                }
                 if model.sheets.iter().any(|s| s.file.is_some()) {
                     if model.sheets.len() != 1
                         || model.sheets[0].file != Some((doc.id, doc.revision))
@@ -182,11 +190,13 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
         }
         schematic.replace_document(doc.id, Some(doc));
     }
+    let mut symbols = symbols.unwrap_or_default();
+    apply_symbol_supplement(&manifest, &mut symbols)?;
     let state = ProjectState {
         manifest,
         schematic,
         pcb: pcb.unwrap_or_default(),
-        symbols: symbols.unwrap_or_default(),
+        symbols,
         footprints: footprints.unwrap_or_default(),
         drawings,
         active_bom,
@@ -194,6 +204,33 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     };
     validate_project(&state)?;
     Ok(state)
+}
+
+/// Apply only definitions associated with this library generation.
+pub fn apply_symbol_supplement(
+    manifest: &eda_model::Manifest,
+    symbols: &mut eda_model::SymbolLibrary,
+) -> Result<(), FormatError> {
+    if let Some(cache) = manifest.extensions.get("extension.local_symbols") {
+        let mut additions = Vec::new();
+        for (key, value) in cache {
+            let (base, index, symbol): (u64, usize, eda_model::Symbol) =
+                serde_json::from_str::<String>(value)
+                    .and_then(|v| serde_json::from_str(&v))
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?;
+            if symbol.id.to_string() != *key {
+                return Err(FormatError::Invalid("Project symbol identity".into()));
+            }
+            if base == symbols.revision && !symbols.symbols.iter().any(|s| s.id == symbol.id) {
+                additions.push((index, symbol));
+            }
+        }
+        additions.sort_by_key(|(index, _)| *index);
+        symbols
+            .symbols
+            .extend(additions.into_iter().map(|(_, s)| s));
+    }
+    Ok(())
 }
 
 fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
@@ -211,6 +248,36 @@ fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
         }
         _ => true,
     }
+}
+
+pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
+    if !state
+        .manifest
+        .extensions
+        .contains_key("extension.automatic")
+    {
+        return Ok(());
+    }
+    let sch = &state.schematic;
+    if state.manifest.automatic_root() != Some(sch.id)
+        || sch.sheets.iter().filter(|p| p.file.is_none()).count() != 1
+        || sch.sheets.iter().any(|p| {
+            !p.symbols.is_empty()
+                || p.auto_net_names
+                || p.port_label_links
+                || !p.buses.is_empty()
+                || p.ports.iter().any(|t| t.name.contains(['[', ']']))
+        })
+        || sch.labels.iter().any(|l| {
+            (l.power.is_some() && !l.global && !l.is_power_flag()) || l.name.contains(['[', ']'])
+        })
+    {
+        return Err(FormatError::Invalid(
+            "Automatic independent sheets cannot mix hierarchy, imports, buses or local power"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
@@ -242,6 +309,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             )));
         }
     }
+    validate_automatic(state)?;
     let sheet_ids: HashSet<_> = state.schematic.sheets.iter().map(|item| item.id).collect();
     let symbols: HashMap<_, _> = state
         .symbols
@@ -431,7 +499,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
     }
     for sheet in &state.schematic.sheets {
-        if sheet.file.is_some() != parents.contains_key(&sheet.id) {
+        if state.manifest.automatic_root().is_none()
+            && sheet.file.is_some() != parents.contains_key(&sheet.id)
+        {
             return Err(FormatError::Invalid(
                 "sheet requires exactly one parent or root ownership".into(),
             ));
@@ -664,15 +734,20 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         if let Some(u) = s.unit {
             if u.style == 0
                 || !definitions.insert((u.family, u.number, u.style))
-                || !symbols
-                    .get(&u.family)
-                    .is_some_and(|r| r.unit.is_some_and(|v| v.family == u.family))
+                || !state
+                    .manifest
+                    .extensions
+                    .get("extension.free_source")
+                    .is_some_and(|t| t.contains_key(&s.id.to_string()))
+                    && !symbols
+                        .get(&u.family)
+                        .is_some_and(|r| r.unit.is_some_and(|v| v.family == u.family))
             {
                 return Err(FormatError::Invalid(
                     "duplicate or orphan library part".into(),
                 ));
             }
-            if u.number == 0 || !symbols.contains_key(&u.family) {
+            if u.number == 0 || u.family.is_nil() {
                 return Err(FormatError::Invalid("invalid library unit".into()));
             }
             for pin in &s.pins {
@@ -699,7 +774,14 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     }
     for symbol in &state.symbols.symbols {
         unique(symbol.id)?;
-        if let Some(origin) = &symbol.import {
+        if let Some(origin) = &symbol.import
+            && !(origin.footprint_id.is_nil()
+                && state
+                    .manifest
+                    .extensions
+                    .get("extension.free_source")
+                    .is_some_and(|t| t.contains_key(&symbol.id.to_string())))
+        {
             if origin.bodies.len() > 256 || !origin.bodies.iter().all(|b| b.valid()) {
                 return Err(FormatError::Invalid("Invalid 3D body geometry".into()));
             }
@@ -871,14 +953,94 @@ fn cfb_bytes(doc: &cfb::NativeDocument, root: &Path) -> Result<Vec<u8>, FormatEr
     result
 }
 
+// A free-sheet cache is versioned data, not an opaque optional stream.
+// Keep it for wholly unbound sheets and refresh only the referenced models.
+// A bound page must resolve the actual package from its project libraries.
+fn refresh_free_symbols(
+    doc: &mut cfb::NativeDocument,
+    state: &ProjectState,
+) -> Result<(), FormatError> {
+    const STREAM: &str = "Copperfold/FreeSymbols";
+    let Some(bytes) = doc.extra_streams.get(STREAM) else {
+        return Ok(());
+    };
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Cached {
+        library: Id,
+        basename: String,
+        symbol: eda_model::Symbol,
+    }
+    let invalid = || FormatError::Invalid("Unsupported or damaged free symbol cache".into());
+    if !bytes.starts_with(b"CFSY\x01")
+        || bytes.len() < 37
+        || Sha256::digest(&bytes[37..])[..] != bytes[5..37]
+    {
+        return Err(invalid());
+    }
+    let (id, mut definitions): (Id, Vec<Cached>) =
+        serde_json::from_slice(&bytes[37..]).map_err(|_| invalid())?;
+    if id != doc.id
+        || serde_json::to_vec(&(id, &definitions)).map_err(|_| invalid())? != bytes[37..]
+    {
+        return Err(invalid());
+    }
+    let sch = decode_schematic(doc)?;
+    let mut needed: HashSet<_> = sch.components.iter().map(|c| c.symbol_id).collect();
+    let mut bound = sch.components.iter().any(|c| c.footprint_id.is_some());
+    definitions.retain_mut(|d| {
+        if !needed.remove(&d.symbol.id) {
+            return false;
+        }
+        if let Some(symbol) = state.symbols.symbols.iter().find(|x| x.id == d.symbol.id) {
+            d.symbol = symbol.clone();
+            if let Some(o) = &mut d.symbol.import {
+                o.bodies.clear();
+                o.step_model = None;
+                o.spice_models.clear();
+                o.datasheet_pdf.clear();
+                o.alternate_footprint_ids.clear();
+                o.footprint_id = Id::nil();
+            }
+        } else {
+            bound = true;
+        }
+        true
+    });
+    if bound || !needed.is_empty() || definitions.is_empty() {
+        if !sch
+            .components
+            .iter()
+            .all(|c| state.symbols.symbols.iter().any(|s| s.id == c.symbol_id))
+        {
+            return Err(invalid());
+        }
+        doc.extra_streams.remove(STREAM);
+    } else {
+        let data = serde_json::to_vec(&(id, &definitions)).map_err(|_| invalid())?;
+        if data.len() > 16 * 1024 * 1024 {
+            return Err(FormatError::TooLarge);
+        }
+        let mut out = b"CFSY\x01".to_vec();
+        out.extend(Sha256::digest(&data));
+        out.extend(data);
+        doc.extra_streams.insert(STREAM.into(), out);
+    }
+    Ok(())
+}
+
 fn native_bytes(
     path: &Path,
     mut doc: cfb::NativeDocument,
     root: &Path,
+    state: &ProjectState,
 ) -> Result<Vec<u8>, FormatError> {
     if path.exists() {
         let old = cfb::read(path)?;
         preserve_unknown(&old, &mut doc)?;
+        if doc.kind == 1 {
+            refresh_free_symbols(&mut doc, state)?;
+        }
         if old == doc {
             return Ok(fs::read(path)?);
         }
@@ -893,7 +1055,7 @@ pub fn render_rebound_board(
     scratch_root: &Path,
     state: &ProjectState,
 ) -> Result<Vec<u8>, FormatError> {
-    native_bytes(original, encode_pcb(&state.pcb)?, scratch_root)
+    native_bytes(original, encode_pcb(&state.pcb)?, scratch_root, state)
 }
 
 fn save_bytes(
@@ -954,12 +1116,18 @@ fn render_reference(
 ) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
     let path = document_path(root, reference, false)?;
     let mut doc = match reference.kind {
-        DocumentKind::Schematic => encode_schematic(
-            &state
+        DocumentKind::Schematic => {
+            let mut sch = state
                 .schematic
                 .document(reference.id)
-                .ok_or_else(|| FormatError::Invalid("missing schematic document".into()))?,
-        )?,
+                .ok_or_else(|| FormatError::Invalid("missing schematic document".into()))?;
+            if state.manifest.automatic_root().is_some() {
+                for p in &mut sch.sheets {
+                    p.file = None;
+                }
+            }
+            encode_schematic(&sch)?
+        }
         DocumentKind::Pcb => encode_pcb(&state.pcb)?,
         DocumentKind::SymbolLibrary => encode_symbols(&state.symbols)?,
         DocumentKind::FootprintLibrary => encode_footprints(&state.footprints)?,
@@ -1034,7 +1202,7 @@ fn render_reference(
     Ok((
         path.clone(),
         doc.revision,
-        native_bytes(&path, doc, root)?,
+        native_bytes(&path, doc, root, state)?,
         true,
     ))
 }

@@ -1505,6 +1505,8 @@ impl Engine {
         if optimize_wires && cleanup && inverse.is_none() {
             crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
         }
+        eda_format::project_io::validate_automatic(&next)
+            .map_err(|e| EngineError::Hierarchy(e.to_string()))?;
         if documents.contains(&next.schematic.id) && !next.schematic.channel_budget_ok() {
             return Err(EngineError::Hierarchy(
                 "Limit of 4096 additional compiled sheets exceeded".into(),
@@ -4648,7 +4650,21 @@ fn apply_with_binding(
             Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
         }
         Command::DeleteSchematicSelection { mut object_ids } => {
-            let block = crate::schematic_selection::Block::capture(state, &object_ids)?;
+            let mut drawings = object_ids.clone();
+            if state.manifest.automatic_root().is_some() {
+                for sheet in &mut state.schematic.sheets {
+                    sheet.ports.retain(|p| {
+                        !object_ids.contains(&p.id) || {
+                            drawings.retain(|id| *id != p.id);
+                            false
+                        }
+                    });
+                }
+            }
+            if drawings.is_empty() && !object_ids.is_empty() {
+                return Ok((object_ids, vec![state.schematic.id], vec![]));
+            }
+            let block = crate::schematic_selection::Block::capture(state, &drawings)?;
             let selected: std::collections::HashSet<_> = object_ids.iter().copied().collect();
             if selected.len() != object_ids.len() {
                 return Err(EngineError::InvalidGeometry);

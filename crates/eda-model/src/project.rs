@@ -361,6 +361,18 @@ impl Manifest {
         }
         Ok(())
     }
+    pub fn automatic_root(&self) -> Option<Id> {
+        serde_json::from_str(self.extensions.get("extension.automatic")?.get("primary")?).ok()
+    }
+    pub fn set_automatic(&mut self, id: Option<Id>) {
+        self.extensions.remove("extension.automatic");
+        if let Some(id) = id {
+            self.extensions.insert(
+                "extension.automatic".into(),
+                BTreeMap::from([("primary".into(), format!("\"{id}\""))]),
+            );
+        }
+    }
     const MEMBERSHIP: &str = "extension.copperfold_membership";
     fn absence(&self) -> Option<BTreeMap<String, String>> {
         use DocumentKind::*;
@@ -388,8 +400,8 @@ impl Manifest {
         let resources = self.has(Schematic) || self.has(Pcb);
         self.extensions.get(Self::MEMBERSHIP) == self.absence().as_ref()
             && (!self.has(Drawing) || self.has(Pcb))
-            && resources == self.has(SymbolLibrary)
-            && resources == self.has(FootprintLibrary)
+            && (!resources || self.has(SymbolLibrary))
+            && self.has(SymbolLibrary) == self.has(FootprintLibrary)
             && !self.documents.iter().any(|d| d.id.is_nil())
     }
 }

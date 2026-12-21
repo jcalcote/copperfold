@@ -1,0 +1,492 @@
+use anyhow::Result;
+use eda_engine::{
+    Command, Coordinate, Engine,
+    commands::attachments::{Addition, Change, Removal},
+    connectivity::compile,
+    fixture,
+};
+use eda_format::{
+    cfb, model_codec,
+    project_io::{load_project, save_all},
+};
+use eda_model::{DocumentKind, Id, NetLabel, Point, Unit, schematic::SheetTerminal};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn setup() -> Result<(tempfile::TempDir, PathBuf, Engine)> {
+    let dir = tempfile::Builder::new().prefix("members").tempdir()?;
+    let p = dir.path().join("Target/Demo.edaproj");
+    let s = fixture::project_only("Demo");
+    save_all(&p, &s)?;
+    Ok((dir, p, Engine::new(s)))
+}
+fn sheet(p: &Path, name: &str, port: bool) -> Result<(Addition, Id)> {
+    let mut sch = fixture::empty_project(name).schematic;
+    let page = &mut sch.sheets[0];
+    page.name = name.into();
+    if port {
+        page.ports.push(SheetTerminal {
+            id: Id::new_v4(),
+            name: "SENSE".into(),
+            position: Point::new(500, 500),
+            facing: Default::default(),
+            io: Default::default(),
+        });
+    } else {
+        sch.labels.push(NetLabel {
+            id: Id::new_v4(),
+            name: "SENSE".into(),
+            position: Point::new(100, 100),
+            sheet_id: page.id,
+            color: None,
+            power: None,
+            global: false,
+        });
+    }
+    let source = p
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(format!("{name}.edasch"));
+    cfb::write(&source, &model_codec::encode_schematic(&sch)?)?;
+    Ok((Addition::review(p, source)?, sch.id))
+}
+#[test]
+fn automatic_follows_ports_undo_reopen_and_primary_exclusion() -> Result<()> {
+    let (_dir, p, mut e) = setup()?;
+    let (a, first) = sheet(&p, "Alpha", false)?;
+    let (b, second) = sheet(&p, "Beta", false)?;
+    let (c, third) = sheet(&p, "Gamma", true)?;
+    let (d, _) = sheet(&p, "Delta", true)?;
+    let original = fs::read(&a.source)?;
+    for item in [a, b] {
+        e.save_membership(&p, Change::Add(vec![item]), |_| Ok(()))?;
+    }
+    assert_eq!(compile(e.snapshot()).len(), 1);
+    let cmd = Command::PlaceSheetTerminal {
+        owner: e.snapshot().schematic.sheets[0].id,
+        name: "SENSE".into(),
+        position: Coordinate {
+            x: "1".into(),
+            y: "1".into(),
+            unit: Unit::Millimeter,
+        },
+        io: Default::default(),
+        facing: None,
+    };
+    let transaction_id = e.execute(e.revision(), cmd)?.transaction_id.unwrap();
+    assert_eq!(compile(e.snapshot()).len(), 3);
+    e.execute(e.revision(), Command::Undo { transaction_id })?;
+    assert_eq!(compile(e.snapshot()).len(), 1);
+    e.execute(e.revision(), Command::Redo { transaction_id })?;
+    assert_eq!(compile(e.snapshot()).len(), 3);
+    let id = e.snapshot().schematic.sheets[0].ports[0].id;
+    e.execute(
+        e.revision(),
+        Command::DeleteSchematicSelection {
+            object_ids: vec![id],
+        },
+    )?;
+    assert_eq!(compile(e.snapshot()).len(), 1);
+    for item in [c, d] {
+        e.save_membership(&p, Change::Add(vec![item]), |_| Ok(()))?;
+        let s = load_project(&p)?;
+        assert_eq!(compile(&s).len(), 3);
+    }
+    let fourth = e
+        .snapshot()
+        .manifest
+        .documents
+        .iter()
+        .find(|d| d.path == "Delta.edasch")
+        .unwrap()
+        .id;
+    for id in [fourth, third, first] {
+        let rm = Removal::review(&p, e.snapshot(), id)?;
+        e.save_membership(
+            &p,
+            Change::Remove {
+                items: vec![rm],
+                delete: false,
+            },
+            |_| Ok(()),
+        )?;
+    }
+    let state = load_project(&p)?;
+    assert_eq!(state.schematic.id, second);
+    assert_eq!(compile(&state).len(), 1);
+    assert_eq!(
+        fs::read(p.parent().unwrap().join("Alpha.edasch"))?,
+        original
+    );
+    Ok(())
+}
+#[test]
+fn new_independent_page_saves_without_child_metadata_and_discards_cleanly() -> Result<()> {
+    let (_dir, p, mut e) = setup()?;
+    let (a, first) = sheet(&p, "Alpha", false)?;
+    e.save_membership(&p, Change::Add(vec![a]), |_| Ok(()))?;
+    for discard in [true, false] {
+        let d = e.add_document(&p, DocumentKind::Schematic, Some("More"), None)?;
+        if discard {
+            e.resolve_pending(&p, &[], &[d.id], &Default::default())?;
+            assert_eq!(e.snapshot().schematic.sheets.len(), 1);
+        } else {
+            e.resolve_pending(&p, &[d.id], &[], &Default::default())?;
+            let state = load_project(&p)?;
+            assert_eq!(state.schematic.id, first);
+            assert_eq!(state.schematic.sheets.len(), 2);
+            let raw = cfb::read(&p.parent().unwrap().join(&d.path))?;
+            assert_eq!(model_codec::decode_schematic(&raw)?.sheets[0].file, None);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn mixed_job_and_copy_file_publish_as_one_unit() -> Result<()> {
+    use eda_model::outputs::{Generator, Layout};
+    let (dir, p, mut e) = setup()?;
+    let s = fixture::empty_project("source");
+    let mut profile = eda_engine::outputs::profile(&s);
+    profile.copies.push("guide.txt".into());
+    profile.rows.push(Generator::CopyFiles);
+    profile.folders[0].links.push(Generator::CopyFiles);
+    let mut job = s.output_job;
+    job.layout = Some(Layout {
+        active: profile,
+        inactive: vec![],
+    });
+    let file = dir.path().join("test.edaoutjob");
+    fs::write(&file, eda_format::manifest::write_output_job(&job)?)?;
+    let guide = dir.path().join("guide.txt");
+    fs::write(&guide, b"assembly")?;
+    let add = Addition::review(&p, file)?;
+    assert!(
+        e.save_membership(&p, Change::Add(vec![add.clone()]), |_| Ok(()))
+            .is_err()
+    );
+    e.save_membership(
+        &p,
+        Change::Add(vec![add, Addition::review(&p, guide)?]),
+        |_| Ok(()),
+    )?;
+    let target = p.parent().unwrap().join("guide.txt");
+    fs::remove_file(&target)?;
+    let reopened = load_project(&p)?;
+    let id = *reopened.manifest.attachments.keys().next().unwrap();
+    assert!(Removal::review(&p, &reopened, id).is_err());
+    fs::write(&target, b"repaired")?;
+    let remove = Removal::review(&p, &reopened, job.id)?;
+    e.save_membership(
+        &p,
+        Change::Remove {
+            items: vec![remove],
+            delete: true,
+        },
+        |_| Ok(()),
+    )?;
+    assert!(Removal::review(&p, e.snapshot(), id).is_ok());
+    assert!(!p.parent().unwrap().join("test.edaoutjob").exists());
+    Ok(())
+}
+
+#[test]
+fn pending_primary_and_second_discard_together() -> Result<()> {
+    let (_dir, p, mut e) = setup()?;
+    let original = fs::read(&p)?;
+    let first = e.add_document(&p, DocumentKind::Schematic, Some("A"), None)?;
+    let second = e.add_document(&p, DocumentKind::Schematic, Some("B"), None)?;
+    assert_eq!(e.snapshot().manifest.automatic_root(), Some(first.id));
+    e.resolve_pending(&p, &[], &[first.id, second.id], &Default::default())?;
+    assert!(e.snapshot().manifest.automatic_root().is_none());
+    assert!(e.snapshot().manifest.documents.is_empty());
+    assert!(e.dirty_documents().is_empty() && e.pending().is_empty());
+    assert_eq!(fs::read(&p)?, original);
+    assert!(!p.parent().unwrap().join("A.edasch").exists());
+    Ok(())
+}
+
+#[test]
+fn routed_membership_rejects_same_ids_with_changed_pin_numbers() -> Result<()> {
+    let (dir, p, mut e) = setup()?;
+    let source = dir.path().join("Original/Power.edaproj");
+    let state = load_project(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )?;
+    save_all(&source, &state)?;
+    let path = source.parent().unwrap().join("symbols.edaschlib");
+    let mut symbols = state.symbols.clone();
+    for pin in symbols.symbols.iter_mut().flat_map(|sym| &mut sym.pins) {
+        pin.number.insert(0, 'X');
+    }
+    cfb::write(&path, &model_codec::encode_symbols(&symbols)?)?;
+    let files = state
+        .manifest
+        .documents
+        .iter()
+        .filter(|d| d.kind != DocumentKind::OutputJob)
+        .map(|d| Addition::review(&p, source.parent().unwrap().join(&d.path)))
+        .collect::<Result<Vec<_>>>()?;
+    let original = fs::read(&p)?;
+    let rev = e.revision();
+    let err = e
+        .save_membership(&p, Change::Add(files), |_| Ok(()))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("pin"), "{err:#}");
+    assert_eq!(fs::read(&p)?, original);
+    assert_eq!(e.revision(), rev);
+    assert!(!p.parent().unwrap().join("power_io.edapcb").exists());
+    Ok(())
+}
+
+#[test]
+fn whole_routed_project_rejects_a_missing_library_and_copies_all_native_inputs() -> Result<()> {
+    let (dir, p, mut e) = setup()?;
+    let source = dir.path().join("Original/Power.edaproj");
+    let state = load_project(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )?;
+    save_all(&source, &state)?;
+    let files = state
+        .manifest
+        .documents
+        .iter()
+        .map(|d| Addition::review(&p, source.parent().unwrap().join(&d.path)))
+        .collect::<Result<Vec<_>>>()?;
+    let missing = files
+        .iter()
+        .filter(|f| !f.path.ends_with(".edapcblib"))
+        .cloned()
+        .collect();
+    assert!(
+        e.save_membership(&p, Change::Add(missing), |_| Ok(()))
+            .is_err()
+    );
+    assert!(!p.parent().unwrap().join("power_io.edapcb").exists());
+    e.save_membership(&p, Change::Add(files), |_| Ok(()))?;
+    fs::remove_dir_all(source.parent().unwrap())?;
+    let reopened = load_project(&p)?;
+    assert_eq!(reopened.pcb, state.pcb);
+    assert_eq!(reopened.symbols, state.symbols);
+    assert_eq!(reopened.output_job, state.output_job);
+    let rm = Removal::review(&p, &reopened, state.schematic.id)?;
+    assert!(
+        e.save_membership(
+            &p,
+            Change::Remove {
+                items: vec![rm],
+                delete: true
+            },
+            |_| Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(load_project(&p)?, reopened);
+    Ok(())
+}
+
+#[test]
+fn project_symbol_overlay_yields_to_subsequent_library_save() -> Result<()> {
+    use eda_engine::free_symbols::{Definition, STREAM, payload};
+    let (dir, p, mut e) = setup()?;
+    let (a, _) = sheet(&p, "First", false)?;
+    e.save_membership(&p, Change::Add(vec![a]), |_| Ok(()))?;
+    let mut loose = fixture::power_io();
+    let sch = &mut loose.schematic;
+    sch.wires.clear();
+    sch.junctions.clear();
+    sch.labels.clear();
+    sch.bindings.clear();
+    sch.components.truncate(1);
+    sch.components[0].footprint_id = None;
+    loose
+        .symbols
+        .symbols
+        .retain(|s| s.id == sch.components[0].symbol_id);
+    let def = Definition::new(
+        loose.symbols.id,
+        "Components.edaschlib",
+        &loose.symbols.symbols[0],
+    );
+    let id = def.symbol.id;
+    loose.symbols.symbols[0] = def.symbol.clone();
+    let mut doc = model_codec::encode_schematic(&loose.schematic)?;
+    doc.extra_streams.insert(
+        STREAM.into(),
+        payload(&loose, &[(id, def)].into_iter().collect())?,
+    );
+    let source = dir.path().join("Second.edasch");
+    cfb::write(&source, &doc)?;
+    e.save_membership(&p, Change::Add(vec![Addition::review(&p, source)?]), |_| {
+        Ok(())
+    })?;
+    let state = load_project(&p)?;
+    assert_eq!(state.symbols, e.snapshot().symbols);
+    assert_eq!(state.schematic.components[0].footprint_id, None);
+    let docs = &state.manifest.documents;
+    for sheets in [true, false] {
+        let items = docs
+            .iter()
+            .filter(|d| (d.kind == DocumentKind::Schematic) == sheets)
+            .map(|d| Removal::review(&p, e.snapshot(), d.id))
+            .collect::<Result<Vec<_>>>()?;
+        let change = Change::Remove {
+            items,
+            delete: false,
+        };
+        assert!(!e.preview_membership(&p, change.clone())?.is_empty());
+        e.save_membership(&p, change, |_| Ok(()))?;
+        e = Engine::new(load_project(&p)?);
+    }
+    assert!(e.snapshot().symbols.id.is_nil());
+    let pair = docs
+        .iter()
+        .filter(|d| d.kind != DocumentKind::Schematic)
+        .map(|d| Addition::review(&p, p.parent().unwrap().join(&d.path)))
+        .collect::<Result<Vec<_>>>()?;
+    e.save_membership(&p, Change::Add(pair), |_| Ok(()))?;
+    let mut state = load_project(&p)?;
+    assert_eq!(state.symbols, e.snapshot().symbols);
+    assert!(state.symbols.symbols.iter().any(|x| x.id == id));
+    state
+        .symbols
+        .symbols
+        .iter_mut()
+        .find(|s| s.id == id)
+        .unwrap()
+        .name = "Edited".into();
+    state.symbols.revision += 1;
+    save_all(&p, &state)?;
+    assert_eq!(load_project(&p)?.symbols, state.symbols);
+    Ok(())
+}
+
+#[test]
+fn embedded_gates_use_complete_project_package_then_detach_and_rejoin() -> Result<()> {
+    use eda_engine::{
+        eco,
+        free_symbols::{Definition, STREAM, payload},
+        library::open_source,
+    };
+    let (dir, p, _) = setup()?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/kicad-74hc02");
+    let part = open_source("kicad", path.to_str().unwrap())?.resolve("74HC02")?;
+    let footprint_id = part.footprint.id;
+    let mut e = Engine::new(fixture::empty_project("Demo"));
+    e.execute(
+        e.revision(),
+        Command::ImportLibraryPart {
+            part: Box::new(part.clone()),
+        },
+    )?;
+    fs::remove_file(&p)?;
+    save_all(&p, e.snapshot())?;
+    let mut e = Engine::new(load_project(&p)?);
+    let mut loose = fixture::power_io();
+    loose.symbols.symbols.clear();
+    let sch = &mut loose.schematic;
+    sch.wires.clear();
+    sch.junctions.clear();
+    sch.labels.clear();
+    sch.bindings.clear();
+    sch.components.truncate(2);
+    let package_id = Id::new_v4();
+    let mut registry = std::collections::HashMap::new();
+    for (component, n) in sch.components.iter_mut().zip([2, 3]) {
+        let gate = part
+            .other_units
+            .iter()
+            .find(|s| s.unit.is_some_and(|u| u.number == n && u.style == 1))
+            .unwrap();
+        let d = Definition::new(loose.symbols.id, "Logic.edaschlib", gate);
+        loose.symbols.symbols.push(d.symbol.clone());
+        registry.insert(gate.id, d);
+        component.package_id = Some(package_id);
+        component.designator = "U1".into();
+        component.value = "74HC02".into();
+        component.symbol_id = gate.id;
+        component.footprint_id = None;
+    }
+    let id = sch.id;
+    let first = sch.components[0].id;
+    let mut doc = model_codec::encode_schematic(sch)?;
+    doc.extra_streams
+        .insert(STREAM.into(), payload(&loose, &registry)?);
+    doc.extra_streams
+        .insert("Optional/Note".into(), b"retained".to_vec());
+    let source = dir.path().join("Logic.edasch");
+    cfb::write(&source, &doc)?;
+    e.save_membership(&p, Change::Add(vec![Addition::review(&p, source)?]), |_| {
+        Ok(())
+    })?;
+    let file = p.parent().unwrap().join("Logic.edasch");
+    assert!(
+        e.snapshot()
+            .schematic
+            .components
+            .iter()
+            .all(|c| c.footprint_id.is_none())
+    );
+    let saved = load_project(&p)?;
+    for assign in [true, false] {
+        let mut e = Engine::new(saved.clone());
+        let cmd = if assign {
+            Command::SetComponent {
+                component_id: first,
+                footprint_id: Some(Some(footprint_id)),
+                designator: None,
+                value: None,
+            }
+        } else {
+            Command::DeleteSchematicSelection {
+                object_ids: saved.schematic.components.iter().map(|c| c.id).collect(),
+            }
+        };
+        e.execute(e.revision(), cmd)?;
+        save_all(&p, e.snapshot())?;
+        let mut e = Engine::new(load_project(&p)?);
+        let doc = cfb::read(&file)?;
+        assert!(!doc.extra_streams.contains_key(STREAM));
+        assert_eq!(doc.extra_streams["Optional/Note"], b"retained");
+        let rm = Removal::review(&p, e.snapshot(), id)?;
+        e.save_membership(
+            &p,
+            Change::Remove {
+                items: vec![rm],
+                delete: false,
+            },
+            |_| Ok(()),
+        )?;
+        e.save_membership(
+            &p,
+            Change::Add(vec![Addition::review(&p, file.clone())?]),
+            |_| Ok(()),
+        )?;
+        if assign {
+            let proposal = eco::propose(e.snapshot(), e.revision());
+            let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+            e.execute(
+                e.revision(),
+                Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )?;
+            assert_eq!(e.snapshot().pcb.components.len(), 1);
+            assert_eq!(
+                e.snapshot().pcb.components[0].source_component_id,
+                package_id
+            );
+            assert_eq!(e.snapshot().pcb.pads.len(), 14);
+        } else {
+            assert!(e.snapshot().schematic.components.is_empty());
+        }
+        fs::copy(dir.path().join("Logic.edasch"), &file)?;
+    }
+    Ok(())
+}

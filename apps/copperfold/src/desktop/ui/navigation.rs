@@ -26,6 +26,18 @@ pub(super) struct Navigation {
     pub drawing_views: HashMap<Id, (Id, f32, Option<usize>)>,
 }
 impl Navigation {
+    pub(super) fn replace(&mut self, from: EditorView, to: EditorView) {
+        for v in self
+            .order
+            .iter_mut()
+            .chain(&mut self.recent)
+            .chain(&mut self.history)
+        {
+            if *v == from {
+                *v = to;
+            }
+        }
+    }
     pub(super) fn sync(&mut self, views: Vec<EditorView>, active: Option<EditorView>) {
         self.order.retain(|v| views.contains(v));
         for v in views {
@@ -630,6 +642,15 @@ impl DesktopApp {
         self.end_group(&row, parent);
         if !items.is_empty() {
             membership::context(&row, |ui| {
+                if ui.button("Remove All…").clicked() {
+                    self.review_remove(
+                        items
+                            .iter()
+                            .filter_map(|m| matches!(m.view, Document(_)).then_some(m.id))
+                            .collect(),
+                    );
+                    ui.close();
+                }
                 if ui.button("Open All").clicked() {
                     self.batch(items.to_vec());
                     ui.close();

@@ -205,7 +205,7 @@ impl Engine {
     ) -> Result<DocumentRef> {
         use Kind::*;
         ensure!(
-            !self.state.manifest.has(kind),
+            kind == Schematic || !self.state.manifest.has(kind),
             "A {kind:?} already exists. Only one root of each type is supported. Use Add Child Sheet for hierarchy or the existing Output Job File for additional jobs."
         );
         ensure!(
@@ -245,7 +245,19 @@ impl Engine {
                     page.install(&mut seed.schematic.sheets[0])
                         .map_err(anyhow::Error::msg)?;
                 }
-                next.schematic = seed.schematic;
+                if next.schematic.id.is_nil() {
+                    next.schematic = seed.schematic;
+                } else {
+                    next.manifest.set_automatic(Some(next.schematic.id));
+                    seed.schematic.sheets[0].file = Some((doc.id, seed.schematic.revision));
+                    if name.is_none() {
+                        doc.path = format!("Sheet{}.edasch", next.schematic.sheets.len() + 1);
+                        additions[0] = doc.clone();
+                    }
+                    seed.schematic.sheets[0].name = doc.path.trim_end_matches(".edasch").to_owned();
+                    next.schematic
+                        .replace_document(doc.id, Some(seed.schematic));
+                }
             }
             Pcb => {
                 next.pcb = seed.pcb;
@@ -405,6 +417,15 @@ impl Engine {
                     &self.saved.pcb.board,
                 )?;
             }
+            if !sheet {
+                for &id in removed.keys() {
+                    if s.schematic.document(id).is_some() {
+                        s.schematic.replace_document(id, None);
+                    }
+                }
+            }
+            s.manifest
+                .set_automatic(self.saved.manifest.automatic_root());
             reset!(schematic);
             reset!(pcb);
             reset!(symbols);

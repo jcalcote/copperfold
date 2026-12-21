@@ -836,7 +836,11 @@ fn dispatch_editor(
             }
             let mut leases = vec![];
             match engine.save_membership(manifest_path, change, |path| {
-                leases.push(crate::lease::Lease::acquire(path, true)?);
+                leases.push(if eda_engine::commands::attachments::kind(path).is_some() {
+                    crate::lease::Lease::member(path)?
+                } else {
+                    crate::lease::Lease::acquire(path, true)?
+                });
                 Ok(())
             }) {
                 Ok(()) => Response::ok(request.request_id, engine.revision(), true),

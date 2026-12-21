@@ -154,24 +154,15 @@ impl DesktopApp {
         }
         let row = self.member_row(ui, EditorView::Document(tab), label);
         membership::context(&row, |ui| {
-            if !self.member_actions(ui, EditorView::Document(tab)) || self.free.active.is_some() {
+            self.member_actions(ui, EditorView::Document(tab));
+            if ui.button("Remove from Project…").clicked() {
+                if let Some(id) = self.document_id(tab) {
+                    self.review_remove(vec![id]);
+                }
+                ui.close();
+            }
+            if self.free.active.is_some() {
                 return;
-            }
-            if tab == Tab::Bom
-                && ui
-                    .button("Remove from Project")
-                    .on_hover_text("Keep the file and all design approvals")
-                    .clicked()
-            {
-                self.remove_bom();
-                ui.close();
-            }
-            if let Tab::Drawing(id) = tab
-                && let Some(i) = self.drawing_index(id)
-                && ui.button("Remove from Project").clicked()
-            {
-                self.remove_drawing(i);
-                ui.close();
             }
             if self.unnamed(tab) && ui.button("Save As…").clicked() {
                 self.save_tab(tab);
@@ -1006,7 +997,24 @@ impl DesktopApp {
     fn request_root(&mut self, operation: Operation, tab: Tab, label: &str) {
         match self.client.request(operation) {
             Ok(r) if r.error_code.is_none() => {
+                let previous = self.documents.pending.clone();
                 self.refresh();
+                let tab = if tab == Tab::Schematic {
+                    self.members()
+                        .into_iter()
+                        .find_map(|m| match m.view {
+                            EditorView::Document(t @ Tab::Child(id))
+                                if self.documents.pending.contains_key(&id)
+                                    && !previous.contains_key(&id) =>
+                            {
+                                Some(t)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(tab)
+                } else {
+                    tab
+                };
                 self.select_tab(tab);
                 if tab == Tab::OutputJob {
                     self.inspected_output = None;

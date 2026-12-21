@@ -40,3 +40,9 @@ Read 2026-12-21. [Project Options](https://www.altium.com/documentation/altium-d
 ## Delivery gates
 
 A covers M3 and M5, including all M1/M4/M6 obligations for attachment files and category operations for those files. Include mixed native and attachment selection in B, refuse that batch intact in A. Free native adoption and native Remove All are in B. B covers the remaining native transaction and M2 obligations. Neither gate alone closes R02b4. Independently review each implementation against this contract.
+
+### B baseline clarification · 1c6d312 · 2026-12-21
+
+D6 M4–6. Retain the A guard for [Copy Files](../../crates/eda-engine/src/commands/attachments.rs). Add a job and its attachment together and validate paths in the proposed project. While referenced, refuse Exclude, Delete and filtered Remove All for that input as a unit. Identify the job. If missing, keep the design open and report missing in Projects but refuse affected generation and template publication until repaired. Test repair, successful output and relocation, then remove the dependency and retry exclusion. An optional attachment never makes required job input optional.
+
+Repeat D1 with interruption before and after manifest replacement during a mixed operation, including a held lease. Alternate attachment, native and free focus and verify Exclude always targets the displayed member or disables. Recheck filtered order and follow-on Undo. Existing Gate A findings and evidence remain applicable.

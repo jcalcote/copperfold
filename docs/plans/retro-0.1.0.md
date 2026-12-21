@@ -81,7 +81,7 @@ Baseline c04360b · [contract](../specs/retro-02-free-parts.md) · [record](../v
 
 ### R02b4 · Manage local project membership
 
-Baseline b2fdeeb · [contract](../specs/retro-02-membership.md) · [record](../verification/retro-02-membership.md). Design approved on 0ffec2cb after six findings on 4da86c68. A independently approved on 0b77a2b7 after four findings. Linux integrated. B required next.
+Baseline b2fdeeb · [contract](../specs/retro-02-membership.md) · [record](../verification/retro-02-membership.md). Design approved on 0ffec2cb after six findings on 4da86c68. A independently approved on 0b77a2b7 after four findings. Linux integrated. B design c93dd88a approved after D6 on 1c6d312. B independently approved on cbaabe1c after four fixes. Linux integrated. Continue R02c.
 
 ### Required follow-on coverage
 

@@ -1902,3 +1902,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Power IO retained the six original native documents byte for byte. Attached MCP reported order changes, four attachments persisted after exclusion and restart at revision 11. External originals and the nested fixture stayed intact. A missing supporting folder allowed exclusion without deletion.
 - **Interaction.** Project menu, context picker, multiple selection, corrected duplicate destination, drag, search, filtered Remove All cancellation, explicit deletion, keyboard focus and missing rows exercised. Double-click and Explore used a substitute opener. Real application associations, Windows and macOS unverified. Native transfers and mixed batches remain required in B.
+
+### W01 W02 W03 W06 W10 W12 · R02b4 B · Native membership · 2026-12-21
+
+[Public inventory M1–6](retro-02-membership.md) · [Linux X11 evidence](../verification/retro-02-membership.md) · PRJ-001 PRJ-005.
+
+- **Design result.** Two label sheets joined four pins. Adding a port sheet split them into local pairs. A second matching port joined only the port sheets. Removing both restored the original pin group. All seven native types transferred together. A relocated routed project retained connectivity, empty ECO, clean DRC and required Copy Files input. KiCad Dual retained its board summary and pin groups. A matched 74HC02 definition and explicit assignment produced one 14-pad package in engine tests.
+- **Interaction.** Project menu picker, multiple selection, before/after net preview, free and project context commands, drag to join, open-tab detachment, cancellation, dependency refusal and template creation exercised. Native transfers require clean state and clear design undo after confirmation. Swap mappings that cannot be verified are refused. Automatic independent sheets refuse mixed hierarchy, imported scope, local power and buses pending R07. Windows and macOS unverified.
