@@ -258,7 +258,7 @@ impl Plan {
         }
         all
     }
-    fn review(&self, desk: &Desk) -> Result<()> {
+    fn review(&self, desk: &Desk, manage_missing: bool) -> Result<()> {
         let docs = desk.docs();
         for d in &self.owners {
             desk.check(d)?;
@@ -342,7 +342,7 @@ impl Plan {
                 );
                 if self.action == Action::Delete {
                     ensure!(
-                        manage_missing() && d.project.is_some() && d.id.is_some(),
+                        manage_missing && d.project.is_some() && d.id.is_some(),
                         "Remove members from the project first or enable WSM.ManageMissingFiles and restart."
                     );
                     ensure!(
@@ -404,7 +404,7 @@ impl Plan {
         Ok(())
     }
     fn apply(&self, desk: &mut Desk, progress: &mut Vec<PathBuf>) -> Result<()> {
-        self.review(desk)?;
+        self.review(desk, manage_missing())?;
         if self.action == Action::New {
             let path = &self.targets[0];
             fs::create_dir(path)?;
@@ -595,7 +595,7 @@ impl Tree {
             owners,
             histories,
         };
-        plan.review(desk)?;
+        plan.review(desk, manage_missing())?;
         self.plan = Some(plan);
         Ok(())
     }
@@ -1124,6 +1124,58 @@ mod tests {
         assert!(file.exists());
         Ok(())
     }
+    #[test]
+    fn partial_storage_delete_reports_progress_and_fences_missing_member() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let project = root.join("Owner.edaproj");
+        let state = eda_engine::fixture::power_io();
+        project_io::save_all(&project, &state)?;
+        let manifest = fs::read(&project)?;
+        let first = root.join("footprints.edapcblib");
+        let second = root.join("Notes.txt");
+        let last = root.join("Other.txt");
+        fs::write(&second, "original")?;
+        fs::write(&last, "untouched")?;
+        let host = Host::start(&project, SessionMode::Visible)?;
+        let mut app = Box::new(DesktopApp::new(
+            Client::attach_as(&project, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        ));
+        app.reserve_members()?;
+        let desk = Desk::Project(&mut app);
+        let mut tree = Tree {
+            selected: vec![first.clone(), second.clone(), last.clone()],
+            ..Tree::default()
+        };
+        tree.plan(Action::Delete, tree.picked(&desk.docs())?, vec![], &desk)?;
+        let plan = tree.plan.take().unwrap();
+        let refusal = plan.review(&desk, false).unwrap_err();
+        assert!(refusal.to_string().contains("WSM.ManageMissingFiles"));
+        assert!(first.exists());
+        plan.review(&desk, true)?;
+        // Race the second removal after the final review.
+        fs::write(&second, "modified")?;
+        let mut progress = vec![];
+        let error = Plan::retire(&plan.owners, &desk, &plan.nodes, &mut progress).unwrap_err();
+        assert_eq!(progress, std::slice::from_ref(&first));
+        assert!(error.to_string().contains(&format!(
+            "Check remaining selection at {}",
+            second.display()
+        )));
+        assert!(!first.exists());
+        assert_eq!(fs::read(&second)?, b"modified");
+        assert_eq!(fs::read(&last)?, b"untouched");
+        assert_eq!(fs::read(&project)?, manifest);
+        assert!(
+            app.client
+                .request(Operation::DrcRun)?
+                .error_message
+                .is_some()
+        );
+        Ok(())
+    }
+
     #[test]
     fn missing_storage_member_and_folder_restore() -> Result<()> {
         for folder in [false, true] {

@@ -82,7 +82,7 @@ impl Inputs {
         if selection.is_none() {
             inputs.read(&journal)?;
         }
-        let title = if let Some((source, label, path, bytes)) = selection {
+        let (title, legacy_title) = if let Some((source, label, path, bytes)) = selection {
             let rev = timeline::checked_revision(&source.path, source.id, &bytes)?;
             let relative = source
                 .path
@@ -99,7 +99,13 @@ impl Inputs {
                 relative.clone(),
                 "selected salvage · lineage and save time uncertain".to_string(),
             );
-            format!("{label} → {relative} · revision {rev}")
+            // Keep the original token input so an already reviewed CLI
+            // selection survives the change to a font-independent separator.
+            let member = format!("{relative} · revision {rev}");
+            (
+                format!("{label} · {member}"),
+                Some(format!("{label} → {member}")),
+            )
         } else {
             let prior = project_io::prior_files(project)?;
             for (n, p) in prior.evidence {
@@ -112,12 +118,13 @@ impl Inputs {
                 evidence.insert(n, format!("prior SHA-256 · {}", p.display()));
             }
             inputs.data = prior.files;
-            if prior.legacy {
+            let title = if prior.legacy {
                 "Prior copy · legacy intent cannot prove original owner or complete entry list"
             } else {
                 "Prior copy · pre-save hashes"
             }
-            .to_string()
+            .to_string();
+            (title, None)
         };
         let m = manifest::parse_project(std::str::from_utf8(&inputs.data[name])?)?;
         for d in &m.documents {
@@ -203,14 +210,16 @@ impl Inputs {
             })
             .collect::<Vec<_>>();
         let pcb = &state.pcb;
-        let title = format!(
-            "{title} · PCB r{} · {} components, {} tracks, {} vias",
+        let details = format!(
+            " · PCB r{} · {} components, {} tracks, {} vias",
             pcb.revision,
             pcb.components.len(),
             pcb.tracks.len(),
             pcb.vias.len()
         );
-        let token = recovery::digest(&serde_json::to_vec(&(&title, &files, inputs.stamps))?);
+        let token_title = format!("{}{details}", legacy_title.as_ref().unwrap_or(&title));
+        let token = recovery::digest(&serde_json::to_vec(&(token_title, &files, inputs.stamps))?);
+        let title = format!("{title}{details}");
         Ok(Choice {
             token,
             title,
@@ -245,7 +254,14 @@ impl Report {
                 }
                 self.candidates.push(c)
             }
-            Err(e) => self.diagnostics.push(format!("{label} · {e:#}")),
+            Err(e) => {
+                // A commit can touch several members. Trying each of them
+                // may fail on the same absent peer in the complete snapshot.
+                let diagnostic = format!("{label} · {e:#}");
+                if !self.diagnostics.contains(&diagnostic) {
+                    self.diagnostics.push(diagnostic);
+                }
+            }
         }
     }
     fn scratch(&mut self, scratch: &Path) -> Result<()> {
@@ -547,6 +563,68 @@ impl Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn git_salvage_reports_each_commit_failure_once_and_keeps_candidates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("test.edaproj");
+        let state = eda_engine::fixture::power_io();
+        project_io::save_all(&project, &state)?;
+        let git = |args: &[&str]| -> Result<()> {
+            let result = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()?;
+            ensure!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Ok(())
+        };
+        git(&["init"])?;
+        for d in &state.manifest.documents {
+            git(&["add", "--", &d.path])?;
+        }
+        git(&["commit", "-m", "Initial"])?;
+        let mut next = state.clone();
+        next.pcb.revision += 1;
+        next.symbols.revision += 1;
+        next.footprints.revision += 1;
+        project_io::save_all(&project, &next)?;
+        git(&["commit", "-am", "Updated"])?;
+        fs::remove_file(project.with_file_name("power_io.edapcb"))?;
+        let report = Recovery::new(&project)?.report();
+        let messages = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.starts_with("Git ·") && d.contains("Missing power_io.edapcb"))
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 2, "{:?}", report.diagnostics);
+        assert_ne!(messages[0], messages[1]);
+        let choices = report
+            .candidates
+            .iter()
+            .filter(|c| c.title.starts_with("Git ·"))
+            .collect::<Vec<_>>();
+        assert_eq!(choices.len(), 2);
+        assert!(
+            choices
+                .iter()
+                .all(|c| c.title.contains(" · power_io.edapcb · revision ")
+                    && !c.title.contains('→'))
+        );
+        assert_ne!(choices[0].token, choices[1].token);
+        Ok(())
+    }
+
     #[test]
     fn mixed_salvage_rechecks_snapshot_and_publishes_only_a_complete_copy() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -93,14 +93,11 @@ Baseline fccbe68 · [contract](../specs/retro-02-save.md) · [record](../verific
 
 ### R02e · Backup, history and recovery
 
-Baseline 5539c77 · [contract](../specs/retro-02-recovery.md) · [record](../verification/retro-02-recovery.md). Independent design review approved 129374bb after D1–8 on d28f9bdb. A accepted on Linux at 61c3f25f after independent A-I1–7 rechecks of 62e340fa and 7f20d0f8. Combined suite passed with 969 tests. B on 72e1295 design reviewed at 911493d8, befa95d2 and approved c38f8341. Accepted on Linux at 620ce93d after B-I1–9 independent rechecks (fbd372ce, bb082a40) and corrected test fixture. C on 7cb4939 independently approved at 042e996f after C-D1–4 on a63f6b1a. Accepted after C-I1–4 retest of 7c3cd5e9 at ab9c0bd3 and fixture recheck 6d2bde6c. D on 7086f6d approved at 9a104ccb after D-D1–5 on 9943f190. D implementation approved on Linux at 5d314d47 after seven grouped corrections on 03af798c, test fixture independently rechecked at 828ba1da. Remaining verification routes listed in the record. Reconcile R02 coverage before R03.
+Baseline 5539c77 · [contract](../specs/retro-02-recovery.md) · [record](../verification/retro-02-recovery.md). Independent design review approved 129374bb after D1–8 on d28f9bdb. A accepted on Linux at 61c3f25f after independent A-I1–7 rechecks of 62e340fa and 7f20d0f8. Combined suite passed with 969 tests. B on 72e1295 design reviewed at 911493d8, befa95d2 and approved c38f8341. Accepted on Linux at 620ce93d after B-I1–9 independent rechecks (fbd372ce, bb082a40) and corrected test fixture. C on 7cb4939 independently approved at 042e996f after C-D1–4 on a63f6b1a. Accepted after C-I1–4 retest of 7c3cd5e9 at ab9c0bd3 and fixture recheck 6d2bde6c. D on 7086f6d approved at 9a104ccb after D-D1–5 on 9943f190. D implementation approved on Linux at 5d314d47 after seven grouped corrections on 03af798c, test fixture independently rechecked at 828ba1da. Strict recovery and deletion follow-up on b98c49c independently approved at 37a2cb25. Linux acceptance passed.
 
-### Required follow-on coverage
+### R02 reconciliation · 2026-12-21
 
-- R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.
-- R02c. Project groups, open and close sets, recent documents and mixed history, focus and ownership.
-- R02d. Selective Save, Save As, Save All, Close, project membership and native identity.
-- R02e. Recovery and local history, prior versions and restored projects. Repeat original workflows on tagged project copies.
+Accepted the Linux local workflow. [Tagged document checks](https://github.com/jcalcote/copperfold/blob/v0.1.0/docs/verification/document-selection/README.md) align with R02a/b1 activation and reopening, R02b4 membership, R02d selective save, close and retry, and R02e restart and recovery. R02c supersedes the original one-project limit. [Recovery evidence](../verification/retro-02-recovery.md) includes the original routed Power IO fixture and all eight tool paths in the table below. R03 owns cross-editor selection, R10 owns layer inspection, R14 retains protocol and revision checks. Preserve unverified alternate entries in individual records and revisit the connected journey at R15.
 
 ## Queue
 
@@ -108,7 +105,6 @@ Each subsequent slot is unstarted and inherits the last accepted commit as basel
 
 | Slot | Tagged scope | Matrix |
 | --- | --- | --- |
-| R02 | Open, recent, switch, add and manage source documents, save, local history, recovery, native identity | W01 |
 | R03 | Workspace panels, layout, navigation, document pairing, filters and selection. Include shared Preferences defaults for branches and all pages, import and export per R02e D5. Reproduce scrollbar stealing clicks on overflowing project tabs per R02d C. | W11, W14 |
 | R04 | Components, providers, passive sourcing, local library imports, pin and footprint fidelity | W02 |
 | R05 | Placement, editing, annotations, selection sets, multipart units and swaps | W02 |
