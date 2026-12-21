@@ -613,6 +613,8 @@ fn build_power_io(starter_library: bool) -> ProjectState {
     .collect();
     documents.sort_by_key(|doc| doc.id);
     let manifest = Manifest {
+        attachments: Default::default(),
+        display_order: Default::default(),
         variants: Default::default(),
         id: Id::new_v4(),
         name: "Power IO".into(),
@@ -865,6 +867,8 @@ pub fn empty_project(name: &str) -> ProjectState {
 /// A local PCB project with no documents, catalog or design defaults.
 pub fn project_only(name: &str) -> ProjectState {
     let mut manifest = Manifest {
+        attachments: Default::default(),
+        display_order: Default::default(),
         id: Id::new_v4(),
         name: name.into(),
         format_version: 1,

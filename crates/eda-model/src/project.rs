@@ -30,6 +30,10 @@ pub struct Manifest {
     pub format_version: u16,
     pub revision: u64,
     pub documents: Vec<DocumentRef>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attachments: BTreeMap<Id, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_order: Vec<Id>,
     pub constraints: Vec<Constraint>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variants: BTreeMap<Id, AssemblyVariant>,
@@ -319,6 +323,24 @@ impl OutputJob {
 }
 
 impl Manifest {
+    /// Keep panel order independent of drawing output and hierarchy order.
+    pub fn sync_display_order(&mut self) {
+        let mut ids: std::collections::HashSet<_> = self
+            .documents
+            .iter()
+            .map(|d| d.id)
+            .chain(self.attachments.keys().copied())
+            .collect();
+        self.display_order.retain(|id| ids.remove(id));
+        self.display_order.extend(
+            self.documents
+                .iter()
+                .map(|d| d.id)
+                .chain(self.attachments.keys().copied())
+                .filter(|id| ids.contains(id)),
+        );
+    }
+
     pub fn has(&self, kind: DocumentKind) -> bool {
         self.documents.iter().any(|d| d.kind == kind)
     }

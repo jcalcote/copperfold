@@ -82,6 +82,7 @@ pub(crate) fn add_child_document(
         path,
         format_version: 1,
     });
+    s.manifest.sync_display_order();
     s.schematic.sheets.push(child);
     Ok(id)
 }

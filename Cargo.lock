@@ -808,6 +808,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "uuid",
+ "winsafe",
  "zip",
 ]
 

@@ -450,6 +450,13 @@ impl Preview {
         let tree = Tree::complete(root)?;
         let manifest = manifest::parse_project(std::str::from_utf8(&entry.manifest.bytes)?)?;
         let mut required: BTreeSet<_> = manifest.documents.iter().map(|d| d.path.clone()).collect();
+        required.extend(
+            manifest
+                .attachments
+                .values()
+                .filter(|p| root.join(p).exists())
+                .cloned(),
+        );
         let mut budget = MAX_BYTES;
         let mut files = BTreeMap::new();
         let listed = tree

@@ -122,6 +122,8 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     let name = get_string(&project, "name")?;
     let revision = get_u64(&project, "document_revision")?;
     let mut documents = Vec::new();
+    let mut attachments = BTreeMap::new();
+    let mut display_order = vec![];
     let mut order = BTreeMap::new();
     let mut constraints = Vec::new();
     let mut extensions = BTreeMap::new();
@@ -245,6 +247,21 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
             {
                 return Err(FormatError::Invalid("duplicate variant ID".into()));
             }
+        } else if let Some(key) = section_name.strip_prefix("attachment.") {
+            only_keys(&section, &["path"])?;
+            let id = key
+                .parse()
+                .map_err(|_| FormatError::Invalid("attachment ID".into()))?;
+            if attachments
+                .insert(id, get_string(&section, "path")?)
+                .is_some()
+            {
+                return Err(FormatError::Invalid("duplicate attachment".into()));
+            }
+        } else if section_name == "panel" {
+            only_keys(&section, &["order"])?;
+            display_order = serde_json::from_str(&get_string(&section, "order")?)
+                .map_err(|_| FormatError::Invalid("panel order".into()))?;
         } else if section_name.starts_with("extension.") {
             extensions.insert(section_name, section);
         } else {
@@ -268,10 +285,13 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         format_version: 1,
         revision,
         documents,
+        attachments,
+        display_order,
         constraints,
         variants,
         extensions,
     };
+    validate_panel(&manifest)?;
     if !manifest.valid_workflow() {
         return Err(FormatError::Invalid("Unknown constraint workflow".into()));
     }
@@ -279,9 +299,50 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     Ok(manifest)
 }
 
+fn validate_panel(m: &Manifest) -> Result<(), FormatError> {
+    let mut ids: HashSet<_> = m.documents.iter().map(|d| d.id).collect();
+    let mut paths: HashSet<_> = m.documents.iter().map(|d| d.path.to_lowercase()).collect();
+    for (&id, path) in &m.attachments {
+        if id.is_nil()
+            || id == m.id
+            || !ids.insert(id)
+            || !valid_relative_path(path)
+            || !paths.insert(path.to_lowercase())
+            || path.split('/').any(|s| {
+                s.starts_with('.')
+                    || s.ends_with('.')
+                    || s.trim() != s
+                    || s.chars().any(char::is_control)
+            })
+            || path.to_lowercase().ends_with(".edaproj")
+        {
+            return Err(FormatError::Invalid(format!("Invalid attachment {path}")));
+        }
+    }
+    if !m.display_order.iter().all(|id| ids.remove(id)) {
+        return Err(FormatError::Invalid("Invalid panel order".into()));
+    }
+    Ok(())
+}
 pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
+    validate_panel(manifest)?;
     manifest.parameters().map_err(FormatError::Invalid)?;
     let mut sections = manifest.extensions.clone();
+    if !manifest.display_order.is_empty() {
+        sections.insert(
+            "panel".into(),
+            BTreeMap::from([(
+                "order".into(),
+                q(&serde_json::to_string(&manifest.display_order).unwrap()),
+            )]),
+        );
+    }
+    for (id, path) in &manifest.attachments {
+        sections.insert(
+            format!("attachment.{id}"),
+            BTreeMap::from([("path".into(), q(path))]),
+        );
+    }
     let mut project = BTreeMap::new();
     project.insert("format_version".into(), "1".into());
     project.insert("id".into(), q(&manifest.id.to_string()));

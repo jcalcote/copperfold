@@ -493,6 +493,8 @@ fn job_first_then_two_drafts_with_stale_dialog() {
     for count in [1, 3, 5] {
         let mut damaged = original.clone();
         damaged.documents.truncate(5 - count);
+        // Keep panel metadata valid so load still tests undeclared missing roles.
+        damaged.sync_display_order();
         write(&damaged);
         assert!(load_project(&path).is_err());
     }
@@ -1156,4 +1158,42 @@ fn partial_saves_cannot_orphan_new_or_deleted_library_pairs() {
     );
     drop(Host::start(&path, SessionMode::Visible).unwrap());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn membership_restart_reserves_whole_group_before_rollback() -> anyhow::Result<()> {
+    use eda_session::{lease::Lease, owner::ProjectOwner};
+    use sha2::{Digest, Sha256};
+    let root = std::env::temp_dir().join(format!("membership-{}", Id::new_v4()));
+    let project = root.join("test.edaproj");
+    save_all(&project, &fixture::project_only("Demo"))?;
+    let journal = root.join(".eda/membership");
+    fs::create_dir_all(&journal)?;
+    let names = ["one.txt", "two.txt"];
+    for (i, name) in names.iter().enumerate() {
+        let file = root.join(name);
+        fs::write(&file, name)?;
+        fs::hard_link(file, journal.join(i.to_string()))?;
+    }
+    let intent = serde_json::json!({
+        "prior":format!("{:x}",Sha256::digest(fs::read(&project)?)),
+        "target":"future","delete":false,"names":names,
+        "hashes":names.map(|name|format!("{:x}",Sha256::digest(name)))
+    });
+    fs::write(journal.join("intent"), serde_json::to_vec(&intent)?)?;
+    let open = || ProjectOwner::acquire(&project, SessionMode::Visible);
+    for file in [root.join(names[1]), journal.join("1")] {
+        let _writer = Lease::acquire(&file, true)?;
+        assert!(open().is_err());
+        assert!(journal.join("intent").exists());
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(fs::read_to_string(root.join(name))?, *name);
+            assert_eq!(fs::read_to_string(journal.join(i.to_string()))?, *name);
+        }
+    }
+    drop(open()?);
+    assert!(!journal.exists());
+    assert!(names.iter().all(|name| !root.join(name).exists()));
+    fs::remove_dir_all(root)?;
+    Ok(())
 }

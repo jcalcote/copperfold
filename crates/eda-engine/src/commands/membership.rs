@@ -110,6 +110,7 @@ impl Engine {
                 s.manifest.documents.push(r.clone());
                 b.clone()
             });
+            s.manifest.sync_display_order();
             s.manifest.revision = revision;
         };
         let mut saved = self.saved.clone();
@@ -280,6 +281,7 @@ impl Engine {
             next.pcb.board = crate::board_default::instantiate(board, next.pcb.board.id)?;
         }
         next.manifest.documents.extend(additions.iter().cloned());
+        next.manifest.sync_display_order();
         next.manifest.update_membership();
         next.manifest.revision += 1;
         if kind == Pcb && next.manifest.has(OutputJob) {
@@ -411,6 +413,9 @@ impl Engine {
             s.manifest
                 .documents
                 .retain(|d| !removed.contains_key(&d.id));
+            s.manifest
+                .display_order
+                .retain(|id| !removed.contains_key(id));
             s.manifest.update_membership();
             candidate.update_dirty(&[root]);
             if self.pending_job() && !discard.contains(&candidate.state.output_job.id) {

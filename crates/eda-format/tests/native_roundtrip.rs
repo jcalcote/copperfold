@@ -41,6 +41,8 @@ fn manifest_round_trip_and_path_rejection() {
         format_version: 1,
     };
     let manifest = Manifest {
+        attachments: Default::default(),
+        display_order: Default::default(),
         variants: Default::default(),
         id,
         name: "Power IO".into(),

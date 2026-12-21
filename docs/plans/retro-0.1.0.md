@@ -79,6 +79,10 @@ Baseline 241be08 · [contract](../specs/retro-02-edit-files.md) · [record](../v
 
 Baseline c04360b · [contract](../specs/retro-02-free-parts.md) · [record](../verification/retro-02-free-parts.md). E5–6 design approved on b1c2004f after five amendments to f1fa958a. Implementation afbcb847 independently approved after fixes. Integrated on Linux. R04 to examine a triangular gap in imported 74HC02 NOR artwork at high zoom.
 
+### R02b4 · Manage local project membership
+
+Baseline b2fdeeb · [contract](../specs/retro-02-membership.md) · [record](../verification/retro-02-membership.md). Design approved on 0ffec2cb after six findings on 4da86c68. A independently approved on 0b77a2b7 after four findings. Linux integrated. B required next.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.

@@ -15,6 +15,10 @@ const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Operation {
+    SaveMembership {
+        expected_revision: ProjectRevision,
+        change: eda_engine::commands::attachments::Change,
+    },
     Release {
         expected_revision: ProjectRevision,
         token: Id,

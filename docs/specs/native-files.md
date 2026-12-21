@@ -47,6 +47,22 @@ format_version = 1
 
 The actual fixture uses generated persistent UUIDs, not the illustration IDs. Required project keys are `format_version`, `id`, `name`, and `document_revision`. Required document keys are `kind`, `path`, and `format_version`. The manifest's `document_revision` is its persisted document revision; it increments when project settings or document references change, not when another document is saved. Allowed first-slice kinds are `schematic`, `pcb`, `symbol_library`, `footprint_library`, and `output_job`; one kind may appear more than once except PCB, which is unique in the first slice. Project-level constraint entries use `[constraint.<uuid>]` with required `rule_id`, `scope_kind`, `scope_id`, `value`, and `unit` keys; supported rules and legal units are defined in [rules.md](rules.md). An unknown section whose name starts `extension.` is preserved as raw key/value text when the manifest is rewritten; any other unknown section is `UnsupportedManifestSection`. A newer `format_version` opens read-only with `UnsupportedVersion`; it is never rewritten by an older application.
 
+### Supporting files and Projects order · 2026-12-21
+
+[PRJ-001 / PRJ-005 R02b4](retro-02-membership.md) adds optional version 1 sections. Each `[attachment.<uuid>]` has one required `path` string relative to the manifest. The UUID identifies the local membership. There is no absolute source path, native role or content revision. Missing attachment files remain listed. Legacy readers that cannot preserve these sections reject the project.
+
+`[panel]` has one `order` string containing a JSON array of member UUIDs in display order. Read each category as the corresponding subsequence, with unlisted members following in existing order. Duplicate and unknown entries are invalid. With no section the old order applies. Drawing order, primary sheet and hierarchy references are independent.
+
+```ini
+[attachment.00000000-0000-0000-0000-000000000301]
+path = "Reference/Notes.txt"
+
+[panel]
+order = "[\"00000000-0000-0000-0000-000000000301\"]"
+```
+
+Attachment transactions require a clean project. Review uses file identity, modification time and SHA-256 with a 256 MiB per-file limit. The owner stages independent copies or deletion backups under `.eda/membership` and publishes the manifest last with normal project history. Copy and Delete require exclusive hard links on the project volume. Exclude leaves the existing file untouched. The local intent records prior and target manifest hashes, relative names, operation direction and staged content hashes. Under the project lock on restart, the owner completes publication for a matching target or rolls back for a matching prior. Recovery checks file identity before removing a published name. Preserve the project and `.eda/membership` for inspection on conflicting bytes or paths. Resolve the conflict before reopening. No viewer runs on load.
+
 ### Local design parameters · 2026-12-20
 
 [PRJ-001 R01b](retro-01-options.md) reserves the optional section `[extension.copperfold.parameters]`. Its only key `rows` holds a JSON string containing an ordered JSON array of objects with string fields `name` and `value`. Keeping both fields in the payload allows quotes and equals signs in names. A missing section means no parameters. Removing the last parameter removes this section. Unrelated extension sections survive edits.

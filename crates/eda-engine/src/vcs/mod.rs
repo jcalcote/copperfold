@@ -235,6 +235,10 @@ impl<'a> Repo<'a> {
     }
     fn managed(&self, state: &ProjectState) -> Result<BTreeSet<String>> {
         let mut paths = files(state, self.path)?;
+        for name in state.manifest.attachments.values() {
+            safe(name)?;
+            paths.insert(name.clone());
+        }
         if !self.head().is_empty()
             && let Ok(text) = self.git(&[
                 "show",
@@ -245,6 +249,10 @@ impl<'a> Repo<'a> {
             ])
             && let Ok(old) = eda_format::manifest::parse_project(&text)
         {
+            for name in old.attachments.into_values() {
+                safe(&name)?;
+                paths.insert(name);
+            }
             for doc in old.documents {
                 safe(&doc.path)?;
                 paths.insert(doc.path);

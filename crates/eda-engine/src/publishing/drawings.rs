@@ -859,6 +859,7 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
     }
     changed.extend(old.keys().copied());
     if prior != s.manifest.documents {
+        s.manifest.sync_display_order();
         changed.push(s.manifest.id);
     }
     let raw = serde_json::to_string(&serde_json::to_string(&b)?)?;

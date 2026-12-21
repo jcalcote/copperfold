@@ -69,6 +69,7 @@ mod batch;
 mod copper;
 mod designators;
 mod documents;
+mod membership;
 mod navigation;
 use navigation::EditorView;
 mod footprint_batch;
@@ -1307,6 +1308,7 @@ impl DesktopApp {
         }
         self.restore_sheet_camera(tab);
         self.documents.nav.constraint_focus = false;
+        self.documents.nav.panel.attachment = None;
         self.documents.focus = Some(tab);
         self.tab = tab;
         self.sync_navigation();
@@ -1963,6 +1965,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
                 self.project_documents_button(ui);
+                self.membership_buttons(ui);
                 self.close_project_documents_button(ui);
                 ui.menu_button("Add New to Project",|ui|self.new_documents(ui));
                 if active && self.tab.is_design(){ self.release_button(ui); }
@@ -2331,32 +2334,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let project = ui.selectable_label(
                 self.free.focus.is_none()
                     && self.documents.focus.is_none()
+                    && self.documents.nav.panel.attachment.is_none()
                     && !self.documents.nav.constraint_focus,
                 egui::RichText::new(label).strong(),
             );
             if project.clicked() || project.secondary_clicked() {
+                self.documents.nav.panel.attachment = None;
                 self.free.focus = None;
                 self.documents.nav.constraint_focus = false;
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                self.membership_buttons(ui);
                 self.close_project_documents_button(ui);
                 if ui.button("Explore").clicked() {
-                    let program = if cfg!(target_os = "windows") {
-                        "explorer.exe"
-                    } else if cfg!(target_os = "macos") {
-                        "open"
-                    } else {
-                        "xdg-open"
-                    };
-                    let folder = self.client.record.manifest_path.parent().unwrap();
-                    self.status = match std::process::Command::new(program).arg(folder).status() {
-                        Ok(status) if status.success() || cfg!(windows) => {
-                            format!("Explore {}", folder.display())
-                        }
-                        Ok(status) => format!("Could not explore {} · {status}", folder.display()),
-                        Err(e) => format!("Could not explore {} · {e}", folder.display()),
-                    };
+                    self.explore_project();
                     ui.close();
                 }
                 if ui.button("Project Options…").clicked() {
@@ -6405,7 +6397,7 @@ impl eframe::App for DesktopApp {
         }
         self.poll_board();
         self.ensure_drawing();
-        if self.navigation_dialog(ui.ctx()) {
+        if self.membership_dialog(ui.ctx()) || self.navigation_dialog(ui.ctx()) {
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
             ui.disable();
         }
@@ -6437,6 +6429,7 @@ impl eframe::App for DesktopApp {
                 e.request_discard();
             }
         }
+        self.panel_keys(ui);
         if self.free.active.is_some() {
             self.free_ui(ui);
             return;

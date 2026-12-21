@@ -279,6 +279,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             Ok(())
         }
     };
+    for &id in state.manifest.attachments.keys() {
+        unique(id)?;
+    }
     let mut refs = state
         .manifest
         .documents

@@ -132,6 +132,17 @@ impl DesktopApp {
 
     pub(super) fn document_entry(&mut self, ui: &mut egui::Ui, tab: Tab) {
         let mut label = self.document_label(tab);
+        if let Tab::Child(id) = tab
+            && let Some(full) = &self.documents.full_schematic
+            && let Some(sheet) = full.sheets.iter().find(|s| full.file_id(s) == id)
+            && let Some(parent) = full
+                .sheets
+                .iter()
+                .find(|s| s.symbols.iter().any(|sym| sym.child == sheet.id))
+        {
+            let parent_tab = parent.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
+            label = format!("{label}  (from {})", self.document_name(parent_tab));
+        }
         if let Some(d) = self.state.as_ref().and_then(|s| {
             s.manifest
                 .documents
@@ -142,7 +153,7 @@ impl DesktopApp {
             label.push_str(&format!("  [{badge}]"));
         }
         let row = self.member_row(ui, EditorView::Document(tab), label);
-        row.context_menu(|ui| {
+        membership::context(&row, |ui| {
             if !self.member_actions(ui, EditorView::Document(tab)) || self.free.active.is_some() {
                 return;
             }

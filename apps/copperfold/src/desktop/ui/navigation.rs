@@ -13,6 +13,7 @@ use self::EditorView::*;
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub panel: membership::Panel,
     pub order: Vec<EditorView>,
     recent: Vec<EditorView>,
     pub history: Vec<EditorView>,
@@ -398,7 +399,12 @@ impl DesktopApp {
         let open = self.documents.nav.order.contains(&v);
         let active = self.active_view() == Some(v);
         let row = ui
-            .push_id(v, |ui| ui.selectable_label(active, format!("     {name}")))
+            .push_id(v, |ui| {
+                ui.add(
+                    egui::Button::selectable(active, format!("     {name}"))
+                        .sense(egui::Sense::click_and_drag()),
+                )
+            })
             .inner;
         let at = row.rect.left_top() + egui::vec2(9., 9.);
         let tint = if active {
@@ -415,13 +421,20 @@ impl DesktopApp {
             self.documents.focus = if let Document(t) = v { Some(t) } else { None };
             self.documents.nav.constraint_focus = v == Constraint(0);
             if row.double_clicked()
-                || (row.secondary_clicked() && open)
                 || row.clicked()
                     && (self.preferences.click_mode == 2
                         || self.preferences.click_mode == 1 && open)
             {
                 self.activate(v);
             }
+        }
+        let id = match v {
+            Document(t) => self.document_id(t),
+            Constraint(_) => self.state.as_ref().map(|s| s.manifest.id),
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.panel_row(ui, &row, id, Some(v));
         }
         let focused = match v {
             Free(_) => false,
@@ -440,10 +453,6 @@ impl DesktopApp {
     }
     pub(super) fn member_actions(&mut self, ui: &mut egui::Ui, v: EditorView) -> bool {
         let open = self.documents.nav.order.contains(&v);
-        if open && self.active_view() != Some(v) {
-            ui.label(&self.status);
-            return false;
-        }
         if ui.button("Open").clicked() {
             self.activate(v);
             ui.close();
@@ -510,6 +519,15 @@ impl DesktopApp {
                 })
             }
         }
+        if !s.manifest.display_order.is_empty() {
+            members.sort_by_key(|m| {
+                s.manifest
+                    .display_order
+                    .iter()
+                    .position(|id| *id == m.id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         members
     }
     pub(super) fn member_tree(&mut self, ui: &mut egui::Ui) {
@@ -536,6 +554,7 @@ impl DesktopApp {
         if !libraries.is_empty() {
             self.category(ui, "Libraries", &libraries, &search);
         }
+        self.attachment_tree(ui, &search);
         self.free_tree(ui, &search);
     }
     fn category(&mut self, ui: &mut egui::Ui, title: &str, items: &[Member], search: &str) {
@@ -550,6 +569,7 @@ impl DesktopApp {
         if visible.is_empty() && (!search.is_empty() || title == "Output Job Files") {
             return;
         }
+        let parent = self.begin_group(ui, title, search);
         let row = header(title, search)
             .show(ui, |ui| {
                 for m in visible {
@@ -579,7 +599,7 @@ impl DesktopApp {
                             }
                             .into(),
                         );
-                        response.context_menu(|ui| {
+                        membership::context(&response, |ui| {
                             self.member_actions(ui, m.view);
                         });
                     }
@@ -607,8 +627,9 @@ impl DesktopApp {
                 }
             })
             .header_response;
+        self.end_group(&row, parent);
         if !items.is_empty() {
-            row.context_menu(|ui| {
+            membership::context(&row, |ui| {
                 if ui.button("Open All").clicked() {
                     self.batch(items.to_vec());
                     ui.close();
@@ -991,6 +1012,86 @@ mod tests {
         );
         app.preferences = Default::default();
         (root, app)
+    }
+    #[test]
+    fn panel_membership_is_revision_checked_and_independent_of_sheet_order() -> anyhow::Result<()> {
+        use eda_engine::commands::attachments::{Addition, Change};
+        let (root, mut app) = fixture();
+        let p = root.path().join("test.edaproj");
+        let old = load_project(&p)?;
+        let rev = app.revision.unwrap();
+        let sheet = old.schematic.id;
+        let child = old
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.kind == DocumentKind::Schematic && d.id != sheet)
+            .unwrap()
+            .id;
+        let request = Operation::SaveMembership {
+            expected_revision: rev,
+            change: Change::Move {
+                from: child,
+                to: sheet,
+                after: false,
+            },
+        };
+        let response = app.client.request(request.clone())?;
+        assert_eq!(response.error_message, None);
+        assert_eq!(response.project_revision, rev.next());
+        assert_eq!(
+            app.client.request(request)?.error_code.as_deref(),
+            Some("StaleRevision")
+        );
+        app.refresh();
+        assert_eq!(
+            app.members()
+                .iter()
+                .find(|m| m.id == sheet || m.id == child)
+                .unwrap()
+                .id,
+            child
+        );
+        let new = load_project(&p)?;
+        assert_eq!(old.schematic, new.schematic);
+        assert_eq!(old.manifest.documents, new.manifest.documents);
+        assert_eq!(old.pcb, new.pcb);
+        assert_eq!(old.output_job, new.output_job);
+        let path = root.path().join("Checklist.txt");
+        std::fs::write(&path, "ok")?;
+        let request = Operation::SaveMembership {
+            expected_revision: rev.next(),
+            change: Change::Add(vec![Addition::review(&p, path.clone())?]),
+        };
+        let lease = eda_session::lease::Lease::acquire(&path, true)?;
+        assert!(app.client.request(request.clone())?.error_code.is_some());
+        drop(lease);
+        assert_eq!(app.client.request(request)?.error_message, None);
+        app.refresh();
+        let s = load_project(&p)?;
+        assert_eq!(s.manifest.attachments.len(), 1);
+        assert!(app.documents.dirty.is_empty());
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| app.member_tree(ui))
+            .textures_delta
+            .clear();
+        let command = Operation::SaveMembership {
+            expected_revision: rev.next().next(),
+            change: Change::Move {
+                from: sheet,
+                to: child,
+                after: false,
+            },
+        };
+        let mut changed = std::fs::read_to_string(&p)?;
+        changed.push_str("# changed\n");
+        std::fs::write(&p, &changed)?;
+        assert_eq!(
+            app.client.request(command)?.error_code.as_deref(),
+            Some("ExternalChange")
+        );
+        assert_eq!(std::fs::read_to_string(&p)?, changed);
+        Ok(())
     }
     #[test]
     fn project_and_snapshot_tabs_keep_owners_on_open_close_and_handoff() {

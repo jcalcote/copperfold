@@ -61,6 +61,37 @@ fn lock(key: impl std::hash::Hash, write: bool) -> Result<Arc<Reservation>> {
     .context("File is in use. Close its editor or project first.")?;
     Ok(Arc::new(Reservation(f)))
 }
+pub(crate) struct Recovery {
+    _locks: Vec<Arc<Reservation>>,
+    _files: std::collections::HashSet<Handle>,
+}
+
+/// A published copy and its staged name can be hard links. Reserve both
+/// names, but acquire their shared file identity just once.
+pub(crate) fn reserve_recovery(paths: &[PathBuf]) -> Result<Recovery> {
+    let mut locks = vec![];
+    let mut files = std::collections::HashSet::new();
+    for path in paths {
+        if let Ok(m) = path.symlink_metadata() {
+            ensure!(m.is_file(), "Invalid recovery file");
+        }
+        let path = normalized(path);
+        locks.push(lock(("path", &path), true)?);
+        if path.try_exists()? {
+            let handle = Handle::from_path(&path)?;
+            if !files.contains(&handle) {
+                locks.push(lock(("file", &handle), true)?);
+                files.insert(handle);
+            }
+        }
+    }
+    // Keep the handles alive alongside the identity locks.
+    Ok(Recovery {
+        _locks: locks,
+        _files: files,
+    })
+}
+
 impl Lease {
     /// Display name only. No reservation exists before the first Save As.
     pub fn unnamed(name: String) -> Self {

@@ -1,0 +1,247 @@
+//! The manifest replacement is the commit point. A staged file and its
+//! published name share identity until that decision can be recovered.
+use super::*;
+
+#[derive(Serialize, Deserialize)]
+struct Intent {
+    prior: String,
+    target: String,
+    delete: bool,
+    names: Vec<String>,
+    hashes: Vec<String>,
+}
+fn directory(project: &Path) -> PathBuf {
+    project.parent().unwrap().join(".eda/membership")
+}
+pub fn pending(project: &Path) -> bool {
+    directory(project).try_exists().unwrap_or(true)
+}
+fn sync(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+fn stage(path: &Path, b: &[u8]) -> Result<()> {
+    let mut f = fs::File::create_new(path)?;
+    f.write_all(b)?;
+    f.sync_all()?;
+    Ok(())
+}
+pub fn recover<T>(project: &Path, reserve: impl FnOnce(&[PathBuf]) -> Result<T>) -> Result<()> {
+    if !pending(project) {
+        return Ok(());
+    }
+    let dir = directory(project);
+    crate::export::reject_links(&dir)?;
+    ordinary(project)?;
+    ordinary(&dir.join("intent"))?;
+    let raw = fs::read(dir.join("intent"))?;
+    let intent: Intent = serde_json::from_slice(&raw)?;
+    let current = fs::read(project)?;
+    let hash = digest(&current);
+    let committed = hash == intent.target;
+    ensure!(
+        committed || hash == intent.prior,
+        "Project changed during attachment save. Preserve .eda/membership and restore the reviewed project before retrying."
+    );
+    let m = manifest::parse_project(std::str::from_utf8(&current)?)?;
+    let root = project.parent().unwrap();
+    // Reserve the entire group up front, including absent destinations and
+    // the staged identity of a deleted member. A late conflict must leave
+    // earlier members available for the same recovery attempt.
+    let mut paths = vec![project.to_owned(), dir.join("intent")];
+    for (idx, name) in intent.names.iter().enumerate() {
+        paths.push(relative(root, name)?);
+        paths.push(dir.join(idx.to_string()));
+    }
+    let _guard = reserve(&paths)?;
+    ensure!(
+        fs::read(project)? == current && fs::read(dir.join("intent"))? == raw,
+        "Membership changed during recovery"
+    );
+    for (idx, name) in intent.names.iter().enumerate() {
+        let member = relative(root, name)?;
+        let staged = dir.join(idx.to_string());
+        ensure!(
+            independent(&member, project)?
+                && !m.documents.iter().any(|d| key(&d.path) == key(name)),
+            "Protected attachment path · {name}"
+        );
+        let expected = committed != intent.delete;
+        ensure!(
+            expected == m.attachments.values().any(|p| p == name),
+            "Attachment membership changed · {name}"
+        );
+        if !staged.try_exists()? {
+            continue;
+        }
+        ensure!(
+            staged.symlink_metadata()?.is_file(),
+            "Invalid recovery file"
+        );
+        ensure!(
+            intent.hashes.get(idx) == Some(&digest(&fs::read(&staged)?)),
+            "Attachment changed during save · preserve {name} and .eda/membership before recovery"
+        );
+        if member.try_exists()? {
+            ensure!(member.symlink_metadata()?.is_file(), "Unsafe recovery path");
+            if same_file::is_same_file(&member, &staged)? {
+                if !expected {
+                    fs::remove_file(&member)?;
+                }
+            } else {
+                ensure!(
+                    !expected && !intent.delete,
+                    "Recovery conflict at {name} · preserve .eda/membership"
+                );
+            }
+        } else if expected {
+            fs::hard_link(&staged, &member)?;
+        }
+        sync(member.parent().unwrap())?;
+        fs::remove_file(staged)?;
+    }
+    // Retire atomically so a restart can distinguish completed cleanup.
+    let retired = dir.with_file_name(format!("membership-{}", Id::new_v4()));
+    fs::rename(&dir, &retired)?;
+    sync(dir.parent().unwrap())?;
+    fs::remove_file(retired.join("intent"))?;
+    fs::remove_dir(retired)?;
+    Ok(())
+}
+pub(super) fn publish(
+    project: &Path,
+    before: &[u8],
+    after: &[u8],
+    copies: Vec<(PathBuf, String, String)>,
+    deletes: Vec<String>,
+    check: impl FnOnce() -> Result<()>,
+    save: impl FnOnce() -> Result<(), eda_format::FormatError>,
+) -> Result<()> {
+    let root = project.parent().unwrap();
+    let dir = directory(project);
+    let parent = dir.parent().unwrap();
+    crate::export::reject_links(parent)?;
+    fs::create_dir_all(parent)?;
+    ensure!(
+        !pending(project),
+        "Reopen to recover the interrupted attachment save"
+    );
+    let temp = tempfile::tempdir_in(parent)?;
+    let delete = !deletes.is_empty();
+    let mut hashes = deletes
+        .iter()
+        .map(|n| Ok(digest(&fs::read(root.join(n))?)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut names = deletes;
+    for (i, (src, name, stamp)) in copies.into_iter().enumerate() {
+        let (current, b) = inspect(&src)?;
+        ensure!(current == stamp, "Source changed · {name}");
+        stage(&temp.path().join(i.to_string()), &b)?;
+        hashes.push(digest(&b));
+        names.push(name);
+    }
+    let intent = Intent {
+        prior: digest(before),
+        target: digest(after),
+        names,
+        hashes,
+        delete,
+    };
+    stage(&temp.path().join("intent"), &serde_json::to_vec(&intent)?)?;
+    sync(temp.path())?;
+    check()?;
+    ensure!(fs::read(project)? == before, "Manifest changed");
+    fs::rename(temp.path(), &dir)?;
+    let commit = (|| -> Result<()> {
+        sync(parent)?;
+        for (i, name) in intent.names.iter().enumerate() {
+            let p = relative(root, name)?;
+            ensure!(independent(&p, project)?, "Ownership changed · {name}");
+            let staged = dir.join(i.to_string());
+            if delete {
+                ordinary(&p)?;
+                fs::hard_link(&p, &staged)
+                    .context("Delete requires hard links on the project volume")?;
+                sync(&dir)?;
+                fs::remove_file(&p)?;
+            } else {
+                fs::hard_link(&staged, &p)
+                    .context("Copy requires hard links on the project volume")?;
+            }
+            sync(p.parent().unwrap())?;
+        }
+        ensure!(fs::read(project)? == before, "Manifest changed");
+        for (i, name) in intent.names.iter().enumerate() {
+            let p = root.join(name);
+            let staged = dir.join(i.to_string());
+            ensure!(
+                digest(&fs::read(&staged)?) == intent.hashes[i]
+                    && (if delete {
+                        !p.try_exists()?
+                    } else {
+                        same_file::is_same_file(&p, &staged)?
+                    }),
+                "Changed during save · {name}"
+            );
+        }
+        save()?;
+        Ok(())
+    })();
+    let durable = fs::read(project).is_ok_and(|b| b == after);
+    // Publication still holds the session reservations for the reviewed paths.
+    let cleanup = recover(project, |_| Ok(()));
+    // save_one can report a post-commit history pruning error. Never leave
+    // the session at a revision older than its published manifest.
+    if durable {
+        return Ok(());
+    }
+    cleanup.context("Reopen project to finish attachment recovery")?;
+    commit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restart_detects_changes_and_recovers_interrupted_delete_and_copy() -> Result<()> {
+        let temp = tempfile::Builder::new().prefix("membership").tempdir()?;
+        let project = temp.path().join("Demo.edaproj");
+        let mut state = crate::fixture::project_only("Demo");
+        let member = temp.path().join("doc.txt");
+        for delete in [false, true] {
+            if delete {
+                state
+                    .manifest
+                    .attachments
+                    .insert(Id::new_v4(), "doc.txt".into());
+            }
+            project_io::save_all(&project, &state)?;
+            let dir = directory(&project);
+            fs::create_dir_all(&dir)?;
+            let staged = dir.join("0");
+            fs::write(&staged, b"reviewed")?;
+            let i = Intent {
+                prior: digest(&fs::read(&project)?),
+                target: "future".into(),
+                names: vec!["doc.txt".into()],
+                hashes: vec![digest(b"reviewed")],
+                delete,
+            };
+            fs::write(dir.join("intent"), serde_json::to_vec(&i)?)?;
+            if !delete {
+                fs::hard_link(&staged, &member)?;
+                fs::write(&member, b"changed")?;
+                assert!(recover(&project, |_| Ok(())).is_err());
+                assert_eq!(fs::read(&member)?, b"changed");
+                fs::write(&member, b"reviewed")?;
+            }
+            recover(&project, |_| Ok(()))?;
+            assert_eq!(member.exists(), delete);
+            assert!(!pending(&project));
+        }
+        Ok(())
+    }
+}

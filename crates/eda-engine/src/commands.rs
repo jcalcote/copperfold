@@ -1,3 +1,4 @@
+pub mod attachments;
 mod membership;
 mod rename;
 use crate::undo::{HistoryAction, Origin};

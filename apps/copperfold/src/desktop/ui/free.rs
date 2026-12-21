@@ -859,6 +859,7 @@ impl DesktopApp {
         self.free.cancel_drag();
         self.flow.active = None;
         self.free.active = Some(key);
+        self.documents.nav.panel.attachment = None;
         self.free.focus = Some(key);
         self.documents.focus = None;
         self.documents.nav.constraint_focus = false;
@@ -873,6 +874,7 @@ impl DesktopApp {
     pub(super) fn free_tree(&mut self, ui: &mut egui::Ui, search: &str) {
         let action = self.free.tree(ui, search, &self.preferences);
         if !matches!(action, Tree::None) {
+            self.documents.nav.panel.attachment = None;
             self.documents.focus = None;
             self.documents.nav.constraint_focus = false;
         }
@@ -1023,6 +1025,7 @@ impl DesktopApp {
                 self.free.edit_menu(ui);
                 ui.menu_button("Project", |ui| {
                     self.project_documents_button(ui);
+                    self.membership_buttons(ui);
                     self.project_close_menu(ui);
                 });
                 self.window_documents(ui);

@@ -143,6 +143,8 @@ impl ProjectOwner {
     pub fn acquire(manifest_path: &Path, mode: SessionMode) -> Result<Self, OwnerError> {
         let manifest_path = manifest_path.canonicalize()?;
         let lock = lock_project(&manifest_path)?;
+        eda_engine::commands::attachments::recover(&manifest_path, crate::lease::reserve_recovery)
+            .map_err(std::io::Error::other)?;
         // Standby and background owners need the same protection as a visible
         // editor. Reserve before decoding, and reject a changing membership.
         let manifest = eda_format::manifest::parse_project(&fs::read_to_string(&manifest_path)?)?;

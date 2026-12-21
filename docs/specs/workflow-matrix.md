@@ -1895,3 +1895,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Independent decode verified a renamed pin, an edited pad beside unchanged BGA, two wizard footprints and a shared multipart package after offline reopen. Verified hidden power, a mirrored endpoint pair and a wire edit after removing the source. Library placement creates an independent sheet when no sheet is open. This supersedes the temporary L6 closed-sheet rule.
 - **Interaction.** Tested SCH and PCB Library controls, Tools, list context wizard, double-click, Delete, Cancel Edits, Save As, placement with Tab, Resume, Space, Shift+Space, X, repeated click, right-click and Escape. Additional authoring, updates from source, clipboard transfer and the unfilled triangle in the imported NOR body at high zoom need R04 review. Free views retain template graphics without displaying them. PCB library placement remains under R10. Native Windows and macOS gestures unverified.
+
+### W01 · R02b4 A · Supporting documents and project order · 2026-12-21
+
+[Public inventory M1/M3–6](retro-02-membership.md) · [Linux X11 results](../verification/retro-02-membership.md) · PRJ-001 PRJ-005.
+
+- **Design result.** Power IO retained the six original native documents byte for byte. Attached MCP reported order changes, four attachments persisted after exclusion and restart at revision 11. External originals and the nested fixture stayed intact. A missing supporting folder allowed exclusion without deletion.
+- **Interaction.** Project menu, context picker, multiple selection, corrected duplicate destination, drag, search, filtered Remove All cancellation, explicit deletion, keyboard focus and missing rows exercised. Double-click and Explore used a substitute opener. Real application associations, Windows and macOS unverified. Native transfers and mixed batches remain required in B.

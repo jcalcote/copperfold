@@ -359,6 +359,7 @@ fn dispatch(
     let saving = matches!(
         &request.operation,
         Operation::MigrateRequirements { .. }
+            | Operation::SaveMembership { .. }
             | Operation::SaveNamed { .. }
             | Operation::AddBom { .. }
             | Operation::RemoveBom { .. }
@@ -372,6 +373,20 @@ fn dispatch(
             | Operation::SaveAll
             | Operation::SaveDocument { .. }
     ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} | Operation::PrepareClose{save,..} if !save.is_empty());
+    if eda_engine::commands::attachments::pending(manifest_path)
+        && (saving
+            || matches!(
+                request.operation,
+                Operation::VersionControl { .. } | Operation::Execute { .. }
+            ))
+    {
+        return Response::error(
+            request.request_id,
+            revision,
+            "Recovery",
+            "Reopen to finish the interrupted attachment save",
+        );
+    }
     let changed = || {
         vcs::fingerprint(manifest_path, engine.saved_snapshot())
             .map_or(true, |h| h != *disk.stamp.lock().unwrap())
@@ -806,6 +821,30 @@ fn dispatch_editor(
             "Review the new documents again",
         ),
         Operation::Release { .. } | Operation::VersionControl { .. } => unreachable!(),
+        Operation::SaveMembership {
+            expected_revision,
+            change,
+        } => {
+            if expected_revision != revision || request.origin != eda_engine::undo::Origin::Desktop
+            {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "StaleRevision",
+                    "Review membership in the current desktop project",
+                );
+            }
+            let mut leases = vec![];
+            match engine.save_membership(manifest_path, change, |path| {
+                leases.push(crate::lease::Lease::acquire(path, true)?);
+                Ok(())
+            }) {
+                Ok(()) => Response::ok(request.request_id, engine.revision(), true),
+                Err(e) => {
+                    Response::error(request.request_id, revision, "Membership", format!("{e:#}"))
+                }
+            }
+        }
         Operation::GuardRequirements { drafts } => {
             engine.guard_requirements(drafts);
             Response::ok(request.request_id, engine.revision(), true)

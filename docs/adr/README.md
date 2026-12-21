@@ -106,3 +106,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0100](0100-free-document-ownership.md) | Distinguish independent copies from existing project members and aliases. |
 | [0101](0101-independent-document-save.md) | Reserve independent native edits and protect project members across processes. |
 | [0102](0102-free-symbol-definitions.md) | Keep unbound symbol definitions with independent schematic files. |
+| [0103](0103-local-project-attachments.md) | Separate project attachments and display order from electrical membership. |
