@@ -373,7 +373,9 @@ pub fn prepare(
             progress(&format!("Generate Data · {dir} · {name} · {}", f.name))?;
             let state = select(s, p, set.variant, f.id)?;
             let tmp = tempfile::tempdir()?;
-            let root = tmp.path().join("build");
+            // Resolve the system temp alias (e.g. macOS /var) before checking
+            // internal staging paths. User-selected destinations remain literal.
+            let root = tmp.path().canonicalize()?.join("build");
             let m = export::generate_set(&state, stable, &root, None, Some(&inputs.files))
                 .with_context(|| format!("{dir} · {name} · {}", f.name))?;
             let mut prefix = dir.clone();
