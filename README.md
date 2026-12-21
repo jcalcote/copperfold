@@ -34,9 +34,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.9.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.9.0) adds Draftsman drawings, dimensioning, print preview and PDF publishing. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.9.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.10.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.10.0) adds named Output Jobs, CAM inspection and local manufacturing packages. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.10.0.md) · [Screenshots](docs/images/desktop/README.md)
 
-Try **Power IO/power_io.edaproj** and choose **File → New → Draftsman Document → Board documentation** to create fabrication, assembly and parts sheets.
+Try a writable copy of **Power IO/power_io.edaproj**. Right-click the project and choose **Project Releaser** to prepare and review a local package.
 
 ## Get started
 
