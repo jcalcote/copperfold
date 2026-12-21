@@ -84,6 +84,7 @@ mod route_display;
 mod route_edit;
 mod signal_tools;
 mod timing;
+mod windows;
 use documents::Documents;
 mod alignment;
 mod drawing;
@@ -1317,6 +1318,9 @@ impl DesktopApp {
         self.documents.focus = Some(tab);
         self.group.focus = None;
         self.tab = tab;
+        self.free
+            .windows
+            .reveal(EditorView::Document(tab).owned(self.session()));
         self.sync_navigation();
         if tab == Tab::Bom {
             self.reveal(PanelTab::Properties);
@@ -2219,7 +2223,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     ui.close();
                 }
             });
-            ui.menu_button("View", |ui| {
+            ui.menu_button("View", |ui| {self.full_button(ui);
                 if let Some(e)=self.active_drawing(){e.view_menu(ui);}
                 if active && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
                 if active && self.tab==Tab::Pcb {for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
@@ -6150,7 +6154,7 @@ impl DesktopApp {
         if editor_shortcuts
             && !self.free.docks.owns_refresh(ui.ctx().viewport_id())
             && (self.tab.is_schematic() || self.tab == Tab::Pcb)
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+            && free::exact_key(ui, egui::Key::F5, |m| m.is_none())
         {
             self.toggle_net_colors();
         }
@@ -6542,6 +6546,7 @@ impl eframe::App for DesktopApp {
             && !self.library_busy()
             && !self.show_project_options
         {
+            self.window_keys(ui);
             self.free.docks.keys(ui, self.panel_editor());
         }
         if !self.free.docks.projects_floating() {
@@ -6562,6 +6567,7 @@ impl eframe::App for DesktopApp {
             && ui.is_enabled()
             && ui.memory(|m| m.top_modal_layer().is_none())
             && !self.navigation_keys(ui)
+            && self.free.windows.main_editor_input(ui)
         {
             if let Some(i) = self.flow.active {
                 self.requirement_keys(ui, i);
@@ -6596,69 +6602,71 @@ impl eframe::App for DesktopApp {
             ui.ctx().request_repaint();
             return;
         }
-        egui::Panel::top("menu").show(ui, |ui| {
-            if let Some(i) = self.flow.active {
-                self.requirement_toolbar(ui, i);
-                return;
-            }
-            if waiting_for_board {
-                ui.disable();
-            }
-            ui.horizontal(|ui| {
-                if free::quick(ui) {
-                    self.pick_files();
+        if !self.free.windows.main_full() {
+            egui::Panel::top("menu").show(ui, |ui| {
+                if let Some(i) = self.flow.active {
+                    self.requirement_toolbar(ui, i);
+                    return;
                 }
-                if ui
-                    .add_enabled(
-                        !self.documents.tabs.is_empty(),
-                        egui::Button::new("Save").small(),
-                    )
-                    .clicked()
-                {
-                    self.save_tab(self.tab);
+                if waiting_for_board {
+                    ui.disable();
                 }
-                if ui.small_button("Save All").clicked() {
-                    self.request(Operation::SaveAll);
-                }
-                for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
-                    let action = self.history_actions[index].as_ref();
-                    let label = action.map_or_else(
-                        || verb.to_string(),
-                        |a| format!("{verb} {} ({})", a.label, a.origin.name()),
-                    );
+                ui.horizontal(|ui| {
+                    if free::quick(ui) {
+                        self.pick_files();
+                    }
                     if ui
-                        .add_enabled(action.is_some(), egui::Button::new(label).small())
+                        .add_enabled(
+                            !self.documents.tabs.is_empty(),
+                            egui::Button::new("Save").small(),
+                        )
                         .clicked()
                     {
-                        self.change_history(index == 1);
+                        self.save_tab(self.tab);
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if preferences::preferences_button(ui).clicked() {
-                        self.open_preferences();
+                    if ui.small_button("Save All").clicked() {
+                        self.request(Operation::SaveAll);
                     }
+                    for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
+                        let action = self.history_actions[index].as_ref();
+                        let label = action.map_or_else(
+                            || verb.to_string(),
+                            |a| format!("{verb} {} ({})", a.label, a.origin.name()),
+                        );
+                        if ui
+                            .add_enabled(action.is_some(), egui::Button::new(label).small())
+                            .clicked()
+                        {
+                            self.change_history(index == 1);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if preferences::preferences_button(ui).clicked() {
+                            self.open_preferences();
+                        }
+                    });
                 });
+                self.menu(ui);
             });
-            self.menu(ui);
-        });
-        if self.free.active.is_some() {
-            ui.ctx().request_repaint();
-            return;
-        }
-        if let Some(message) = &self.open_notice {
-            let mut dismiss = false;
-            egui::Panel::bottom("project_feedback").show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    dismiss = ui.button("Dismiss").clicked();
-                    startup::notice(ui, message);
-                });
-            });
-            if dismiss {
-                self.open_notice = None;
+            if self.free.active.is_some() {
+                ui.ctx().request_repaint();
+                return;
             }
-        }
-        if self.free.docks.layout.status {
-            egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+            if let Some(message) = &self.open_notice {
+                let mut dismiss = false;
+                egui::Panel::bottom("project_feedback").show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        dismiss = ui.button("Dismiss").clicked();
+                        startup::notice(ui, message);
+                    });
+                });
+                if dismiss {
+                    self.open_notice = None;
+                }
+            }
+            if self.free.docks.layout.status {
+                egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+            }
         }
         self.history_dialog(ui.ctx());
         self.simulation_window(ui.ctx());
@@ -6668,20 +6676,6 @@ impl eframe::App for DesktopApp {
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            if self.flow.editing() {
-                self.document_strip(ui, None);
-                if let Some(i) = self.flow.active {
-                    self.requirements_view(ui, i);
-                }
-                return;
-            }
-            if self.documents.tabs.is_empty() {
-                self.document_strip(ui, None);
-                ui.centered_and_justified(|ui| {
-                    ui.label("Double-click a document in Projects to open it.")
-                });
-                return;
-            }
             self.design_space(ui);
         });
         if self.free.active.is_some() {

@@ -1062,7 +1062,7 @@ impl Files {
             self.execute(id, Save);
         }
     }
-    pub(super) fn save_all(&mut self) {
+    pub(in crate::desktop::ui) fn save_all(&mut self) {
         self.save_all_with(|files, id| files.execute(id, Save));
     }
     fn save_all_with(&mut self, mut save: impl FnMut(&mut Self, Id) -> bool) {
@@ -1134,7 +1134,7 @@ impl Files {
             });
         }
     }
-    pub(super) fn shortcuts(&mut self, ui: &egui::Ui) {
+    pub(in crate::desktop::ui) fn shortcuts(&mut self, ui: &egui::Ui) {
         if !ui.is_enabled()
             || ui.memory(|m| m.top_modal_layer().is_some())
             || ui.ctx().text_edit_focused()

@@ -376,6 +376,13 @@ impl DesktopApp {
         }
         debug_assert_eq!(self.session(), id);
         let new = next.session();
+        self.free.windows.rebase(|v| {
+            if matches!(v,EditorView::Other(owner,_) if owner==id) {
+                v.local().owned(new)
+            } else {
+                v
+            }
+        });
         for owner in &mut self.group.order {
             if *owner == id {
                 *owner = new;

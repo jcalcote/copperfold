@@ -89,6 +89,7 @@ pub(super) use edit::{Action, save_menu};
 pub(super) struct Files {
     pub storage: history::Manager,
     pub docks: DockState,
+    pub windows: windows::Windows,
     pub workspace: group::saved::Workspace,
     pub review: Option<Box<group::Review>>,
     pub exit_layout: Option<startup::Layout>,
@@ -765,7 +766,7 @@ impl Files {
             self.focus = None;
         }
     }
-    fn content(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(super) fn content(&mut self, ui: &mut egui::Ui) -> bool {
         if let Some((count, at)) = self.progress {
             if at.elapsed() < Duration::from_millis(750) {
                 ui.add(egui::ProgressBar::new(1.).text(format!("Opened {count} documents")));
@@ -938,6 +939,7 @@ impl DesktopApp {
         self.free.cancel_drag();
         self.flow.active = None;
         self.free.active = Some(key);
+        self.free.windows.reveal(Free(key));
         self.documents.nav.panel.attachment = None;
         self.free.workspace.focused = false;
         self.free.focus = Some(key);
@@ -1125,88 +1127,87 @@ impl DesktopApp {
     }
     pub(super) fn free_ui(&mut self, ui: &mut egui::Ui) {
         if ui.is_enabled() && !self.closing() && ui.memory(|m| m.top_modal_layer().is_none()) {
-            self.free.shortcuts(ui);
+            if self.free.windows.main_editor_input(ui) {
+                self.free.shortcuts(ui)
+            }
             self.navigation_keys(ui);
         } else {
             self.free.cancel_drag();
         }
-        egui::Panel::top("menu").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if quick(ui) {
-                    self.pick_files();
-                }
-                self.free.quick_save(ui, true);
-                self.group_save_button(ui);
-            });
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    self.free.file_menu(ui, true);
-                    self.group_save_button(ui);
-                    self.group_file_menu(ui);
-                    if menu(ui) {
+        if !self.free.windows.main_full() {
+            egui::Panel::top("menu").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if quick(ui) {
                         self.pick_files();
                     }
-                    if ui.button("Open Project…").clicked() {
-                        self.picker = Some(project_picker::Picker::recent(Some(
-                            &self.client.record.manifest_path,
-                        )));
-                        ui.close();
-                    }
-                    if ui.button("Close Document    Ctrl+F4").clicked()
-                        && let Some(id) = self.free.active
-                    {
-                        self.close_view(ui.ctx(), Free(id));
-                        ui.close();
-                    }
-                    if ui.button("Close Project").clicked() {
-                        self.group.close = Some(group::Scope::Project(self.session()));
-                        ui.close();
-                    }
+                    self.free.quick_save(ui, true);
+                    self.group_save_button(ui);
                 });
-                self.free.edit_menu(ui);
-                ui.menu_button("View", |ui| {
-                    ui.menu_button("Panels", |ui| self.panel_entries(ui));
-                    ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
-                    ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        self.free.file_menu(ui, true);
+                        self.group_save_button(ui);
+                        self.group_file_menu(ui);
+                        if menu(ui) {
+                            self.pick_files();
+                        }
+                        if ui.button("Open Project…").clicked() {
+                            self.picker = Some(project_picker::Picker::recent(Some(
+                                &self.client.record.manifest_path,
+                            )));
+                            ui.close();
+                        }
+                        if ui.button("Close Document    Ctrl+F4").clicked()
+                            && let Some(id) = self.free.active
+                        {
+                            self.close_view(ui.ctx(), Free(id));
+                            ui.close();
+                        }
+                        if ui.button("Close Project").clicked() {
+                            self.group.close = Some(group::Scope::Project(self.session()));
+                            ui.close();
+                        }
+                    });
+                    self.free.edit_menu(ui);
+                    ui.menu_button("View", |ui| {
+                        self.full_button(ui);
+                        ui.menu_button("Panels", |ui| self.panel_entries(ui));
+                        ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
+                        ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");
+                    });
+                    ui.menu_button("Project", |ui| {
+                        self.project_documents_button(ui);
+                        self.membership_buttons(ui);
+                        self.free.storage_project(ui);
+                        self.project_close_menu(ui);
+                    });
+                    self.window_documents(ui);
                 });
-                ui.menu_button("Project", |ui| {
-                    self.project_documents_button(ui);
-                    self.membership_buttons(ui);
-                    self.free.storage_project(ui);
-                    self.project_close_menu(ui);
-                });
-                self.window_documents(ui);
             });
-        });
-        if let Some(message) = &self.open_notice {
-            let dismiss = egui::Panel::bottom("project_feedback")
-                .show(ui, |ui| {
-                    startup::notice(ui, message);
-                    ui.button("Dismiss").clicked()
-                })
-                .inner;
-            if dismiss {
-                self.open_notice = None;
+            if let Some(message) = &self.open_notice {
+                let dismiss = egui::Panel::bottom("project_feedback")
+                    .show(ui, |ui| {
+                        startup::notice(ui, message);
+                        ui.button("Dismiss").clicked()
+                    })
+                    .inner;
+                if dismiss {
+                    self.open_notice = None;
+                }
             }
-        }
-        if self.free.docks.layout.status {
-            egui::Panel::bottom("status_bar").show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("Panels", |ui| self.panel_entries(ui));
+            if self.free.docks.layout.status {
+                egui::Panel::bottom("status_bar").show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("Panels", |ui| self.panel_entries(ui));
+                    });
                 });
-            });
+            }
         }
         self.history_dialog(ui.ctx());
         self.panel_frame(ui);
         self.free.docks.save_layout_dialog(ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| {
-            self.document_strip(ui, None);
-            self.check_placement(ui);
-            if self.free.content(ui) {
-                self.picker = Some(project_picker::Picker::recent(Some(
-                    &self.client.record.manifest_path,
-                )));
-            }
+            self.design_space(ui);
         });
         if let Some((key, p)) = self.free.requested(&self.documents.nav) {
             self.select_free(key);
@@ -1319,14 +1320,15 @@ impl Batch {
 }
 
 impl Files {
-    fn select(&mut self, nav: &mut Navigation, id: Id) {
+    pub(super) fn select(&mut self, nav: &mut Navigation, id: Id) {
         self.cancel_drag();
         self.active = Some(id);
+        self.windows.reveal(Free(id));
         self.workspace.focused = false;
         self.focus = Some(id);
         nav.sync(self.views().collect(), Some(Free(id)));
     }
-    fn close(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
+    pub(super) fn close(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
         if !self.close_selection(vec![id], false) {
             self.remove_tab(nav, prefs, id);
         }
@@ -1398,132 +1400,93 @@ impl Files {
         self.docks.keys(ui, panel_groups::Editor::Free);
         self.standalone_storage(ui.ctx(), prefs.navigation_dim);
         nav.sync(self.views().collect(), self.active.map(Free));
-        self.shortcuts(ui);
-        if ui.is_enabled()
-            && ui.memory(|m| m.top_modal_layer().is_none())
-            && let Some(id) = self.active
-        {
-            let event = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key {
-                        key: Key::Tab | Key::F4 | Key::ArrowLeft | Key::ArrowRight,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some(*modifiers),
-                    _ => None,
-                })
-            });
-            if let Some(m) = event {
-                let key = |k| exact_key(ui, k, |mods| mods == m);
-                if m.ctrl && !m.alt && !m.shift && key(Key::F4) {
-                    self.close(nav, prefs, id);
-                } else if !ui.ctx().text_edit_focused() && !ui.input(|i| i.pointer.any_down()) {
-                    if m.ctrl && !m.alt && key(Key::Tab) {
-                        let next = nav.cycle(Free(id), m.shift, prefs.last_tab);
-                        if let Some(Free(next)) = next {
-                            self.select(nav, next);
+        self.windows.keys(ui, Id::nil());
+        self.standalone_keys(ui, nav, prefs);
+        if !self.windows.main_full() {
+            egui::Panel::top("standalone").show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        ui.menu_button("New", |ui| {
+                            if ui.button("Design Project Group").clicked() {
+                                self.close_matching(nav, prefs, None);
+                                ui.close();
+                            }
+                            if ui.button("Project…").clicked() {
+                                self.new_project = true;
+                                ui.close();
+                            }
+                        });
+                        self.standalone_menu(ui);
+                        self.file_menu(ui, false);
+                        if menu(ui) {
+                            self.requests = pick();
                         }
-                    } else if m.alt
-                        && !m.ctrl
-                        && !m.shift
-                        && !self.tabs.iter().any(|s| s.key == id && s.kind == 3)
-                    {
-                        let index = if key(Key::ArrowLeft) {
-                            nav.cursor.saturating_sub(1)
-                        } else if key(Key::ArrowRight) {
-                            nav.cursor + 1
-                        } else {
-                            nav.cursor
-                        };
-                        if let Some(&Free(next)) = nav.history.get(index) {
-                            nav.cursor = index;
-                            self.select(nav, next);
-                        }
-                    }
-                }
-            }
-        }
-        egui::Panel::top("standalone").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    ui.menu_button("New", |ui| {
-                        if ui.button("Design Project Group").clicked() {
-                            self.close_matching(nav, prefs, None);
+                        if ui.button("Open Project…").clicked() {
+                            *open = true;
                             ui.close();
                         }
-                        if ui.button("Project…").clicked() {
-                            self.new_project = true;
+                        if ui.button("Close Document    Ctrl+F4").clicked()
+                            && let Some(id) = self.active
+                        {
+                            self.close(nav, prefs, id);
                             ui.close();
                         }
                     });
-                    self.standalone_menu(ui);
-                    self.file_menu(ui, false);
-                    if menu(ui) {
-                        self.requests = pick();
-                    }
-                    if ui.button("Open Project…").clicked() {
-                        *open = true;
-                        ui.close();
-                    }
-                    if ui.button("Close Document    Ctrl+F4").clicked()
-                        && let Some(id) = self.active
-                    {
-                        self.close(nav, prefs, id);
-                        ui.close();
-                    }
-                });
-                self.edit_menu(ui);
-                self.storage_menus(ui, false);
-                ui.menu_button("Window", |ui| {
-                    for name in ["Close Documents", "Close All"] {
-                        if ui.button(name).clicked() {
-                            self.close_matching(nav, prefs, None);
-                            ui.close();
-                        }
-                    }
-                    let order = nav.order.clone();
-                    let mut rows = |ui: &mut egui::Ui, start, end| {
-                        for (i, v) in order.iter().enumerate().take(end).skip(start) {
-                            if let Free(id) = *v
-                                && ui
-                                    .selectable_label(
-                                        self.active == Some(id),
-                                        format!("{}  {}", i + 1, self.label(id)),
-                                    )
-                                    .clicked()
-                            {
-                                self.select(nav, id);
+                    self.edit_menu(ui);
+                    self.storage_menus(ui, false);
+                    ui.menu_button("Window", |ui| {
+                        self.windows.menu(ui);
+                        for name in ["Close Documents", "Close All"] {
+                            if ui.button(name).clicked() {
+                                self.close_matching(nav, prefs, None);
                                 ui.close();
                             }
                         }
-                    };
-                    rows(ui, 0, 9);
-                    if order.len() > 9 {
-                        ui.menu_button("More Windows…", |ui| {
-                            egui::ScrollArea::vertical().show(ui, |ui| rows(ui, 9, order.len()))
-                        });
+                        let order = nav.order.clone();
+                        let mut rows = |ui: &mut egui::Ui, start, end| {
+                            for (i, v) in order.iter().enumerate().take(end).skip(start) {
+                                if let Free(id) = *v
+                                    && ui
+                                        .selectable_label(
+                                            self.active == Some(id),
+                                            format!("{}  {}", i + 1, self.label(id)),
+                                        )
+                                        .clicked()
+                                {
+                                    self.select(nav, id);
+                                    ui.close();
+                                }
+                            }
+                        };
+                        rows(ui, 0, 9);
+                        if order.len() > 9 {
+                            ui.menu_button("More Windows…", |ui| {
+                                egui::ScrollArea::vertical().show(ui, |ui| rows(ui, 9, order.len()))
+                            });
+                        }
+                    });
+                    self.quick_save(ui, false);
+                    if quick(ui) {
+                        self.requests = pick();
                     }
                 });
-                self.quick_save(ui, false);
-                if quick(ui) {
-                    self.requests = pick();
+                if !error.is_empty() {
+                    startup::notice(ui, error);
                 }
             });
-            if !error.is_empty() {
-                startup::notice(ui, error);
-            }
-        });
-        if self.docks.layout.status {
-            egui::Panel::bottom("status_bar").show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("Panels", |ui| {
-                        self.docks.entries(ui, panel_groups::Editor::Free)
+            if self.docks.layout.status {
+                egui::Panel::bottom("status_bar").show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("Panels", |ui| {
+                            self.docks.entries(ui, panel_groups::Editor::Free)
+                        });
                     });
                 });
-            });
+            }
         }
         let mut docks = std::mem::take(&mut self.docks);
+        docks.full = self.windows.main_full();
+        docks.document_window = Some(self.windows.destination());
         docks.owner = panel_groups::BodyOwner::free(self.active);
         docks.show(
             ui,
@@ -1608,54 +1571,7 @@ impl Files {
         }
         self.docks.save_layout_dialog(ui.ctx());
         egui::CentralPanel::default().show(ui, |ui| {
-            let reveal = reveal_active(ui, self.active.map(Free));
-            egui::ScrollArea::horizontal()
-                .id_salt("file_tabs")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for v in nav.order.clone() {
-                            if let Free(id) = v {
-                                let label = self.short_label(id);
-                                let r = ui
-                                    .add(
-                                        egui::Button::selectable(self.active == Some(id), &label)
-                                            .wrap_mode(egui::TextWrapMode::Extend),
-                                    )
-                                    .on_hover_text(self.label(id));
-                                if reveal && self.active == Some(id) {
-                                    r.scroll_to_me(Some(egui::Align::Center));
-                                }
-                                if r.clicked() {
-                                    self.select(nav, id);
-                                }
-                                let mut close = false;
-                                r.context_menu(|ui| {
-                                    if ui.button("Close All of Same Editor").clicked() {
-                                        self.close_matching(nav, prefs, Some(self.kind(id)));
-                                        ui.close();
-                                    }
-                                    if let Some(a) = save_menu(ui, self.design(id))
-                                        && self.execute(id, a)
-                                        && a == Action::As
-                                    {
-                                        self.select(nav, id);
-                                    }
-                                    if ui.button("Close").clicked() {
-                                        close = true;
-                                        ui.close();
-                                    }
-                                });
-                                if ui.small_button("×").clicked()
-                                    || close
-                                    || prefs.middle_close && r.middle_clicked()
-                                {
-                                    self.close(nav, prefs, id);
-                                }
-                            }
-                        }
-                    })
-                });
-            *open |= self.content(ui);
+            self.design_space(ui, nav, prefs, open);
             if let Some((key, p)) = self.requested(nav) {
                 self.select(nav, key);
                 self.start(p)
@@ -1664,19 +1580,83 @@ impl Files {
     }
 }
 
-pub(super) fn reveal_active(ui: &egui::Ui, active: Option<EditorView>) -> bool {
-    let id = ui.scope_id().with("last_revealed");
-    ui.data_mut(|d| {
-        let old = d.get_temp::<EditorView>(id);
-        if let Some(v) = active {
-            d.insert_temp(id, v);
-        } else {
-            d.remove::<EditorView>(id);
+impl Files {
+    pub(super) fn standalone_keys(
+        &mut self,
+        ui: &mut egui::Ui,
+        nav: &mut Navigation,
+        prefs: &Preferences,
+    ) {
+        let editor =
+            ui.ctx().viewport_id() != egui::ViewportId::ROOT || self.windows.main_editor_input(ui);
+        if editor {
+            self.shortcuts(ui)
         }
-        old != active
-    })
+        if ui.is_enabled()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && let Some(id) = self.active
+        {
+            let event = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key: Key::Tab | Key::F4 | Key::ArrowLeft | Key::ArrowRight,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(*modifiers),
+                    _ => None,
+                })
+            });
+            if let Some(m) = event {
+                let key = |k| exact_key(ui, k, |mods| mods == m);
+                if editor
+                    && !ui.ctx().text_edit_focused()
+                    && m.ctrl
+                    && !m.alt
+                    && !m.shift
+                    && key(Key::F4)
+                {
+                    self.close(nav, prefs, id);
+                } else if !ui.ctx().text_edit_focused() && !ui.input(|i| i.pointer.any_down()) {
+                    if m.ctrl && !m.alt && key(Key::Tab) {
+                        let next = nav.cycle(Free(id), m.shift, prefs.last_tab);
+                        if let Some(Free(next)) = next {
+                            self.select(nav, next);
+                        }
+                    } else if m.alt
+                        && !m.ctrl
+                        && !m.shift
+                        && !self.tabs.iter().any(|s| s.key == id && s.kind == 3)
+                    {
+                        let index = if key(Key::ArrowLeft) {
+                            nav.cursor.saturating_sub(1)
+                        } else if key(Key::ArrowRight) {
+                            nav.cursor + 1
+                        } else {
+                            nav.cursor
+                        };
+                        if let Some(&Free(next)) = nav.history.get(index) {
+                            nav.cursor = index;
+                            self.select(nav, next);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn file_path(&self, id: Id) -> Option<&Path> {
+        self.tabs
+            .iter()
+            .find(|t| t.key == id)
+            .map(|t| t.lease.path.as_path())
+    }
+    pub(super) fn passive(&mut self, ui: &mut egui::Ui, id: Id) {
+        ui.disable();
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.key == id) {
+            t.show(ui);
+        }
+    }
 }
-
 impl Files {
     pub(super) fn kind(&self, id: Id) -> &'static str {
         self.tabs

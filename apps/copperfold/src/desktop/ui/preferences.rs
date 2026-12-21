@@ -20,6 +20,7 @@ pub(super) struct Preferences {
     pub previous_close: bool,
     pub last_tab: bool,
     pub middle_close: bool,
+    pub bar: windows::Options,
     pub document_path: String,
     pub routing_strategies:
         std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
@@ -52,6 +53,7 @@ impl Default for Preferences {
             previous_close: true,
             last_tab: false,
             middle_close: true,
+            bar: Default::default(),
             document_path: String::new(),
             routing_strategies: Default::default(),
             route_favorites: vec![],
@@ -492,6 +494,7 @@ impl Preferences {
                 self.last_tab = defaults.last_tab;
                 self.previous_close = defaults.previous_close;
                 self.middle_close = defaults.middle_close;
+                self.bar = defaults.bar;
             }
             PreferencePage::Templates => self.templates = defaults.templates,
             PreferencePage::Locations => self.document_path = defaults.document_path,
@@ -602,7 +605,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
  ui.checkbox(&mut draft.last_tab,"Ctrl+Tab switches to the last active document");
  ui.checkbox(&mut draft.previous_close,"Close switches to the last active document");
  ui.checkbox(&mut draft.middle_close,"Middle click closes document tab");
- draft.panels.view(ui);
+ draft.bar.controls(ui);draft.panels.view(ui);
  if let Err(e)=dialog.desktop.ui(ui,&self.free.docks.layout){dialog.error=Some(format!("{e:#}"))}
  }else if dialog.page==PreferencePage::Templates{dialog.templates.controls(ui,&mut draft.templates,&self.preferences.templates);}else if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
                                 ui.heading("Mouser Electronics");

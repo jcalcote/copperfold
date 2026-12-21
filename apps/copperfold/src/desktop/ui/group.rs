@@ -27,6 +27,7 @@ pub(super) struct Group {
     pub review: Option<review::Review>,
     pub close: Option<Scope>,
     pub targets: Vec<EditorView>,
+    pub window_targets: Vec<EditorView>,
 }
 impl EditorView {
     pub(super) fn owned(self, id: Id) -> Self {
@@ -135,8 +136,7 @@ impl DesktopApp {
             next.free.focus = None;
         }
         next.preferences = self.preferences.clone();
-        next.panes.vertical = self.panes.vertical;
-        next.panes.fraction = self.panes.fraction;
+
         self.documents
             .nav
             .transfer(&mut next.documents.nav, |v| v.rebase(old, id));

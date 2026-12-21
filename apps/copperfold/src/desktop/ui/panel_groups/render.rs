@@ -113,7 +113,7 @@ impl DockState {
                     ctx.send_viewport_cmd(Cmd::Maximized(true))
                 }
             }
-        } else {
+        } else if !self.full {
             ui.input(|i| {
                 let v = i.viewport();
                 if let Some(r) = v.inner_rect {
@@ -139,6 +139,9 @@ impl DockState {
         self.track(ui);
         let bounds = ui.available_rect_before_wrap();
         for i in [2_usize, 3, 0, 1] {
+            if self.full {
+                break;
+            }
             let mut edge = bounds;
             let a = i / 2;
             if i.is_multiple_of(2) {
@@ -150,6 +153,9 @@ impl DockState {
             self.dock(ui, i, bounds, &mut body);
         }
         for i in 0..4 {
+            if self.full {
+                break;
+            }
             if self.popups[i].open
                 && ui.input(|v| {
                     v.pointer.any_pressed()

@@ -317,6 +317,10 @@ impl free::Files {
             ui.menu_button("Project", |ui| self.storage_project(ui));
         }
         ui.menu_button("View", |ui| {
+            if ui.button("Full Screen    Alt+F5").clicked() {
+                self.windows.toggle_full(ui.ctx(), Id::nil());
+                ui.close()
+            }
             ui.menu_button("Panels", |ui| {
                 self.docks.entries(ui, panel_groups::Editor::Free)
             });

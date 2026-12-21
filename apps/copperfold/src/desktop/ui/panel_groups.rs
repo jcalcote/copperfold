@@ -221,6 +221,11 @@ pub(super) struct DockState {
     hidden: bool,
     allow_edit: bool,
     pub close_document: bool,
+    pub tile_document: bool,
+    pub full_document: bool,
+    pub previous_message: bool,
+    pub document_window: Option<egui::ViewportId>,
+    pub full: bool,
 }
 impl DockState {
     pub fn install(&mut self, layout: Layout) {
@@ -304,8 +309,9 @@ impl DockState {
         self.focused = false;
         self.focus = None;
         ctx.memory_mut(|m| m.stop_text_input());
-        if ctx.viewport_id() != egui::ViewportId::ROOT {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus)
+        let target = self.document_window.unwrap_or(egui::ViewportId::ROOT);
+        if ctx.viewport_id() != target {
+            ctx.send_viewport_cmd_to(target, egui::ViewportCommand::Focus)
         }
     }
     fn close(&mut self, ctx: &egui::Context, i: usize) {
@@ -356,6 +362,20 @@ impl DockState {
             self.document(ui.ctx());
             return;
         }
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            if shift(F4) {
+                self.tile_document = true;
+                return;
+            }
+            if free::exact_key(ui, F5, |m| m.alt && !m.shift && !m.ctrl) {
+                self.full_document = true;
+                return;
+            }
+            if free::exact_key(ui, F4, |m| m.ctrl && m.shift && !m.alt) {
+                self.previous_message = true;
+                return;
+            }
+        }
         if plain(F4) {
             let hide = (4..self.layout.hosts.len())
                 .any(|i| !self.layout.hosts[i].hidden && self.visible(i).is_some());
@@ -380,7 +400,11 @@ impl DockState {
                         .find(|&t| editor.available(t) && self.opened(t))
                 })
             {
-                self.reveal(t)
+                self.reveal(t);
+                if self.layout.index(t) < 4 {
+                    ui.ctx()
+                        .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus)
+                }
             }
         } else if plain(F11) {
             self.toggle(ui.ctx(), Properties)
@@ -443,12 +467,8 @@ impl DesktopApp {
             docks.drag = None
         }
         docks.previous = editor;
-        if docks.restore {
-            self.panes.vertical = docks.layout.split.map(|s| s.0);
-            self.panes.fraction = docks.layout.split.map_or(0.5, |s| s.1);
-            docks.restore = false;
-        }
-        docks.layout.split = self.panes.vertical.map(|v| (v, self.panes.fraction));
+        docks.document_window = Some(self.free.windows.destination());
+        docks.full = self.free.windows.main_full();
         let interactive =
             self.tool != Tool::Select && !self.placement_paused && editor != Editor::Free;
         let focus_projects = docks.focus == Some(Projects);
@@ -469,7 +489,10 @@ impl DesktopApp {
             docks.reveal(t)
         }
         if paused && !self.placement_paused {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus)
+            ui.ctx().send_viewport_cmd_to(
+                self.free.windows.destination(),
+                egui::ViewportCommand::Focus,
+            )
         }
         if !docks.focused || docks.last != Some(Projects) {
             self.documents.nav.panel.set_focus(false)
@@ -483,6 +506,9 @@ impl DesktopApp {
             }
         }
         self.free.docks = docks;
+        if std::mem::take(&mut self.free.docks.previous_message) {
+            self.previous_message()
+        }
         if std::mem::take(&mut self.free.docks.close_document)
             && let Some(v) = self.active_view()
         {

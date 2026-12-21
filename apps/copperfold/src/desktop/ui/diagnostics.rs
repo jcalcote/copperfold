@@ -1079,3 +1079,26 @@ fn erc_controls(
             }
         });
 }
+impl DesktopApp {
+    pub(super) fn previous_message(&mut self) {
+        self.reveal(PanelTab::Messages);
+        let check = self.diagnostics.active;
+        if self.diagnostics.eco_active {
+            return;
+        }
+        let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
+            return;
+        };
+        if report.findings.is_empty() || Some(report.revision) != self.revision {
+            return;
+        }
+        let index = report
+            .selected
+            .unwrap_or(0)
+            .checked_sub(1)
+            .unwrap_or(report.findings.len() - 1);
+        report.selected = Some(index);
+        let finding = report.findings[index].clone();
+        self.locate_finding(check, &finding, None)
+    }
+}

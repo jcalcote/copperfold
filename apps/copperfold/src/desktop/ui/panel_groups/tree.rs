@@ -173,6 +173,8 @@ pub(in crate::desktop::ui) struct Layout {
     pub open: Vec<PanelTab>,
     pub blocked: [Vec<PanelTab>; 2],
     pub split: Option<(bool, f32)>,
+    #[serde(default)]
+    pub design: windows::Saved,
     pub status: bool,
     pub toolbar: bool,
     pub window: Option<([f32; 4], bool)>,
@@ -210,6 +212,7 @@ impl Default for Layout {
             ],
             blocked: Default::default(),
             split: None,
+            design: Default::default(),
             status: true,
             toolbar: true,
             window: None,
@@ -233,7 +236,8 @@ impl Layout {
             self.version
         );
         ensure!(
-            self.hosts.len() >= 4
+            self.design.valid()
+                && self.hosts.len() >= 4
                 && self.window.is_none_or(|(b, _)| bounds(b))
                 && self.split.is_none_or(|(_, r)| (0.18..=0.82).contains(&r)),
             "Invalid desktop edges, geometry or editor split"

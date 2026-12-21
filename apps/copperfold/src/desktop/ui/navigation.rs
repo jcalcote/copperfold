@@ -424,6 +424,8 @@ impl DesktopApp {
         let active = self.active_view();
         if mods.ctrl && !mods.alt && !mods.shift && key(Key::F4) {
             if !ui.ctx().text_edit_focused()
+                && (ui.ctx().viewport_id() != egui::ViewportId::ROOT
+                    || self.free.windows.main_editor_input(ui))
                 && let Some(v) = active
             {
                 self.close_view(ui.ctx(), v)
@@ -466,6 +468,7 @@ impl DesktopApp {
     }
     pub(super) fn window_documents(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Window", |ui| {
+            self.window_arrangement(ui);
             if ui.button("Close Documents").clicked() {
                 self.group.close = Some(group::Scope::Documents(None));
                 ui.close();
@@ -1639,7 +1642,8 @@ mod tests {
                 scale: 7.,
                 ..camera
             });
-            app.panes.vertical = Some(true);
+            app.panes.live = app.documents.tabs.clone();
+            app.panes.live.push(Tab::Pcb);
             app.select_tab(Tab::Pcb);
             assert!(app.split_visible());
             if external {

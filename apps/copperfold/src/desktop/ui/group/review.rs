@@ -11,6 +11,7 @@ pub(in crate::desktop::ui) enum Scope {
     Project(Id),
     Documents(Option<Id>),
     Same(&'static str),
+    Window,
 }
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
@@ -42,6 +43,7 @@ impl Scope {
         match self {
             Self::Selection(..) => !matches!(v, Free(_)) && app.group.targets.contains(&v),
             Self::Linked(..) | Self::BeforeCopy(_) => false,
+            Self::Window => app.group.window_targets.contains(&v.owned(app.session())),
             Self::Same(kind) => app.editor_kind(v) == kind,
             Self::Replace | Self::Documents(Some(_)) | Self::Project(_) => !matches!(v, Free(_)),
             _ => true,
@@ -90,6 +92,15 @@ impl Review {
             .filter(|id| scope.includes(*id))
             .collect::<Vec<_>>();
         for id in sessions {
+            if scope == Scope::Window
+                && !a
+                    .group
+                    .window_targets
+                    .iter()
+                    .any(|v| matches!(v,Other(owner,_) if *owner==id))
+            {
+                continue;
+            }
             let app = a.owner_mut(id).unwrap();
             if app._host.is_none() && app.document_status().is_none() {
                 // A detached secondary owns no model. Closing its view must
@@ -1228,6 +1239,137 @@ mod tests {
         assert_eq!(
             load_project(&remote.record.manifest_path)?.schematic.labels[0].name,
             "RIGHT"
+        );
+        Ok(())
+    }
+    #[test]
+    fn windows_mixed_cancel_then_selective_close_preserves_dirty_main() -> Result<()> {
+        let (root, mut a, b) = pair()?;
+        let ctx = egui::Context::default();
+        let left = a.session();
+        let path = a.client.record.manifest_path.clone();
+        let right_path = a.group.parked[&b].client.record.manifest_path.clone();
+        let original = load_project(&right_path)?.schematic.labels[0].name.clone();
+        let loose_path = root.path().join("Loose.edasch");
+        let free = a.free.dirty_window_fixture(&loose_path)?;
+        let old = std::fs::read(&loose_path)?;
+        a.select_tab(Tab::Pcb);
+        let mut points = a.state.as_ref().unwrap().pcb.board.outline.clone();
+        for p in &mut points {
+            p.x += 10_000
+        }
+        assert!(
+            a.execute_result(Command::SetBoardOutline {
+                vertices: points.into_iter().map(coordinate).collect()
+            }),
+            "{}",
+            a.status
+        );
+        let board = a.document_id(Tab::Pcb).unwrap();
+        a.select_tab(Tab::Schematic);
+        assert!(a.execute_result(change(&a, "SAVE")));
+        let right = a.owner_mut(b).unwrap();
+        assert!(right.execute_result(change(right, "DISCARD")));
+        let sheet = Document(Tab::Schematic);
+        let targets = vec![sheet.owned(left), sheet.owned(b), Free(free)];
+        right.group.window_targets = targets.clone();
+        a.group.window_targets = targets;
+        a.sync_navigation();
+        let before = a.documents.nav.order.clone();
+        assert_eq!(before.len(), 4);
+        a.begin_group_review(&ctx, Scope::Window);
+        let review = a.group.review.as_mut().unwrap();
+        assert_eq!(review.choices().count(), 3);
+        for row in review.choices() {
+            row.save = row.owner != b;
+        }
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| {
+                a.group_dialog(&ctx);
+            },
+        )
+        .textures_delta
+        .clear();
+        assert!(a.group.review.is_none());
+        assert_eq!(a.documents.nav.order, before);
+        assert_eq!(a.active_view(), Some(sheet));
+        assert_eq!(std::fs::read(&loose_path)?, old);
+        assert!(a.free.has_dirty() && a.documents.dirty.contains(&board));
+        let mut review = Review::collect(&mut a, Scope::Window)?;
+        for row in review.choices() {
+            row.save = row.owner != b;
+        }
+        review.apply(&mut a, &ctx)?;
+        a.finish_activation();
+        a.sync_navigation();
+        assert_eq!(a.documents.nav.order.len(), 1);
+        let owner = a.owner_mut(left).unwrap();
+        assert_eq!(owner.documents.tabs, vec![Tab::Pcb]);
+        assert!(owner.documents.dirty.contains(&board));
+        assert!(a.free.views().next().is_none());
+        assert_ne!(std::fs::read(&loose_path)?, old);
+        assert_eq!(load_project(&path)?.schematic.labels[0].name, "SAVE");
+        assert_eq!(
+            load_project(&right_path)?.schematic.labels[0].name,
+            original
+        );
+        Ok(())
+    }
+    #[test]
+    fn windows_close_only_frozen_members_after_stale_and_write_failure() -> Result<()> {
+        let (_root, mut a, b) = pair()?;
+        let context = egui::Context::default();
+        assert!(a.execute_result(change(&a, "KEEP")));
+        a.select_tab(Tab::Pcb);
+        let targets = vec![
+            Document(Tab::Pcb).owned(a.session()),
+            Document(Tab::Schematic).owned(b),
+        ];
+        a.group.window_targets = targets.clone();
+        let right = a.owner_mut(b).unwrap();
+        right.group.window_targets = targets;
+        assert!(right.execute_result(change(right, "RIGHT")));
+        let client = Client::attach(&right.client.record.manifest_path)?;
+        let mut review = Review::collect(&mut a, Scope::Window)?;
+        assert_eq!(review.choices().count(), 1);
+        let right = &a.group.parked[&b];
+        assert!(
+            client
+                .execute(right.revision.unwrap(), change(right, "LATE"))?
+                .error_code
+                .is_none()
+        );
+        assert!(review.apply(&mut a, &context).is_err());
+        let intent = client
+            .record
+            .manifest_path
+            .with_file_name(".eda")
+            .join("save-all.intent");
+        let mut retry = Review::collect(&mut a, Scope::Window)?;
+        std::fs::write(&intent, "broken")?;
+        assert!(retry.apply(&mut a, &context).is_err());
+        assert_eq!(a.documents.nav.order.len(), 3);
+        std::fs::remove_file(intent)?;
+        Review::collect(&mut a, Scope::Window)?.apply(&mut a, &context)?;
+        a.finish_activation();
+        a.sync_navigation();
+        assert_eq!(a.documents.nav.order.len(), 1);
+        let left = a.editors().find(|o| o.session() != b).unwrap();
+        assert_eq!(left.documents.tabs, vec![Tab::Schematic]);
+        assert!(!left.documents.dirty.is_empty());
+        assert_eq!(
+            load_project(&client.record.manifest_path)?.schematic.labels[0].name,
+            "LATE"
         );
         Ok(())
     }

@@ -277,6 +277,14 @@ impl DesktopApp {
             let key = self.free.detached(file);
             let to = EditorView::Free(key);
             self.documents.nav.replace(view, to);
+            let session = self.session();
+            self.free.windows.rebase(|v| {
+                if v == view.owned(session) {
+                    to.owned(session)
+                } else {
+                    v
+                }
+            });
             if Some(view) == active {
                 activate = Some(to);
             }
@@ -287,6 +295,14 @@ impl DesktopApp {
             let from = EditorView::Document(Tab::Child(id));
             let to = EditorView::Document(Tab::Schematic);
             self.documents.nav.replace(from, to);
+            let session = self.session();
+            self.free.windows.rebase(|v| {
+                if v == from.owned(session) {
+                    to.owned(session)
+                } else {
+                    v
+                }
+            });
             if self.tab == Tab::Child(id) {
                 self.tab = Tab::Schematic;
             }
@@ -310,6 +326,14 @@ impl DesktopApp {
             }) {
                 if let Some(id) = free {
                     self.documents.nav.replace(EditorView::Free(id), m.view);
+                    let session = self.session();
+                    self.free.windows.rebase(|v| {
+                        if v == EditorView::Free(id).owned(session) {
+                            m.view.owned(session)
+                        } else {
+                            v
+                        }
+                    });
                     self.free.remove(id);
                 }
                 if let EditorView::Document(tab) = m.view

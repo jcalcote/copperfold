@@ -686,6 +686,9 @@ impl DesktopApp {
         self.free.active = None;
         self.free.focus = None;
         self.flow.active = Some(i);
+        self.free
+            .windows
+            .reveal(EditorView::Constraint(i).owned(self.session()));
         self.documents.nav.constraint_focus = i == 0;
         self.documents.focus = None;
         self.sync_navigation();

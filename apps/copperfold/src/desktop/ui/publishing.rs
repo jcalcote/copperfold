@@ -1044,6 +1044,38 @@ impl Editor {
     }
 }
 
+impl DesktopApp {
+    pub(super) fn drawing_peer(&mut self, ui: &mut Ui, id: Id) {
+        if self
+            .panes
+            .drawings
+            .get(&id)
+            .is_none_or(|e| e.revision != self.revision)
+        {
+            let Some(i) = self.drawing_index(id) else {
+                return;
+            };
+            let Some(mut e) = self.publication(Mode::Drawing) else {
+                return;
+            };
+            e.doc = i;
+            self.panes.drawings.insert(id, e);
+        }
+        if let Some(e) = self.panes.drawings.get_mut(&id) {
+            if let Some((page, zoom, _)) = self.documents.nav.drawing_views.get(&id)
+                && let Some(index) = e.book.documents[e.doc]
+                    .sheets
+                    .iter()
+                    .position(|s| s.id == *page)
+            {
+                e.index = index;
+                e.zoom = *zoom;
+            }
+            e.canvas(ui, ui.available_size())
+        }
+    }
+}
+
 #[cfg(test)]
 mod zoom_tests {
     use super::*;

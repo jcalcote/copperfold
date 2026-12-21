@@ -120,3 +120,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0114](0114-recover-copy.md) | Distinguish verified prior files from independent recovery candidates. |
 | [0115](0115-missing-members.md) | Keep incomplete projects under their original owner and review member repairs together. |
 | [0116](0116-panel-layout.md) | Keep docked and floating panel layouts independent of document ownership. |
+| [0117](0117-document-regions.md) | Arrange open documents across regions while keeping session ownership stable. |

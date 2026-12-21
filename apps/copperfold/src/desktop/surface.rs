@@ -139,6 +139,35 @@ pub(super) fn title(ui: &mut Ui, name: &str, size: Size) -> Vec2 {
     ui.separator();
     bounds
 }
+/// Live design windows share one workspace. Closing is a request to review
+/// the views in this window, never an implicit discard or an Escape binding.
+pub(super) fn design(
+    ctx: &Context,
+    id: egui::ViewportId,
+    title: &str,
+    bounds: [f32; 4],
+    mut draw: impl FnMut(&mut Ui, bool),
+) {
+    let [x, y, w, h] = bounds;
+    ctx.show_viewport_immediate(
+        id,
+        native_window()
+            .with_title(title)
+            .with_position([x, y])
+            .with_inner_size([w, h])
+            .with_min_inner_size([290., 210.])
+            .with_active(false),
+        |root, _| {
+            let closing = root.input(|i| i.viewport().close_requested());
+            if closing {
+                root.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose)
+            }
+            egui::CentralPanel::default().show(root, |ui| draw(ui, closing));
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

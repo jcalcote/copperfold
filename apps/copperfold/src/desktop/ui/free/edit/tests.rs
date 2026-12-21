@@ -521,3 +521,14 @@ fn inspection_snapshots_are_lossless_independent_and_stale_checked() -> Result<(
     }
     Ok(())
 }
+
+impl Files {
+    pub(in crate::desktop::ui) fn dirty_window_fixture(&mut self, path: &Path) -> Result<Id> {
+        cfb::write(path, &codec::encode_schematic(&fixture().schematic)?)?;
+        let mut s = Snapshot::read(path)?;
+        wire(s.draft.as_mut().unwrap(), &mut s.lease, 1600)?;
+        let id = s.key;
+        self.tabs.push(s);
+        Ok(id)
+    }
+}

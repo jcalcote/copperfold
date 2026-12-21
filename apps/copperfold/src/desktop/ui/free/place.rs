@@ -297,7 +297,7 @@ impl DesktopApp {
             Err(e) => self.open_feedback(format!("{e:#}")),
         }
     }
-    pub(super) fn check_placement(&mut self, ui: &egui::Ui) {
+    pub(in crate::desktop::ui) fn check_placement(&mut self, ui: &egui::Ui) {
         if ui.input(|i| i.pointer.primary_released())
             && let Some(p) = self.free.active_draft().and_then(|d| d.placing.as_ref())
             && let Source::Project(rev) = p.source

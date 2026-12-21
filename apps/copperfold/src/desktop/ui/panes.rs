@@ -2,8 +2,8 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Panes {
-    pub(super) vertical: Option<bool>,
-    pub(super) fraction: f32,
+    pub(super) live: Vec<Tab>,
+    pub(super) drawings: HashMap<Id, publishing::Editor>,
     pub(super) probe: Option<(Tab, Id, Point)>,
 }
 impl DesktopApp {
@@ -179,147 +179,11 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
-    pub(super) fn split_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        if ui.button("Save").clicked() {
-            self.save_tab(tab);
-            ui.close();
-        }
-        if ui.button("Save All").clicked() {
-            self.request(Operation::SaveAll);
-            ui.close();
-        }
-        if ui
-            .button(format!("Close {}", self.document_name(tab)))
-            .clicked()
-        {
-            self.start_close(ui.ctx(), tab);
-            ui.close();
-        }
-        if self.free.active.is_none()
-            && tab.is_design()
-            && self.document_id(Tab::Schematic).is_some()
-            && self.document_id(Tab::Pcb).is_some()
-        {
-            for (name, vertical) in [("Split Vertical", true), ("Split Horizontal", false)] {
-                if ui.button(name).clicked() {
-                    for doc in [Tab::Schematic, Tab::Pcb] {
-                        if !self.documents.tabs.contains(&doc) {
-                            self.documents.tabs.push(doc);
-                        }
-                    }
-                    self.select_tab(tab);
-                    if self.panes.vertical.is_none() {
-                        self.panes.fraction = 0.5;
-                        self.schematic_camera = None;
-                        self.pcb_camera = None;
-                    }
-                    self.panes.vertical = Some(vertical);
-                    ui.close();
-                }
-            }
-        }
-        if ui
-            .add_enabled(
-                self.panes.vertical.is_some(),
-                egui::Button::new("Merge All"),
-            )
-            .clicked()
-        {
-            self.panes.vertical = None;
-            ui.close();
-        }
-    }
-
     pub(super) fn split_visible(&self) -> bool {
-        self.panes.vertical.is_some()
-            && self.tab.is_design()
-            && [self.sheet_pane_tab(), Tab::Pcb]
-                .iter()
-                .all(|t| self.documents.tabs.contains(t))
+        self.tab.is_design()
+            && self.panes.live.contains(&Tab::Pcb)
+            && self.panes.live.contains(&self.sheet_pane_tab())
     }
-    pub(super) fn design_space(&mut self, ui: &mut egui::Ui) {
-        if !self.split_visible() {
-            self.document_strip(ui, None);
-            if self.free.active.is_none()
-                && !self.split_visible()
-                && !self.documents.tabs.is_empty()
-            {
-                self.pane_content(ui, self.tab, true);
-            }
-
-            return;
-        }
-        let rect = ui.available_rect_before_wrap();
-        let vertical = self.panes.vertical == Some(true);
-        let start = if vertical { rect.left() } else { rect.top() };
-        let size = if vertical {
-            rect.width()
-        } else {
-            rect.height()
-        };
-        let middle = start + size * self.panes.fraction;
-        let mut first = rect;
-        let mut second = rect;
-        if vertical {
-            first.max.x = middle - 3.;
-            second.min.x = middle + 3.;
-        } else {
-            first.max.y = middle - 3.;
-            second.min.y = middle + 3.;
-        }
-        let divider = if vertical {
-            Rect::from_min_max(first.right_top(), second.left_bottom())
-        } else {
-            Rect::from_min_max(first.left_bottom(), second.right_top())
-        };
-        let handle = ui.interact(divider, ui.scope_id().with("pane divider"), Sense::drag());
-        handle.clone().on_hover_cursor(if vertical {
-            egui::CursorIcon::ResizeHorizontal
-        } else {
-            egui::CursorIcon::ResizeVertical
-        });
-        ui.painter()
-            .rect_filled(divider, 0., ui.visuals().widgets.inactive.bg_fill);
-        if handle.dragged()
-            && let Some(p) = handle.interact_pointer_pos()
-        {
-            let pos = if vertical { p.x } else { p.y };
-            self.panes.fraction = ((pos - start) / size.max(1.)).clamp(0.18, 0.82);
-        }
-        let sheet_tab = self.sheet_pane_tab();
-        let panes = [(sheet_tab, first), (Tab::Pcb, second)];
-        if ui.input(|i| i.pointer.any_pressed()) {
-            for (tab, area) in panes {
-                if tab != self.tab && ui.rect_contains_pointer(area) {
-                    self.select_tab(tab);
-                }
-            }
-        }
-        // Draw the focused pane first so a selection made this frame is visible in its peer.
-        let active = self.tab;
-        for (tab, area) in panes
-            .into_iter()
-            .filter(|(t, _)| *t == active)
-            .chain(panes.into_iter().filter(|(t, _)| *t != active))
-        {
-            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(tab).max_rect(area));
-            child.set_clip_rect(area.intersect(ui.clip_rect()));
-            self.document_strip(&mut child, Some(tab));
-            if self.free.active.is_some() || self.tab != active || !self.split_visible() {
-                ui.ctx().request_repaint();
-                return;
-            }
-            self.pane_content(&mut child, tab, tab == active);
-            if tab == active {
-                ui.painter().hline(
-                    area.x_range(),
-                    area.top(),
-                    Stroke::new(2., ui.visuals().selection.stroke.color),
-                );
-            }
-        }
-    }
-
     fn peer_canvas(&mut self, ui: &mut egui::Ui, tab: Tab) {
         let Some(s) = &self.state else { return };
         let mut projected;
@@ -338,7 +202,11 @@ impl DesktopApp {
         let slot = if tab == Tab::Pcb {
             &mut self.pcb_camera
         } else {
-            &mut self.schematic_camera
+            if self.documents.hierarchy.last_sheet == Some(tab) {
+                &mut self.schematic_camera
+            } else {
+                &mut self.documents.nav.cameras.entry(tab).or_default().0
+            }
         };
         let camera = slot.get_or_insert_with(|| Camera::fit(rect, bounds(s, tab)));
         camera.vertical = if tab == Tab::Pcb { -1. } else { 1. };
@@ -357,7 +225,12 @@ impl DesktopApp {
             camera: *camera,
         };
         let mut selection = Selection::default();
-        selection.ids = if self.cross_select {
+        selection.ids = if self.tab == tab {
+            self.selection.ids.clone()
+        } else if self.cross_select
+            && self.tab.is_design()
+            && self.tab.is_schematic() != tab.is_schematic()
+        {
             self.matching_components()
         } else {
             self.documents
@@ -386,7 +259,7 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
-    fn pane_content(&mut self, ui: &mut egui::Ui, tab: Tab, active: bool) {
+    pub(super) fn pane_content(&mut self, ui: &mut egui::Ui, tab: Tab, active: bool) {
         if tab == Tab::Pcb && (self.preparing.is_some() || self.board_failed) {
             self.board_progress(ui);
             return;
@@ -401,7 +274,11 @@ impl DesktopApp {
             strip.min.y = strip.max.y - 24.;
             body.max.y = strip.min.y - 2.;
             let mut tabs = ui.new_child(egui::UiBuilder::new().id_salt("layers").max_rect(strip));
-            self.layer_tabs(&mut tabs);
+            if active {
+                self.layer_tabs(&mut tabs);
+            } else {
+                tabs.label("PCB");
+            }
         }
         let mut canvas = ui.new_child(egui::UiBuilder::new().id_salt("drawing").max_rect(body));
         canvas.set_clip_rect(body.intersect(ui.clip_rect()));
@@ -410,138 +287,5 @@ impl DesktopApp {
         } else {
             self.peer_canvas(&mut canvas, tab);
         }
-    }
-    pub(super) fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
-        self.sync_navigation();
-        let zoom = self.free.active.is_none()
-            && !self.flow.editing()
-            && self.tab.is_design()
-            && pane.is_none_or(|p| p == self.tab)
-            && ui.available_width() > 185.;
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - if zoom { 105. } else { 0. }).max(50.);
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            ui.allocate_ui_with_layout(egui::vec2(width, 22.), layout, |ui| {
-                ui.set_width(width);
-                let reveal =
-                    free::reveal_active(ui, self.active_view().map(|v| v.owned(self.session())));
-                egui::ScrollArea::horizontal()
-                    .id_salt(("project_tabs", pane))
-                    .max_width(width)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for v in self.documents.nav.order.clone() {
-                                if let Some(p) = pane
-                                    && !(v == EditorView::Document(p)
-                                        || p.is_schematic() && v != EditorView::Document(Tab::Pcb))
-                                {
-                                    continue;
-                                }
-                                let label = if let EditorView::Free(id) = v {
-                                    self.free.short_label(id)
-                                } else {
-                                    self.short_group_label(v)
-                                };
-                                let font = egui::TextStyle::Button.resolve(ui.style());
-                                let text = ui.painter().layout_no_wrap(
-                                    label.clone(),
-                                    font,
-                                    ui.visuals().text_color(),
-                                );
-                                let size = egui::vec2((text.size().x + 42.).min(width), 20.);
-                                ui.allocate_ui_with_layout(size, layout, |ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.;
-                                    let response = ui
-                                        .push_id(v.owned(self.session()), |ui| {
-                                            ui.add(
-                                                egui::Button::selectable(
-                                                    self.active_view() == Some(v),
-                                                    &label,
-                                                )
-                                                .truncate(),
-                                            )
-                                        })
-                                        .inner
-                                        .on_hover_text(self.group_label(v));
-                                    if reveal && self.active_view() == Some(v) {
-                                        response.scroll_to_me(Some(egui::Align::Center));
-                                    }
-                                    if response.clicked() {
-                                        self.activate(v);
-                                    }
-                                    response.context_menu(|ui| {
-                                        if ui.button("Close All of Same Editor").clicked() {
-                                            self.group.close =
-                                                Some(group::Scope::Same(self.editor_kind(v)));
-                                            ui.close();
-                                        }
-                                        match v {
-                                            EditorView::Other(id, _) => {
-                                                if ui.button("Close").clicked() {
-                                                    self.close_view(ui.ctx(), v);
-                                                    ui.close();
-                                                }
-                                                if let Some(a) = self.group.parked.get_mut(&id)
-                                                    && ui.button("Save").clicked()
-                                                {
-                                                    match v.local() {
-                                                        EditorView::Document(t) => a.save_tab(t),
-                                                        EditorView::Constraint(i) => {
-                                                            a.save_requirement(i);
-                                                        }
-                                                        _ => {}
-                                                    }
-                                                    ui.close();
-                                                }
-                                                self.group_save_button(ui);
-                                            }
-                                            EditorView::Free(id) => {
-                                                if let Some(a) =
-                                                    free::save_menu(ui, self.free.design(id))
-                                                {
-                                                    self.free_action(id, a);
-                                                }
-                                                if ui.button("Close").clicked() {
-                                                    self.close_view(ui.ctx(), v);
-                                                    ui.close();
-                                                }
-                                            }
-                                            EditorView::Document(t) => self.split_menu(ui, t),
-                                            EditorView::Constraint(i) => {
-                                                if ui.button("Close").clicked() {
-                                                    self.review_requirement(i, true);
-                                                    ui.close();
-                                                }
-                                            }
-                                        }
-                                    });
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Close document")
-                                        .clicked()
-                                        || self.preferences.middle_close
-                                            && response.middle_clicked()
-                                    {
-                                        self.close_view(ui.ctx(), v);
-                                    }
-                                });
-                            }
-                        })
-                    });
-            });
-            if zoom {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Fit").on_hover_text("Fit Document").clicked() {
-                        self.fit_view = Some(FitTarget::Document);
-                    }
-                    if ui.button("+").on_hover_text("Zoom In").clicked() {
-                        self.zoom_request = Some(1.5);
-                    }
-                    if ui.button("−").on_hover_text("Zoom Out").clicked() {
-                        self.zoom_request = Some(1.0 / 1.5);
-                    }
-                });
-            }
-        });
     }
 }

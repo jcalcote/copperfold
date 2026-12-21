@@ -102,7 +102,9 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 ## R03 · Workspace and editor interaction
 
 - R03a · W11, ENV-001. [Panel layout](../specs/retro-03-panels.md) and [review](../verification/retro-03-panels.md). Baseline a743ef2. Independent design approval at 8589ba15 after D1–7 on e69e2d56 and Navigator correction on 9573591f. Accepted locally on Linux after independent retest of b35110cd and combined gates. Document tabs follow in R03b.
-- R03b · Documents, split pairing and independent windows. Include R02d C overflowing tab scrollbar stealing clicks.
+- R03b · W11 W14 ENV-002. [Document regions and windows](../specs/retro-03-windows.md) and [review](../verification/retro-03-windows.md). Baseline f2e5312. Design approved at 7231e73a after D1–6 on 5a05bd94. Linux checks accepted at 167d9d84 after IR1–3 and combined gates. Includes R02d C overflow hit targets.
+- R03b-I · Required independent review of Project and Document Insight, hover and preview activation from bar and tree, previously unopened feedback, sort and presentation preferences.
+- R03b-S · Required independent review of [Stackup] tab, PCB save and dirty close, including tutorial steps 1–6. Preserve unrelated PCB edits.
 - R03c · Navigation, command interruption, keyboard, mouse and preferences. Include R02e D5 branch and global defaults, import and export and R02b3 stale X11 delivery.
 - R03d · Selection, filter, Properties, find and cross-probe. Include original object tools and selection portions of the tagged document exercise. R10 separately verifies dense layer inspection.
 

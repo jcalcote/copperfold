@@ -713,7 +713,9 @@ impl eframe::App for Startup {
             }
         }
         let before = self.layout();
+        self.files().windows.drawn = false;
         self.draw(ui, frame);
+        self.files().windows.keep_open(ui.ctx());
         self.backups(ui.ctx());
         let paths = self
             .editor
