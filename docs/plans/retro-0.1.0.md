@@ -87,6 +87,10 @@ Baseline b2fdeeb · [contract](../specs/retro-02-membership.md) · [record](../v
 
 Baseline 02cacab · [contract](../specs/retro-02-groups.md) · [record](../verification/retro-02-groups.md). Design af5e1de4 independently approved after six findings on b12bdea5. A independently approved on db5962ba after six findings and Linux integration. B design rechecked af5e1de4 on 923ed3a, B independently approved on edd35bca after three findings and Linux retest. C design af5e1de4 rechecked on 6e8db66. C approved 0ceb3da7 after two findings and independent Linux retest. Integrated A–C evidence in review record. R03, R04–05 and R14 retain cross-checks. R02d next.
 
+### R02d · Save, copy, rename and close
+
+Baseline fccbe68 · [contract](../specs/retro-02-save.md) · [record](../verification/retro-02-save.md). Design 46f95773 independently approved after six findings on 3d017f13. A accepted on Linux at 38f42445 after A1–4, independent retest and 937 passing workspace tests. Recheck B against the new baseline. B–D and integrated acceptance remain required.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.
@@ -106,6 +110,7 @@ Each subsequent slot is unstarted and inherits the last accepted commit as basel
 | R05 | Placement, editing, annotations, selection sets, multipart units and swaps | W02 |
 | R06 | Sheet format, grid, wiring, junctions and net labels, movement and repair | W03 |
 | R07 | Hierarchy, terminal sync, sheet extraction and transfer | W03 |
+| R07a | [Rename Child Sheet](../specs/retro-02-save.md) actions and retargeting a single instance, required D2 follow-up to S5 | PRJ-007 |
 | R08 | Validation, ERC modes, constraints, findings and repair | W04, W05 |
 | R09 | ECO review and execution, split/merge, identity and gate swap reconciliation | W06 |
 | R10 | Board outline, holes, placement, layer inspection, designators and pad overrides | W07, W14 |

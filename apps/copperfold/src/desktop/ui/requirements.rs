@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Flow {
+    #[cfg(test)]
+    pub after_apply: Option<fn(&Client, ProjectRevision)>,
     pub active: Option<usize>,
     pub open: [bool; 2],
     source: Draft<Vec<Constraint>>,
@@ -729,51 +731,132 @@ impl DesktopApp {
             self.flow.board.revision != s.pcb.revision
         }
     }
+    /// Keep the revision returned by our own command. A refreshed snapshot
+    /// might already include an attached client's later edit.
+    pub(super) fn apply_requirement(
+        &mut self,
+        i: usize,
+        mut expected: ProjectRevision,
+    ) -> anyhow::Result<ProjectRevision> {
+        use anyhow::ensure;
+        self.refresh();
+        ensure!(
+            self.revision == Some(expected),
+            "Project changed during constraint review."
+        );
+        let s = self.requirement_state();
+        ensure!(
+            !self.stale_requirement(i, &s),
+            "Constraints changed. Refresh and review before saving."
+        );
+        let command = if i == 0 {
+            let d = &mut self.flow.source;
+            ensure!(
+                self.flow.source_ui.class.is_none()
+                    && self
+                        .flow
+                        .source_ui
+                        .commit(&mut d.value, s.manifest.id, &d.nets),
+                "Finish editing the constraint before saving."
+            );
+            (d.base != d.value || !s.manifest.constraints_saved()).then(|| {
+                Command::ReplaceRequirements {
+                    rows: d.value.clone(),
+                }
+            })
+        } else {
+            self.flow.dirty(1).then(|| Command::SetRoutingPolicy {
+                policy: self.flow.board.value.clone(),
+            })
+        };
+        if let Some(command) = command {
+            ensure!(
+                self.documents.hierarchy.compiled.is_none(),
+                "Select Editor to change all channels."
+            );
+            let response = self.client.execute_with_options(
+                expected,
+                command,
+                self.preferences.optimize_wires,
+            )?;
+            ensure!(
+                response.error_code.is_none(),
+                "{}",
+                response.error_message.unwrap_or_default()
+            );
+            expected = response.project_revision;
+            #[cfg(test)]
+            if let Some(inject) = self.flow.after_apply.take() {
+                inject(&self.client, expected);
+            }
+            self.refresh();
+            if self.revision != Some(expected) {
+                // The command completed, but another client advanced the
+                // session before refresh. Acknowledge only this editor and
+                // only when the live rules still match what we submitted.
+                if self.revision.is_some_and(|r| {
+                    r.session_id == expected.session_id && r.sequence > expected.sequence
+                }) && self.state.as_ref().is_some_and(|state| {
+                    if i == 0 {
+                        state.manifest.constraints == self.flow.source.value
+                    } else {
+                        state.pcb.board.routing == self.flow.board.value
+                    }
+                }) {
+                    self.load_requirement(i);
+                }
+                anyhow::bail!("Project changed after applying constraints. Review again.");
+            }
+        }
+        self.load_requirement(i);
+        let drafts = [self.flow.dirty(0), self.flow.dirty(1)];
+        if self.flow.guarded != drafts {
+            let response = self.client.request(Operation::GuardReviewedRequirements {
+                expected_revision: expected,
+                drafts,
+            })?;
+            ensure!(
+                response.error_code.is_none(),
+                "{}",
+                response.error_message.unwrap_or_default()
+            );
+            expected = response.project_revision;
+            self.flow.guarded = drafts;
+            self.refresh();
+            ensure!(
+                self.revision == Some(expected),
+                "Project changed during constraint synchronization. Review again."
+            );
+        }
+        Ok(expected)
+    }
     pub(super) fn save_requirement(&mut self, i: usize) -> bool {
         self.refresh();
-        let s = self.requirement_state();
-        if self.stale_requirement(i, &s) {
-            self.status = "Constraints changed. Refresh and review before saving.".into();
+        let Some(revision) = self.revision else {
+            return false;
+        };
+        if let Err(e) = self.apply_requirement(i, revision) {
+            self.status = format!("{e:#}");
             return false;
         }
         if i == 0 {
-            let d = &mut self.flow.source;
-            if self.flow.source_ui.class.is_some()
-                || !self
-                    .flow
-                    .source_ui
-                    .commit(&mut d.value, s.manifest.id, &d.nets)
-            {
-                return false;
-            }
-            if (d.base != d.value || !s.manifest.constraints_saved())
-                && !self.execute_result(Command::ReplaceRequirements {
-                    rows: self.flow.source.value.clone(),
-                })
-            {
-                return false;
-            }
-            self.load_requirement(0);
-            self.sync_guard();
-            self.request(Operation::SaveDocument {
-                document_id: s.manifest.id,
-            });
-            if self.documents.dirty.contains(&s.manifest.id) {
-                return false;
-            }
+            let document_id = self.state.as_ref().unwrap().manifest.id;
+            self.request(Operation::SaveDocument { document_id });
+            !self.documents.dirty.contains(&document_id)
         } else {
-            if self.flow.dirty(1)
-                && !self.execute_result(Command::SetRoutingPolicy {
-                    policy: self.flow.board.value.clone(),
-                })
-            {
-                return false;
-            }
-            self.load_requirement(1);
-            self.sync_guard();
             self.status = "Applied to PCB. Save the PCB document to persist rules.".into();
+            true
         }
-        true
+    }
+    #[cfg(test)]
+    pub(super) fn draft_board_rule(&mut self) {
+        self.open_requirement(1);
+        self.flow.board.value.rules.push(eda_model::routing::Rule {
+            name: "Board".into(),
+            clearance: Some(400),
+            ..Default::default()
+        });
+        self.sync_guard();
     }
     pub(super) fn save_requirements(&mut self, op: &Operation) -> bool {
         for i in [0, 1] {
@@ -897,7 +980,7 @@ impl DesktopApp {
     }
     pub(super) fn requirement_keys(&mut self, ui: &mut egui::Ui, i: usize) {
         let key = |k| ui.input_mut(|v| v.consume_key(egui::Modifiers::COMMAND, k));
-        if key(egui::Key::S) {
+        if free::exact_key(ui, egui::Key::S, |m| m.ctrl && !m.alt && !m.shift) {
             self.save_requirement(i);
         }
         if key(egui::Key::Q) {
@@ -1146,6 +1229,56 @@ mod tests {
         }
         assert_eq!(positions.len(), 3);
         assert!(positions.windows(2).all(|w| w[1] - w[0] > 12.));
+    }
+
+    #[test]
+    fn late_edit_after_source_apply_preserves_following_board_draft() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("drafts.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        state.manifest.set_workflow(true);
+        eda_format::project_io::save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(
+            Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        );
+        app.open_requirement(0);
+        app.flow.source.value.push(Constraint {
+            id: Id::new_v4(),
+            rule_id: "DRC_CLEARANCE".into(),
+            scope_kind: "project".into(),
+            scope_id: state.manifest.id,
+            value: "0.25".into(),
+            unit: "mm".into(),
+        });
+        app.draft_board_rule();
+        let board = app.flow.board.value.clone();
+        app.flow.after_apply = Some(|client, revision| {
+            let agent = Client::attach(&client.record.manifest_path).unwrap();
+            let r = agent
+                .execute(
+                    revision,
+                    Command::SetNetLabel {
+                        label_id: agent.snapshot().unwrap().schematic.labels[0].id,
+                        name: Some("LATE".into()),
+                        position: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(r.error_message, None);
+        });
+        let revision = app.revision.unwrap();
+        assert!(app.apply_requirement(0, revision).is_err());
+        assert!(!app.flow.dirty(0));
+        assert!(app.flow.dirty(1));
+        assert_eq!(app.flow.board.value, board);
+        assert_ne!(app.client.snapshot()?.pcb.board.routing, board);
+        app.sync_guard();
+        app.apply_requirement(1, app.revision.unwrap())?;
+        assert_eq!(app.client.snapshot()?.pcb.board.routing, board);
+        assert_eq!(app.client.snapshot()?.schematic.labels[0].name, "LATE");
+        Ok(())
     }
 
     #[test]

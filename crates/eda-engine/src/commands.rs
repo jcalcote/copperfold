@@ -1065,6 +1065,87 @@ impl Engine {
         group
     }
 
+    /// Expand a review to every dirty file required for publication or
+    /// restoration. Only pull in placements that cannot survive the library
+    /// boundary independently.
+    pub fn save_dependencies(&self, ids: &[Id]) -> Vec<Id> {
+        let mut selected = ids.to_vec();
+        let pair = [self.state.symbols.id, self.state.footprints.id];
+        let root = self.state.manifest.id;
+        loop {
+            let before = selected.clone();
+            let mut group = self.related_documents(&selected);
+            // Acquired multipart symbols depend on the manifest's recorded
+            // library source, even when no new footprint was needed.
+            if self.state.manifest.extensions.get("extension.free_source")
+                != self.saved.manifest.extensions.get("extension.free_source")
+                && (group.contains(&root) || group.contains(&self.state.symbols.id))
+            {
+                group.extend([root, self.state.symbols.id]);
+            }
+            if !self.pending.is_empty()
+                && group
+                    .iter()
+                    .any(|id| *id == root || self.pending.contains_key(id))
+            {
+                group.push(root);
+                group.extend(self.pending.keys().copied());
+            }
+            if pair
+                .iter()
+                .any(|id| self.dirty.contains(id) && !self.pending.contains_key(id))
+            {
+                if group.iter().any(|id| pair.contains(id)) {
+                    group.extend(pair);
+                    for &id in &self.dirty {
+                        if !group.contains(&id)
+                            && !self.pending.contains_key(&id)
+                            && self.library_dependency(id)
+                        {
+                            group.push(id);
+                        }
+                    }
+                } else if group.iter().any(|&id| self.library_dependency(id)) {
+                    group.extend(pair);
+                }
+            }
+            group.retain(|id| self.dirty.contains(id));
+            group.sort();
+            group.dedup();
+            if before == group {
+                return group;
+            }
+            selected = group;
+        }
+    }
+
+    fn library_dependency(&self, id: Id) -> bool {
+        if id != self.state.pcb.id && !is_schematic_file(&self.state, id) {
+            return false;
+        }
+        for (source, base) in [(&self.state, &self.saved), (&self.saved, &self.state)] {
+            let mut next = base.clone();
+            copy_documents(source, &mut next, &[id]);
+            if self.check_terminals(&next, &[id], false).is_err()
+                || next
+                    .schematic
+                    .components
+                    .iter()
+                    .any(|c| !next.symbols.symbols.iter().any(|s| s.id == c.symbol_id))
+                || next.pcb.components.iter().any(|c| {
+                    !next
+                        .footprints
+                        .footprints
+                        .iter()
+                        .any(|f| f.id == c.footprint_id)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn published_ids(&self, ids: &[Id]) -> Vec<Id> {
         let mut saved_ids = ids.to_vec();
         if ids.contains(&self.state.manifest.id) {

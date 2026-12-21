@@ -1,13 +1,6 @@
 use super::*;
 use crate::desktop::surface;
 
-struct CloseReview {
-    target: Tab,
-    revision: ProjectRevision,
-    choices: Vec<(Id, bool)>,
-    error: Option<String>,
-}
-
 struct Rename {
     save_as: bool,
     tab: Tab,
@@ -41,7 +34,6 @@ pub(super) struct Documents {
     pub focus: Option<Tab>,
     pub selections: HashMap<Tab, Vec<Id>>,
     pub dirty: HashSet<Id>,
-    review: Option<CloseReview>,
     pub(super) exiting: bool,
 
     pub project_closed: bool,
@@ -63,7 +55,6 @@ impl Default for Documents {
             coupled_job: None,
             pending: Default::default(),
             rename: None,
-            review: None,
             exiting: false,
 
             project_closed: false,
@@ -152,9 +143,7 @@ impl DesktopApp {
                 }
                 ui.close();
             }
-            if self.free.active.is_some() {
-                return;
-            }
+
             if self.unnamed(tab) && ui.button("Save As…").clicked() {
                 self.save_tab(tab);
                 ui.close();
@@ -358,62 +347,15 @@ impl DesktopApp {
         }
     }
     pub(super) fn start_close(&mut self, _ctx: &egui::Context, target: Tab) {
-        if !self.flush_drawing() {
-            return;
-        }
-        if self.closing() || !self.finish_label_name() {
-            return;
-        }
-        let Some(revision) = self.document_status() else {
-            return;
-        };
-        if self.revision != Some(revision) {
-            self.refresh();
-            if self.revision != Some(revision) {
-                self.status = "Project changed. Review close choices again.".into();
-                return;
+        if !self.closing() && self.can_activate() && self.document_status().is_some() {
+            if self
+                .document_id(target)
+                .is_some_and(|id| !self.documents.dirty.contains(&id))
+            {
+                self.finish_close(target)
+            } else {
+                self.review_selection(vec![EditorView::Document(target)], false);
             }
-        }
-        let scope = self.document_id(target);
-        if scope.is_none() {
-            self.status = "Document no longer present".into();
-            return;
-        }
-        if target.library().is_some() && scope.is_some_and(|id| self.documents.dirty.contains(&id))
-        {
-            self.status =
-                "Project libraries are paired. Use Save All or Undo before closing.".into();
-            return;
-        }
-        let mut choices: Vec<_> = self
-            .documents
-            .dirty
-            .iter()
-            .filter(|id| {
-                !self.documents.pending.contains_key(id)
-                    || self.state.as_ref().is_some_and(|s| {
-                        s.manifest.documents.iter().any(|d| {
-                            d.id == **id
-                                && !matches!(
-                                    d.kind,
-                                    DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
-                                )
-                        })
-                    })
-            })
-            .filter(|id| scope.is_none_or(|target| target == **id))
-            .map(|&id| (id, true))
-            .collect();
-        choices.sort_by_key(|(id, _)| *id);
-        if choices.is_empty() {
-            self.finish_close(target);
-        } else {
-            self.documents.review = Some(CloseReview {
-                target,
-                revision,
-                choices,
-                error: None,
-            });
         }
     }
 
@@ -433,7 +375,7 @@ impl DesktopApp {
         if self.documents.tabs.is_empty() {
             return;
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        if free::exact_key(ui, egui::Key::S, |m| m.ctrl && !m.alt && !m.shift) {
             if self.variants.open
                 && let Some(s) = &self.state
             {
@@ -447,7 +389,7 @@ impl DesktopApp {
     }
 
     pub(super) fn closing(&self) -> bool {
-        self.documents.review.is_some() || self.documents.naming.is_some()
+        self.documents.naming.is_some()
     }
 
     pub(super) fn window_close(&mut self, ctx: &egui::Context) {
@@ -456,150 +398,11 @@ impl DesktopApp {
             self.group.close = Some(group::Scope::Exit);
         }
     }
-
-    pub(super) fn close_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut review) = self.documents.review.take() else {
-            return;
-        };
-        let mut apply = false;
-        let mut cancel = false;
-        let response = surface::dialog(ctx, "close modified documents").show(ctx, |ui| {
-            ui.heading("Save changes before closing?");
-            if !self.documents.pending.is_empty(){ui.set_max_width(480.);ui.label("Save or discard all new documents and libraries together. Saving them also saves project settings. To retain only project changes, select just the project.");}
-            if self.documents.coupled_job.is_some(){ui.label("Save or discard the changed Output Job with the new multilayer PCB.");}
-            let single = review.choices.len() == 1;
-            for (id, save) in &mut review.choices {
-                let name = self
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.manifest.documents.iter().find(|r| r.id == *id))
-                    .map_or_else(
-                        || {
-                            file_name(
-                                self.client
-                                    .record
-                                    .manifest_path
-                                    .to_str()
-                                    .unwrap_or("Project"),
-                            )
-                        },
-                        |r| file_name(&r.path),
-                    );
-                if single {
-                    ui.label(name);
-                } else {
-                    ui.checkbox(save, name);
-                }
-            }
-            if let Some(error) = &review.error {
-                ui.colored_label(Color32::LIGHT_RED, error);
-            }
-            ui.horizontal(|ui| {
-            let single = review.choices.len() == 1;
-                if ui
-                    .button(if single {
-                        "Save"
-                    } else {
-                        "Save selected and discard others"
-                    })
-                    .clicked()
-                {
-                    if single {
-                        review.choices[0].1 = true;
-                    }
-                    apply = true;
-                }
-                if ui
-                    .button(if single { "Discard" } else { "Discard all" })
-                    .clicked()
-                {
-                    for (_, save) in &mut review.choices {
-                        *save = false;
-                    }
-                    apply = true;
-                }
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if cancel || response.should_close() {
-            return;
-        }
-        self.documents.review = Some(review);
-        if apply {
-            self.apply_close_review(ctx);
-        }
-    }
-
-    pub(super) fn apply_close_review(&mut self, ctx: &egui::Context) {
-        let Some(mut review) = self.documents.review.take() else {
-            return;
-        };
-        let (save, discard) = review
-            .choices
-            .iter()
-            .partition::<Vec<_>, _>(|(_, save)| *save);
-        if save.iter().any(|(id, _)| {
-            self.documents.pending.contains_key(id) || self.documents.coupled_job == Some(*id)
-        }) && !discard.iter().any(|(id, _)| {
-            self.documents.pending.contains_key(id) || self.documents.coupled_job == Some(*id)
-        }) && self.documents.pending.values().any(|v| *v)
-        {
-            if self
-                .state
-                .as_ref()
-                .is_some_and(|s| discard.iter().any(|(id, _)| *id == s.manifest.id))
-            {
-                review.error = Some(
-                    "Select the project too. New documents must be saved with project settings."
-                        .into(),
-                );
-                self.documents.review = Some(review);
-                return;
-            }
-            self.begin_naming(
-                review.revision,
-                save.iter().map(|p| p.0).collect(),
-                discard.iter().map(|p| p.0).collect(),
-                Some(review.target),
-            );
-            return;
-        }
-        let expected_revision = review.revision;
-        let save = save.into_iter().map(|p| p.0).collect();
-        let discard = discard.into_iter().map(|p| p.0).collect();
-        let result = self.client.request(Operation::ResolveDocuments {
-            expected_revision,
-            save,
-            discard,
-        });
-        match result {
-            Ok(r) if r.error_code.is_none() => {
-                self.page_draft = None;
-                self.component_draft = None;
-                self.refresh();
-                self.finish_close(review.target);
-                return;
-            }
-            Ok(r) if r.error_code.as_deref() == Some("StaleRevision") => {
-                self.status =
-                    "Documents changed during review. Review current changes before closing."
-                        .into();
-                self.refresh();
-                self.start_close(ctx, review.target);
-                return;
-            }
-            Ok(r) => review.error = r.error_message,
-            Err(e) => review.error = Some(e.to_string()),
-        }
-        self.documents.review = Some(review);
-    }
 }
 
 struct Naming {
     revision: ProjectRevision,
     save: Vec<Id>,
-    discard: Vec<Id>,
-    close: Option<Tab>,
     fields: Vec<(Id, String, String)>,
     error: String,
     focus: bool,
@@ -907,31 +710,17 @@ impl DesktopApp {
         self.document_id(tab)
             .is_some_and(|id| self.documents.pending.get(&id) == Some(&true))
     }
-    pub(super) fn name_before_save(&mut self, operation: &Operation) -> bool {
-        let (Some(state), Some(revision)) = (&self.state, self.revision) else {
+    pub(super) fn name_before_save(&mut self, deps: &[Id]) -> bool {
+        let Some(revision) = self.revision else {
             return false;
         };
-        let save = match operation {
-            Operation::SaveAll => self.documents.dirty.iter().copied().collect(),
-            Operation::SaveDocument { document_id } => vec![*document_id],
-            _ => return false,
-        };
-        if !save.iter().any(|id| {
-            *id == state.manifest.id
-                || self.documents.pending.contains_key(id)
-                || self.documents.coupled_job == Some(*id)
-        }) {
+        if !deps
+            .iter()
+            .any(|id| self.documents.pending.contains_key(id))
+        {
             return false;
         }
-        self.begin_naming(revision, save, vec![], None)
-    }
-    fn begin_naming(
-        &mut self,
-        revision: ProjectRevision,
-        save: Vec<Id>,
-        discard: Vec<Id>,
-        close: Option<Tab>,
-    ) -> bool {
+        let save = deps.to_vec();
         let Some(s) = &self.state else {
             return false;
         };
@@ -951,8 +740,6 @@ impl DesktopApp {
         self.documents.naming = Some(Naming {
             revision,
             save,
-            discard,
-            close,
             fields,
             error: String::new(),
             focus: true,
@@ -981,6 +768,11 @@ impl DesktopApp {
             }
             ui.label("All new documents, their libraries and project settings will be saved together. Choose names relative to the project folder.");
             ui.small(root.display().to_string());
+            if let Some(s)=&self.state{
+                for d in &s.manifest.documents{
+                    if form.save.contains(&d.id) && !form.fields.iter().any(|f|f.0==d.id){ui.small(format!("Also saving {}",d.path));}
+                }
+            }
             for (id,name,suffix) in &mut form.fields {
                 ui.push_id(*id,|ui|ui.horizontal(|ui|{
                     let field=ui.text_edit_singleline(name);
@@ -1019,16 +811,31 @@ impl DesktopApp {
             match self.client.request(Operation::SaveNamed {
                 expected_revision: form.revision,
                 save: form.save.clone(),
-                discard: form.discard.clone(),
+                discard: vec![],
                 names,
             }) {
                 Ok(r) if r.error_code.is_none() => {
                     self.git.refresh = true;
                     self.refresh();
-                    self.status = "Saved new documents and project settings".into();
-                    if let Some(target) = form.close {
-                        self.finish_close(target);
+                    let mut paths = vec![self.client.record.manifest_path.clone()];
+                    if let Some(s) = &self.state {
+                        paths.extend(
+                            s.manifest
+                                .documents
+                                .iter()
+                                .filter(|d| form.save.contains(&d.id))
+                                .map(|d| self.client.record.manifest_path.with_file_name(&d.path)),
+                        );
                     }
+                    self.status = format!(
+                        "Saved {}",
+                        paths
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+
                     return;
                 }
                 Ok(r) => form.error = r.error_message.unwrap_or_default(),
@@ -1138,8 +945,8 @@ mod tests {
         assert_eq!(app.documents.dirty, before);
         assert_eq!(load_project(&path).unwrap(), initial);
         app.start_close(&ctx, Tab::Pcb);
-        app.documents.review.as_mut().unwrap().choices[0].1 = false;
-        app.apply_close_review(&ctx);
+        app.dispatch_group(&ctx);
+        app.discard_review(&ctx);
         assert!(app.documents.tabs.is_empty());
         assert!(app.documents.focus.is_none());
         assert!(app.documents.dirty.is_empty());

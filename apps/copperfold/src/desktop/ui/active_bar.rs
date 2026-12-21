@@ -163,6 +163,13 @@ impl DesktopApp {
     pub(super) fn tool_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.;
+            if ui
+                .small_button("Save")
+                .on_hover_text("Save active document (Ctrl+S)")
+                .clicked()
+            {
+                self.save_tab(self.tab);
+            }
             if icon(
                 ui,
                 Icon::Pointer,

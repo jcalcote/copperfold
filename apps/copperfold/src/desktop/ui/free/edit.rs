@@ -867,6 +867,7 @@ pub(in crate::desktop::ui) fn save_menu(ui: &mut egui::Ui) -> Option<Action> {
     None
 }
 impl Files {
+    #[cfg(test)]
     pub(in crate::desktop::ui) fn has_dirty(&self) -> bool {
         self.tabs.iter().any(Snapshot::dirty)
     }
@@ -906,44 +907,25 @@ impl Files {
         }
     }
 
-    // Discards are staged by leaving drafts in place until the whole close
-    // succeeds. Explicit saves remain clean if a later decision is cancelled.
-    pub(in crate::desktop::ui) fn confirm(&mut self, ids: &[Id]) -> bool {
-        self.cancel_drag();
-        for &id in ids {
-            let Some(s) = self.tabs.iter().find(|s| s.key == id && s.dirty()) else {
-                continue;
-            };
-            let answer = rfd::MessageDialog::new()
-                .set_title("Close Free Document")
-                .set_description(format!("Save changes to {}?", s.label()))
-                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                    "Save".into(),
-                    "Discard".into(),
-                    "Cancel".into(),
-                ))
-                .show();
-            use rfd::MessageDialogResult::*;
-            match answer {
-                Yes => {
-                    if !self.execute(id, Save) {
-                        return false;
-                    }
+    pub(super) fn save_selected(&mut self, ids: &[Id]) {
+        let mut saved = vec![];
+        for (id, label) in self.dirty_files() {
+            if ids.contains(&id) {
+                if !self.execute(id, Save) {
+                    break;
                 }
-                No => (),
-                Custom(s) if s == "Save" => {
-                    if !self.execute(id, Save) {
-                        return false;
-                    }
-                }
-                Custom(s) if s == "Discard" => (),
-                _ => return false,
+                saved.push(label);
             }
         }
-        true
-    }
-    pub(in crate::desktop::ui) fn confirm_exit(&mut self) -> bool {
-        self.confirm(&self.tabs.iter().map(|s| s.key).collect::<Vec<_>>())
+        self.workspace.message = format!(
+            "Saved {}. Remaining unsaved: {}",
+            saved.join(", "),
+            self.dirty_files()
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     fn active_action(&mut self, a: Action) {
         if let Some(id) = self.active {
@@ -963,9 +945,11 @@ impl Files {
         self.save_all_with(|files, id| files.execute(id, Save));
     }
     fn save_all_with(&mut self, mut save: impl FnMut(&mut Self, Id) -> bool) {
+        let mut saved = vec![];
         let result = (|| -> Result<()> {
             for (id, label) in self.dirty_files() {
                 ensure!(save(self, id), "Save cancelled or failed for {label}");
+                saved.push(label);
             }
             if self.workspace.dirty(&[]) {
                 self.workspace.publish(&[], false)?;
@@ -979,10 +963,14 @@ impl Files {
                 .map(|(_, label)| label)
                 .collect();
             if self.workspace.dirty(&[]) {
-                remaining.push("Project group".into());
+                remaining.push(format!(
+                    "Project group {}",
+                    self.workspace.path().unwrap().display()
+                ));
             }
             self.workspace.message = format!(
-                "{e:#}. Completed saves retained. Remaining unsaved: {}",
+                "{e:#}. Completed saves retained: {}. Remaining unsaved: {}",
+                saved.join(", "),
                 remaining.join(", ")
             );
         }

@@ -863,13 +863,50 @@ impl Startup {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.editor.is_none()
+            && let Some(review) = self.files.review.take()
+        {
+            if ui.input(|i| i.viewport().close_requested()) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                match review.loose_decision(&mut self.files, ui.ctx()) {
+                    Ok(Some((_, true))) => {
+                        self.files.exit_layout =
+                            Some(Layout::capture(None, &self.files, &self.nav));
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Ok(Some((ids, false))) => self.files.finish_tabs(
+                        &mut self.nav,
+                        self.prefs
+                            .get_or_insert_with(|| Preferences::load().unwrap_or_default()),
+                        ids,
+                    ),
+                    Ok(None) => {}
+                    Err(review) => self.files.review = Some(review),
+                }
+            }
+            return;
+        }
         if self.editor.is_none() && ui.input(|i| i.viewport().close_requested()) {
             if self.opening.is_some()
                 || self.batch.is_some()
                 || self.picker.is_some()
                 || self.files.workspace.recent
-                || !self.files.workspace.confirm()
-                || (self.files.has_dirty() && !self.files.confirm_exit())
+                || (self.files.exit_layout.is_none() && {
+                    let ids = self
+                        .files
+                        .views()
+                        .filter_map(|v| {
+                            if let super::EditorView::Free(id) = v {
+                                Some(id)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    self.files.close_selection(ids, true)
+                })
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);

@@ -88,6 +88,7 @@ pub(super) use edit::{Action, save_menu};
 #[derive(Default)]
 pub(super) struct Files {
     pub workspace: group::saved::Workspace,
+    pub review: Option<Box<group::Review>>,
     pub exit_layout: Option<startup::Layout>,
     pub cancelled: bool,
     pub new_project: bool,
@@ -887,11 +888,15 @@ enum Tree {
     Open(Vec<Id>),
     Close(Vec<Id>),
     Save(Id, Action),
+    SaveAll(Vec<Id>),
 }
 fn category(ui: &mut egui::Ui, ids: Vec<Id>) -> Tree {
     if ui.button("Open All").clicked() {
         ui.close();
         Tree::Open(ids)
+    } else if ui.button("Save All").clicked() {
+        ui.close();
+        Tree::SaveAll(ids)
     } else if ui.button("Close All").clicked() {
         ui.close();
         Tree::Close(ids)
@@ -1002,12 +1007,24 @@ impl DesktopApp {
                 }
             }
             Tree::Save(id, a) => self.free_action(id, a),
+            Tree::SaveAll(ids) => self.free.save_selected(&ids),
             Tree::Close(ids) => {
-                if !self.free.confirm(&ids) {
-                    return;
-                }
-                for id in ids {
-                    self.remove_free(id);
+                if self
+                    .free
+                    .dirty_files()
+                    .iter()
+                    .any(|(id, _)| ids.contains(id))
+                {
+                    self.group.review = Some(group::Review::loose(
+                        &self.free,
+                        ids,
+                        false,
+                        group::Scope::Documents(None),
+                    ));
+                } else {
+                    for id in ids {
+                        self.remove_free(id);
+                    }
                 }
             }
             _ => {}
@@ -1179,7 +1196,7 @@ impl DesktopApp {
             self.select_free(key);
             self.free.start(p)
         }
-        self.close_dialog(ui.ctx());
+
         self.naming_dialog(ui.ctx());
         self.requirement_prompts(ui.ctx());
     }
@@ -1294,10 +1311,32 @@ impl Files {
         nav.sync(self.views().collect(), Some(Free(id)));
     }
     fn close(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
-        if (self.tabs.len() == 1 && !self.workspace.confirm()) || !self.confirm(&[id]) {
-            return;
+        if !self.close_selection(vec![id], false) {
+            self.remove_tab(nav, prefs, id);
         }
-        self.remove_tab(nav, prefs, id);
+    }
+    pub(super) fn close_selection(&mut self, ids: Vec<Id>, exit: bool) -> bool {
+        let membership = ids.len() == self.tabs.len() && self.workspace.dirty(&[]);
+        if membership || self.tabs.iter().any(|s| ids.contains(&s.key) && s.dirty()) {
+            self.review = Some(Box::new(group::Review::loose(
+                self,
+                ids,
+                membership,
+                if exit {
+                    group::Scope::Exit
+                } else {
+                    group::Scope::Documents(None)
+                },
+            )));
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn finish_tabs(&mut self, nav: &mut Navigation, prefs: &Preferences, ids: Vec<Id>) {
+        for id in ids {
+            self.remove_tab(nav, prefs, id);
+        }
     }
     fn remove_tab(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
         let was = self.active == Some(id);
@@ -1325,7 +1364,7 @@ impl Files {
             .filter(|s| kind.is_none_or(|k| k == TYPES[s.kind].1))
             .map(|s| s.key)
             .collect::<Vec<_>>();
-        if (ids.len() != self.tabs.len() || self.workspace.confirm()) && self.confirm(&ids) {
+        if !self.close_selection(ids.clone(), false) {
             for id in ids {
                 self.remove_tab(nav, prefs, id);
             }
@@ -1510,8 +1549,9 @@ impl Files {
                                     self.select(nav, id);
                                 }
                             }
+                            Tree::SaveAll(ids) => self.save_selected(&ids),
                             Tree::Close(ids) => {
-                                if !self.confirm(&ids) {
+                                if self.close_selection(ids.clone(), false) {
                                     return;
                                 }
                                 for id in ids {
@@ -1604,7 +1644,7 @@ impl Files {
         self.tabs
             .iter()
             .filter(|s| s.dirty())
-            .map(|s| (s.key, s.label()))
+            .map(|s| (s.key, s.lease.path.display().to_string()))
             .collect()
     }
 }

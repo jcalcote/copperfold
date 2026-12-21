@@ -180,11 +180,11 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn split_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        if self.free.active.is_none() && ui.button("Save").clicked() {
+        if ui.button("Save").clicked() {
             self.save_tab(tab);
             ui.close();
         }
-        if self.free.active.is_none() && ui.button("Save All").clicked() {
+        if ui.button("Save All").clicked() {
             self.request(Operation::SaveAll);
             ui.close();
         }

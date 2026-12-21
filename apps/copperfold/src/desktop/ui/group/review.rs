@@ -2,6 +2,8 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::desktop::ui) enum Scope {
     Save,
+    Selection(Id, bool),
+    Linked(Id, Id),
     Exit,
     Replace,
     All,
@@ -15,9 +17,18 @@ use std::collections::BTreeMap;
 impl Scope {
     fn includes(self, id: Id) -> bool {
         match self {
-            Self::Project(x) | Self::Documents(Some(x)) => id == x,
+            Self::Selection(x, _)
+            | Self::Linked(x, _)
+            | Self::Project(x)
+            | Self::Documents(Some(x)) => id == x,
             _ => true,
         }
+    }
+    fn saving(self) -> bool {
+        matches!(
+            self,
+            Self::Save | Self::Selection(_, true) | Self::Linked(..)
+        )
     }
     fn closes(self) -> bool {
         matches!(
@@ -27,6 +38,8 @@ impl Scope {
     }
     fn view(self, app: &DesktopApp, v: EditorView) -> bool {
         match self {
+            Self::Selection(..) => !matches!(v, Free(_)) && app.group.targets.contains(&v),
+            Self::Linked(..) => false,
             Self::Same(kind) => app.editor_kind(v) == kind,
             Self::Replace | Self::Documents(Some(_)) | Self::Project(_) => !matches!(v, Free(_)),
             _ => true,
@@ -36,6 +49,8 @@ impl Scope {
 struct Choice {
     id: Id,
     label: String,
+    kind: String,
+    owner: Id,
     save: bool,
     name: Option<String>,
     draft: Option<usize>,
@@ -54,6 +69,8 @@ pub(in crate::desktop::ui) struct Review {
     group: Vec<Choice>,
     free: Vec<Choice>,
     files: Vec<Id>,
+    selection: Selection,
+    error: String,
 }
 impl Review {
     fn collect(a: &mut DesktopApp, scope: Scope) -> Result<Self> {
@@ -62,19 +79,6 @@ impl Review {
             .views()
             .filter(|v| scope.view(a, *v))
             .filter_map(|v| if let Free(id) = v { Some(id) } else { None })
-            .collect();
-        let free = a
-            .free
-            .dirty_files()
-            .into_iter()
-            .filter(|(id, _)| files.contains(id))
-            .map(|(id, label)| Choice {
-                id,
-                label,
-                save: true,
-                name: None,
-                draft: None,
-            })
             .collect();
         let mut owners = vec![];
         let mut disconnected = vec![];
@@ -107,33 +111,93 @@ impl Review {
         let last = matches!(scope, Scope::Project(_))
             && a.group.parked.is_empty()
             && a.free.views().next().is_none();
-        let mut group = vec![];
-        if (last
+        let include_group = (last
             || matches!(
                 scope,
                 Scope::All | Scope::Exit | Scope::Replace | Scope::Save
             ))
-            && a.free.workspace.dirty(&a.ordered_paths())
-        {
+            && a.free.workspace.dirty(&a.ordered_paths());
+        let mut review = Self::loose(&a.free, files, include_group, scope);
+        review.owners = owners;
+        review.disconnected = disconnected;
+        Ok(review)
+    }
+    pub(in crate::desktop::ui) fn loose(
+        source: &free::Files,
+        files: Vec<Id>,
+        include_group: bool,
+        scope: Scope,
+    ) -> Self {
+        let free = source
+            .dirty_files()
+            .into_iter()
+            .filter(|(id, _)| files.contains(id))
+            .map(|(id, label)| Choice {
+                id,
+                kind: category(&label).into(),
+                label,
+                owner: Id::nil(),
+                save: true,
+                name: None,
+                draft: None,
+            })
+            .collect();
+        let mut group = vec![];
+        if include_group {
             group.push(Choice {
                 id: Id::nil(),
-                label: format!(
-                    "Membership · {}",
-                    a.free.workspace.path().unwrap().display()
-                ),
+                kind: "Project Groups".into(),
+                owner: Id::nil(),
+                label: source.workspace.path().unwrap().display().to_string(),
                 save: true,
                 name: None,
                 draft: None,
             });
         }
-        Ok(Self {
+        Self {
             group,
             scope,
-            owners,
-            disconnected,
+            owners: vec![],
+            disconnected: vec![],
             free,
             files,
-        })
+            selection: Default::default(),
+            error: String::new(),
+        }
+    }
+    pub(in crate::desktop::ui) fn loose_decision(
+        mut self: Box<Self>,
+        source: &mut free::Files,
+        ctx: &egui::Context,
+    ) -> Result<Option<(Vec<Id>, bool)>, Box<Self>> {
+        match self.dialog(ctx, None) {
+            None => return Err(self),
+            Some(false) => return Ok(None),
+            Some(true) => {}
+        }
+        if let Err(e) = self.publish_loose(source, &[]) {
+            self.error = format!("{e:#}. Completed saves retained. Retry or cancel.");
+            self.free
+                .retain(|r| !r.save || source.dirty_files().iter().any(|(id, _)| *id == r.id));
+            return Err(self);
+        }
+        Ok(Some((self.files, self.scope == Scope::Exit)))
+    }
+    fn publish_loose(&self, source: &mut free::Files, paths: &[std::path::PathBuf]) -> Result<()> {
+        for row in &self.free {
+            if row.save {
+                ensure!(
+                    source.execute(row.id, free::Action::Save),
+                    "Save cancelled or failed for {}",
+                    row.label
+                );
+            }
+        }
+        if self.group.iter().any(|c| c.save) {
+            source.workspace.publish(paths, false)?;
+            source.workspace.message.clear();
+        }
+        Ok(())
     }
     fn choices(&mut self) -> impl Iterator<Item = &mut Choice> {
         self.owners
@@ -152,24 +216,14 @@ impl Review {
                 "{} changed. Review again.",
                 owner.title
             );
+            owner.validate(app).with_context(|| owner.title.clone())?;
         }
         if let Some(next) = &a.group.replacement {
             next.check(Some(a))?;
         }
         let saving_group = self.group.iter().any(|c| c.save);
-        if saving_group {
-            a.free.workspace.publish(&a.ordered_paths(), false)?;
-            a.free.workspace.message.clear();
-        }
-        for row in &self.free {
-            if row.save {
-                ensure!(
-                    a.free.execute(row.id, free::Action::Save),
-                    "Save cancelled or failed for {}",
-                    row.label
-                );
-            }
-        }
+        let paths = a.ordered_paths();
+        self.publish_loose(&mut a.free, &paths)?;
         for owner in &mut self.owners {
             let app = a.owner_mut(owner.revision.session_id).unwrap();
             owner.prepare(app).with_context(|| owner.title.clone())?;
@@ -188,7 +242,8 @@ impl Review {
                         .iter()
                         .all(|id| owner.discard.contains(id)
                             || (self.scope.closes()
-                                && app.documents.pending.contains_key(id)
+                                && (app.documents.pending.contains_key(id)
+                                    || app.state.as_ref().is_some_and(|s| *id == s.manifest.id))
                                 && owner
                                     .discard
                                     .iter()
@@ -198,7 +253,7 @@ impl Review {
                 );
             }
         }
-        if self.scope == Scope::Save {
+        if self.scope.saving() {
             return Ok(());
         }
         let mut replacement = a.group.replacement.take();
@@ -322,6 +377,7 @@ impl Review {
                 "{} changed. Review again.",
                 owner.title
             );
+            host.check_close(&[]).map_err(anyhow::Error::msg)?;
             let ids = &owner.discard;
             let mut replacement = None;
             let mut prepared = None;
@@ -359,6 +415,9 @@ impl Owner {
             a.client.record.manifest_path.display(),
             a.status
         );
+        // A previous application can succeed before its guard synchronization
+        // loses a race. Synchronize before capturing any new decisions.
+        a.sync_guard();
         a.refresh();
         let revision = a.document_status().context("Owner unavailable")?;
         ensure!(Some(revision) == a.revision, "Project changed. Retry.");
@@ -371,44 +430,32 @@ impl Owner {
             .copied()
             .filter(|v| !matches!(v, Other(..) | Free(_)) && scope.view(a, *v))
             .collect();
-        // First-save drafts share one publication and discard boundary,
-        // even if the initiating editor kind matches only one of them.
-        let in_scope = |id| {
+        let targets = if let Scope::Linked(_, id) = scope {
+            vec![id]
+        } else {
             views
                 .iter()
-                .any(|v| matches!(v,Document(t) if a.document_id(*t)==Some(id)))
-        };
-        let pending =
-            |id| a.documents.pending.contains_key(&id) || a.documents.coupled_job == Some(id);
-        let include_pending = a
-            .documents
-            .dirty
-            .iter()
-            .any(|&id| pending(id) && in_scope(id));
-        let mut rows = vec![];
-        for &id in &a.documents.dirty {
-            if !scope.closes()
-                && scope != Scope::Save
-                && !in_scope(id)
-                && !(include_pending && (pending(id) || id == state.manifest.id))
-            {
-                continue;
-            }
-            let doc = state.manifest.documents.iter().find(|d| d.id == id);
-            if a.documents.pending.contains_key(&id)
-                && doc.is_some_and(|d| {
-                    matches!(
-                        d.kind,
-                        DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
-                    )
+                .filter_map(|v| match v {
+                    Document(t) => a.document_id(*t),
+                    _ => None,
                 })
-            {
-                continue;
-            }
-            let label = doc.map_or_else(
-                || "Project settings".into(),
-                |d| format!("{:?} · {}", d.kind, d.path),
-            );
+                .filter(|id| a.documents.dirty.contains(id))
+                .collect()
+        };
+        let selected = if scope.closes() || scope == Scope::Save {
+            a.documents.dirty.iter().copied().collect()
+        } else {
+            a.dependencies(targets, revision)?
+        };
+        let mut rows = vec![];
+        let path = &a.client.record.manifest_path;
+        for id in selected {
+            let doc = state.manifest.documents.iter().find(|d| d.id == id);
+            let label = doc
+                .map_or_else(|| path.clone(), |d| path.with_file_name(&d.path))
+                .display()
+                .to_string();
+            let kind = category(&label).into();
             let name = doc
                 .filter(|_| a.documents.pending.get(&id) == Some(&true))
                 .and_then(|d| d.path.rsplit_once('.'))
@@ -416,6 +463,8 @@ impl Owner {
             rows.push(Choice {
                 id,
                 label,
+                kind,
+                owner: a.session(),
                 save: true,
                 name,
                 draft: None,
@@ -431,7 +480,9 @@ impl Owner {
                     } else {
                         state.pcb.id
                     },
-                    label: a.view_label(Constraint(i)),
+                    kind: "Constraints".into(),
+                    owner: a.session(),
+                    label: format!("{} · {}", a.view_label(Constraint(i)), path.display()),
                     save: true,
                     name: None,
                     draft: Some(i),
@@ -451,11 +502,66 @@ impl Owner {
             discard: vec![],
         })
     }
+    fn validate(&self, a: &DesktopApp) -> Result<()> {
+        if let Some(host) = &a._host {
+            let save = self
+                .rows
+                .iter()
+                .filter(|r| r.save && r.draft.is_none())
+                .map(|r| r.id)
+                .collect::<Vec<_>>();
+            host.check_close(&save).map_err(anyhow::Error::msg)?;
+        }
+        // Project options can survive discarding every draft. The owner
+        // renders that manifest without the abandoned additions.
+        let root = a.state.as_ref().context("Missing project")?.manifest.id;
+        let keep_settings = !a.documents.pending.is_empty()
+            && self
+                .rows
+                .iter()
+                .any(|r| r.id == root && r.draft.is_none() && r.save)
+            && a.documents
+                .pending
+                .keys()
+                .all(|id| self.rows.iter().any(|r| r.id == *id && !r.save));
+        for decision in [true, false] {
+            let ids: Vec<_> = self
+                .rows
+                .iter()
+                .filter(|r| r.save == decision && r.draft.is_none())
+                .map(|r| r.id)
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            ensure!(
+                ids.iter().all(|id| a.documents.dirty.contains(id)),
+                "Selection changed. Review again."
+            );
+            let linked = a.dependencies(ids.clone(), self.revision)?;
+            ensure!(
+                linked.iter().all(|id| ids.contains(id)
+                    || keep_settings
+                        && (*id == root
+                            || a.documents.pending.contains_key(id)
+                            || a.documents.coupled_job == Some(*id))),
+                "Save or discard linked documents, paired libraries, placements and new project membership together."
+            );
+        }
+        ensure!(
+            !self.rows.iter().any(|r| r.save
+                && r.draft.is_some()
+                && self.rows.iter().any(|d| !d.save && d.id == r.id)),
+            "Save the associated document with its constraints"
+        );
+        Ok(())
+    }
     fn prepare(&mut self, a: &mut DesktopApp) -> Result<()> {
         ensure!(
             a.document_status() == Some(self.revision),
             "Project changed. Review again."
         );
+        self.discard.clear();
         let mut save = vec![];
         let mut names = BTreeMap::new();
         for row in self.rows.iter().filter(|r| r.draft.is_none()) {
@@ -479,12 +585,7 @@ impl Owner {
                 !self.discard.contains(&row.id),
                 "Save the associated document with its constraints"
             );
-            ensure!(
-                a.save_requirement(row.draft.unwrap()),
-                "Cannot save constraints. {}",
-                a.status
-            );
-            self.revision = a.revision.context("Project unavailable")?;
+            self.revision = a.apply_requirement(row.draft.unwrap(), self.revision)?;
             if !save.contains(&row.id) {
                 save.push(row.id);
             }
@@ -504,11 +605,64 @@ impl Owner {
             );
             self.revision = r.project_revision;
             a.refresh();
+            if let Some(s) = &a.state {
+                for row in &mut self.rows {
+                    if let Some(doc) = s.manifest.documents.iter().find(|d| d.id == row.id) {
+                        row.label = a
+                            .client
+                            .record
+                            .manifest_path
+                            .with_file_name(&doc.path)
+                            .display()
+                            .to_string();
+                    }
+                }
+            }
         }
         Ok(())
     }
 }
 impl DesktopApp {
+    pub(in crate::desktop::ui) fn dependencies(
+        &self,
+        documents: Vec<Id>,
+        revision: ProjectRevision,
+    ) -> Result<Vec<Id>> {
+        let r = self
+            .client
+            .request(Operation::SaveDependencies { documents })?;
+        ensure!(
+            r.project_revision == revision && r.error_code.is_none(),
+            "Project changed. Review again."
+        );
+        Ok(serde_json::from_value(
+            r.result.context("Dependencies unavailable")?,
+        )?)
+    }
+    pub(in crate::desktop::ui) fn review_selection(
+        &mut self,
+        targets: Vec<EditorView>,
+        save: bool,
+    ) {
+        self.group.targets = targets;
+        self.group.close = Some(Scope::Selection(self.session(), save));
+    }
+    #[cfg(test)]
+    pub(in crate::desktop::ui) fn confirm_linked_save(&mut self) {
+        let ctx = egui::Context::default();
+        self.dispatch_group(&ctx);
+        let mut review = self
+            .group
+            .review
+            .take()
+            .expect("Expected linked save confirmation");
+        assert!(matches!(review.scope, Scope::Linked(..)));
+        assert!(review.choices().count() > 1);
+        self.resolve_review(&ctx, review);
+        if let Some(r) = &self.group.review {
+            panic!("{}", r.error);
+        }
+    }
     #[cfg(test)]
     pub(in crate::desktop::ui) fn discard_review(&mut self, ctx: &egui::Context) {
         let mut r = self.group.review.take().unwrap();
@@ -544,33 +698,111 @@ impl DesktopApp {
     }
     fn resolve_review(&mut self, ctx: &egui::Context, mut review: Review) {
         if let Err(e) = review.apply(self, ctx) {
-            self.cancel_replacement();
-            if review.scope == Scope::Replace {
-                self.free.pending.clear();
-                self.free.cancelled = true;
-            }
+            let interactive =
+                review.scope != Scope::Save || review.choices().any(|r| r.name.is_some());
+            let mut completed = vec![];
             let mut dirty = vec![];
-            if self.free.workspace.dirty(&self.ordered_paths()) {
-                dirty.push("Project group".into());
-            }
-            self.refresh();
-            for a in self.group.parked.values_mut() {
-                a.refresh();
-            }
-            for a in self.editors() {
-                if !a.documents.dirty.is_empty() || a.flow.pending().is_some() {
-                    dirty.push(a.client.record.manifest_path.display().to_string());
+            let loose = self.free.dirty_files();
+            review.free.retain(|r| {
+                if loose.iter().any(|(id, _)| *id == r.id) {
+                    true
+                } else {
+                    completed.push(r.label.clone());
+                    false
                 }
+            });
+            dirty.extend(loose.into_iter().map(|(_, label)| label));
+            if self.free.workspace.dirty(&self.ordered_paths()) {
+                if let Some(p) = self.free.workspace.path() {
+                    dirty.push(p.display().to_string());
+                }
+            } else {
+                completed.extend(review.group.drain(..).map(|r| r.label));
             }
-            dirty.extend(self.free.dirty_files().into_iter().map(|(_, name)| name));
-            self.open_feedback(format!(
-                "{e:#}. Completed saves retained. Remaining unsaved: {}. Retry after review.",
-                dirty.join(", ")
-            ));
+            let mut stale = false;
+            for owner in &mut review.owners {
+                let Some(app) = self.owner_mut(owner.revision.session_id) else {
+                    stale = true;
+                    continue;
+                };
+                app.refresh();
+                stale |= app.revision != Some(owner.revision);
+                owner.rows.retain(|r| {
+                    if r.draft.map_or_else(
+                        || app.documents.dirty.contains(&r.id),
+                        |i| app.flow.dirty(i),
+                    ) {
+                        dirty.push(r.label.clone());
+                        true
+                    } else {
+                        if r.save && r.draft.is_none() {
+                            completed.push(r.label.clone());
+                        }
+                        false
+                    }
+                });
+            }
+            let mut msg = format!("{e:#}");
+            if !completed.is_empty() {
+                msg.push_str(&format!(
+                    " Completed saves retained: {}.",
+                    completed.join(", ")
+                ));
+            }
+            if !dirty.is_empty() {
+                msg.push_str(&format!(
+                    " Still marked modified in the editor pending retry: {}.",
+                    dirty.join(", ")
+                ));
+            }
+            msg.push_str(" Retry after review.");
+            if interactive && review.scope != Scope::Replace && !stale {
+                review.error = msg;
+                self.group.review = Some(review);
+            } else if interactive
+                && stale
+                && review.scope != Scope::Replace
+                && let Ok(mut next) = Review::collect(self, review.scope)
+            {
+                // A stale discard must never be replayed on a new generation.
+                // Keep names and choices for unchanged owners only.
+                let previous: HashMap<_, _> = review
+                    .choices()
+                    .map(|r| (r.key(), (r.save, r.name.clone())))
+                    .collect();
+                let changed: Vec<_> = next
+                    .owners
+                    .iter()
+                    .filter(|owner| !review.owners.iter().any(|o| o.revision == owner.revision))
+                    .map(|o| o.revision.session_id)
+                    .collect();
+                for r in next.choices() {
+                    if let Some((save, name)) = previous.get(&r.key()) {
+                        if !changed.contains(&r.owner) {
+                            r.save = *save;
+                        }
+                        r.name.clone_from(name);
+                    }
+                }
+                next.error = format!(
+                    "Changes arrived during review. Confirm decisions again for changed projects. {msg}"
+                );
+                self.group.review = Some(next);
+            } else {
+                self.cancel_replacement();
+                self.open_feedback(msg);
+            }
         } else if !review.scope.closes() && !review.disconnected.is_empty() {
             self.open_feedback(format!("Skipped disconnected project views: {}. Close those projects and reopen to reconnect.",review.disconnected.iter().map(|(_,p)|p.as_str()).collect::<Vec<_>>().join(", ")));
-        } else if review.scope == Scope::Save {
-            self.status = "Saved all modified documents".into();
+        } else if review.scope.saving() {
+            self.status = format!(
+                "Saved {}",
+                review
+                    .choices()
+                    .map(|r| r.label.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             for a in self.group.parked.values_mut() {
                 if a.status.contains("Save All") {
                     a.status.clone_from(&self.status);
@@ -589,42 +821,324 @@ impl DesktopApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return true;
         }
-        let mut cancel = false;
-        let mut apply = false;
-        let saving = r.scope == Scope::Save;
-        let response=surface::dialog(ctx,"group close").show(ctx,|ui|{
-        ui.set_width((ctx.content_rect().width()-80.).clamp(260.,620.));
-        if let Some(next)=&self.group.replacement{ui.label(format!("Opening {}",next.saved.path.display()));}
-        ui.heading(if saving{"Save As"}else{"Confirm Save for Modified Documents"});
-        if !saving {
-            ui.label("Save checked items. Unchecked changes will be discarded. New documents and their libraries are grouped with project settings.");
-            ui.horizontal(|ui|{
-                if ui.button("Save All").clicked(){for row in r.choices(){row.save=true;}}
-                if ui.button("Don't Save All").clicked(){for row in r.choices(){row.save=false;}}
-            });
-        }
-        egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-250.).max(120.)).show(ui,|ui|{
-            for (title,rows) in r.owners.iter_mut().map(|o|(o.title.as_str(),&mut o.rows)).chain([("Free Documents",&mut r.free),("Project Group",&mut r.group)]){
-                if !rows.is_empty(){ui.strong(title);}
-                for row in rows{
-                    if saving{ui.label(&row.label);}else{ui.checkbox(&mut row.save,&row.label);}
-                    if row.save && let Some(name)=&mut row.name{ui.horizontal(|ui|{ui.label("File name");ui.text_edit_singleline(name);});}
-                }
-            }
-        });
-        ui.horizontal(|ui|{
-            apply=ui.button(if saving{"Save"}else{"OK"}).clicked();
-            cancel=ui.button("Cancel").clicked();
-        });
-    });
-        if apply {
-            self.resolve_review(ctx, r);
-        } else if !cancel && !response.should_close() {
-            self.group.review = Some(r);
-        } else {
-            self.cancel_replacement();
+        match r.dialog(
+            ctx,
+            self.group
+                .replacement
+                .as_ref()
+                .map(|next| next.saved.path.as_path()),
+        ) {
+            Some(true) => self.resolve_review(ctx, r),
+            Some(false) => self.cancel_replacement(),
+            None => self.group.review = Some(r),
         }
         true
+    }
+}
+
+type Key = (Id, Id, Option<usize>);
+#[derive(Default)]
+struct Selection {
+    kind: String,
+    anchor: Option<Key>,
+    keys: Vec<Key>,
+}
+impl Selection {
+    fn select(&mut self, kind: &str, keys: &[Key], index: usize, ctrl: bool, shift: bool) {
+        let key = keys[index];
+        if self.kind != kind {
+            if (ctrl || shift) && !self.keys.is_empty() {
+                return;
+            }
+            self.kind = kind.into();
+            self.keys.clear();
+            self.anchor = None;
+        }
+        if shift && let Some(start) = keys.iter().position(|k| Some(*k) == self.anchor) {
+            self.keys = keys[start.min(index)..=start.max(index)].to_vec();
+        } else {
+            if !ctrl {
+                self.keys.clear();
+            }
+            if self.keys.contains(&key) {
+                self.keys.retain(|k| *k != key);
+            } else {
+                self.keys.push(key);
+            }
+            self.anchor = Some(key);
+        }
+    }
+}
+fn category(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "edaproj" => "PCB Projects",
+        "edapcb" => "PCB Documents",
+        "edasch" => "Schematic Documents",
+        "edaschlib" => "Schematic Libraries",
+        "edapcblib" => "PCB Libraries",
+        "edaoutjob" => "Output Job Files",
+        "edabom" => "BOM Documents",
+        "edadwf" => "Draftsman Documents",
+        _ => "Documents",
+    }
+}
+
+fn columns(ui: &mut egui::Ui, path: Option<&str>, selected: bool, saving: bool) -> egui::Response {
+    let width = (ui.available_width() - if saving { 8. } else { 124. }).max(76.);
+    let compact = width < 330.;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, if compact { 40. } else { 24. }),
+        if path.is_some() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let (name, folder) = if let Some(p) = path {
+        let p = Path::new(p);
+        (
+            p.file_name().unwrap_or_default().to_string_lossy(),
+            p.parent().unwrap_or(p).to_string_lossy(),
+        )
+    } else {
+        ("Document Name".into(), "Document Path".into())
+    };
+    if selected || response.hovered() && path.is_some() {
+        ui.painter().rect_filled(
+            rect,
+            2.,
+            if selected {
+                ui.visuals().selection.bg_fill
+            } else {
+                ui.visuals().widgets.hovered.bg_fill
+            },
+        );
+    }
+    let (left, right) = if compact {
+        rect.split_top_bottom_at_fraction(0.5)
+    } else {
+        rect.split_left_right_at_fraction(0.33)
+    };
+    for (cell, text) in [(left, name), (right, folder)] {
+        let mut text = egui::RichText::new(text);
+        if path.is_none() {
+            text = text.strong();
+        }
+        if selected {
+            text = text.color(ui.visuals().selection.stroke.color);
+        }
+        // The entire row must own pointer events, including over text.
+        let galley = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            cell.width() - 8.,
+            egui::TextStyle::Body,
+        );
+        let origin = cell.left_center() + egui::vec2(4., -0.5 * galley.size().y);
+        ui.painter()
+            .galley(origin, galley, ui.visuals().text_color());
+    }
+    if let Some(path) = path {
+        response.on_hover_text(path)
+    } else {
+        response
+    }
+}
+impl Choice {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        selection: &mut Selection,
+        saving: bool,
+        keys: &[Key],
+        index: usize,
+    ) -> Option<bool> {
+        let mut decision = None;
+        let key = self.key();
+        ui.push_id(key, |ui| {
+            ui.horizontal(|ui| {
+                let response =
+                    columns(ui, Some(&self.label), selection.keys.contains(&key), saving);
+                if !saving {
+                    if response.clicked() {
+                        let m = ui.input(|i| {
+                            i.events
+                                .iter()
+                                .find_map(|e| match e {
+                                    egui::Event::PointerButton {
+                                        pressed: false,
+                                        button: egui::PointerButton::Primary,
+                                        modifiers,
+                                        ..
+                                    } => Some(*modifiers),
+                                    _ => None,
+                                })
+                                .unwrap_or(i.modifiers)
+                        });
+                        selection.select(&self.kind, keys, index, m.ctrl, m.shift);
+                    }
+                    if response.secondary_clicked() && !selection.keys.contains(&key) {
+                        selection.select(&self.kind, keys, index, false, false);
+                    }
+                    response.context_menu(|ui| {
+                        for (name, value) in [("Save", true), ("Don't Save", false)] {
+                            if ui.button(name).clicked() {
+                                decision = Some(value);
+                                ui.close();
+                            }
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("decision")
+                        .selected_text(if self.save { "Save" } else { "Don't Save" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.save, true, "Save");
+                            ui.selectable_value(&mut self.save, false, "Don't Save");
+                        });
+                }
+            });
+            if self.save
+                && let Some(name) = &mut self.name
+            {
+                ui.horizontal(|ui| {
+                    ui.label("File name");
+                    ui.add(
+                        egui::TextEdit::singleline(name)
+                            .desired_width((ui.available_width() - 90.).max(42.)),
+                    );
+                    if let Some(ext) = Path::new(&self.label).extension() {
+                        ui.label(format!(".{}", ext.to_string_lossy()));
+                    }
+                });
+            }
+        });
+
+        decision
+    }
+    fn key(&self) -> Key {
+        (self.owner, self.id, self.draft)
+    }
+}
+impl Review {
+    fn rows(&mut self, ui: &mut egui::Ui, saving: bool) {
+        let mut selection = std::mem::take(&mut self.selection);
+        let mut categories: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for row in self.choices() {
+            categories.entry(row.kind.clone()).or_default().push(row);
+        }
+        egui::ScrollArea::vertical()
+            .max_height((ui.ctx().content_rect().height() - 310.).max(126.))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(ui.spacing().indent);
+                    columns(ui, None, false, saving);
+                    if !saving {
+                        ui.strong("Decision");
+                    }
+                });
+                for (kind, mut rows) in categories {
+                    rows.sort_by(|a, b| a.label.cmp(&b.label));
+                    let keys = rows.iter().map(|r| r.key()).collect::<Vec<_>>();
+                    let mut decision = None;
+                    egui::CollapsingHeader::new(format!("{} ({})", kind, rows.len()))
+                        .id_salt(&kind)
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for (index, row) in rows.iter_mut().enumerate() {
+                                if let Some(value) =
+                                    row.show(ui, &mut selection, saving, &keys, index)
+                                {
+                                    decision = Some(value);
+                                }
+                            }
+                            if let Some(value) = decision {
+                                for row in rows {
+                                    if selection.keys.contains(&row.key()) {
+                                        row.save = value;
+                                    }
+                                }
+                            }
+                        });
+                }
+            });
+        self.selection = selection;
+    }
+    fn heading(&mut self, ui: &mut egui::Ui, opening: Option<&Path>, saving: bool) {
+        ui.set_width((ui.ctx().content_rect().width() - 80.).clamp(260., 800.));
+        if let Some(next) = opening {
+            ui.label(format!("Opening {}", next.display()));
+        }
+        let total = self.choices().count();
+        let yes = self.choices().filter(|r| r.save).count();
+        if saving {
+            ui.heading(if self.choices().any(|r| r.name.is_some()) {
+                "Save As"
+            } else {
+                "Confirm Save"
+            });
+        } else {
+            ui.heading(format!(
+                "Confirm Save ({yes}) · Don't Save ({})",
+                total - yes
+            ));
+            ui.label("Use Ctrl or Shift to select rows of one type. Right-click to change them together.");
+            for o in &self.owners {
+                if o.title.contains("owning window") {
+                    ui.strong(&o.title);
+                }
+            }
+        }
+        if !self.error.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_salt("error")
+                .max_height(68.)
+                .show(ui, |ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                });
+        }
+        ui.label("Linked files outside the selection are included.");
+        if self.choices().any(|r| r.name.is_some()) {
+            ui.label("Save new files with libraries and project settings. To keep settings alone, discard all new files.");
+        }
+    }
+    fn dialog(&mut self, ctx: &egui::Context, opening: Option<&Path>) -> Option<bool> {
+        let mut result = None;
+        let saving = self.scope.saving();
+        let response = surface::dialog(ctx, "group close").show(ctx, |ui| {
+            self.heading(ui, opening, saving);
+            self.rows(ui, saving);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if !saving {
+                    if ui.button("Save All").clicked() {
+                        for row in self.choices() {
+                            row.save = true;
+                        }
+                    }
+                    if ui.button("Save None").clicked() {
+                        for row in self.choices() {
+                            row.save = false;
+                        }
+                    }
+                }
+                if ui.button(if saving { "Save" } else { "OK" }).clicked() {
+                    result = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    result = Some(false);
+                }
+            });
+        });
+        if response.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            Some(false)
+        } else {
+            result
+        }
     }
 }
 
@@ -1039,6 +1553,385 @@ mod tests {
         assert!(!app.documents.project_closed);
         assert_eq!(app.client.snapshot()?.schematic.labels[0].name, "KEEP");
         assert!(saved::Replacement::prepare(&group, Some(&app), &app.free).is_err());
+        Ok(())
+    }
+    #[test]
+    fn category_discard_stages_pair_and_placement_without_closing_peer_views() -> Result<()> {
+        let (_root, mut a, b) = pair()?;
+        let initial = a.client.snapshot()?;
+        let other = a.owner_mut(b).unwrap();
+        assert!(other.execute_result(change(other, "RIGHT")));
+        let part = eda_engine::library::authoring::blank();
+        assert!(
+            a.execute_result(Command::SaveCustomPart {
+                part: Box::new(part.clone()),
+                previous: None
+            }),
+            "{}",
+            a.status
+        );
+        assert!(
+            a.execute_result(Command::AddComponent {
+                catalog_part: None,
+                package_id: None,
+                mirrored: false,
+                cut_wire: None,
+                footprint_id: None,
+                sheet_id: initial.schematic.sheets[0].id,
+                symbol_id: part.symbol.id,
+                position: eda_engine::Coordinate {
+                    x: "30".into(),
+                    y: "30".into(),
+                    unit: eda_model::Unit::Millimeter
+                },
+                rotation: 0,
+                designator: "U999".into(),
+                value: "Custom".into(),
+            }),
+            "{}",
+            a.status
+        );
+        a.select_tab(Tab::Symbols);
+        a.sync_navigation();
+        let ctx = egui::Context::default();
+        a.review_selection(vec![Document(Tab::Symbols)], false);
+        a.dispatch_group(&ctx);
+        let mut review = a.group.review.take().unwrap();
+        assert_eq!(review.owners.len(), 1);
+        assert_eq!(review.choices().count(), 3);
+        review
+            .choices()
+            .find(|r| r.id == initial.symbols.id)
+            .unwrap()
+            .save = false;
+        assert!(review.apply(&mut a, &ctx).is_err());
+        assert_eq!(load_project(&a.client.record.manifest_path)?, initial);
+        review.choices().for_each(|r| r.save = false);
+        review.apply(&mut a, &ctx)?;
+        assert!(a.documents.tabs.contains(&Tab::Schematic));
+        assert!(!a.documents.tabs.contains(&Tab::Symbols));
+        assert!(a.documents.dirty.is_empty());
+        assert!(!a.group.parked[&b].documents.dirty.is_empty());
+        assert_eq!(
+            a.client.snapshot()?.symbols.symbols,
+            initial.symbols.symbols
+        );
+        assert_eq!(
+            a.client.snapshot()?.schematic.components,
+            initial.schematic.components
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn selection_preserves_owner_and_rejects_cross_type_ranges() {
+        let doc = Id::new_v4();
+        let keys = (0..4)
+            .map(|_| (Id::new_v4(), doc, None))
+            .collect::<Vec<_>>();
+        let mut s = Selection::default();
+        s.select("PCB", &keys, 0, false, false);
+        s.select("PCB", &keys, 3, true, false);
+        assert_eq!(s.keys, [keys[0], keys[3]]);
+        s.select("Other", &keys, 1, false, true);
+        assert_eq!(s.keys, [keys[0], keys[3]]);
+        s.select("PCB", &keys, 1, false, true);
+        assert_eq!(s.keys, keys[1..]);
+    }
+    #[test]
+    fn late_edit_requires_new_consent_and_failed_save_keeps_peer_decision() -> Result<()> {
+        let (_root, mut a, b) = pair()?;
+        let ctx = egui::Context::default();
+        assert!(a.execute_result(change(&a, "LEFT")));
+        let right = a.owner_mut(b).unwrap();
+        assert!(right.execute_result(change(right, "RIGHT")));
+        let mut review = Review::collect(&mut a, Scope::Documents(None))?;
+        review.choices().for_each(|r| r.save = false);
+        let right = a.owner_mut(b).unwrap();
+        assert!(right.execute_result(change(right, "LATE")));
+        let intent = right
+            .client
+            .record
+            .manifest_path
+            .with_file_name(".eda/save-all.intent");
+        a.resolve_review(&ctx, review);
+        let mut review = a.group.review.take().unwrap();
+        assert!(review.choices().all(|r| r.save == (r.owner == b)));
+        std::fs::write(&intent, "broken")?;
+        a.resolve_review(&ctx, review);
+        let mut retry = a.group.review.take().unwrap();
+        assert!(retry.error.contains("Still marked modified"));
+        assert!(retry.choices().all(|r| r.save == (r.owner == b)));
+        assert_eq!(a.client.snapshot()?.schematic.labels[0].name, "LEFT");
+        std::fs::remove_file(intent)?;
+        retry.apply(&mut a, &ctx)?;
+        assert!(a.editors().all(|a| a.documents.tabs.is_empty()));
+        assert_eq!(
+            load_project(&a.group.parked[&b].client.record.manifest_path)?
+                .schematic
+                .labels[0]
+                .name,
+            "LATE"
+        );
+        Ok(())
+    }
+    #[test]
+    fn selection_retry_after_partial_publish_checks_the_prior_fingerprint() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Retry.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        let doc = state
+            .manifest
+            .documents
+            .iter_mut()
+            .find(|d| d.id == state.schematic.id)
+            .unwrap();
+        doc.path = format!("Sheets/{}", doc.path);
+        std::fs::create_dir(root.path().join("Sheets"))?;
+        save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut a = DesktopApp::new(
+            Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        );
+        assert!(a.execute_result(change(&a, "RETRY")));
+        assert!(a.execute_result(Command::SetProjectParameters {
+            parameters: vec![eda_model::parameters::Parameter {
+                name: "Author".into(),
+                value: "After".into()
+            }]
+        }));
+        let blocked = root.path().join(".eda/history");
+        std::fs::write(&blocked, "block")?;
+        let ctx = egui::Context::default();
+        a.begin_group_review(&ctx, Scope::Save);
+        let items = eda_format::project_io::inspect_save_intent(&path)?.unwrap();
+        assert_eq!(
+            items.iter().map(|i| i.state).collect::<Vec<_>>(),
+            ["target", "prior"]
+        );
+        let message = a.open_notice.as_ref().unwrap();
+        let (disk, pending) = message
+            .split_once("Still marked modified in the editor pending retry: ")
+            .unwrap();
+        assert!(disk.contains(&format!("{} (saved)", items[0].path)));
+        assert!(disk.contains(&format!("{} (unsaved)", items[1].path)));
+        assert!(items.iter().all(|item| pending.contains(&item.path)));
+        assert!(!message.contains("Completed saves retained"));
+        assert!(!message.contains("Remaining unsaved"));
+        assert_eq!(a.documents.dirty.len(), 2);
+        let reviewed = a.revision.unwrap();
+        let before = a.client.snapshot()?;
+        let journal = path.with_file_name(".eda/save-all.intent");
+        let original = std::fs::read(&journal)?;
+        for bytes in [&original[..], b"malformed", &original[..]] {
+            std::fs::write(&journal, bytes)?;
+            for scope in [
+                Scope::Exit,
+                Scope::Documents(None),
+                Scope::Project(a.session()),
+            ] {
+                let mut review = Review::collect(&mut a, scope)?;
+                review.choices().for_each(|r| r.save = false);
+                assert!(review.apply(&mut a, &ctx).is_err());
+                assert!(!a.documents.exiting && !a.documents.project_closed);
+                assert_eq!(a.client.snapshot()?, before);
+                assert_eq!(a.document_status(), Some(reviewed));
+                // Reproduce an interrupted attached save *after* preflight.
+                review.owners[0].discard = vec![state.schematic.id];
+                assert!(review.commit_discards(&a).is_err());
+                assert!(!a._host.as_ref().unwrap().retire(reviewed));
+            }
+        }
+        std::fs::remove_file(blocked)?;
+        a.begin_group_review(&ctx, Scope::Save);
+        assert!(a.documents.dirty.is_empty(), "{}", a.status);
+        assert_eq!(load_project(&path)?, a.client.snapshot()?);
+        Ok(())
+    }
+
+    #[test]
+    fn dialog_selects_over_name_and_path_and_opens_bulk_menu() -> Result<()> {
+        let (_root, mut app, b) = pair()?;
+        assert!(app.execute_result(change(&app, "LEFT")));
+        let right = app.owner_mut(b).unwrap();
+        assert!(right.execute_result(change(right, "RIGHT")));
+        let mut review = Review::collect(&mut app, Scope::All)?;
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.);
+        let frame = |review: &mut Review, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    review.dialog(&ctx, None);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        Some((t.galley.text().to_string(), t.pos + egui::vec2(7., 6.)))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            frame(&mut review, vec![]);
+        }
+        let labels = frame(&mut review, vec![]);
+        let name = labels
+            .iter()
+            .find(|(s, _)| s.ends_with(".edasch"))
+            .unwrap()
+            .1;
+        let path = labels
+            .iter()
+            .find(|(s, _)| s.contains("Right") && s.ends_with("Power"))
+            .unwrap()
+            .1;
+        let click = |review: &mut Review, pos, button, modifiers| {
+            for pressed in [true, false] {
+                frame(
+                    review,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers,
+                        },
+                    ],
+                );
+            }
+        };
+        click(
+            &mut review,
+            name,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(review.selection.keys.len(), 1);
+        click(
+            &mut review,
+            path,
+            egui::PointerButton::Primary,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(review.selection.keys.len(), 2);
+        click(
+            &mut review,
+            path,
+            egui::PointerButton::Secondary,
+            egui::Modifiers::NONE,
+        );
+        let labels = frame(&mut review, vec![]);
+        let discard = labels.iter().find(|(s, _)| s == "Don't Save").unwrap().1;
+        click(
+            &mut review,
+            discard,
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(review.choices().all(|r| !r.save));
+        Ok(())
+    }
+
+    #[test]
+    fn constraint_application_cannot_adopt_an_attached_revision() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Constraints.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        state.manifest.set_workflow(true);
+        save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(
+            Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        );
+        assert!(app.execute_result(change(&app, "FIRST")));
+        app.draft_board_rule();
+        let mut review = Review::collect(&mut app, Scope::Exit)?;
+        review.choices().for_each(|r| r.save = r.draft.is_some());
+        let reviewed = review.owners[0].revision;
+        let agent = Client::attach(&path)?;
+        let result = agent.execute(reviewed, change(&app, "LATE"))?;
+        assert_eq!(result.error_message, None);
+        assert!(app.apply_requirement(1, reviewed).is_err());
+        let status = app.client.request(Operation::GuardReviewedRequirements {
+            expected_revision: reviewed,
+            drafts: [false; 2],
+        })?;
+        assert_eq!(status.error_code.as_deref(), Some("StaleRevision"));
+        assert!(app.flow.dirty(1));
+        assert_eq!(app.client.snapshot()?.schematic.labels[0].name, "LATE");
+        assert!(review.apply(&mut app, &egui::Context::default()).is_err());
+        assert!(!app.documents.exiting);
+        let mut retry = Review::collect(&mut app, Scope::Exit)?;
+        retry.apply(&mut app, &egui::Context::default())?;
+        let saved = load_project(&path)?;
+        assert_eq!(saved.schematic.labels[0].name, "LATE");
+        assert_eq!(saved.pcb.board.routing.rules.last().unwrap().name, "Board");
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_review_saves_applied_rule_and_edit_arriving_before_refresh() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Late.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        state.manifest.set_workflow(true);
+        save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(
+            Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        );
+        assert!(app.execute_result(change(&app, "FIRST")));
+        app.draft_board_rule();
+        let mut review = Review::collect(&mut app, Scope::Exit)?;
+        review
+            .choices()
+            .for_each(|row| row.save = row.draft.is_some());
+        app.flow.after_apply = Some(|client, revision| {
+            let agent = Client::attach(&client.record.manifest_path).unwrap();
+            let result = agent
+                .execute(
+                    revision,
+                    Command::SetNetLabel {
+                        label_id: agent.snapshot().unwrap().schematic.labels[0].id,
+                        name: Some("LATE".into()),
+                        position: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(result.error_message, None);
+        });
+        let ctx = egui::Context::default();
+        app.resolve_review(&ctx, review);
+        assert!(!app.documents.project_closed && !app.documents.exiting);
+        assert!(!app.flow.dirty(1));
+        assert_eq!(load_project(&path)?, state);
+        let mut retry = app.group.review.take().unwrap();
+        assert!(
+            retry
+                .error
+                .contains("Project changed after applying constraints")
+        );
+        assert!(!retry.error.contains("Completed saves retained"));
+        assert!(retry.choices().all(|r| r.save && r.draft.is_none()));
+        assert!(retry.choices().any(|r| r.id == state.pcb.id));
+        assert!(retry.choices().any(|r| r.id == state.schematic.id));
+        retry.apply(&mut app, &ctx)?;
+        let saved = load_project(&path)?;
+        assert_eq!(saved.schematic.labels[0].name, "LATE");
+        assert_eq!(saved.pcb.board.routing.rules.last().unwrap().name, "Board");
         Ok(())
     }
 }

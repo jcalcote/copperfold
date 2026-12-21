@@ -8,7 +8,7 @@ use std::path::Path;
 mod review;
 pub(super) mod saved;
 
-pub(super) use review::Scope;
+pub(super) use review::{Review, Scope};
 #[derive(Default)]
 pub(super) struct Group {
     pub replacement: Option<saved::Replacement>,
@@ -22,6 +22,7 @@ pub(super) struct Group {
     pub raise: Option<Id>,
     pub review: Option<review::Review>,
     pub close: Option<Scope>,
+    pub targets: Vec<EditorView>,
 }
 impl EditorView {
     pub(super) fn owned(self, id: Id) -> Self {
@@ -293,7 +294,7 @@ impl DesktopApp {
             if let Some(message) = a.open_notice.take() {
                 self.open_notice = Some(message);
             }
-            a.close_dialog(ctx);
+
             a.naming_dialog(ctx);
             a.requirement_prompts(ctx);
             a.rename_dialog(ctx);

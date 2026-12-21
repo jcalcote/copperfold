@@ -125,6 +125,10 @@ pub enum Operation {
         expected_revision: ProjectRevision,
         command: Box<Command>,
     },
+    GuardReviewedRequirements {
+        expected_revision: ProjectRevision,
+        drafts: [bool; 2],
+    },
     GuardRequirements {
         drafts: [bool; 2],
     },
@@ -147,6 +151,13 @@ pub enum Operation {
         discard: Vec<Id>,
     },
     SaveAll,
+    SaveCurrent {
+        expected_revision: Option<ProjectRevision>,
+        document_id: Option<Id>,
+    },
+    SaveDependencies {
+        documents: Vec<Id>,
+    },
     SaveDrawingAs {
         document_id: Id,
         stem: String,

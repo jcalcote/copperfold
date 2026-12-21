@@ -228,3 +228,49 @@ fn first_publication_preserves_prior_membership_and_foreign_changes() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+thread_local! {
+    static FAIL_WRITE:std::cell::Cell<Option<(usize,std::io::ErrorKind)>>=const{ std::cell::Cell::new(None) };
+}
+
+pub(super) fn before_sync() -> std::io::Result<()> {
+    if let Some((left, kind)) = FAIL_WRITE.take() {
+        if left == 0 {
+            return Err(kind.into());
+        }
+        FAIL_WRITE.set(Some((left - 1, kind)));
+    }
+    Ok(())
+}
+
+#[test]
+fn reviewed_save_can_resume_after_full_disk_or_denied_write() {
+    use std::io::ErrorKind;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    for failure in [ErrorKind::StorageFull, ErrorKind::PermissionDenied] {
+        let mut state = load_project(&source).unwrap();
+        let root = env::temp_dir().join(format!("eda-write-{}", Id::new_v4()));
+        let path = root.join("test.edaproj");
+        save_all(&path, &state).unwrap();
+        state.schematic.revision += 1;
+        state.pcb.revision += 1;
+        state.schematic.components[0].value.push_str(" edited");
+        state.pcb.components[0].position.x += 100;
+        let ids = [state.schematic.id, state.pcb.id];
+        FAIL_WRITE.set(Some((1, failure)));
+        crate::project_io::save_documents(&path, &state, Some(&ids)).unwrap_err();
+        let items = inspect_save_intent(&path).unwrap().unwrap();
+        assert_eq!(
+            items.iter().map(|item| item.state).collect::<Vec<_>>(),
+            ["target", "prior"]
+        );
+        let mut wrong = state.clone();
+        wrong.pcb.components[0].position.x += 1;
+        assert!(crate::project_io::resume_documents(&path, &wrong, &ids).is_err());
+        crate::project_io::resume_documents(&path, &state, &ids).unwrap();
+        assert_eq!(load_project(&path).unwrap(), state);
+        assert!(inspect_save_intent(&path).unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

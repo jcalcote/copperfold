@@ -1125,10 +1125,14 @@ mod tests {
         b.request(Operation::SaveDocument {
             document_id: original.schematic.id,
         });
-        assert!(b.status.contains("symbol definition"), "{}", b.status);
-        b.begin_group_review(&egui::Context::default(), group::Scope::Save);
+        assert!(b.documents.dirty.contains(&original.schematic.id));
+        b.confirm_linked_save();
         assert!(b.documents.dirty.is_empty(), "{:?}", b.open_notice);
-        assert_eq!(b.status, "Saved all modified documents");
+        assert!(
+            b.status.contains(".edaschlib") && b.status.contains(".edaproj"),
+            "{}",
+            b.status
+        );
         start(&mut b);
         let a = b.group.parked.get_mut(&source).unwrap();
         let sheet_id = a.state.as_ref().unwrap().schematic.sheets[0].id;

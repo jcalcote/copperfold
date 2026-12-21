@@ -1254,11 +1254,17 @@ pub fn inspect_save_intent(manifest_path: &Path) -> Result<Option<Vec<RecoveryIt
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
     let path = root.join(".eda").join("save-all.intent");
-    if !path.exists() {
+    if path.is_symlink() {
+        return Err(FormatError::InterruptedSave("invalid intent link".into()));
+    }
+    if !path.try_exists()? {
         return Ok(None);
     }
     let intent: SaveIntent = serde_json::from_slice(&fs::read(&path)?)
         .map_err(|error| FormatError::InterruptedSave(format!("invalid intent: {error}")))?;
+    if intent.entries.is_empty() {
+        return Err(FormatError::InterruptedSave("empty intent".into()));
+    }
     let mut result = Vec::new();
     for entry in intent.entries {
         let relative = Path::new(&entry.path);
@@ -1322,16 +1328,16 @@ fn prepare_save(path: &Path) -> Result<(), FormatError> {
     Ok(())
 }
 
-fn retry_libraries(
+fn retry_documents(
     root: &Path,
     journal: &Path,
     pending: &[Pending],
-    pair: [Id; 2],
+    required: &[Id],
 ) -> Result<(), FormatError> {
     let bytes = fs::read(journal)?;
     let intent: SaveIntent =
         serde_json::from_slice(&bytes).map_err(|e| FormatError::InterruptedSave(e.to_string()))?;
-    if !pair
+    if !required
         .iter()
         .all(|id| intent.entries.iter().any(|e| e.document_id == *id))
     {
@@ -1363,7 +1369,7 @@ fn retry_libraries(
     for (item, entry) in remaining {
         if fs::read(journal)? != bytes || Some(digest(&fs::read(&item.path)?)) != entry.prior_hash {
             return Err(FormatError::InterruptedSave(
-                "Library save changed during retry".into(),
+                "Save changed during retry".into(),
             ));
         }
         save_bytes(
@@ -1396,7 +1402,7 @@ pub fn save_documents(
     state: &ProjectState,
     ids: Option<&[Id]>,
 ) -> Result<(), FormatError> {
-    save_group(manifest_path, state, ids, &[])
+    save_group(manifest_path, state, ids, &[], false)
 }
 /// Resolve a first-save path. Every parent must already be a real directory.
 pub fn new_path(root: &Path, relative: &str) -> Result<PathBuf, FormatError> {
@@ -1471,7 +1477,17 @@ pub fn save_additions(
             new_path(root, &doc.path)?;
         }
     }
-    save_group(manifest, state, Some(ids), new)
+    save_group(manifest, state, Some(ids), new, false)
+}
+
+/// Resume only when the live owner has checked the prior fingerprint and
+/// every intended document is still part of the reviewed selection.
+pub fn resume_documents(
+    manifest: &Path,
+    state: &ProjectState,
+    ids: &[Id],
+) -> Result<(), FormatError> {
+    save_group(manifest, state, Some(ids), &[], true)
 }
 
 fn save_group(
@@ -1479,6 +1495,7 @@ fn save_group(
     state: &ProjectState,
     ids: Option<&[Id]>,
     new: &[Id],
+    resume: bool,
 ) -> Result<(), FormatError> {
     let includes = |id| ids.is_none_or(|ids| ids.contains(&id));
     let root = manifest_path
@@ -1515,11 +1532,14 @@ fn save_group(
     // every intended document and check the whole group before writing any
     // remaining member. Unknown bytes still require normal crash recovery.
     let pair = [state.symbols.id, state.footprints.id];
-    if new.is_empty() && pair.iter().all(|id| !id.is_nil() && includes(*id)) {
+    let paired = new.is_empty() && pair.iter().all(|id| !id.is_nil() && includes(*id));
+    if paired || resume {
         let journal = root.join(".eda/save-all.intent");
         if journal.try_exists()? {
-            retry_libraries(root, &journal, &pending, pair)?;
+            retry_documents(root, &journal, &pending, if resume { &[] } else { &pair })?;
         }
+    }
+    if paired {
         // Catch a read-only model directory before the symbol file changes.
         for item in pending.iter().filter(|p| pair.contains(&p.id)) {
             let probe = item

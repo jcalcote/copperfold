@@ -74,7 +74,17 @@ impl Host {
         let Ok(engine) = self.engine.lock() else {
             return false;
         };
-        engine.revision() == expected && self.accepting.swap(false, Ordering::AcqRel)
+        engine.revision() == expected
+            && self.check_close(&[]).is_ok()
+            && self.accepting.swap(false, Ordering::AcqRel)
+    }
+
+    /// A failed publication can leave the revision unchanged. Repeat this
+    /// check under the engine lock before retiring or committing discards.
+    pub fn check_close(&self, save: &[eda_model::Id]) -> Result<(), String> {
+        self.disk
+            .review_intent(&self.record.manifest_path, save)
+            .map(|_| ())
     }
 
     /// Verify the disk baseline held by this session before a group handoff.
@@ -90,6 +100,7 @@ impl Host {
         let gate = accepting.clone();
         let owner = ProjectOwner::acquire(manifest_path, mode)?;
         let disk = Arc::new(Disk {
+            interrupted: Mutex::new(None),
             manifest: Mutex::new(Some(same_file::Handle::from_path(owner.manifest_path())?)),
             members: owner.members.clone(),
             stamp: Mutex::new(
@@ -140,11 +151,39 @@ impl Drop for Host {
 }
 
 struct Disk {
+    interrupted: Mutex<Option<Vec<u8>>>,
     manifest: Mutex<Option<same_file::Handle>>,
     stamp: Mutex<String>,
     members: Arc<Mutex<Vec<crate::lease::Lease>>>,
 }
 impl Disk {
+    fn review_intent(&self, path: &Path, save: &[eda_model::Id]) -> Result<bool, String> {
+        let journal = path.with_file_name(".eda/save-all.intent");
+        let recorded = self.interrupted.lock().unwrap();
+        if let Some(bytes) = recorded.as_ref()
+            && std::fs::read(&journal).as_ref().ok() != Some(bytes)
+        {
+            return Err(format!(
+                "Incomplete save. Restore the original {} before retrying Save All.",
+                journal.display()
+            ));
+        }
+        let items = eda_format::project_io::inspect_save_intent(path).map_err(|e| {
+            format!(
+                "Cannot verify {}. Preserve the files and resolve the interrupted save. {e}",
+                journal.display()
+            )
+        })?;
+        let Some(items) = items else { return Ok(false) };
+        if recorded.is_none() && items.iter().all(|i| i.state == "target") {
+            return Ok(false);
+        }
+        if !items.iter().all(|i| save.contains(&i.document_id)) {
+            return Err("Incomplete save. Fix the write error and retry Save All before editing, discarding or closing.".into());
+        }
+        Ok(true)
+    }
+
     fn files(&self, path: &Path, engine: &eda_engine::Engine) -> crate::ipc::DesktopFiles {
         use crate::ipc::{DesktopFiles, file_identity};
         let manifest = self.manifest.lock().unwrap();
@@ -256,7 +295,7 @@ fn dispatch(
     manifest_path: &Path,
     disk: &Disk,
     review: &Mutex<Review>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
     let owner = engine;
     let mut engine = engine.lock().expect("engine mutex poisoned");
@@ -284,6 +323,61 @@ fn dispatch(
             "SessionUnavailable",
             "Project is opening or closing. Retry after the transition.",
         );
+    }
+    if let Operation::SaveDependencies { documents } = &request.operation {
+        return Response::ok(
+            request.request_id,
+            revision,
+            engine.save_dependencies(documents),
+        );
+    }
+    if let Operation::SaveCurrent {
+        expected_revision,
+        document_id,
+    } = request.operation
+    {
+        if expected_revision.is_some_and(|r| r != revision) {
+            return Response::error(
+                request.request_id,
+                revision,
+                "StaleRevision",
+                "Session or revision changed. Review changes before saving.",
+            );
+        }
+        request.operation = if let Some(document_id) = document_id {
+            let manifest = &engine.snapshot().manifest;
+            if manifest.id != document_id && !manifest.documents.iter().any(|d| d.id == document_id)
+            {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "MissingDocument",
+                    "Unknown document",
+                );
+            }
+            let named_addition = engine.pending().get(&document_id) == Some(&false)
+                && manifest.documents.iter().all(|d| {
+                    d.id == document_id
+                        || !engine.pending().contains_key(&d.id)
+                        || matches!(d.kind, SymbolLibrary | FootprintLibrary)
+                });
+            if !named_addition
+                && engine
+                    .save_dependencies(&[document_id])
+                    .iter()
+                    .any(|&id| id != document_id)
+            {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "LinkedDocuments",
+                    "Review related changes and use Save All. Name interactive drafts in the editor.",
+                );
+            }
+            Operation::SaveDocument { document_id }
+        } else {
+            Operation::SaveAll
+        };
     }
     if matches!(request.operation, Operation::DesktopFiles) {
         return Response::ok(
@@ -343,7 +437,9 @@ fn dispatch(
     }
     if matches!(
         request.operation,
-        Operation::GuardRequirements { .. } | Operation::MigrateRequirements { .. }
+        Operation::GuardRequirements { .. }
+            | Operation::GuardReviewedRequirements { .. }
+            | Operation::MigrateRequirements { .. }
     ) && request.origin != eda_engine::undo::Origin::Desktop
     {
         return Response::error(
@@ -375,7 +471,7 @@ fn dispatch(
     }
     // Undo after one file was published would leave a clean in-memory
     // baseline that no longer exists on disk. Keep the exact retry available.
-    if matches!(
+    let blocked = matches!(
         request.operation,
         Operation::Execute { .. }
             | Operation::RestoreLocalVersion { .. }
@@ -383,23 +479,7 @@ fn dispatch(
             | Operation::AddJobDefault { .. }
             | Operation::AddPcbDefault { .. }
             | Operation::ResolveDocuments { .. }
-            | Operation::PrepareClose { .. }
-    ) && [
-        engine.snapshot().symbols.id,
-        engine.snapshot().footprints.id,
-    ]
-    .iter()
-    .all(|id| engine.dirty_documents().contains(id))
-        && let Ok(Some(items)) = eda_format::project_io::inspect_save_intent(manifest_path)
-        && items.iter().any(|item| item.state != "target")
-    {
-        return Response::error(
-            request.request_id,
-            revision,
-            "IncompleteSave",
-            "Incomplete library save. Fix the write error and retry Save All before editing.",
-        );
-    }
+    );
     let saving = matches!(
         &request.operation,
         Operation::MigrateRequirements { .. }
@@ -417,6 +497,48 @@ fn dispatch(
             | Operation::SaveAll
             | Operation::SaveDocument { .. }
     ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} | Operation::PrepareClose{save,..} if !save.is_empty());
+    let mut interrupted = false;
+    if blocked
+        || saving
+        || matches!(
+            request.operation,
+            Operation::PrepareClose { .. }
+                | Operation::VersionControl {
+                    action: vcs::Action::Reload
+                        | vcs::Action::Restore(_)
+                        | vcs::Action::Switch(_)
+                        | vcs::Action::FastForward(_)
+                        | vcs::Action::Resolve { .. }
+                        | vcs::Action::ApplyMerge(_),
+                    ..
+                }
+        )
+    {
+        let all;
+        let selection = match &request.operation {
+            Operation::SaveAll => {
+                all = engine.dirty_documents().iter().copied().collect::<Vec<_>>();
+                all.as_slice()
+            }
+            Operation::PrepareClose { save, .. } => save.as_slice(),
+            _ => &[],
+        };
+        match disk.review_intent(manifest_path, selection) {
+            Ok(value) => interrupted = value,
+            Err(error) => {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    if matches!(request.operation, Operation::ResolveDocuments { .. }) && saving {
+                        "SaveFailed"
+                    } else {
+                        "IncompleteSave"
+                    },
+                    error,
+                );
+            }
+        }
+    }
     if eda_engine::commands::attachments::pending(manifest_path)
         && (saving
             || matches!(
@@ -625,17 +747,17 @@ fn dispatch(
             ),
         };
     }
-    let pair = [
-        engine.snapshot().symbols.id,
-        engine.snapshot().footprints.id,
-    ];
-    let saving_pair = matches!(request.operation, Operation::SaveAll)
-        && pair.iter().all(|id| engine.dirty_documents().contains(id));
+    let reviewed = matches!(
+        request.operation,
+        Operation::SaveAll | Operation::PrepareClose { .. }
+    );
+    let resume = reviewed
+        && interrupted
+        && verified_prior(manifest_path, engine.saved_snapshot())
+            .is_some_and(|h| h == *disk.stamp.lock().unwrap());
     if (saving || matches!(request.operation, Operation::BomSnapshot))
-        && changed()
-        && !(saving_pair
-            && verified_prior(manifest_path, engine.saved_snapshot(), pair)
-                .is_some_and(|h| h == *disk.stamp.lock().unwrap()))
+        && !resume
+        && !disk.files(manifest_path, &engine).current
     {
         return Response::error(
             request.request_id,
@@ -644,18 +766,34 @@ fn dispatch(
             "Project files changed on disk. Preserve your edits and compare in History & Version Control before saving.",
         );
     }
-    let mut response = dispatch_editor(&mut engine, manifest_path, request);
-    if saving_pair
+    let mut response = dispatch_editor(&mut engine, manifest_path, request, resume);
+    if reviewed
         && response.error_code.as_deref() == Some("SaveFailed")
         && let Ok(Some(items)) = eda_format::project_io::inspect_save_intent(manifest_path)
         && items.iter().all(|i| matches!(i.state, "prior" | "target"))
     {
+        *disk.interrupted.lock().unwrap() =
+            std::fs::read(manifest_path.with_file_name(".eda/save-all.intent")).ok();
         response.error_message = Some(format!(
-            "Incomplete library save. Fix the write error, then retry Save All before editing. {}",
+            "Incomplete save. Fix the write error, then retry Save All before editing. {}. {}",
+            items
+                .iter()
+                .map(|i| format!(
+                    "{} ({})",
+                    manifest_path.with_file_name(&i.path).display(),
+                    if i.state == "target" {
+                        "saved"
+                    } else {
+                        "unsaved"
+                    }
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
             response.error_message.unwrap_or_default()
         ));
     }
     if saving && response.error_code.is_none() {
+        *disk.interrupted.lock().unwrap() = None;
         disk.published(manifest_path, &engine);
     }
     response
@@ -664,7 +802,15 @@ fn dispatch_editor(
     engine: &mut eda_engine::Engine,
     manifest_path: &Path,
     request: Request,
+    resume: bool,
 ) -> Response {
+    let publish = |state: &eda_model::ProjectState, ids: &[eda_model::Id]| {
+        if resume {
+            eda_format::project_io::resume_documents(manifest_path, state, ids)
+        } else {
+            save_documents(manifest_path, state, Some(ids))
+        }
+    };
     let revision = engine.revision();
     if let Operation::AddJobDefault {
         expected_revision,
@@ -746,9 +892,10 @@ fn dispatch_editor(
         Operation::PrepareClose { save, discard, .. }
         | Operation::ResolveDocuments { save, discard, .. }
         | Operation::SaveNamed { save, discard, .. } => {
-            discard
-                .iter()
-                .any(|id| library_dirty(id) && !engine.pending().contains_key(id))
+            (discard.iter().any(library_dirty)
+                && libraries.iter().any(|id| {
+                    library_dirty(id) && !discard.contains(id) && !engine.pending().contains_key(id)
+                }))
                 || (save.iter().any(library_dirty)
                     && libraries.iter().any(|id| {
                         library_dirty(id)
@@ -763,7 +910,7 @@ fn dispatch_editor(
             request.request_id,
             revision,
             "LinkedLibraries",
-            "Project libraries are paired. Use Save All or Undo before closing.",
+            "Save or discard both project libraries together.",
         );
     }
     let defer = matches!(request.operation, Operation::PrepareClose { .. });
@@ -864,7 +1011,11 @@ fn dispatch_editor(
             "StaleRevision",
             "Review the new documents again",
         ),
-        Operation::DesktopFiles | Operation::Release { .. } | Operation::VersionControl { .. } => {
+        Operation::SaveCurrent { .. }
+        | Operation::SaveDependencies { .. }
+        | Operation::DesktopFiles
+        | Operation::Release { .. }
+        | Operation::VersionControl { .. } => {
             unreachable!()
         }
         Operation::SaveMembership {
@@ -895,7 +1046,16 @@ fn dispatch_editor(
                 }
             }
         }
-        Operation::GuardRequirements { drafts } => {
+        Operation::GuardReviewedRequirements {
+            expected_revision, ..
+        } if expected_revision != revision => Response::error(
+            request.request_id,
+            revision,
+            "StaleRevision",
+            "Project changed during constraint review.",
+        ),
+        Operation::GuardReviewedRequirements { drafts, .. }
+        | Operation::GuardRequirements { drafts } => {
             engine.guard_requirements(drafts);
             Response::ok(request.request_id, engine.revision(), true)
         }
@@ -1220,7 +1380,7 @@ fn dispatch_editor(
             if let Err(error) = engine.validate_library_save(&save) {
                 return Response::error(request.request_id, revision, "LinkedLibraries", error);
             }
-            if let Err(error) = save_documents(manifest_path, engine.snapshot(), Some(&save)) {
+            if let Err(error) = publish(engine.snapshot(), &save) {
                 return Response::error(
                     request.request_id,
                     revision,
@@ -1329,7 +1489,7 @@ fn dispatch_editor(
         }
         Operation::SaveAll => {
             let dirty: Vec<_> = engine.dirty_documents().iter().copied().collect();
-            match save_documents(manifest_path, engine.snapshot(), Some(&dirty)) {
+            match publish(engine.snapshot(), &dirty) {
                 Ok(()) => {
                     engine.mark_saved(&dirty);
                     Response::ok(
@@ -1476,22 +1636,12 @@ struct Review {
 /// history only for journal targets already published. Unrelated documents
 /// remain covered by the normal disk guard. The format writer checks every
 /// rendered target against the same intent before resuming.
-fn verified_prior(
-    manifest: &Path,
-    saved: &eda_model::ProjectState,
-    pair: [eda_model::Id; 2],
-) -> Option<String> {
+fn verified_prior(manifest: &Path, saved: &eda_model::ProjectState) -> Option<String> {
     use sha2::{Digest, Sha256};
     use std::fs;
     let root = manifest.parent()?;
     let journal: eda_format::project_io::SaveIntent =
         serde_json::from_slice(&fs::read(root.join(".eda/save-all.intent")).ok()?).ok()?;
-    if !pair
-        .iter()
-        .all(|id| journal.entries.iter().any(|e| e.document_id == *id))
-    {
-        return None;
-    }
     let mut hash = Sha256::new();
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
     for name in vcs::files(saved, manifest).ok()? {

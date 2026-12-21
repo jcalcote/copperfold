@@ -32,13 +32,24 @@ fn coordinate_schema(description: &str) -> Value {
     })
 }
 
+fn revision_schema() -> Value {
+    json!({"type":"object","required":["session_id","sequence"],"additionalProperties":false,"properties":{"session_id":{"type":"string","format":"uuid"},"sequence":{"type":"integer","minimum":0}}})
+}
+
 fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
+    if matches!(tool, "eda.document_save" | "eda.project_save_all") {
+        let mut schema = json!({"type":"object","required":required,"additionalProperties":false,"properties":{"expected_revision":revision_schema()}});
+        if tool == "eda.document_save" {
+            schema["properties"]["document_id"] = json!({"type":"string","format":"uuid"});
+        }
+        return schema.as_object().unwrap().clone();
+    }
     if tool == "eda.project_set_parameters" {
         let field = json!({"type":"string","maxLength":255,"pattern":r"^[^\x00-\x1F\x7F-\x9F]*$"});
         let mut name = field.clone();
         name["minLength"] = json!(1);
         return json!({"type":"object","required":required,"additionalProperties":false,"properties":{
-            "expected_revision":{"type":"object","required":["session_id","sequence"],"additionalProperties":false,"properties":{"session_id":{"type":"string","format":"uuid"},"sequence":{"type":"integer","minimum":0}}},
+            "expected_revision":revision_schema(),
             "parameters":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","value"],"properties":{"name":name,"value":field}}}
         }}).as_object().unwrap().clone();
     }
@@ -1279,12 +1290,21 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 return Ok(CallToolResult::structured(json!({"findings":findings,"waivers":r::waivers(&s.manifest),"unavailable":skipped,"erc":erc,"matrix":pairs})));
             }
             "eda.drc_run" => self.client.request(Operation::DrcRun),
-            "eda.project_save_all" => self.client.request(Operation::SaveAll),
+            "eda.project_save_all"|"eda.document_save" => {
+                let document_id=if name=="eda.document_save"{Some(arg_id(&args,"document_id")?)}else{None};
+                let expected_revision=if let Some(value)=args.get("expected_revision"){
+                    if !value.as_object().is_some_and(|o|o.len()==2 && value["session_id"].is_string() && value["sequence"].is_u64()){
+                        return Err("Expected a session_id and nonnegative sequence".into())
+                    }
+                    Some(arg_revision(&mut args)?)
+                }else{None};
+                self.client.request(Operation::SaveCurrent{document_id,expected_revision})
+            },
             "eda.local_versions"=>self.client.request(Operation::LocalVersions{document_id:arg_id(&args,"document_id")?}),
             "eda.restore_local_version"=>self.client.request(Operation::RestoreLocalVersion{expected_revision:arg_revision(&mut args)?,document_id:arg_id(&args,"document_id")?,key:args.get("key").and_then(Value::as_str).ok_or("missing version key")?.to_string()}),
             "eda.history_actions"=>self.client.request(Operation::HistoryActions),
             "eda.history_get" => self.client.request(Operation::HistoryGet),
-            "eda.document_save" => self.client.request(Operation::SaveDocument { document_id: arg_id(&args, "document_id")? }),
+
             "eda.documentation_set" | "eda.documentation_get" | "eda.documentation_pdf" => {
                 use eda_engine::publishing as docs;
                 let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
@@ -1548,4 +1568,188 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use eda_format::project_io::{load_project, save_all};
+
+    fn invoke(mcp: &EdaMcp, tool: &str, args: Value) -> Value {
+        mcp.call(tool, args.as_object().unwrap().clone())
+            .unwrap()
+            .structured_content
+            .unwrap()
+    }
+
+    #[test]
+    fn historical_save_calls_are_scoped_to_one_owner() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = eda_engine::fixture::power_io();
+        let open = |side: &str| -> Result<_> {
+            let path = root.path().join(side).join("Power.edaproj");
+            save_all(&path, &state)?;
+            let host = Host::start(&path, SessionMode::Visible)?;
+            let client = Client::attach(&path)?;
+            let rev = client.request(Operation::DocumentStatus)?.project_revision;
+            let edit = client.execute(
+                rev,
+                Command::SetNetLabel {
+                    label_id: state.schematic.labels[0].id,
+                    name: Some(side.into()),
+                    position: None,
+                },
+            )?;
+            assert_eq!(edit.error_message, None);
+            Ok((
+                host,
+                EdaMcp {
+                    client,
+                    routing: Default::default(),
+                },
+                path,
+                rev,
+                edit.project_revision,
+            ))
+        };
+        let (_left, a, path, old, rev) = open("LEFT")?;
+        let (_right, b, other, _, foreign) = open("RIGHT")?;
+        let sheet = state.schematic.id;
+        for name in ["eda.document_save", "eda.project_save_all"] {
+            let defs = definitions();
+            let tool = defs.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(
+                tool.input_schema["properties"]["expected_revision"],
+                revision_schema()
+            );
+            let mut args = if name == "eda.document_save" {
+                json!({"document_id":sheet})
+            } else {
+                json!({})
+            };
+            assert_eq!(
+                tool.input_schema["required"].as_array().unwrap().len(),
+                args.as_object().unwrap().len()
+            );
+            for value in [
+                Value::Null,
+                json!([rev.session_id, rev.sequence]),
+                json!({"sequence":1}),
+                json!({"session_id":rev.session_id,"sequence":rev.sequence,"extra":0}),
+            ] {
+                args["expected_revision"] = value;
+                assert!(a.call(name, args.as_object().unwrap().clone()).is_err());
+            }
+            for guard in [old, foreign] {
+                args["expected_revision"] = json!(guard);
+                assert_eq!(
+                    invoke(&a, name, args.clone())["error_code"],
+                    "StaleRevision"
+                );
+            }
+        }
+        assert_eq!(
+            invoke(&a, "eda.document_save", json!({"document_id":Id::new_v4()}))["error_code"],
+            "MissingDocument"
+        );
+        assert_eq!(load_project(&path)?, state);
+        assert_eq!(
+            invoke(
+                &a,
+                "eda.document_save",
+                json!({"document_id":sheet,"expected_revision":rev})
+            )["error_code"],
+            Value::Null
+        );
+        assert_eq!(load_project(&path)?.schematic.labels[0].name, "LEFT");
+        assert_eq!(
+            invoke(&a, "eda.document_status", json!({}))["result"],
+            json!([])
+        );
+        assert_eq!(
+            invoke(&b, "eda.document_status", json!({}))["result"],
+            json!([sheet])
+        );
+        assert_eq!(load_project(&other)?, state);
+        assert_eq!(
+            invoke(&b, "eda.document_save", json!({"document_id":sheet}))["error_code"],
+            Value::Null
+        );
+        assert_eq!(load_project(&other)?.schematic.labels[0].name, "RIGHT");
+        for (owner, r, checked) in [(&a, rev, true), (&b, foreign, false)] {
+            let part = eda_engine::library::authoring::blank();
+            let result = owner.client.execute(
+                r,
+                Command::SaveCustomPart {
+                    part: Box::new(part.clone()),
+                    previous: None,
+                },
+            )?;
+            assert_eq!(result.error_message, None);
+            for id in [state.symbols.id, state.footprints.id] {
+                assert_eq!(
+                    invoke(owner, "eda.document_save", json!({"document_id":id}))["error_code"],
+                    "LinkedDocuments"
+                );
+            }
+            let args = if checked {
+                json!({"expected_revision":result.project_revision})
+            } else {
+                json!({})
+            };
+            assert_eq!(
+                invoke(owner, "eda.project_save_all", args)["error_code"],
+                Value::Null
+            );
+            assert_eq!(
+                invoke(owner, "eda.document_status", json!({}))["result"],
+                json!([])
+            );
+            let saved = load_project(&owner.client.record.manifest_path)?;
+            assert!(saved.symbols.symbols.contains(&part.symbol));
+            assert!(saved.footprints.footprints.contains(&part.footprint));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_cannot_name_a_desktop_draft_or_publish_it_through_another_save() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Bare.edaproj");
+        let original = eda_engine::fixture::project_only("Bare");
+        save_all(&path, &original)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let desktop = Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+        };
+        let r = desktop.request(Operation::AddDocument {
+            expected_revision: desktop.request(Operation::DocumentStatus)?.project_revision,
+            kind: eda_model::DocumentKind::Schematic,
+            page: None,
+            name: None,
+        })?;
+        assert_eq!(r.error_message, None);
+        let draft = desktop.snapshot()?;
+        let before = invoke(&mcp, "eda.document_status", json!({}))["result"].clone();
+        for id in [draft.schematic.id, draft.manifest.id] {
+            assert_eq!(
+                invoke(&mcp, "eda.document_save", json!({"document_id":id}))["error_code"],
+                "LinkedDocuments"
+            );
+        }
+        let save = invoke(
+            &mcp,
+            "eda.project_save_all",
+            json!({"expected_revision":r.project_revision}),
+        );
+        assert!(save["error_message"].as_str().unwrap().contains("Save As"));
+        assert_eq!(
+            invoke(&mcp, "eda.document_status", json!({}))["result"],
+            before
+        );
+        assert_eq!(load_project(&path)?, original);
+        Ok(())
+    }
 }

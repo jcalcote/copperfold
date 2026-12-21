@@ -77,6 +77,8 @@ pub fn save_document(
         file.write_all(bytes)?;
         #[cfg(test)]
         crate::save_crash_tests::boundary("before_temp_flush");
+        #[cfg(test)]
+        crate::save_crash_tests::before_sync()?;
         file.sync_all()?;
         drop(file);
         #[cfg(test)]

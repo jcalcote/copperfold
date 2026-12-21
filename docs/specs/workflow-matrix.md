@@ -1930,3 +1930,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Copied Beta, moved Alpha, verified source and destination pin groups and detached original on reopen. Placed two 74HC02 units in another project, checked package terminals offline and retained attribution on onward transfer. Unassigned U3 yielded one blocked ECO addition on the routed copy.
 - **Interaction.** Name and wrong-category drops, Move preview, cancellation, free Add to Project, SCH Library filter and Place, floating preview veto after source edit, undo/redo, Ctrl+S guidance, Save All and restart. Copy default and separate source exclusion are local safety choices. Requires clean transfer inputs and explicit footprint assignment for foreign placement. Native Windows and macOS unverified.
+
+### W01 / PRJ-001 · Selective publication and close · 2026-12-21
+
+[Public inventory S1–2](retro-02-save.md) · [Linux X11 exercise](../verification/retro-02-save.md).
+
+- **Design result.** First saves of Multivibrator schematic and PCB, independent board change, mixed save and discard across matching project copies, verified hashes and reopened contents. An interrupted two-file save blocked discard, retained the open session and completed on retry without changing the previously written sheet. Legacy MCP saves exercised with and without revision guards.
+- **Interaction.** Tree Save As and Save, filtered category actions, modified tab and editor toolbar Save, File and Quick Access Save All, window close, name/path selection with Ctrl and Shift, context decisions, Cancel, Esc, stale client refusal and retry. Linked changes require review. Grouped tabs tracked under R03. Native Windows and macOS interactions unverified.

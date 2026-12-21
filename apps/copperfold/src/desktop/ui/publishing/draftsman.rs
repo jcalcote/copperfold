@@ -733,6 +733,7 @@ mod tests {
         preview.range = Some((1, 1));
         assert_eq!(app.active_drawing().unwrap().index, 1);
         app.save_tab(app.tab);
+        app.confirm_linked_save();
         let reopened =
             eda_format::project_io::load_project(&dir.path().join("drawing.edaproj")).unwrap();
         let book = Book::read(&reopened).unwrap();

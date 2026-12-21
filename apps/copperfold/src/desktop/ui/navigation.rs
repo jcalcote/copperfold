@@ -370,7 +370,14 @@ impl DesktopApp {
                 }
             }
             Free(id) => {
-                if self.free.confirm(&[id]) {
+                if self.free.dirty_files().iter().any(|(k, _)| *k == id) {
+                    self.group.review = Some(group::Review::loose(
+                        &self.free,
+                        vec![id],
+                        false,
+                        group::Scope::Documents(None),
+                    ));
+                } else {
                     self.remove_free(id);
                 }
             }
@@ -751,6 +758,20 @@ impl DesktopApp {
                             .collect(),
                     );
                     ui.close();
+                }
+                for (text, save) in [("Save All", true), ("Close All", false)] {
+                    let targets: Vec<_> = items
+                        .iter()
+                        .map(|m| m.view)
+                        .filter(|v| self.documents.nav.order.contains(v))
+                        .collect();
+                    if ui
+                        .add_enabled(!targets.is_empty(), egui::Button::new(text))
+                        .clicked()
+                    {
+                        self.review_selection(targets, save);
+                        ui.close();
+                    }
                 }
                 if ui.button("Open All").clicked() {
                     self.batch(items.to_vec());

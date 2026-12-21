@@ -1437,7 +1437,7 @@ impl DesktopApp {
     fn request(&mut self, operation: Operation) {
         let report = self.group.inactive && matches!(operation, Operation::SaveDocument { .. });
         self.request_local(operation);
-        if report && !self.closing() {
+        if report && !self.closing() && self.group.close.is_none() {
             self.open_feedback(format!(
                 "{} · {}",
                 self.client.record.manifest_path.display(),
@@ -1450,33 +1450,59 @@ impl DesktopApp {
             self.group.close = Some(group::Scope::Save);
             return;
         }
-        if matches!(operation,Operation::SaveDocument{document_id} if self.state.as_ref().is_some_and(|s|[s.symbols.id,s.footprints.id].contains(&document_id)))
-        {
-            self.status = "Project libraries are paired. Use Save All or Undo.".into();
-            return;
-        }
         if !self.save_requirements(&operation) {
             return;
         }
-        if matches!(
-            operation,
-            Operation::SaveAll | Operation::SaveDocument { .. }
-        ) && !self.flush_drawing()
-        {
-            return;
-        }
-        if matches!(
-            operation,
-            Operation::SaveAll | Operation::SaveDocument { .. }
-        ) {
-            if self.name_before_save(&operation) {
+        let mut saved = None;
+        let operation = if let Operation::SaveDocument { document_id } = operation {
+            if !self.flush_drawing() {
+                return;
+            }
+            let Some(expected_revision) = self.revision else {
+                return;
+            };
+            let deps = match self.dependencies(vec![document_id], expected_revision) {
+                Ok(ids) => ids,
+                Err(e) => {
+                    self.status = e.to_string();
+                    self.refresh();
+                    return;
+                }
+            };
+            if self.name_before_save(&deps) {
+                return;
+            }
+            if deps.iter().any(|id| *id != document_id)
+                || self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| [s.symbols.id, s.footprints.id].contains(&document_id))
+                    && !deps.is_empty()
+            {
+                self.group.close = Some(group::Scope::Linked(self.session(), document_id));
                 return;
             }
             self.git.refresh = true;
-        }
+            let path = &self.client.record.manifest_path;
+            saved = Some(
+                self.state
+                    .as_ref()
+                    .and_then(|s| s.manifest.documents.iter().find(|d| d.id == document_id))
+                    .map_or_else(|| path.clone(), |d| path.with_file_name(&d.path)),
+            );
+            Operation::SaveCurrent {
+                expected_revision: Some(expected_revision),
+                document_id: Some(document_id),
+            }
+        } else {
+            operation
+        };
         match self.client.request(operation) {
             Ok(response) => {
                 self.status = response.error_message.unwrap_or_else(|| {
+                    if let Some(path) = saved {
+                        return format!("Saved {}", path.display());
+                    }
                     format!(
                         "Completed at revision {}",
                         response.project_revision.sequence
@@ -6693,7 +6719,7 @@ impl eframe::App for DesktopApp {
         }
         self.simulation_window(ui.ctx());
         self.rename_dialog(ui.ctx());
-        self.close_dialog(ui.ctx());
+
         self.naming_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());
