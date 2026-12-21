@@ -25,6 +25,13 @@ For each feature use three distinct fresh subagents with no inherited conversati
 6. **Correct and retest.** Return implementation findings to the implementer. Have the implementation reviewer independently repeat the failed scenario and affected regressions. Reuse the same agents for corrections within this milestone when available. If the contract must change, pause affected code, reopen design review for the change, pin the amended contract and repeat affected implementation checks. Never relax a requirement merely to pass a test.
 7. **Architect accepts and commits.** Verify the integrated result on a disposable fixture and follow the documented tutorial. Record design and interaction outcomes separately under the same IDs. Run the pinned formatting, locked workspace build and tests, all-target Clippy with warnings denied and relevant domain checks. Apply PCB import checks where applicable. Update specs, ADRs as needed, matrix, parity inventory and plan. Inspect the staged diff, commit the verified workflow locally and proceed to the next authorized milestone. Do not start the next implementation before acceptance.
 
+## Batch fixes and verification within each workflow
+
+- Collect related review findings into one correction pass. Keep each finding and its regression case individually traceable. Report a blocker early if it prevents further review or risks data loss.
+- During implementation and correction, run focused tests for changed behavior. Build the desktop once per batch when needed for interaction checks. Share the binary and its source revision across roles. The reviewer still performs independent exercises on separate fixtures. Coordinate Cargo jobs to avoid competing for the same target directory.
+- The architect owns one full acceptance run under step 7 after independent retest of the combined candidate. Do not run the workspace suite for each finding or repeat it in each role. Record the candidate hash, results and logs once. On resume reuse matching evidence.
+- If code changes after acceptance testing, repeat affected reviews and focused checks, then run full gates once on the revised batch. For a transient failure with unchanged inputs retry the failed check. For documentation-only edits validate affected docs and links. Keep separate milestones serial and preserve both review gates.
+
 ## Resolve findings
 
 Keep the original finding and its history. Classify blocking risks (including data loss or false engineering results), major workflow gaps and minor defects. For each record one final disposition:

@@ -20,9 +20,14 @@ Implementer · independent reviewer · accepted contract · tested revision or d
 
 Record each review even if no findings. Preserve original failures and subsequent rounds. Identify untested paths and any reopened design decisions.
 
+## Verification batches
+
+| Candidate revision and finding IDs | Focused tests and shared build | Independent retests and remaining failures |
+| --- | --- | --- |
+
 ## Integration and acceptance
 
 | Scenario | Platform and fixture | Design result and output evidence | Interaction, feedback and recovery evidence | Exceptions and links |
 | --- | --- | --- | --- | --- |
 
-Record gate commands and outcomes, unresolved risks, linked deferrals, matrix and inventory updates. Record the architect's acceptance or hold with date, rationale and next action. Keep any release publication decision separate.
+Record one full gate run for the reviewed candidate with its revision, commands, outcomes and log locations. Explain any reruns. Record unresolved risks, linked deferrals, matrix and inventory updates. Record the architect's acceptance or hold with date, rationale and next action. Keep any release publication decision separate.
