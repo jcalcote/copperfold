@@ -24,6 +24,28 @@ pub enum Edit {
     DeleteJob {
         id: Id,
     },
+    AddPdf {
+        name: String,
+        child: String,
+        settings: eda_model::outputs::PdfSettings,
+    },
+    DuplicatePdf {
+        name: String,
+        child: String,
+        settings: eda_model::outputs::PdfSettings,
+    },
+    ChangePdf {
+        name: String,
+        child: String,
+        settings: eda_model::outputs::PdfSettings,
+    },
+    MoveContainer {
+        position: usize,
+    },
+    ConfigurePrint {
+        generator: G,
+        settings: serde_json::Value,
+    },
     AddFolder {
         name: String,
         child: String,
@@ -79,7 +101,7 @@ pub fn profile(s: &ProjectState) -> Profile {
         return l.active.clone();
     }
     let mut p = Profile::new(j.id, Id::from_u128(j.id.as_u128() ^ 1));
-    for g in G::ALL {
+    for g in G::ALL.into_iter().filter(|g| !g.print()) {
         let enabled = match g {
             G::Gerber => !j.gerber_layers.is_empty(),
             G::Drc => j.drc_enabled,
@@ -141,6 +163,28 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             inactive: vec![],
         });
     }
+    if let ConfigurePrint {
+        generator,
+        settings,
+    } = &edit
+    {
+        crate::publishing::print_output(
+            s,
+            *generator,
+            &serde_json::from_value(settings.clone()).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let validate_paths = matches!(
+        edit,
+        AddPdf { .. }
+            | ChangePdf { .. }
+            | DuplicatePdf { .. }
+            | AddFolder { .. }
+            | ChangeFolder { .. }
+            | DuplicateFolder { .. }
+            | SetLinks { .. }
+    );
     let j = &mut s.output_job;
     let mut l = j.layout.take().unwrap();
     let p = &mut l.active;
@@ -149,13 +193,17 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
         .iter()
         .position(|f| f.id == p.selected)
         .ok_or("Missing folder")?;
-    let duplicate = matches!(edit, DuplicateJob { .. } | DuplicateFolder { .. });
+    let duplicate = matches!(
+        edit,
+        DuplicateJob { .. } | DuplicatePdf { .. } | DuplicateFolder { .. }
+    );
     match edit {
         AddJob { name } | DuplicateJob { name } => {
             let mut next = j.clone();
             next.name = name;
             let mut next_profile = Profile::new(Id::new_v4(), Id::new_v4());
             if duplicate {
+                next_profile.prints = p.prints.clone();
                 next_profile.publication = p.publication.clone();
                 next_profile.rows = p.rows.clone();
                 next_profile.folders = p.folders.clone();
@@ -166,6 +214,13 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                     }
                 }
             } else {
+                next_profile.folders.push(Folder {
+                    id: Id::new_v4(),
+                    name: "PDF".into(),
+                    child: String::new(),
+                    links: vec![],
+                    pdf: Some(Default::default()),
+                });
                 next.registration = None;
                 next.variant_id = None;
                 next.extensions.clear();
@@ -200,9 +255,65 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             swap(j, &mut l, 0);
             l.inactive.remove(0);
         }
-        AddFolder { name, child } | DuplicateFolder { name, child } => {
+        ConfigurePrint {
+            generator,
+            settings,
+        } => {
+            p.prints.insert(generator, settings);
+        }
+        MoveContainer { position } => {
+            if !(1..=p.folders.len()).contains(&position) {
+                return Err("Invalid container position".into());
+            }
+            let f = p.folders.remove(index);
+            p.folders.insert(position - 1, f);
+        }
+        AddPdf {
+            name,
+            child,
+            settings,
+        }
+        | DuplicatePdf {
+            name,
+            child,
+            settings,
+        } => {
+            if duplicate && p.folders[index].pdf.is_none() {
+                return Err("Select a PDF first".into());
+            }
             p.selected = Id::new_v4();
             p.folders.push(Folder {
+                id: p.selected,
+                name,
+                child,
+                pdf: Some(settings),
+                links: if duplicate {
+                    p.folders[index].links.clone()
+                } else {
+                    vec![]
+                },
+            });
+        }
+        ChangePdf {
+            name,
+            child,
+            settings,
+        } => {
+            let f = &mut p.folders[index];
+            if f.pdf.is_none() {
+                return Err("Select a PDF first".into());
+            }
+            f.name = name;
+            f.child = child;
+            f.pdf = Some(settings);
+        }
+        AddFolder { name, child } | DuplicateFolder { name, child } => {
+            if duplicate && p.folders[index].pdf.is_some() {
+                return Err("Select a folder first".into());
+            }
+            p.selected = Id::new_v4();
+            p.folders.push(Folder {
+                pdf: None,
                 id: p.selected,
                 name,
                 child,
@@ -215,6 +326,9 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
         }
         SelectFolder { id } => p.selected = id,
         ChangeFolder { name, child } => {
+            if p.folders[index].pdf.is_some() {
+                return Err("Use PDF Settings".into());
+            }
             p.folders[index].name = name;
             p.folders[index].child = child;
         }
@@ -295,5 +409,8 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
     }
     j.layout = Some(l);
     j.check_layout()?;
+    if validate_paths {
+        crate::publishing::check_paths(s).map_err(|e| e.to_string())?;
+    }
     Ok(ids)
 }

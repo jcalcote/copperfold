@@ -1031,6 +1031,7 @@ fn generate_set(
     let f = profile
         .folder()
         .ok_or(ExportError::Layout("Missing folder"))?;
+    let is_pdf = f.pdf.is_some() && direct.is_none();
     let mut order = f.links.clone();
     let mut actual = destination.to_owned();
     let cam = Cam(job.registration);
@@ -1042,7 +1043,13 @@ fn generate_set(
         if order.is_empty() {
             return Err(ExportError::Layout("Enable an output for this folder"));
         }
-        let directory = directory(destination, f, revision)?;
+        let mut expanded = f.clone();
+        let err = |e: anyhow::Error| ExportError::Documentation(e.to_string());
+        crate::publishing::check_paths(state).map_err(err)?;
+        if is_pdf {
+            expanded.child = crate::publishing::pdf_paths(state, f).map_err(err)?.0;
+        }
+        let directory = directory(destination, &expanded, revision)?;
         if !directory.as_os_str().is_empty() {
             actual.push(&directory);
         }
@@ -1130,8 +1137,28 @@ fn generate_set(
             document_revisions.insert(state.manifest.id.to_string(), state.manifest.revision);
         }
 
+        if order.contains(&G::Draftsman) {
+            let settings = crate::publishing::print_settings(&profile, G::Draftsman)
+                .map_err(|e| ExportError::Documentation(e.to_string()))?;
+            if let crate::publishing::PrintSettings::Drawing { document, .. } = settings {
+                document_revisions.extend(
+                    state
+                        .drawings
+                        .iter()
+                        .filter(|(id, _)| document.is_none_or(|d| d == **id))
+                        .map(|(id, file)| (id.to_string(), file.revision)),
+                );
+            }
+        }
         let mut passed = true;
-        for &generator in &order {
+        if is_pdf {
+            for (name, bytes) in crate::publishing::pdf_files(state, f, &profile)
+                .map_err(|e| ExportError::Documentation(e.to_string()))?
+            {
+                add(&name, &bytes)?;
+            }
+        }
+        for &generator in order.iter().filter(|_| !is_pdf) {
             let variant = crate::assembly::population(state, generator);
             match generator {
                 G::Gerber => {
@@ -1347,6 +1374,9 @@ fn generate_set(
                     "assembly-testpoints.csv",
                     crate::testpoints::report(state, crate::testpoints::Stage::Assembly).as_bytes(),
                 )?,
+                G::SchematicPrints | G::PcbPrints | G::Draftsman => {
+                    return Err(ExportError::Layout("Choose a PDF container"));
+                }
                 G::Drc => {
                     let findings = drc(state);
                     passed = findings.is_empty();

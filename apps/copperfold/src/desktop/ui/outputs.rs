@@ -1,10 +1,13 @@
 use super::*;
+use eda_engine::publishing as doc;
+mod prints;
 use eda_engine::outputs::{Edit, profile};
 use eda_model::outputs::{Generator as G, Profile};
 use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Editor {
+    print: Option<prints::Draft>,
     selected: Option<G>,
     configure: Option<G>,
     dialog: Option<(ProjectRevision, Edit)>,
@@ -44,6 +47,9 @@ fn row(g: G) -> (&'static str, &'static str, &'static str) {
         G::Consolidated => ("Report", "Consolidated BOM", "consolidated-bom.csv"),
         G::Variants => ("Report", "Detailed Variant Report", "variant-report.html"),
         G::Drc => ("Validation", "Design Rules Check", "drc.json"),
+        G::SchematicPrints | G::PcbPrints | G::Draftsman => {
+            ("Documentation", doc::output_name(g), "")
+        }
         G::Pdf => (
             "Documentation",
             "Schematic Prints, PCB Prints and Draftsman",
@@ -52,10 +58,11 @@ fn row(g: G) -> (&'static str, &'static str, &'static str) {
     }
 }
 fn options(g: G) -> bool {
-    matches!(
-        g,
-        G::Gerber | G::Drill | G::PickPlace | G::Bom | G::Pdf | G::Fabrication
-    )
+    g.print()
+        || matches!(
+            g,
+            G::Gerber | G::Drill | G::PickPlace | G::Bom | G::Pdf | G::Fabrication
+        )
 }
 fn planned(s: &ProjectState, g: G) -> String {
     let mut files = vec![];
@@ -115,6 +122,14 @@ impl DesktopApp {
         if let Some(s) = &self.state
             && let Some(f) = profile(s).folder()
         {
+            if let Some(settings) = &f.pdf {
+                self.prompt_output(Edit::ChangePdf {
+                    name: f.name.clone(),
+                    child: f.child.clone(),
+                    settings: settings.clone(),
+                });
+                return;
+            }
             self.prompt_output(Edit::ChangeFolder {
                 name: f.name.clone(),
                 child: f.child.clone(),
@@ -128,11 +143,22 @@ impl DesktopApp {
     }
     pub(super) fn run_button(&self, ui: &mut egui::Ui, label: &str) -> bool {
         ui.add_enabled(self.can_run(), egui::Button::new(label))
-            .on_disabled_hover_text("Enable an output for this folder")
+            .on_disabled_hover_text("Enable an output for this container")
             .clicked()
     }
     pub(super) fn output_tools(&mut self, ui: &mut egui::Ui) {
-        if self.run_button(ui, "Run    F9") {
+        let pdf = self
+            .state
+            .as_ref()
+            .is_some_and(|s| profile(s).folder().is_some_and(|f| f.pdf.is_some()));
+        if self.run_button(
+            ui,
+            if pdf {
+                "Generate Content    F9"
+            } else {
+                "Run    F9"
+            },
+        ) {
             self.generate_outputs();
             ui.close();
         }
@@ -162,10 +188,11 @@ impl DesktopApp {
             ui.label("Missing folder");
             return;
         };
+        let pdf = f.pdf.is_some();
         if self
             .output_ui
             .selected
-            .is_some_and(|g| !p.rows.contains(&g))
+            .is_some_and(|g| !p.rows.contains(&g) || !g.compatible(pdf))
         {
             self.output_ui.selected = None;
             self.output_ui.configure = None;
@@ -176,6 +203,7 @@ impl DesktopApp {
             && self.publisher.is_none()
             && self.output_ui.dialog.is_none()
             && self.output_ui.order.is_none()
+            && self.output_ui.print.is_none()
         {
             for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, key)) {
@@ -187,7 +215,7 @@ impl DesktopApp {
                 if self.can_run() {
                     self.generate_outputs();
                 } else {
-                    self.status = "Enable an output for this folder".into();
+                    self.status = "Enable an output for this container".into();
                 }
             }
             if ui.input_mut(|i| {
@@ -240,7 +268,7 @@ impl DesktopApp {
             }
         });
         ui.weak(
-            "All jobs save together in one .edaoutjob. Save to retain the selected job and folder.",
+            "All jobs save together in one .edaoutjob. Save to retain the selected job and container.",
         );
         let mut separate = p.publication.separate;
         if ui
@@ -253,7 +281,7 @@ impl DesktopApp {
             self.job_variant(ui, s);
         }
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.heading(format!("Output Containers · {}", f.name));
             let path = (1..)
                 .map(|n| format!("Output-{n}"))
@@ -265,17 +293,48 @@ impl DesktopApp {
                     child: path.clone(),
                 });
             }
+            if ui.button("Add PDF…").clicked() {
+                self.prompt_output(AddPdf {
+                    name: String::new(),
+                    child: String::new(),
+                    settings: Default::default(),
+                });
+            }
             if ui.button("Change…").clicked() {
                 self.setup_folder();
             }
             if ui.button("Duplicate…").clicked() {
-                self.prompt_output(DuplicateFolder {
-                    name: format!("{} Copy", f.name),
-                    child: path,
-                });
+                if let Some(settings) = &f.pdf {
+                    self.prompt_output(DuplicatePdf {
+                        name: format!("{} Copy", f.name),
+                        child: path,
+                        settings: settings.clone(),
+                    });
+                } else {
+                    self.prompt_output(DuplicateFolder {
+                        name: format!("{} Copy", f.name),
+                        child: path,
+                    });
+                }
+            }
+            let index = p.folders.iter().position(|v| v.id == f.id).unwrap();
+            for (label, position) in [("Move left", index), ("Move right", index + 2)] {
+                if ui
+                    .add_enabled(
+                        (1..=p.folders.len()).contains(&position),
+                        egui::Button::new(label),
+                    )
+                    .on_hover_text("Move container")
+                    .clicked()
+                {
+                    self.apply_output(MoveContainer { position });
+                }
             }
             if ui
-                .add_enabled(p.folders.len() > 1, egui::Button::new("Delete…"))
+                .add_enabled(
+                    pdf || p.folders.iter().filter(|f| f.pdf.is_none()).count() > 1,
+                    egui::Button::new("Delete…"),
+                )
                 .clicked()
             {
                 self.prompt_output(DeleteFolder { id: f.id });
@@ -284,7 +343,18 @@ impl DesktopApp {
         ui.horizontal_wrapped(|ui| {
             for folder in &p.folders {
                 let current = f.id == folder.id;
-                let r = ui.selectable_label(current, format!("Folder Structure · {}", folder.name));
+                let r = ui.selectable_label(
+                    current,
+                    format!(
+                        "{} · {}",
+                        if folder.pdf.is_some() {
+                            "PDF"
+                        } else {
+                            "Folder Structure"
+                        },
+                        folder.name
+                    ),
+                );
                 if !current && (r.clicked() || r.secondary_clicked()) {
                     self.apply_output(SelectFolder { id: folder.id });
                 }
@@ -296,7 +366,8 @@ impl DesktopApp {
                         self.setup_folder();
                         ui.close();
                     }
-                    if current && self.run_button(ui, "Run") {
+                    if current && self.run_button(ui, if pdf { "Generate Content" } else { "Run" })
+                    {
                         self.generate_outputs();
                         ui.close();
                     }
@@ -305,9 +376,31 @@ impl DesktopApp {
         });
         let root = Path::new(&self.output_dir);
         if let Some(rev) = self.revision {
-            match eda_engine::export::directory(root, f, rev) {
+            let mut expanded = f.clone();
+            let mut files = vec![];
+            if let Some(cfg) = &f.pdf {
+                ui.label(if cfg.release_managed {
+                    "Release Managed"
+                } else {
+                    "Manually Managed"
+                });
+                match doc::pdf_paths(s, f) {
+                    Ok((child, names)) => {
+                        expanded.child = child;
+                        files = names;
+                    }
+                    Err(e) => {
+                        ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                        expanded.child.clear();
+                    }
+                }
+            }
+            match eda_engine::export::directory(root, &expanded, rev) {
                 Ok(dir) => {
-                    ui.label(format!("Next destination   {}", root.join(dir).display()));
+                    ui.label(format!("Next destination   {}", root.join(&dir).display()));
+                    for file in files {
+                        ui.label(root.join(&dir).join(file).display().to_string());
+                    }
                 }
                 Err(e) => {
                     ui.colored_label(Color32::LIGHT_RED, e.to_string());
@@ -322,7 +415,12 @@ impl DesktopApp {
             "Validation",
             "Documentation",
         ] {
-            let all = G::ALL.into_iter().filter(|g| row(*g).0 == cat);
+            let all = G::ALL
+                .into_iter()
+                .filter(|g| row(*g).0 == cat && g.compatible(pdf));
+            if all.clone().next().is_none() {
+                continue;
+            }
             let rows: Vec<_> = all.clone().filter(|g| p.rows.contains(g)).collect();
             ui.horizontal(|ui| {
                 let r = ui.add(
@@ -348,7 +446,14 @@ impl DesktopApp {
                 if all.clone().any(|g| !rows.contains(&g)) {
                     ui.menu_button(format!("Add New {cat} Output"), |ui| {
                         for g in all.filter(|g| !rows.contains(g)) {
-                            if ui.button(row(g).1).clicked() {
+                            if g == G::Draftsman {
+                                ui.menu_button("Draftsman", |ui| {
+                                    if ui.button("All Draftsman Documents").clicked() {
+                                        self.apply_output(Add { generator: g });
+                                        ui.close();
+                                    }
+                                });
+                            } else if ui.button(row(g).1).clicked() {
                                 self.apply_output(Add { generator: g });
                                 ui.close();
                             }
@@ -404,13 +509,19 @@ impl DesktopApp {
                             }
                         });
                     }
-                    ui.weak(
-                        if matches!(g, G::Bom | G::Consolidated | G::Variants | G::Pdf) {
-                            "[Project]"
-                        } else {
-                            "[PCB Document]"
-                        },
-                    );
+                    if pdf && g == G::Bom && ui.small_button("Preview PDF").clicked() {
+                        self.open_print(&p, g);
+                    }
+                    ui.weak(if g == G::Draftsman {
+                        "[Draftsman Documents]"
+                    } else if matches!(
+                        g,
+                        G::Bom | G::Consolidated | G::Variants | G::Pdf | G::SchematicPrints
+                    ) {
+                        "[Project]"
+                    } else {
+                        "[PCB Document]"
+                    });
                 });
                 if g == G::Consolidated {
                     ui.label("All populations");
@@ -435,7 +546,11 @@ impl DesktopApp {
                         }
                     }
                 }
-                if self.output_ui.configure == Some(g) && matches!(g, G::PickPlace | G::Bom) {
+                if self.output_ui.configure == Some(g) && g.print() {
+                    self.output_ui.configure = None;
+                    self.open_print(&p, g);
+                } else if self.output_ui.configure == Some(g) && matches!(g, G::PickPlace | G::Bom)
+                {
                     self.output_ui.configure = None;
                     self.open_report(g, false);
                 } else if self.output_ui.configure == Some(g) && matches!(g, G::Gerber | G::Drill) {
@@ -461,11 +576,58 @@ impl DesktopApp {
             ui.label("Enable an output to generate content.");
         }
         for (i, g) in f.links.iter().enumerate() {
-            ui.label(format!("{}. {}   {}", i + 1, row(*g).1, planned(s, *g)));
+            ui.label(format!(
+                "{}. {}   {}",
+                i + 1,
+                row(*g).1,
+                if pdf {
+                    match doc::print_settings(&p, *g) {
+                        Ok(doc::PrintSettings::Board(pages)) => pages
+                            .into_iter()
+                            .map(|page| page.name)
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                        Ok(doc::PrintSettings::Drawing {
+                            document: Some(id),
+                            sheets,
+                            ..
+                        }) => {
+                            match doc::Book::read(s)
+                                .ok()
+                                .and_then(|b| b.documents.into_iter().find(|d| d.id == id))
+                            {
+                                Some(d)
+                                    if sheets
+                                        .iter()
+                                        .any(|id| !d.sheets.iter().any(|sh| sh.id == *id)) =>
+                                {
+                                    "Missing sheet".into()
+                                }
+                                Some(d) if !sheets.is_empty() && sheets.len() < d.sheets.len() => {
+                                    format!(
+                                        "{} · Extract · {} selected sheets",
+                                        d.title,
+                                        sheets.len()
+                                    )
+                                }
+                                Some(d) => format!("{} · All {} sheets", d.title, d.sheets.len()),
+                                None => "Missing drawing".into(),
+                            }
+                        }
+                        Ok(doc::PrintSettings::Drawing { document: None, .. }) => {
+                            "All Draftsman Documents".into()
+                        }
+                        _ => String::new(),
+                    }
+                } else {
+                    planned(s, *g)
+                }
+            ));
         }
-        self.output_dialog(ui, &p, &j.name);
+        self.output_dialog(ui, &p, &j.name, s);
+        self.print_dialog(ui, s);
     }
-    fn output_dialog(&mut self, ui: &mut egui::Ui, p: &Profile, job: &str) {
+    fn output_dialog(&mut self, ui: &mut egui::Ui, p: &Profile, job: &str, s: &ProjectState) {
         use Edit::*;
         let f = p.folder().unwrap();
         if let Some((rev, i, mut pos)) = self.output_ui.order.take()
@@ -499,6 +661,7 @@ impl DesktopApp {
         }
         let mut done = false;
         let r = surface::dialog(ui.ctx(), "output_dialog").show(ui.ctx(), |ui| {
+            let adding = matches!(edit, AddPdf { .. });
             let delete = matches!(edit, DeleteJob { .. } | DeleteFolder { .. });
             match &mut edit {
                 AddJob { name } | DuplicateJob { name } | RenameJob { name } => {
@@ -509,7 +672,34 @@ impl DesktopApp {
                     ui.heading(format!("Delete job {job}?"));
                 }
                 DeleteFolder { .. } => {
-                    ui.heading(format!("Delete folder {} from job?", f.name));
+                    ui.heading(format!("Delete container {} from job?", f.name));
+                }
+                AddPdf {
+                    name,
+                    child,
+                    settings,
+                }
+                | DuplicatePdf {
+                    name,
+                    child,
+                    settings,
+                }
+                | ChangePdf {
+                    name,
+                    child,
+                    settings,
+                } => {
+                    let mut draft = f.clone();
+                    if adding {
+                        draft.links.clear();
+                    }
+                    draft.name = name.clone();
+                    draft.child = child.clone();
+                    draft.pdf = Some(settings.clone());
+                    pdf_settings(ui, s, &self.output_dir, rev, &mut draft);
+                    *name = draft.name;
+                    *child = draft.child;
+                    *settings = draft.pdf.unwrap();
                 }
                 AddFolder { name, child }
                 | ChangeFolder { name, child }
@@ -543,6 +733,71 @@ impl DesktopApp {
         });
         if !done && !r.should_close() {
             self.output_ui.dialog = Some((rev, edit));
+        }
+    }
+}
+
+fn pdf_settings(
+    ui: &mut egui::Ui,
+    s: &ProjectState,
+    root: &str,
+    rev: ProjectRevision,
+    draft: &mut eda_model::outputs::Folder,
+) {
+    let name = &mut draft.name;
+    let child = &mut draft.child;
+    let settings = draft.pdf.as_mut().unwrap();
+    ui.heading("PDF Settings");
+    ui.label("Container name");
+    ui.text_edit_singleline(name);
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut settings.release_managed, true, "Release Managed");
+        ui.selectable_value(&mut settings.release_managed, false, "Manually Managed");
+    });
+    ui.label("Subfolder (blank for root)");
+    ui.text_edit_singleline(child);
+    ui.label("Filename");
+    ui.radio_value(
+        &mut settings.separate,
+        false,
+        "Collate outputs into a single file",
+    );
+    ui.add_enabled(
+        !settings.separate,
+        egui::TextEdit::singleline(&mut settings.filename),
+    );
+    ui.radio_value(
+        &mut settings.separate,
+        true,
+        "Separate file for each output using output name",
+    );
+    ui.small(
+        "Use {ProjectName} or {ContainerName}. {VariantName} only in a uniform separate subfolder.",
+    );
+
+    if draft.name.trim().is_empty() {
+        ui.label("Enter a container name to preview the PDF path.");
+        return;
+    }
+    match doc::pdf_paths(s, draft) {
+        Ok((dir, files)) => {
+            let mut expanded = draft.clone();
+            expanded.child = dir;
+            match eda_engine::export::directory(Path::new(root), &expanded, rev) {
+                Ok(dir) => {
+                    let path = Path::new(root).join(dir);
+                    ui.label(path.display().to_string());
+                    for file in files {
+                        ui.label(file);
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                }
+            }
+        }
+        Err(e) => {
+            ui.colored_label(Color32::LIGHT_RED, e.to_string());
         }
     }
 }

@@ -5,7 +5,7 @@ use pdf_writer::{
 };
 use std::collections::HashMap;
 use svg2pdf::usvg;
-fn tree(page: &Page) -> Result<usvg::Tree> {
+pub(super) fn tree(page: &Page) -> Result<usvg::Tree> {
     let mut options = usvg::Options::default();
     options
         .fontdb_mut()
@@ -18,6 +18,54 @@ fn tree(page: &Page) -> Result<usvg::Tree> {
     options.fontdb_mut().set_sans_serif_family("Ubuntu");
     options.font_family = "Ubuntu".into();
     Ok(usvg::Tree::from_str(&page.svg, &options)?)
+}
+// Inspect vector marks instead of sampling a small preview. Fine traces and
+// holes must count even if they fall between pixels at the preview scale.
+fn has_ink(group: &usvg::Group) -> bool {
+    use usvg::{Node, Paint};
+    let ink = |paint: &Paint| !matches!(paint,Paint::Color(color) if *color==usvg::Color::white());
+    group.children().iter().any(|node| match node {
+        Node::Group(g) => has_ink(g),
+        Node::Text(t) => has_ink(t.flattened()),
+        Node::Image(i) => i.is_visible(),
+        Node::Path(p) => {
+            p.is_visible()
+                && (p.fill().is_some_and(|f| ink(f.paint()))
+                    || p.stroke().is_some_and(|s| ink(s.paint())))
+        }
+    })
+}
+pub(super) fn output_tree(page: &Page) -> Result<usvg::Tree> {
+    // Validate the original text before shaping can substitute missing glyphs.
+    let xml = usvg::roxmltree::Document::parse(&page.svg)?;
+    let ubuntu = ttf_parser::Face::parse(epaint_default_fonts::UBUNTU_LIGHT, 0)
+        .map_err(|_| anyhow::anyhow!("Missing Ubuntu font"))?;
+    let hack = ttf_parser::Face::parse(epaint_default_fonts::HACK_REGULAR, 0)
+        .map_err(|_| anyhow::anyhow!("Missing Hack font"))?;
+    for text in xml.descendants().filter(|n| n.has_tag_name("text")) {
+        let family = text.attribute("font-family").unwrap_or("Ubuntu");
+        let font = if family == "Hack" { &hack } else { &ubuntu };
+        for c in text
+            .text()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+        {
+            ensure!(
+                font.glyph_index(c).is_some(),
+                "{} — {family} cannot print {c:?} (U+{:04X}). Replace this character before publishing",
+                page.title,
+                c as u32
+            );
+        }
+    }
+    let result = tree(page)?;
+    ensure!(
+        has_ink(result.root()),
+        "{} is blank. Choose layers with artwork, enable holes or add visible content",
+        page.title
+    );
+    Ok(result)
 }
 pub fn preview(page: &Page, max: u32) -> Result<(u32, u32, Vec<u8>)> {
     let t = tree(page)?;
@@ -56,7 +104,7 @@ pub fn pdf(pages: &[Page]) -> Result<Vec<u8>> {
             p.title,
             p.warnings.join(", ")
         );
-        let (chunk, svg) = svg2pdf::to_chunk(&tree(p)?, Default::default())
+        let (chunk, svg) = svg2pdf::to_chunk(&output_tree(p)?, Default::default())
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let mut map = HashMap::new();
         let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| next.bump()));

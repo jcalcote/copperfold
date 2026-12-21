@@ -63,6 +63,7 @@ pub(super) fn draw(
         p.svg,
         r#"<svg x="{x}" y="{y}" width="{w}" height="{h}" overflow="hidden">"#
     );
+    let content = p.svg.len();
     p.group([origin[0] - x, origin[1] - y], z);
     let mut bodies = Default::default();
     let layers = match o.kind {
@@ -103,6 +104,16 @@ pub(super) fn draw(
         }
     }
     p.end();
+    // Check the actual geometry before applying the nested SVG crop. A drill
+    // label or a component can extend beyond the board outline.
+    if o.kind != Kind::Detail {
+        frames.add(
+            &p.svg[content..],
+            [0., 0.],
+            o.size,
+            format!("{:?} view", o.kind),
+        );
+    }
     p.svg.push_str("</svg>");
     if o.kind == Kind::Assembly {
         captions::draw(p, s, o, bodies, frames, editor)?;

@@ -18,6 +18,9 @@ pub enum Generator {
     Consolidated,
     Variants,
     Pdf,
+    SchematicPrints,
+    PcbPrints,
+    Draftsman,
 }
 impl Generator {
     pub fn assembly(self) -> Option<crate::project::AssemblyOutput> {
@@ -34,7 +37,7 @@ impl Generator {
         })
     }
 
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::Gerber,
         Self::Drill,
         Self::Fabrication,
@@ -47,11 +50,32 @@ impl Generator {
         Self::Variants,
         Self::Drc,
         Self::Pdf,
+        Self::SchematicPrints,
+        Self::PcbPrints,
+        Self::Draftsman,
     ];
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PdfSettings {
+    pub filename: String,
+    pub separate: bool,
+    pub release_managed: bool,
+}
+impl Default for PdfSettings {
+    fn default() -> Self {
+        Self {
+            filename: "{ContainerName}.pdf".into(),
+            separate: false,
+            release_managed: true,
+        }
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Folder {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<PdfSettings>,
     pub id: Id,
     pub name: String,
     pub child: String,
@@ -60,6 +84,8 @@ pub struct Folder {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub prints: std::collections::BTreeMap<Generator, serde_json::Value>,
     #[serde(default)]
     pub publication: Publication,
     pub id: Id,
@@ -72,9 +98,11 @@ impl Profile {
         Self {
             id,
             selected,
+            prints: Default::default(),
             publication: Publication::default(),
             rows: vec![],
             folders: vec![Folder {
+                pdf: None,
                 id: selected,
                 name: "Folder Structure".into(),
                 child: String::new(),
@@ -94,7 +122,7 @@ pub struct Layout {
     pub inactive: Vec<(Profile, OutputJob)>,
 }
 
-fn valid_child(s: &str) -> bool {
+pub fn valid_child(s: &str) -> bool {
     if s.is_empty() {
         return true;
     }
@@ -179,6 +207,11 @@ impl OutputJob {
             if p.id.is_nil() || !ids.insert(p.id) {
                 return Err("Duplicate or invalid job ID");
             }
+            if !p.folders.iter().any(|f| f.pdf.is_none())
+                || p.prints.keys().any(|g| !g.print() || !p.rows.contains(g))
+            {
+                return Err("Missing folder or invalid print row");
+            }
             let mut folders = HashSet::new();
             let mut paths = HashSet::new();
             for f in &p.folders {
@@ -188,12 +221,18 @@ impl OutputJob {
                 if !unique(&mut folders, &f.name) {
                     return Err("Choose a unique nonempty folder name without surrounding spaces");
                 }
-                if !valid_child(&f.child) || !paths.insert(f.child.to_lowercase()) {
+                if f.pdf.is_none()
+                    && (!valid_child(&f.child) || !paths.insert(f.child.to_lowercase()))
+                {
                     return Err(
                         "Choose a distinct portable subfolder (letters, digits, spaces, dots, - or _) or leave blank for root",
                     );
                 }
-                if !distinct(&f.links) || f.links.iter().any(|g| !p.rows.contains(g)) {
+                if !distinct(&f.links)
+                    || f.links
+                        .iter()
+                        .any(|g| !p.rows.contains(g) || !g.compatible(f.pdf.is_some()))
+                {
                     return Err("Duplicate link or output missing from this job");
                 }
             }
@@ -312,10 +351,28 @@ pub struct Report {
     pub omit_csv: bool,
 }
 impl Generator {
+    pub fn print(self) -> bool {
+        matches!(
+            self,
+            Self::SchematicPrints | Self::PcbPrints | Self::Draftsman
+        )
+    }
+    pub fn compatible(self, pdf: bool) -> bool {
+        if pdf {
+            self.print() || self == Self::Bom
+        } else {
+            !self.print()
+        }
+    }
     pub fn population(self) -> bool {
         matches!(
             self,
-            Self::Gerber | Self::Bom | Self::PickPlace | Self::Drawings | Self::Variants
+            Self::Gerber
+                | Self::Bom
+                | Self::PickPlace
+                | Self::Drawings
+                | Self::Variants
+                | Self::Draftsman
         )
     }
 }

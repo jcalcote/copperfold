@@ -102,6 +102,18 @@ Choose **File → New → Draftsman Document**. Select **[Default]** for blank A
 
 **Ctrl+S** saves the active drawing in its own .edadwf file. Use **Save All** to include the project manifest and other edited documents. **File → Export to PDF** writes the active drawing. For a manufacturing package, enable Draftsman PDF in the Output Job, select the drawings and choose combined or separate files. Check crowded labels, drill keys and continued table ranges manually.
 
+### Publish an assembly book
+
+**Requires Copperfold 0.10.0 or later.** Open the Output Job from Projects. A new job includes a Folder Structure and a release-managed PDF. For an older job choose **Add PDF**. The selected container determines the available outputs and links.
+
+1. Select the PDF. Add **Report → Bill of Materials** and **Documentation → Draftsman → All Draftsman Documents** if absent. Enable them in that order. Double-click a link number to change its position. Use **Configure** or **Alt+Enter** on a row to review its source. **Preview PDF** on the BOM shows the saved report choices.
+2. Add **Schematic Prints** or **PCB Prints** as needed. Choose all sheets to include future additions or pick sheets in order. For a drawing extract, first select one drawing. Include every page of a continued table. Extracts carry a printed EXTRACT label in clear space along a sheet edge. Leave room for this label. Use **Add Page**, edit the page name and use the arrows to order pages and layers. Choose the paper, scale, color, mirror and holes separately for each PCB page. Copper is positive, including inner planes. Mask pages show openings. Use **Refresh** or **F5** to redraw the preview. **Apply** saves settings in the job. **Cancel** discards edits.
+3. Match the Draftsman row's variant to each linked drawing. For different BOM and drawing populations choose **Choose variants separately for each output**. After changing a drawing's variant or its source, open that drawing and choose **Tools → Import Changes From PCB**. Inspect the entire drawing, including sheets omitted from an extract. Repair missing targets and clipped views. Save All.
+4. Double-click the PDF container or press **Ctrl+Shift+O**. Enter `Assembly.PDF` for a collated book or choose separate files for `Bill of Materials.pdf` and `Draftsman.pdf`. Separate mode groups all pages of each output. To give each file a custom name, use one collated container per output. Select a portable subfolder under the destination or leave it blank. Use `{ProjectName}` and `{ContainerName}` in the subfolder or collated filename. A separate-file subfolder can also use `{VariantName}` for a single population.
+5. Check the proposed paths. Choose **Generate Content** or **F9**. Either management setting allows direct generation. A later run uses a revision directory to preserve previous results. Review the listed files and populations. A PDF by itself cannot satisfy release checks.
+
+The PDF BOM uses the report's columns, groups and filters. It wraps long values, repeats headings and chooses landscape A4 or A3. Select fewer columns for a narrower print. Empty reports, blank pages and unsupported characters in printed text block export. The bundled fonts are Ubuntu and Hack. For direct prints, **Ctrl+P** uses separate session settings. The older Folder Structure documentation group retains its own selection and splitting controls.
+
 ## Work with others
 
 **Project → History & Version Control** uses your installed Git and local working tree. Save All before committing. Use **Show History** to compare revisions. A hosted Workspace is unnecessary. Object-linked review comments and simultaneous managed editing are unavailable.

@@ -15,6 +15,7 @@ mod exchange;
 mod graphics;
 mod printer;
 mod properties;
+pub(super) use properties::{paper, scale};
 mod rendering;
 mod sheets;
 use rendering::{Content, Job, Renderer};
@@ -216,15 +217,14 @@ impl DesktopApp {
     }
     pub(super) fn document_drawings(&mut self, ui: &mut Ui) {
         let Some(s) = &self.state else { return };
-        if !s
-            .output_job
-            .extensions
-            .contains_key("extension.documentation")
-        {
-            return;
-        }
-        let Ok(b) = Book::read(s) else { return };
-        for i in 0..b.documents.len() {
+        // Native drawings belong to the project, even with no legacy
+        // documentation profile in the selected job.
+        let count = if s.drawings.is_empty() {
+            Book::read(s).map_or(0, |b| b.documents.len())
+        } else {
+            s.drawings.len()
+        };
+        for i in 0..count {
             self.document_entry(ui, Tab::Drawing(i));
         }
     }

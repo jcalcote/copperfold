@@ -548,3 +548,485 @@ fn explicit_coordinate_columns_require_their_flags() {
     assert_eq!(t.columns.len(), 6);
     assert!(t.rows.iter().all(|(_, row)| row.len() == 6));
 }
+#[test]
+fn ordered_pdf_and_safe_split() {
+    use eda_engine::publishing::{Book, Drawing};
+    use eda_model::outputs::PdfSettings;
+    let mut e = fixture();
+    let legacy = profile(e.snapshot());
+    assert!(legacy.folders.iter().all(|f| f.pdf.is_none()));
+    apply(
+        &mut e,
+        AddJob {
+            name: "Manual".into(),
+        },
+    );
+    let p = profile(e.snapshot());
+    let pdf = p.folders.iter().find(|f| f.pdf.is_some()).unwrap();
+    assert_eq!(pdf.pdf.as_ref().unwrap(), &PdfSettings::default());
+    apply(&mut e, SelectFolder { id: pdf.id });
+    for generator in [Bom, Draftsman, SchematicPrints, PcbPrints] {
+        apply(&mut e, Add { generator });
+    }
+    reject(
+        &mut e,
+        SetLinks {
+            links: vec![Gerber],
+        },
+    );
+    for filename in [
+        "../escape.pdf",
+        "CON.pdf",
+        "{VariantName}.pdf",
+        "{OutputName}.pdf",
+        "{DataSource}.pdf",
+        "x.txt",
+        "A/B.pdf",
+    ] {
+        reject(
+            &mut e,
+            ChangePdf {
+                name: "Manual".into(),
+                child: String::new(),
+                settings: PdfSettings {
+                    filename: filename.into(),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    let cfg = PdfSettings {
+        filename: "Assembly.PDF".into(),
+        release_managed: false,
+        separate: false,
+    };
+    apply(
+        &mut e,
+        ChangePdf {
+            name: "Assembly".into(),
+            child: "Books".into(),
+            settings: cfg.clone(),
+        },
+    );
+    reject(
+        &mut e,
+        DuplicatePdf {
+            name: "Copy".into(),
+            child: "books".into(),
+            settings: PdfSettings {
+                filename: "assembly.pdf".into(),
+                ..cfg.clone()
+            },
+        },
+    );
+    apply(&mut e, MoveContainer { position: 1 });
+    assert_eq!(profile(e.snapshot()).folders[0].id, pdf.id);
+    let mut d = Drawing::standard(e.snapshot());
+    let set = |e: &mut Engine, d: &Drawing| {
+        let b = Book {
+            documents: vec![d.clone()],
+            ..Default::default()
+        };
+        e.execute(
+            e.revision(),
+            Command::SetDocumentation {
+                book: serde_json::json!(b),
+            },
+        )
+        .unwrap();
+    };
+    set(&mut e, &d);
+    let order = vec![Bom, Draftsman, PcbPrints, SchematicPrints];
+    apply(
+        &mut e,
+        SetLinks {
+            links: order.clone(),
+        },
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("copied.edaproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let restored = load_project(&file).unwrap();
+    assert_eq!(profile(&restored), profile(e.snapshot()));
+    let root = tmp.path().join("out");
+    let first = generate(&restored, e.revision(), &root).unwrap();
+    assert_eq!(first.container.unwrap().sequence, order);
+    assert_eq!(first.files.len(), 1);
+    assert_eq!(first.files[0].path, "Assembly.PDF");
+    let again = generate(&restored, e.revision(), &root).unwrap();
+    assert_eq!(again.files[0].sha256, first.files[0].sha256);
+    assert_ne!(again.container.unwrap().directory, Path::new("Books"));
+    apply(
+        &mut e,
+        ChangePdf {
+            name: "Assembly".into(),
+            child: "Split".into(),
+            settings: PdfSettings {
+                separate: true,
+                ..cfg
+            },
+        },
+    );
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Bom, Draftsman],
+        },
+    );
+    d.source.clear();
+    set(&mut e, &d);
+    assert!(generate(e.snapshot(), e.revision(), &root).is_err());
+    assert!(!root.join("Split").exists());
+    assert!(root.join("Books/Assembly.PDF").exists());
+    apply(&mut e, SetLinks { links: vec![Bom] });
+    generate(e.snapshot(), e.revision(), &root).unwrap();
+    d.refresh(e.snapshot());
+    set(&mut e, &d);
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Bom, Draftsman],
+        },
+    );
+    let split = generate(e.snapshot(), e.revision(), &root).unwrap();
+    assert_eq!(
+        split
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["Bill of Materials.pdf", "Draftsman.pdf"]
+    );
+    apply(
+        &mut e,
+        DuplicatePdf {
+            name: "Copy".into(),
+            child: "New".into(),
+            settings: Default::default(),
+        },
+    );
+    let copy = profile(e.snapshot());
+    assert_ne!(copy.selected, pdf.id);
+    assert_eq!(copy.folder().unwrap().links, [Bom, Draftsman]);
+    apply(&mut e, DeleteFolder { id: copy.selected });
+    apply(&mut e, SelectJob { id: legacy.id });
+    assert_eq!(profile(e.snapshot()), legacy);
+}
+
+#[test]
+fn explicit_sheet_ids_and_continuation_sets() {
+    use eda_engine::publishing::*;
+    use serde_json::json;
+    let mut e = fixture();
+    let mut d = Drawing::new(e.snapshot(), "Schedules");
+    d.sheets.push(DrawingSheet::blank("Continuation"));
+    for (i, sh) in d.sheets.iter_mut().enumerate() {
+        let mut table = Object::new(Kind::Bom, [10., 25.]);
+        table.table_id = 1;
+        table.start = i;
+        table.rows = 1 - i;
+        sh.items.push(table);
+    }
+    let save = |e: &mut Engine, d: &Drawing| {
+        let b = Book {
+            documents: vec![d.clone()],
+            ..Default::default()
+        };
+        e.execute(e.revision(), Command::SetDocumentation { book: json!(b) })
+            .unwrap();
+    };
+    save(&mut e, &d);
+    apply(
+        &mut e,
+        AddPdf {
+            name: "Book".into(),
+            child: String::new(),
+            settings: Default::default(),
+        },
+    );
+    apply(
+        &mut e,
+        Add {
+            generator: Draftsman,
+        },
+    );
+    let config = |ids: Vec<Id>| ConfigurePrint {
+        generator: Draftsman,
+        settings: json!({"drawing":{"document":d.id,"sheets":ids,"margin":0.}}),
+    };
+    let a = d.sheets[0].id;
+    let b = d.sheets[1].id;
+    reject(&mut e, config(vec![a]));
+    apply(&mut e, config(vec![b, a]));
+    let settings = print_settings(&profile(e.snapshot()), Draftsman).unwrap();
+    d.sheets.swap(0, 1);
+    save(&mut e, &d);
+    let pages = print_output(e.snapshot(), Draftsman, &settings).unwrap();
+    assert!(pages[0].title.contains("Continuation"));
+    d.sheets.pop();
+    d.sheets[0].items.clear();
+    save(&mut e, &d);
+    assert!(print_output(e.snapshot(), Draftsman, &settings).is_err());
+    apply(&mut e, config(vec![]));
+    apply(
+        &mut e,
+        Add {
+            generator: PcbPrints,
+        },
+    );
+    for setup in [
+        json!({"paper":[297,210],"layers":["inner_1_copper"]}),
+        json!({"paper":[297,210],"scale":100}),
+        json!({"paper":[297,210],"margin":300}),
+        json!({"paper":[297,210],"layers":[]}),
+    ] {
+        reject(
+            &mut e,
+            ConfigurePrint {
+                generator: PcbPrints,
+                settings: json!({"board":[{"name":"Composite","setup":setup}]}),
+            },
+        );
+    }
+}
+#[test]
+fn repeated_bom_headings_and_unsupported_font() {
+    let mut s = fixture().snapshot().clone();
+    for n in 0..100 {
+        let mut part = s.schematic.components[0].clone();
+        part.id = Id::new_v4();
+        part.designator = format!("EX{n}");
+        part.value = format!("Row {n}");
+        s.schematic.components.push(part);
+    }
+    let pages = eda_engine::publishing::bom_pages(&s).unwrap();
+    assert!(pages.len() > 1);
+    assert!(
+        pages
+            .iter()
+            .all(|p| p.svg.contains("Quantity") && p.svg.contains("Designators"))
+    );
+    assert!(pages.iter().any(|p| p.svg.contains("EX99")));
+    s.schematic.components.last_mut().unwrap().value = "🟢".into();
+    assert!(eda_engine::publishing::bom_pages(&s).is_err());
+}
+#[test]
+fn mixed_book_does_not_inherit_bom_population_in_drawing() {
+    use eda_engine::publishing::{Book, Drawing, bom_pages, print_output, print_settings};
+    use eda_model::{
+        outputs::{PdfSettings, Report},
+        project::AssemblyOutput,
+    };
+    let mut e = fixture();
+    let id = e
+        .execute(
+            e.revision(),
+            Command::CreateVariant {
+                name: "Alternate".into(),
+                description: String::new(),
+                copy_from: None,
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    let r = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|p| p.designator == "R1")
+        .unwrap()
+        .id;
+    e.execute(
+        e.revision(),
+        Command::VaryComponents {
+            variant_id: id,
+            component_ids: vec![r],
+            change: eda_engine::variants::VariationEdit::NotFitted(true),
+        },
+    )
+    .unwrap();
+    let book = Book {
+        documents: vec![Drawing::standard(e.snapshot())],
+        ..Default::default()
+    };
+    e.execute(
+        e.revision(),
+        Command::SetDocumentation {
+            book: serde_json::json!(book),
+        },
+    )
+    .unwrap();
+    apply(
+        &mut e,
+        AddJob {
+            name: "Book".into(),
+        },
+    );
+    let pdf = profile(e.snapshot()).folders[1].id;
+    apply(&mut e, SelectFolder { id: pdf });
+    for generator in [Bom, Draftsman] {
+        apply(&mut e, Add { generator });
+    }
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Bom, Draftsman],
+        },
+    );
+    apply(&mut e, SetSeparate { separate: true });
+    apply(
+        &mut e,
+        SetPopulation {
+            generator: Bom,
+            variant_id: Some(id),
+        },
+    );
+    apply(
+        &mut e,
+        ConfigureReport {
+            generator: Bom,
+            report: Report {
+                columns: eda_engine::assembly::required(Bom)
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect(),
+                designators: vec!["R1".into()],
+                flat: true,
+                ..Default::default()
+            },
+            flags: vec![AssemblyOutput::BomNotFitted],
+        },
+    );
+    let pages = bom_pages(e.snapshot()).unwrap();
+    for text in [">0<", ">R1<", "Not Fitted", "Alternate"] {
+        assert!(pages[0].svg.contains(text));
+    }
+    assert!(!pages[0].svg.contains(">C1<"));
+    let cfg = print_settings(&profile(e.snapshot()), Draftsman).unwrap();
+    let drawing = print_output(e.snapshot(), Draftsman, &cfg).unwrap();
+    assert!(drawing[1].svg.contains("Base design"));
+    assert!(!drawing[1].svg.contains("data-fitted=\"false\""));
+    let tmp = tempfile::tempdir().unwrap();
+    let result = generate(e.snapshot(), e.revision(), tmp.path()).unwrap();
+    assert!(result.assembly_variant.is_none());
+    assert_eq!(result.populations[0].applied, Some(id));
+    assert_eq!(result.populations[1].applied, None);
+    reject(
+        &mut e,
+        ChangePdf {
+            name: "Book".into(),
+            child: "{VariantName}".into(),
+            settings: PdfSettings {
+                separate: true,
+                ..Default::default()
+            },
+        },
+    );
+    apply(
+        &mut e,
+        SetPopulation {
+            generator: Draftsman,
+            variant_id: Some(id),
+        },
+    );
+    assert!(generate(e.snapshot(), e.revision(), tmp.path()).is_err());
+}
+
+#[test]
+fn legacy_sheet_replacement_cannot_retarget_extract() {
+    use eda_engine::publishing::*;
+    use serde_json::json;
+    let mut e = fixture();
+    let mut drawing = Drawing::standard(e.snapshot());
+    for sh in &mut drawing.sheets {
+        sh.id = Id::nil();
+    }
+    let mut b = Book {
+        documents: vec![drawing],
+        ..Default::default()
+    };
+    let set = |e: &mut Engine, b: &Book| {
+        e.execute(e.revision(), Command::SetDocumentation { book: json!(b) })
+            .unwrap();
+    };
+    set(&mut e, &b);
+    let d = Book::read(e.snapshot()).unwrap().documents.remove(0);
+    let first = d.sheets[0].id;
+    assert_eq!(
+        e.snapshot().drawings[&d.id].content["sheets"][0]["id"],
+        json!(first)
+    );
+    let settings = |sheets| PrintSettings::Drawing {
+        document: Some(d.id),
+        sheets,
+        paper: None,
+        margin: 0.,
+        scale: Some(1.),
+    };
+    let extract = settings(vec![first]);
+    let page = print_output(e.snapshot(), Draftsman, &extract)
+        .unwrap()
+        .remove(0);
+    assert!(page.svg.contains(">EXTRACT<"));
+    let complete = settings(d.sheets.iter().map(|sh| sh.id).collect());
+    let full = print_output(e.snapshot(), Draftsman, &complete).unwrap();
+    assert!(!full[0].svg.contains(">EXTRACT<"));
+    assert_eq!(page.size, full[0].size);
+    assert!(
+        page.svg
+            .starts_with(full[0].svg.strip_suffix("</svg>").unwrap())
+    );
+    b.documents[0].sheets.remove(0);
+    set(&mut e, &b);
+    assert_ne!(
+        Book::read(e.snapshot()).unwrap().documents[0].sheets[0].id,
+        first
+    );
+    assert!(print_output(e.snapshot(), Draftsman, &extract).is_err());
+}
+
+#[test]
+fn publication_requires_supported_glyphs_and_actual_marks() {
+    use eda_engine::publishing::*;
+    let mut e = fixture();
+    let board = |holes| {
+        PrintSettings::Board(vec![BoardPage {
+            name: "Mechanical".into(),
+            setup: Print {
+                holes,
+                layers: vec!["mechanical_1".into()],
+                ..Book::default().board
+            },
+        }])
+    };
+    assert!(
+        print_output(e.snapshot(), PcbPrints, &board(false))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("blank")
+    );
+    assert!(print_output(e.snapshot(), PcbPrints, &board(true)).is_ok());
+    let mut d = Drawing::new(e.snapshot(), "Board");
+    d.sheets[0].name = "Fabrication 测试".into();
+    let b = Book {
+        documents: vec![d],
+        ..Default::default()
+    };
+    e.execute(
+        e.revision(),
+        Command::SetDocumentation {
+            book: serde_json::json!(b),
+        },
+    )
+    .unwrap();
+    let cfg = print_settings(&profile(e.snapshot()), Draftsman).unwrap();
+    assert!(
+        print_output(e.snapshot(), Draftsman, &cfg)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("U+6D4B")
+    );
+}

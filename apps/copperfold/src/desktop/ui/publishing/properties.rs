@@ -12,7 +12,7 @@ pub(super) fn pair(ui: &mut Ui, label: &str, v: &mut [f64; 2], min: f64) {
         }
     });
 }
-fn paper(ui: &mut Ui, size: &mut [f64; 2]) {
+pub(in crate::desktop::ui) fn paper(ui: &mut Ui, size: &mut [f64; 2]) {
     ui.horizontal_wrapped(|ui| {
         for (n, d) in [
             ("A4", [297., 210.]),
@@ -31,7 +31,7 @@ fn paper(ui: &mut Ui, size: &mut [f64; 2]) {
     });
     pair(ui, "Paper", size, 110.);
 }
-fn scale(ui: &mut Ui, v: &mut Option<f64>) {
+pub(in crate::desktop::ui) fn scale(ui: &mut Ui, v: &mut Option<f64>) {
     ui.horizontal(|ui| {
         if ui.selectable_label(v.is_none(), "Fit").clicked() {
             *v = None;
@@ -176,7 +176,9 @@ impl Editor {
                     }
                 });
             if old != d.variant {
-                self.refreshing = Some(Self::refresh_job(self.source.clone(), d.clone()));
+                self.error =
+                    "Variant changed. Use Tools → Import Changes From PCB before publishing."
+                        .into();
             }
             d.fields.retain(|k, v| {
                 let mut keep = true;

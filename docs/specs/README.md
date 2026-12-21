@@ -57,6 +57,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [IPC-2581 electrical review](intelligent-exchange.md) | Implemented subset | Direct revision A export for two-layer boards, independent readback and exclusions. |
 | [CAM inspection](cam-inspection.md) | Implemented subset | Read exported Gerber and NC files, verify physical order and registration, inspect and measure. |
 | [Electrical verification](electrical-verification.md) | Implemented subset | Testpoints, copper extraction and IPC-D-356A comparison. |
+| [Manufacturing drawings](manufacturing-drawings.md) | Implemented subset | PDF containers, print profiles, variants and drawing freshness. |
 | [Assembly publication](assembly-publication.md) | Implemented subset | Approved alternatives, job and generator population, BOM and placement reports. |
 | [Assembly variants and placement outputs](assembly-variants.md) | Implemented subset | Population management, comparison, manufacturing drawings and variant-aware purchasing and placement. |
 | [Reference board](reference-board.md) | Proposed fixture | Datasheet-backed power and I/O netlist, package mappings, board constraints, and acceptance journeys. |

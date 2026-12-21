@@ -2996,6 +2996,10 @@ pub(crate) fn apply_with_options(
                 crate::outputs::link(&mut state.output_job, g, enabled);
             }
             state.output_job.set_assembly_enabled(output, enabled);
+            state
+                .output_job
+                .check_layout()
+                .map_err(|e| EngineError::Output(e.into()))?;
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
         }
         Command::MoveJunction {
@@ -4803,6 +4807,10 @@ pub(crate) fn apply_with_options(
             );
             state.output_job.drill_enabled = drill_enabled;
             state.output_job.drc_enabled = drc_enabled;
+            state
+                .output_job
+                .check_layout()
+                .map_err(|e| EngineError::Output(e.into()))?;
             Ok((vec![state.output_job.id], vec![state.output_job.id], vec![]))
         }
         Command::DragPcbComponent {

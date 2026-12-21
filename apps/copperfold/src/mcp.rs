@@ -345,6 +345,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("edit".into(),json!({"type":"object","oneOf":[
  {"required":["action","name"],"properties":{"action":{"enum":["add_job","duplicate_job","rename_job"]},"name":{"type":"string"}}},
  {"required":["action","id"],"properties":{"action":{"enum":["select_job","delete_job","select_folder","delete_folder"]},"id":{"type":"string","format":"uuid"}}},
+ {"required":["action","name","child","settings"],"properties":{"action":{"enum":["add_pdf","duplicate_pdf","change_pdf"]},"name":{"type":"string"},"child":{"type":"string","description":"One portable directory or empty. {ProjectName}, {ContainerName}, and for separate uniform output {VariantName}."},"settings":{"type":"object","required":["filename","separate","release_managed"],"properties":{"filename":{"type":"string","description":"Collated file, e.g. {ContainerName}.pdf"},"separate":{"type":"boolean"},"release_managed":{"type":"boolean"}}}}},
+ {"required":["action","position"],"properties":{"action":{"const":"move_container"},"position":{"type":"integer","minimum":1}}},
+ {"required":["action","generator","settings"],"properties":{"action":{"const":"configure_print"},"generator":{"enum":["schematic_prints","pcb_prints","draftsman"]},"settings":{"type":"object","description":"One key matching the generator. Print fields paper [width,height] mm or null for source, margin mm, scale or null for fit, color color/mono/gray. Sheet lists contain ordered UUIDs or [] for all. See documentation_get for drawing sheet IDs.","properties":{"schematic":{"type":"object","description":"Print with sheets"},"board":{"type":"array","items":{"type":"object","required":["name","setup"],"properties":{"name":{"type":"string"},"setup":{"type":"object","description":"Print with required paper, ordered layers (plot names), holes and mirror booleans."}}}},"drawing":{"type":"object","required":["sheets","margin"],"description":"document UUID or null for all, sheets, paper, margin and scale"}}}}},
  {"required":["action","name","child"],"properties":{"action":{"enum":["add_folder","duplicate_folder","change_folder"]},"name":{"type":"string"},"child":{"type":"string","description":"Portable single subfolder or empty for root"}}},
  {"required":["action","generator"],"properties":{"action":{"const":"add"},"generator":generator}},
  {"required":["action","separate"],"properties":{"action":{"const":"set_separate"},"separate":{"type":"boolean"}}},
@@ -851,11 +854,11 @@ fn definitions() -> Vec<Tool> {
         ("eda.documentation_get","Read print profiles, drawing documents, a suggested linked layout, feature IDs for dimensions, allowed kinds, and stale state.",vec![]),
         ("eda.documentation_set","Replace the complete documentation book in the Output Job. Preserve other drawings. Use refresh true after reviewing board edits.",vec!["expected_revision","book"]),
         ("eda.documentation_pdf","Publish schematics, pcb or drawings from the expected snapshot to a new .pdf file. Refuses stale drawing sources and broken references.",vec!["expected_revision","source","destination"]),
-        ("eda.outputs_get","Read active profile, ordered folder links, job settings and inactive jobs.",vec![]),
-        ("eda.outputs_edit","Edit the selected job or folder. Add rows before setting ordered links. Delete requires the selected ID.",vec!["expected_revision","edit"]),
+        ("eda.outputs_get","Read active profile, ordered folder and PDF links, job settings and inactive jobs.",vec![]),
+        ("eda.outputs_edit","Edit the selected job or container. select_folder and delete_folder also handle PDF containers. Add rows before setting ordered links. Delete requires the selected ID.",vec!["expected_revision","edit"]),
         ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
         ("eda.ipc2581", "Write a new IPC-2581 A base-board electrical review file to an absolute path at expected_revision. Two layers only. Omits mask, paste, legend, mechanical, BOM and AVL. No release validation.", vec!["expected_revision", "destination","units","precision"]),
-        ("eda.outputs_generate", "Generate Gerber, drill, DRC, and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
+        ("eda.outputs_generate", "Generate selected container files and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
     ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
 }
 

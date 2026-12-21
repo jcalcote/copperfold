@@ -648,6 +648,47 @@ mod tests {
         (dir, app)
     }
     #[test]
+    fn projects_lists_native_drawings_without_a_job_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.edaproj");
+        let mut engine = eda_engine::Engine::new(eda_engine::fixture::power_io());
+        let book = Book {
+            documents: vec![Drawing::new(engine.snapshot(), "Native")],
+            ..Default::default()
+        };
+        engine
+            .execute(
+                engine.revision(),
+                Command::SetDocumentation {
+                    book: serde_json::json!(book),
+                },
+            )
+            .unwrap();
+        assert!(
+            !engine
+                .snapshot()
+                .output_job
+                .extensions
+                .contains_key("extension.documentation")
+        );
+        eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let start = ui.cursor().top();
+            app.document_drawings(ui);
+            assert!(
+                ui.cursor().top() > start,
+                "Projects must list the saved drawing"
+            );
+        })
+        .textures_delta
+        .clear();
+        app.select_tab(Tab::Drawing(0));
+        assert_eq!(app.drawing_title(0), "Native");
+    }
+    #[test]
     fn history_keeps_the_visible_sheet_until_its_replacement_is_ready() {
         let (_dir, mut app) = project();
         let ctx = egui::Context::default();

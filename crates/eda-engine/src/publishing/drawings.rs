@@ -59,6 +59,8 @@ pub struct Drawing {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DrawingSheet {
+    #[serde(default, skip_serializing_if = "Id::is_nil")]
+    pub id: Id,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_border: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -285,6 +287,7 @@ impl DrawingSheet {
 
     pub fn blank(name: &str) -> Self {
         Self {
+            id: Id::new_v4(),
             name: name.into(),
             hide_border: false,
             hide_title: false,
@@ -505,11 +508,18 @@ impl Drawing {
             page.warnings.push("Assembly variant missing".into());
         }
         let mut active;
-        let s = if self.variant == s.output_job.variant_id {
+        let s = if self.variant == s.output_job.variant_id
+            && !s
+                .output_job
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.active.publication.separate)
+        {
             s
         } else {
             active = s.clone();
             active.output_job.variant_id = self.variant;
+            active.output_job.layout = None;
             &active
         };
         if !sh.hide_border {
@@ -650,6 +660,10 @@ impl Drawing {
         let mut seen = std::collections::HashSet::new();
         for sh in &self.sheets {
             ensure!(
+                sh.id.is_nil() || seen.insert(sh.id),
+                "Duplicate sheet identity"
+            );
+            ensure!(
                 paper(sh.size) && sh.size.iter().all(|v| *v >= 110.) && sh.items.len() <= 2048,
                 "Invalid drawing page"
             );
@@ -720,6 +734,14 @@ impl Book {
                     .push(serde_json::from_value(file.content.clone())?);
             }
         }
+        for d in &mut b.documents {
+            for (index, sheet) in d.sheets.iter_mut().enumerate() {
+                if sheet.id.is_nil() {
+                    sheet.id =
+                        Id::from_slice(&Sha256::digest(format!("{}:sheet:{index}", d.id))[..16])?;
+                }
+            }
+        }
         b.check()?;
         Ok(b)
     }
@@ -761,6 +783,13 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
     for mut d in std::mem::take(&mut b.documents) {
         if d.id.is_nil() {
             d.id = Id::new_v4();
+        }
+        // Legacy payloads cannot identify surviving sheets after a deletion
+        // or reorder. Never reuse an old positional identity for a new write.
+        for sheet in &mut d.sheets {
+            if sheet.id.is_nil() {
+                sheet.id = Id::new_v4();
+            }
         }
         let id = d.id;
         ensure!(!s.drawings.contains_key(&id), "Duplicate drawing identity");
@@ -842,6 +871,9 @@ impl Drawing {
         let mut d = self.clone();
         d.id = Id::nil();
         d.source.clear();
+        for sh in &mut d.sheets {
+            sh.id = Id::nil();
+        }
         d.title = "Drawing".into();
         d.author.clear();
         d.number.clear();
@@ -872,6 +904,9 @@ impl Drawing {
         // Apply the same cleanup to templates written by older versions.
         d = serde_json::from_slice(&d.template()?)?;
         d.id = Id::new_v4();
+        for sh in &mut d.sheets {
+            sh.id = Id::new_v4();
+        }
         d.refresh(s);
         Ok(d)
     }

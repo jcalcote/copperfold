@@ -51,7 +51,9 @@ impl DrawingOutput {
         Ok(())
     }
     pub fn page(&self, d: &Drawing, s: &ProjectState, i: usize) -> Result<Page> {
-        let page = d.render(s, i)?;
+        self.layout_page(d.render(s, i)?)
+    }
+    pub(super) fn layout_page(&self, page: Page) -> Result<Page> {
         let (size, [x, y], scale) = self.layout().layout(page.size)?;
         if size == page.size && scale == 1. {
             return Ok(page);
@@ -65,12 +67,18 @@ impl DrawingOutput {
         );
         Ok(output.finish())
     }
-    pub(super) fn files(&self, b: &Book, s: &ProjectState) -> Result<Vec<(String, Vec<u8>)>> {
+    pub(super) fn filename(&self, index: Option<usize>) -> String {
         let mut stem = String::from("Drawings");
         if !self.name.trim().is_empty() {
             stem.push('-');
             stem.push_str(self.name.trim());
         }
+        match index {
+            Some(i) => format!("{stem}-{:02}.pdf", i + 1),
+            None => format!("{stem}.pdf"),
+        }
+    }
+    pub(super) fn files(&self, b: &Book, s: &ProjectState) -> Result<Vec<(String, Vec<u8>)>> {
         let mut out = vec![];
         let mut all = vec![];
         for (index, d) in b
@@ -83,13 +91,13 @@ impl DrawingOutput {
                 .map(|i| self.page(d, s, i))
                 .collect::<Result<Vec<_>>>()?;
             if self.separate {
-                out.push((format!("{stem}-{:02}.pdf", index + 1), pdf(&pages)?));
+                out.push((self.filename(Some(index)), pdf(&pages)?));
             } else {
                 all.extend(pages);
             }
         }
         if !all.is_empty() {
-            out.push((format!("{stem}.pdf"), pdf(&all)?));
+            out.push((self.filename(None), pdf(&all)?));
         }
         ensure!(!out.is_empty(), "Select at least one drawing");
         Ok(out)

@@ -1,6 +1,8 @@
 //! Millimetre vector pages shared by the job, preview and direct printing.
+mod containers;
 use crate::variants::escape_markup as escape;
 use anyhow::{Context, Result, ensure};
+pub use containers::*;
 use eda_model::{Id, Point, ProjectState};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
