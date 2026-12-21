@@ -5,6 +5,7 @@ from collections import Counter
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from xml.etree import ElementTree as XML
@@ -40,17 +41,21 @@ def verify(project, directory):
         x, y, layers = pad_position(c, pad)
         return (c["designator"], p["number"], nets.get(p["net_id"]), {1: 1, 2: 2, 3: 0}[layers],
                 quant(x), quant(y), quant(pad["drill"]),
-                quant(pad["width"]), quant(0 if pad["shape"] == "circle" else pad["height"]))
+                quant(pad["width"]), quant(0 if pad["shape"] == "circle" else pad["height"]),
+                True if pad["drill"] else None, 1 if pad["drill"] else 2,
+                -c["rotation"] % 360, 3 ^ layers)
 
     expected = Counter(record(p, components[p["component_id"]], lands[p["footprint_pad_id"]]) for p in pcb["pads"])
     for via in pcb["vias"]:
         expected[(None, None, nets[via["net_id"]], 0, quant(via["position"]["x"]), quant(via["position"]["y"]),
-                  quant(via["drill"]), quant(via["diameter"]), 0)] += 1
+                  quant(via["drill"]), quant(via["diameter"]), 0, True, 1, 0,
+                  int(via["tented"][0]) + 2 * int(via["tented"][1]))] += 1
     ipc = Netlist.open(directory / "electrical-test.ipc")
     def value(v):
         return round((v or 0) * 10000)
     actual = Counter((r.ref_des, r.pin, r.net_name, r.access_layer, value(r.x), value(r.y), value(r.hole_dia),
-                      value(r.w), value(r.h)) for r in ipc.test_records)
+                      value(r.w), value(r.h), r.is_plated, r.pad_type.value, round(math.degrees(r.rotation)),
+                      r.solder_mask.value) for r in ipc.test_records)
     assert actual == expected, (actual - expected, expected - actual)
 
     with (directory / "drill-coordinates.csv").open(newline="") as f:

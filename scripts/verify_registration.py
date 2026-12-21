@@ -10,7 +10,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from gerbonara import GerberFile, ExcellonFile
-from gerbonara.graphic_objects import Line
+from gerbonara.apertures import CircleAperture, RectangleAperture
+from gerbonara.graphic_objects import Flash, Line, Region
+from power_io_cam import GLYPHS
 from gerbonara.utils import MM
 
 # Fixture coordinates in hundredths of an inch. No measurements taken
@@ -27,6 +29,17 @@ def rows(path):
 
 def mm(obj, *values):
     return tuple(MM(value, obj.unit) for value in values)
+
+
+def legend():
+    # Default J1 at (-17,19) hundredths of an inch, upright and offset by 2 mm.
+    for i, char in enumerate("J1"):
+        for row, bits in enumerate(GLYPHS[char]):
+            for col in range(5):
+                if bits & (16 >> col):
+                    x = -17*.254 + 2 + (6*i + col)*.28
+                    y = 19*.254 + 2 + (6-row)*.28
+                    yield (x, y, x+.21, y)
 
 
 def verify(root):
@@ -56,6 +69,12 @@ def verify(root):
 
     def size(actual, v):
         assert abs(actual - v * .254) <= step/2 + 1e-8, (root, actual, v)
+
+    def stroke(obj, width):
+        assert isinstance(obj, Line) and obj.polarity_dark
+        ap = obj.aperture
+        assert isinstance(ap, CircleAperture) and not ap.hole_dia
+        assert abs(mm(ap, ap.diameter)[0] - width) <= step/2 + 1e-8
 
     hits = rows(root / "drill-coordinates.csv")
     report = rows(root / "drill-report.csv")
@@ -124,12 +143,20 @@ def verify(root):
             function = ("Profile", "NP")
             edges = [(*a, *b) for ring in (OUTER, CUT) for a, b in zip(ring, ring[1:]+ring[:1])]
             for obj, edge in zip(g.objects, edges, strict=True):
+                stroke(obj, .1)
                 check(mm(obj, obj.x1, obj.y1, obj.x2, obj.y2), edge)
         elif key == "mechanical_1":
             function = ("Other", "Mechanical")
+            assert not g.objects
         elif key.endswith("silkscreen"):
             function = ("Legend", side)
-            void, = [o for o in g.objects if not o.polarity_dark]
+            *lines, void = g.objects
+            assert isinstance(void, Region) and not void.polarity_dark
+            for obj, target in zip(lines, legend() if side == "Top" else [], strict=True):
+                stroke(obj, .12)
+                coords = mm(obj, obj.x1, obj.y1, obj.x2, obj.y2)
+                for j, (v, want) in enumerate(zip(coords, target, strict=True)):
+                    assert abs(v + ORIGIN[j % 2] - want) <= step/2 + 1e-8
             for point, native in zip(void.outline, CUT + CUT[:1], strict=True):
                 check(mm(void, *point), native)
         elif key.endswith("paste"):
@@ -147,14 +174,16 @@ def verify(root):
             if key == "top_mask":
                 flashes.append((22, -13))
             for obj, xy in zip(g.objects, flashes, strict=True):
-                assert obj.polarity_dark
+                assert isinstance(obj, Flash) and obj.polarity_dark
                 check(mm(obj, obj.x, obj.y), xy)
                 ap = obj.aperture
                 if xy == (-17, 19):
+                    assert isinstance(ap, RectangleAperture) and not ap.hole_dia
                     w, h = mm(ap, ap.w, ap.h)
                     size(w, 9)
                     size(h, 6)
                 else:
+                    assert isinstance(ap, CircleAperture) and not ap.hole_dia
                     size(mm(ap, ap.diameter)[0], 3 if xy == (22, -13) else 4)
     assert {p.stem for p in root.glob("*.gbr")} == set(layers + [
         "board_outline", "mechanical_1", "top_mask", "bottom_mask",
@@ -171,7 +200,14 @@ def main():
             verify(folder)
         folder = Path(tmp) / "4-Inch23-SuppressLeading"
         for file, before, after in [("output_manifest.json", '"first": 1', '"first": 2'),
-                                    ("plated.drl", "X0Y0\n", ""), ("plated.drl", "X-40Y", "X-60Y")]:
+                                    ("plated.drl", "X0Y0\n", ""), ("plated.drl", "X-40Y", "X-60Y"),
+                                    ("board_outline.gbr", "0.004", "0.040"),
+                                    ("board_outline.gbr", "LPD", "LPC"),
+                                    ("top_silkscreen.gbr", "X-79000", "X-479000"),
+                                    ("top_silkscreen.gbr", "0.005", "0.015"),
+                                    ("top_copper.gbr", "0.040*", "0.040X0.010*"),
+                                    ("top_mask.gbr", "D12R,", "D12O,"),
+                                    ("mechanical_1.gbr", "G01*", "%ADD10C,0.004*%\nG01*\nD10*\nX0Y0D03*")]:
             path = folder / file
             clean = path.read_text()
             assert before in clean
@@ -183,7 +219,7 @@ def main():
             else:
                 raise AssertionError(f"Undetected change in {file}: {before}")
             path.write_text(clean)
-        print("36 decoded board/format/zero combinations and 3 negative controls passed")
+        print("36 decoded board/format/zero combinations and 10 negative controls passed")
 
 
 if __name__ == "__main__":

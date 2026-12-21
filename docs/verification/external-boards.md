@@ -44,3 +44,7 @@ Track permission independently for each design and its embedded libraries, artwo
 - HackRF — [board-specific CERN-OHL-P](https://github.com/greatscottgadgets/hackrf/blob/6166455ade2685559d2472e8ec8e178f5279bd14/hardware/hackrf-one/LICENSE). Review project notices and conversion record.
 - Olimex — [manufacturer instructions](https://github.com/OLIMEX/OLINUXINO/blob/85eee9c17ee13af65617d73bdd94de7ec49cfb42/README.md). Check attribution, share-alike terms and silkscreen requirements.
 - LibreVNA — [root GPLv3](https://github.com/jankae/LibreVNA/blob/b282c4cd4013e26d8566828a3c194f533ce7b878/LICENSE). Hardware coverage remains unresolved.
+
+### 2026-12-20 · M10 repeat
+
+[Q4 results](0.10.0-m10.md#q4--independent-external-controls) separate the CM5 electrical baseline from a **blocked full archive**. Module1 STEP shell #57467 stops full import. IO-001, 0.13.0 migration follow-up should isolate the model topology in a redistributable test, compare with an independent STEP reader and retest the unmodified archive. Preserve explicit failure until resolved. The electrical copy excludes vendor models and cannot attest to assembly geometry.

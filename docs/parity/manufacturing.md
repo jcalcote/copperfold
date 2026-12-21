@@ -11,6 +11,8 @@
 
 ## 0.10.0 chapter audit
 
+[M10 qualification](../verification/0.10.0-m10.md) · 2026-12-20 · MFG-001 through MFG-006. Independent data checks and a saved-job desktop follow-on exercise selected paths. Electrical CAM reconstruction still rejects the external boards, and unassigned checks remain unchecked. No promotion of whole tasks on the strength of a single fixture.
+
 [Capability inventory and named deferrals](../specs/manufacturing-audit.md) · [Independent review](../verification/0.10.0-m1.md) · [Plan](../plans/0.10.0.md). The six rows describe their existing examples only. Track additional objects and follow-on edits by the inventory's subtask IDs.
 
 ## Tasks

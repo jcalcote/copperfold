@@ -4,6 +4,8 @@
 
 **IO · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.13.0.
 
+[M10 independent import repeat](../verification/0.10.0-m10.md) · IO-001 · 2026-12-20. CM5 IO full archive blocked by STEP topology. Electrical-only baseline reproduced. Investigate in 0.13.0.
+
 ## Starting points
 
 [External board regression inventory](../verification/external-boards.md)
