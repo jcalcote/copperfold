@@ -122,7 +122,7 @@ impl DesktopApp {
                                 )?;
                                 file.write_all(report_csv(&shown, report.mils).as_bytes())?;
                                 file.as_file().sync_all()?;
-                                file.persist(&path)?;
+                                file.persist_noclobber(&path)?;
                                 Ok(())
                             })();
                             self.status = match saved {

@@ -116,6 +116,21 @@ impl DesktopApp {
                 let empty = eda_engine::testpoints::Coverage::default();
                 let filter = m.filter.to_lowercase();
                 let i = m.stage.index(m.bottom);
+                let (mut covered, mut illegal, mut missing) = (0, 0, 0);
+                for n in &nets {
+                    let counts = coverage.get(&n.id).unwrap_or(&empty);
+                    let required = eda_engine::probe_rules::usage(s, m.stage, n.id).unwrap_or(1);
+                    illegal += counts.illegal;
+                    if counts.valid < usize::from(required) {
+                        missing += 1;
+                    } else if required > 0 {
+                        covered += 1;
+                    }
+                }
+                ui.label(format!(
+                    "Both faces · {covered}/{} nets covered · {missing} incomplete · {illegal} illegal sites",
+                    covered + missing
+                ));
                 let mut scope = Vec::new();
                 egui::ScrollArea::vertical()
                     .id_salt("probe_nets")
@@ -135,7 +150,7 @@ impl DesktopApp {
                             let status = counts.status(required);
                             let missing = match required {
                                 Some(_) => matches!(status, "Incomplete" | "Illegal"),
-                                None => assigned == 0,
+                                None => assigned == 0 || counts.illegal > 0,
                             };
                             if (!m.missing || missing) && net.name.to_lowercase().contains(&filter) {
                                 let progress = required.map_or_else(String::new, |r| format!(" ({}/{r})", counts.valid));
@@ -216,6 +231,9 @@ impl DesktopApp {
                                         });
                                     }
                                     ui.label(site.reason[i].unwrap_or("Exposed"));
+                                    if site.assigned[i ^ 1] && let Some(reason) = site.reason[i ^ 1] {
+                                        ui.colored_label(egui::Color32::LIGHT_RED, format!("Other face illegal · {reason}"));
+                                    }
                                     if let Some(p) = site.position
                                         && ui.small_button("Locate").clicked()
                                     {
@@ -247,6 +265,13 @@ impl DesktopApp {
         }
         if let Some((id, p)) = locate {
             m.open = false;
+            self.layer = if m.bottom {
+                self.view_bottom_copper = true;
+                Layer::BottomCopper
+            } else {
+                self.view_top_copper = true;
+                Layer::TopCopper
+            };
             self.selection.replace(Some(id));
             self.focused = Some((Tab::Pcb, p));
             self.jump_marker = self.focused;

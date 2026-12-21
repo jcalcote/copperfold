@@ -1,5 +1,6 @@
 mod canvas;
 mod import;
+mod nets;
 use super::{Camera, View, preferences::WheelBindings};
 use crate::desktop::surface;
 use eda_engine::cam::*;
@@ -11,6 +12,7 @@ enum Mode {
     #[default]
     Idle,
     Query,
+    Net,
     Measure(Option<Point>),
 }
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -23,6 +25,9 @@ enum Page {
     Order,
     Sets,
     Tools,
+    Nets,
+    Compare,
+    Check,
 }
 #[derive(Clone, PartialEq)]
 struct Style {
@@ -32,6 +37,7 @@ struct Style {
 #[derive(Default)]
 pub(super) struct Editor {
     pub focus: bool,
+    nets: nets::State,
     data: Arc<Snapshot>,
     styles: Vec<Style>,
     current: usize,
@@ -60,6 +66,7 @@ impl Editor {
             {
                 self.issues = self.data.issues(&self.assignments);
             }
+            self.nets.worker = None;
             self.import = None;
             self.page = Page::Canvas;
         } else if self.mode != Mode::Idle {
@@ -79,6 +86,8 @@ impl Editor {
             |ui| {
                 if self.page == Page::Import {
                     self.load_page(ui)
+                } else if matches!(self.page, Page::Nets | Page::Compare | Page::Check) {
+                    self.electrical(ui)
                 } else if self.page != Page::Canvas {
                     self.table(ui)
                 } else {
@@ -95,6 +104,7 @@ impl Editor {
                                     ),
                                     ("Gerber…", Input::Gerber),
                                     ("Drill…", Input::Drill),
+                                    ("Netlist…", Input::Netlist),
                                 ] {
                                     if ui.button(name).clicked() {
                                         self.begin(input);
@@ -104,7 +114,7 @@ impl Editor {
                             });
                             if ui
                                 .add_enabled(
-                                    !self.data.layers.is_empty(),
+                                    !self.data.layers.is_empty() || self.data.ipc.is_some(),
                                     egui::Button::new("Refresh from disk…"),
                                 )
                                 .clicked()
@@ -131,8 +141,28 @@ impl Editor {
                                 }
                             }
                         });
+                        ui.menu_button("Tools", |ui| {
+                            ui.menu_button("Netlist", |ui| {
+                                if ui.button("Extract").clicked() {
+                                    self.analyze(Page::Nets);
+                                    ui.close()
+                                }
+                                if ui.button("Compare").clicked() {
+                                    self.review(Page::Compare);
+                                    ui.close()
+                                }
+                            });
+                        });
                         ui.menu_button("Analysis", |ui| {
+                            if ui.button("PCB Design Check/Fix…").clicked() {
+                                self.review(Page::Check);
+                                ui.close()
+                            }
                             ui.menu_button("Query", |ui| {
+                                if ui.button("Net    Shift+N").clicked() {
+                                    self.query_net();
+                                    ui.close()
+                                }
                                 if ui.button("Object    Q").clicked() {
                                     self.mode = Mode::Query;
                                     ui.close()
@@ -145,6 +175,9 @@ impl Editor {
                                 }
                             });
                         });
+                        if ui.button("Nets").clicked() {
+                            self.review(Page::Nets)
+                        }
                         if ui.button("Process report").clicked() {
                             self.page = Page::Report
                         }
@@ -175,7 +208,7 @@ impl Editor {
                     if self.data.layers.is_empty() {
                         ui.heading("File » Import » Quick Load");
                         ui.label(
-                            "Open Copperfold .gbr and .drl files independently of this project.",
+                            "Open Copperfold .gbr, .drl and .ipc files independently of this project.",
                         );
                         return;
                     }
@@ -184,6 +217,9 @@ impl Editor {
                         ui.input_mut(|i| {
                             if i.consume_key(Modifiers::NONE, Key::Q) {
                                 self.mode = Mode::Query
+                            }
+                            if i.consume_key(Modifiers::SHIFT, Key::N) {
+                                self.query_net()
                             }
                             if i.consume_key(Modifiers::SHIFT, Key::M) {
                                 self.mode = Mode::Measure(None)
@@ -293,6 +329,12 @@ impl Editor {
     }
     fn info(&self, ui: &mut Ui) {
         let (unit, u) = self.unit();
+        if let Some(k) = self.nets.highlight {
+            ui.strong(self.nets.label(k));
+            if let Some(e) = &self.nets.extraction {
+                ui.label(format!("{} members", e.groups[k].len()));
+            }
+        }
         if self.empty {
             ui.label("No visible object here");
         }
@@ -434,6 +476,10 @@ impl Editor {
             });
             if edit {
                 if ui.button("Apply").clicked() {
+                    if self.assignments != self.draft {
+                        self.nets = Default::default();
+                        self.mode = Mode::Idle
+                    }
                     self.assignments.clone_from(&self.draft);
                     done = true
                 }
@@ -512,6 +558,7 @@ impl Editor {
             self.dismiss();
         }
         if let Some((i, j, p)) = locate {
+            self.nets.highlight = None;
             self.current = i;
             self.styles[i].on = true;
             self.selected = Some((i, j));

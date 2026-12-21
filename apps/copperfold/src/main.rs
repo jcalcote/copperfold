@@ -8,6 +8,7 @@ const USAGE: &str = "\
 Usage: copperfold [project.edaproj]
        copperfold --background <project.edaproj>
        copperfold cam <folder>
+       copperfold cam check <folder>
        copperfold desktop [project.edaproj]
        copperfold background <project.edaproj>
        copperfold mcp <project.edaproj> [attach|background|visible]
@@ -87,6 +88,27 @@ async fn main() -> anyhow::Result<()> {
     let _ = winsafe::AttachConsole(winsafe::PidParent::Parent);
 
     match arguments.as_slice() {
+        [command, action, folder] if command == "cam" && action == "check" => {
+            use eda_engine::cam::*;
+            let s = Snapshot::load(
+                &plan(folder.as_ref())?,
+                Input::Folder {
+                    gerber: true,
+                    drill: true,
+                },
+                None,
+            )?;
+            let a = s.assignments();
+            let extraction = s.extract(&a);
+            let comparison = match (&extraction, &s.ipc) {
+                (Ok(e), Some(_)) => Some(s.compare(&a, e)?),
+                _ => None,
+            };
+            println!(
+                "{}",
+                serde_json::json!({"units":"pm","reference":s.ipc,"issues":s.issues(&a),"extraction":extraction.as_ref().ok(),"error":extraction.as_ref().err().map(ToString::to_string),"comparison":comparison,"scope":"Copperfold IPC additional check only. Null comparison means opens and shorts unchecked. No clearance check or fabrication approval."})
+            );
+        }
         [command, folder] if command == "cam" => {
             use eda_engine::cam::*;
             let snapshot = Snapshot::load(
@@ -102,7 +124,7 @@ async fn main() -> anyhow::Result<()> {
             println!(
                 "{}",
                 serde_json::to_string(
-                    &serde_json::json!({"units":"pm","layers":snapshot.layers,"skipped":snapshot.skipped,"assignments":assignments,"issues":issues})
+                    &serde_json::json!({"units":"pm","reference":snapshot.ipc,"layers":snapshot.layers,"skipped":snapshot.skipped,"assignments":assignments,"issues":issues})
                 )?
             );
         }

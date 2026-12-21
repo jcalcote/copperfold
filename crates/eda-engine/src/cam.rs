@@ -1,6 +1,10 @@
 //! Detached CAM data. No project, plot writer or manifest is consulted.
 //! Coordinates and dimensions are signed integer picometres.
 mod decode;
+mod ipc;
+pub use ipc::*;
+mod electrical;
+pub use electrical::*;
 mod registration;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -32,6 +36,7 @@ pub struct Format {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Aperture {
+    pub dimension_ticks_pm: [i64; 2],
     pub shape: &'static str,
     pub width: i64,
     pub height: i64,
@@ -194,6 +199,7 @@ impl Layer {
 }
 #[derive(Default, Clone, Debug, Serialize)]
 pub struct Snapshot {
+    pub ipc: Option<Reference>,
     pub layers: Vec<Layer>,
     pub skipped: Vec<PathBuf>,
 }
@@ -208,6 +214,7 @@ pub enum Input {
     Folder { gerber: bool, drill: bool },
     Gerber,
     Drill,
+    Netlist,
     Refresh,
 }
 pub fn plan(folder: &Path) -> Result<Vec<PathBuf>> {
@@ -227,11 +234,15 @@ impl Snapshot {
     /// Merge a selection checked against this snapshot by load.
     pub fn append(&mut self, next: Self) {
         let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
-        let selected = next
+        let mut selected = next
             .layers
             .iter()
             .map(|l| absolute(&l.path))
             .collect::<std::collections::BTreeSet<_>>();
+        if let Some(ipc) = next.ipc {
+            selected.insert(absolute(&ipc.path));
+            self.ipc = Some(ipc);
+        }
         self.skipped.retain(|p| !selected.contains(&absolute(p)));
         self.layers.extend(next.layers);
     }
@@ -243,6 +254,8 @@ impl Snapshot {
             .flat_map(|s| &s.layers)
             .map(|l| l.bytes)
             .sum();
+        let prior = existing.and_then(|s| s.ipc.as_ref());
+        bytes += prior.map_or(0, |r| r.bytes);
         let mut count: usize = existing
             .into_iter()
             .flat_map(|s| &s.layers)
@@ -260,13 +273,18 @@ impl Snapshot {
                 .to_ascii_lowercase();
             let drill = ext == "drl";
             if let Input::Folder { gerber, drill: nc } = input {
-                if !((drill && nc) || (ext == "gbr" && gerber)) {
+                if !(ext == "ipc" || (drill && nc) || (ext == "gbr" && gerber)) {
                     s.skipped.push(path.clone());
                     continue;
                 }
             } else {
                 ensure!(
-                    (drill && input != Input::Gerber) || (ext == "gbr" && input != Input::Drill),
+                    matches!(
+                        (ext.as_str(), input),
+                        ("ipc", Input::Netlist | Input::Refresh)
+                            | ("gbr", Input::Gerber | Input::Refresh)
+                            | ("drl", Input::Drill | Input::Refresh)
+                    ),
                     "{}: unexpected file type",
                     path.display()
                 )
@@ -277,7 +295,7 @@ impl Snapshot {
                 .context("unsupported filename")?
                 .to_owned();
             ensure!(
-                s.layers.len() + existing.map_or(0, |s| s.layers.len()) < 128,
+                ext == "ipc" || s.layers.len() + existing.map_or(0, |s| s.layers.len()) < 128,
                 "layer limit exceeded"
             );
             ensure!(
@@ -289,7 +307,7 @@ impl Snapshot {
                 "{}: duplicate filename",
                 path.display()
             );
-            let result = (|| -> Result<Layer> {
+            let result = (|| -> Result<()> {
                 if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
                     ensure!(
                         dir.symlink_metadata()?.is_dir(),
@@ -308,6 +326,14 @@ impl Snapshot {
                     len <= 8_388_608 && bytes <= 33_554_432,
                     "CAM byte limit exceeded"
                 );
+                if ext == "ipc" {
+                    ensure!(
+                        s.ipc.is_none() && prior.is_none(),
+                        "duplicate IPC reference"
+                    );
+                    s.ipc = Some(Reference::read(path, &data)?);
+                    return Ok(());
+                }
                 let mut l = Layer {
                     path: path.clone(),
                     name,
@@ -318,12 +344,15 @@ impl Snapshot {
                 decode::read(&mut l, &data)?;
                 count += l.features.len();
                 ensure!(count <= 250_000, "feature limit exceeded");
-                Ok(l)
+                s.layers.push(l);
+                Ok(())
             })();
-            s.layers
-                .push(result.with_context(|| path.display().to_string())?);
+            result.with_context(|| path.display().to_string())?;
         }
-        ensure!(!s.layers.is_empty(), "no selected .gbr or .drl files");
+        ensure!(
+            !s.layers.is_empty() || s.ipc.is_some(),
+            "no selected .gbr, .drl or .ipc files"
+        );
         Ok(s)
     }
 }

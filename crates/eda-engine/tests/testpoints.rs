@@ -314,3 +314,45 @@ fn displayed_csv_preserves_filtered_sites_and_coordinates_in_selected_units() {
     )));
     assert_eq!(testpoints::report_csv(&[], false).lines().count(), 1);
 }
+
+#[test]
+fn power_io_stage_coverage_and_illegal_site_are_independent() {
+    let mut s = board();
+    let nets = s.pcb.nets.iter().map(|n| n.id).collect::<Vec<_>>();
+    for (stage, bottom, total) in [(Stage::Fabrication, false, 7), (Stage::Assembly, true, 6)] {
+        assert_eq!(
+            testpoints::manage(&mut s, &nets, stage, bottom, true)
+                .unwrap()
+                .len(),
+            total
+        );
+    }
+    let rows = testpoints::sites(&s);
+    let led = s.pcb.nets.iter().find(|n| n.name == "LED_A").unwrap().id;
+    assert_eq!(
+        testpoints::coverage(&rows, Stage::Fabrication)[&led].valid,
+        1
+    );
+    assert_eq!(testpoints::coverage(&rows, Stage::Assembly)[&led].valid, 0);
+    let stage = Stage::Fabrication;
+    let net = s.pcb.vias[0].net_id;
+    eda_engine::probe_rules::set_usage(&mut s, stage, Some(net), Some(2)).unwrap();
+    transfer(&mut s);
+    let via = s
+        .pcb
+        .vias
+        .iter()
+        .find(|v| v.net_id == net && !v.testpoints[0])
+        .unwrap()
+        .id;
+    testpoints::set(&mut s, via, stage, false, true).unwrap();
+    assert_eq!(
+        testpoints::coverage(&testpoints::sites(&s), stage)[&net].valid,
+        2
+    );
+    s.pcb.vias.iter_mut().find(|v| v.id == via).unwrap().tented[0] = true;
+    let coverage = testpoints::coverage(&testpoints::sites(&s), stage);
+    assert_eq!((coverage[&net].valid, coverage[&net].illegal), (1, 1));
+    assert_eq!(coverage[&net].status(Some(2)), "Illegal");
+    assert!(testpoints::report(&s, stage).contains("No exposed copper"));
+}

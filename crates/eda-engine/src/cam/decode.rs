@@ -64,6 +64,14 @@ impl Format {
             .context("expected X and Y")?;
         Ok(Point(self.field(x)?, self.field(y)?))
     }
+    // Tool precision is explicit and independent of X2 coordinate padding.
+    // Cap it at the coarsest grid exported in these units.
+    fn dimension_tick(self, validated: &str) -> i64 {
+        let places = validated
+            .split_once('.')
+            .map_or(0, |(_, digits)| digits.len());
+        self.unit_pm / 10i64.pow((places as u32).max(if self.unit_pm == MM { 2 } else { 3 }))
+    }
     fn size(self, s: &str) -> Result<i64> {
         let (a, b) = match s.split_once('.') {
             Some((a, b)) => {
@@ -103,9 +111,13 @@ fn aperture(s: &str, fmt: Format, rounded: bool) -> Result<(u32, Aperture)> {
         ("RoundedPad", [w, h, r]) if rounded && 2 * r <= *w.min(h) => ("RoundedPad", *w, *h, *r),
         _ => bail!("unsupported aperture or invalid dimensions"),
     };
+    let mut fields = args.split('X');
+    let w = fields.next().unwrap();
+    let h = fields.next().unwrap_or(w);
     Ok((
         n,
         Aperture {
+            dimension_ticks_pm: [fmt.dimension_tick(w), fmt.dimension_tick(h)],
             shape,
             width,
             height,
@@ -155,6 +167,7 @@ fn drill(l: &mut Layer, lines: &[&str]) -> Result<()> {
             .strip_prefix('T')
             .and_then(|s| s.split_once('C'))
             .context("invalid tool definition")?;
+        let literal = d;
         let d = l.format.size(d)?;
         ensure!(
             l.tools
@@ -162,6 +175,7 @@ fn drill(l: &mut Layer, lines: &[&str]) -> Result<()> {
                     tool(n, 1)?,
                     Aperture {
                         shape: "Drill",
+                        dimension_ticks_pm: [l.format.dimension_tick(literal); 2],
                         width: d,
                         height: d,
                         radius: d / 2
@@ -227,7 +241,7 @@ fn function(s: &str) -> Result<(Role, usize)> {
 }
 // Exact segment tests after sorting by left endpoint. Cap total candidates
 // across all contours in a file, including adversarial vertical edge runs.
-fn check_contour(points: &[Point], budget: &mut usize) -> Result<()> {
+pub(super) fn check_contour(points: &[Point], budget: &mut usize) -> Result<()> {
     let n = points.len();
     let edge = |i: usize| (points[i], points[(i + 1) % n]);
     let orient = |a: Point, b: Point, c: Point| {

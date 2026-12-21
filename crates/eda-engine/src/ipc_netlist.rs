@@ -39,6 +39,24 @@ fn dimension(v: i64) -> Result<i64, ExportError> {
     Ok(n)
 }
 pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
+    let board = &s.pcb.board;
+    if board.layers().len() != 2
+        || !crate::artwork::placed(s).slots.is_empty()
+        || s.pcb.vias.iter().any(|v| {
+            v.layer_mask != 3
+                || board
+                    .via_type(v.layer_mask)
+                    .is_some_and(|t| !t.lands_um.is_empty())
+        })
+        || board
+            .primitives
+            .iter()
+            .any(|p| p.kind == eda_model::primitive::Kind::Pad)
+    {
+        return Err(ExportError::Netlist(
+            "IPC requires two foils, uniform through vias, round bores and component pads".into(),
+        ));
+    }
     let geom = lands(s);
     let rules = checks::constraints(s);
     let masks: Vec<HashSet<Id>> = [rules.top_mask_expansion, rules.bottom_mask_expansion]
@@ -63,6 +81,9 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
     let vias: HashMap<_, _> = s.pcb.vias.iter().map(|v| (v.id, v)).collect();
     let names: HashMap<_, _> = s.pcb.nets.iter().map(|n| (n.id, n.name.as_str())).collect();
     let mut used: BTreeSet<String> = names.values().map(|s| s.to_string()).collect();
+    if used.len() != s.pcb.nets.len() {
+        return Err(ExportError::Netlist("Ambiguous net names".into()));
+    }
     let mut alias = BTreeMap::new();
     let mut out = String::from(
         "C  Copperfold bare board electrical test\r\nP  JOB Copperfold\r\nP  UNITS CUST 0\r\n",
@@ -89,13 +110,12 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
         }
     }
     let mut count = 0;
+    let mut pins = BTreeMap::new();
     for g in geom.iter().filter(|c| {
         pads.contains_key(&c.object_id) || (vias.contains_key(&c.object_id) && c.drill.is_some())
     }) {
         count += 1;
-        if g.net_id.is_none() && s.output_job.fabrication_enabled(F::OmitUnconnected) {
-            continue;
-        }
+
         let net = match g.net_id {
             None => "N/C",
             Some(id) => {
@@ -108,6 +128,14 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
         let (reference, pin, w, h, rotation) = if let Some(p) = pads.get(&g.object_id) {
             let land = lands[&p.footprint_pad_id];
             let part = comps[&p.component_id];
+            if land.layer_mask & !3 != 0
+                || board.placement.inner.contains_key(&p.id)
+                || !matches!(part.rotation, 0 | 90 | 180 | 270)
+            {
+                return Err(ExportError::Netlist(
+                    "Unsupported pad stack or rotation".into(),
+                ));
+            }
             field(&part.designator, 6, "Reference")?;
             field(&p.number, 4, "Pin")?;
             if part.designator == "VIA" {
@@ -129,23 +157,51 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
         } else {
             ("VIA", "", vias[&g.object_id].diameter, 0, 0)
         };
+        if reference != "VIA"
+            && pins
+                .insert((reference, pin), g.net_id)
+                .is_some_and(|id| id != g.net_id)
+        {
+            return Err(ExportError::Netlist(format!(
+                "Conflicting nets on {reference}.{pin}"
+            )));
+        }
         let code = if g.drill.is_some() { 317 } else { 327 };
         let hole = if let Some((_, r)) = g.drill {
             format!("D{:04}P", dimension((r * 2.).round() as i64)?)
         } else {
             "      ".into()
         };
-        let access = match g.layers & 3 {
-            1 => 1,
-            2 => 2,
-            3 => 0,
+        let access = match (g.layers, g.drill.is_some()) {
+            (1, false) => 1,
+            (2, false) => 2,
+            (3, true) => 0,
             _ => return Err(ExportError::Netlist("Unsupported layer span".into())),
         };
+        if g.net_id.is_none() && s.output_job.fabrication_enabled(F::OmitUnconnected) {
+            continue;
+        }
         let pos = g.shape.center();
-        let x = quantize(pos.x, 999999)?;
-        let y = quantize(pos.y, 999999)?;
+        // Apply the same physical origin as Gerber and NC before rounding.
+        let [ox, oy] = s.output_job.registration.unwrap_or_default().origin_nm;
+        let coordinate = |v: i64, offset: i64| {
+            let n = i128::from(v) * 127 - i128::from(offset) * 50;
+            let tick = (n + n.signum() * 63500) / 127000;
+            if tick.abs() > 999999 {
+                Err(ExportError::CoordinateRange)
+            } else {
+                Ok(tick as i64)
+            }
+        };
+        let x = coordinate(pos.x, ox)?;
+        let y = coordinate(pos.y, oy)?;
         let mask = u8::from(!masks[0].contains(&g.object_id))
             + 2 * u8::from(!masks[1].contains(&g.object_id));
+        if (access == 1 && mask & 2 == 0) || (access == 2 && mask & 1 == 0) {
+            return Err(ExportError::Netlist(
+                "Mask opening on absent pad face".into(),
+            ));
+        }
         let pin_mark = if reference == "VIA" { ' ' } else { '-' };
         writeln!(out,"{code}{net:<14}   {reference:<6}{pin_mark}{pin:<4} {hole}A{access:02}X{x:+07}Y{y:+07}X{:04}Y{:04}R{rotation:03} S{mask}\r",dimension(w)?,dimension(h)?).unwrap();
     }

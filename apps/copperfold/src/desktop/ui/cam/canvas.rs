@@ -218,6 +218,26 @@ impl Editor {
                 hits.extend(l.candidates(p).into_iter().map(|j| (i, j)))
             }
         }
+        self.nets.highlight = None;
+        self.nets.marker = None;
+        if self.mode == Mode::Net {
+            hits.retain(|m| {
+                self.nets
+                    .extraction
+                    .as_ref()
+                    .and_then(|e| e.group_at(*m, p))
+                    .is_some()
+            });
+            if self
+                .data
+                .layers
+                .iter()
+                .zip(&self.assignments)
+                .any(|(l, a)| a.role == Role::Nonplated && !l.candidates(p).is_empty())
+            {
+                hits.clear()
+            }
+        }
         self.empty = hits.is_empty();
         self.selected = None;
         if self.empty {
@@ -230,11 +250,19 @@ impl Editor {
             .filter(|(q, _, n)| *q == p && *n == hits.len())
             .map_or(0, |(_, k, n)| (k + 1) % n);
         self.selected = Some(hits[k]);
+        if self.mode == Mode::Net {
+            self.nets.highlight = self
+                .nets
+                .extraction
+                .as_ref()
+                .and_then(|e| e.group_at(hits[k], p));
+        }
         self.cycle = Some((p, k, hits.len()));
     }
     pub(super) fn canvas(&mut self, ui: &mut Ui, wheel: &WheelBindings) {
         ui.label(match self.mode {
             Mode::Idle => "Q  Query object    Shift+M  Measure    Ctrl+PgDn  Fit",
+            Mode::Net => "Query Net · click visible copper · Esc to stop",
             Mode::Query => "Query Object · click again to cycle · Esc to stop",
             Mode::Measure(None) => "Point to Point · choose start · Esc to stop",
             Mode::Measure(Some(_)) => "Point to Point · choose end · Esc to stop",
@@ -265,6 +293,32 @@ impl Editor {
         let painter = ui.painter_at(rect);
         self.draw_films(ui, &painter, view);
         let stroke = egui::Stroke::new(1.5, Color32::YELLOW);
+        if let Some(p) = self.nets.marker {
+            painter.circle_stroke(screen(view, p), 16., stroke);
+        }
+        if let Some(k) = self.nets.highlight
+            && let Some(e) = &self.nets.extraction
+        {
+            for (i, area) in &e.contours[k] {
+                if self.styles[*i].on {
+                    for ring in area {
+                        painter.add(egui::Shape::closed_line(
+                            ring.iter().map(|&p| screen(view, p)).collect(),
+                            stroke,
+                        ));
+                    }
+                }
+            }
+            for &(i, j) in &e.groups[k] {
+                if self.styles[i].on && self.data.layers[i].drill {
+                    painter.circle_stroke(
+                        screen(view, self.data.layers[i].features[j].kind.center()),
+                        7.,
+                        stroke,
+                    );
+                }
+            }
+        }
         if let Some((i, j)) = self.selected {
             let f = &self.data.layers[i].features[j];
             painter.circle_stroke(screen(view, f.kind.center()), 10., stroke);
@@ -272,7 +326,7 @@ impl Editor {
         if let Some(pos) = response.hover_pos() {
             let p = self.pick(view, pos);
             match self.mode {
-                Mode::Query => {
+                Mode::Query | Mode::Net => {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() {
                         self.query(p)

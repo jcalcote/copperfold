@@ -6,6 +6,8 @@ The design documents explain planned changes. Specifications will define behavio
 
 [Copperfold for Altium Designer users](for-altium-users.md) explains differences, alternatives and limits.
 
+[Check probe assignments and compare exported films](electrical-checks.md)
+
 ## Running a milestone
 
 Use the repository skill [`$copperfold-milestone`](../.agents/skills/copperfold-milestone/SKILL.md) from a Copperfold checkout. Example requests include the following.

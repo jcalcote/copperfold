@@ -7,6 +7,14 @@ pub(super) struct Import {
     preview: Option<Snapshot>,
 }
 pub(super) fn report(ui: &mut Ui, s: &Snapshot) {
+    if let Some(r) = &s.ipc {
+        ui.label(format!(
+            "{} · {} IPC terminals · 0.0001 in · ±{} pm",
+            r.path.display(),
+            r.terminals.len(),
+            r.tick_pm / 2
+        ));
+    }
     for l in &s.layers {
         let f = l.format;
         ui.label(format!(
@@ -72,6 +80,7 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.heading(match d.input {
                 Input::Gerber => "Import Gerber",
+                Input::Netlist => "Import Netlist (.ipc)",
                 Input::Drill => "Import Drill Data",
                 Input::Folder { .. } => "Quick Load",
                 Input::Refresh => "Refresh from disk",
@@ -141,7 +150,9 @@ impl Editor {
                                 d.paths = p.display().to_string()
                             }
                         } else {
-                            let ext = if d.input == Input::Gerber {
+                            let ext = if d.input == Input::Netlist {
+                                "ipc"
+                            } else if d.input == Input::Gerber {
                                 "gbr"
                             } else {
                                 "drl"
@@ -158,6 +169,7 @@ impl Editor {
                     if let Input::Folder { gerber, drill } = &mut d.input {
                         ui.checkbox(gerber, "Gerber");
                         ui.checkbox(drill, "NC Drill");
+                        ui.label("Includes .ipc if present");
                     }
                 });
             }
@@ -173,7 +185,12 @@ impl Editor {
                         let paths = if folder {
                             plan(text.as_ref())?
                         } else if refresh {
-                            existing.layers.iter().map(|l| l.path.clone()).collect()
+                            existing
+                                .layers
+                                .iter()
+                                .map(|l| l.path.clone())
+                                .chain(existing.ipc.iter().map(|r| r.path.clone()))
+                                .collect()
                         } else {
                             text.lines().map(PathBuf::from).collect()
                         };
@@ -193,6 +210,11 @@ impl Editor {
         }
         if apply {
             let data = d.preview.take().unwrap();
+            if append && data.layers.is_empty() {
+                self.nets.comparison = None;
+            } else {
+                self.nets = Default::default()
+            }
             if append {
                 let old = self.data.assignments();
                 Arc::make_mut(&mut self.data).append(data);
