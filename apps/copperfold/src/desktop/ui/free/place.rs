@@ -301,7 +301,7 @@ impl DesktopApp {
         if ui.input(|i| i.pointer.primary_released())
             && let Some(p) = self.free.active_draft().and_then(|d| d.placing.as_ref())
             && let Source::Project(rev) = p.source
-            && Some(rev) != self.document_status()
+            && self.verify_owner(rev).is_err()
             && let Some(d) = self.free.active_draft()
         {
             d.placing = None;

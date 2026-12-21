@@ -1923,3 +1923,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Reopening a changed group with Save restored both project paths and the new J1 value. Replacement refused stale owners and preserved the prior session. Five ordered tabs and active selection survived restart. Replaced files and changed membership drew warnings. Partial Save All reported remaining work.
 - **Interaction.** Group context Save As, native File → Open Project Group, multi-file Ctrl+O, mixed drops, Ctrl selection and Open Selected Documents, nine indexed items, last-project close with a free file, Cancel, OS exit, independent restore options and startup Ctrl exercised. Save As needs a fresh name. Group load is synchronous. Native Windows, macOS and Wayland unverified. Integrated transfer, larger groups and alternate routes remain for C.
+
+### W01 / PRJ-001 / CMP-002 · Transfer documents and place across owners · 2026-12-21
+
+[Public inventory G6](retro-02-groups.md) · [Linux X11 exercise](../verification/retro-02-groups.md).
+
+- **Design result.** Copied Beta, moved Alpha, verified source and destination pin groups and detached original on reopen. Placed two 74HC02 units in another project, checked package terminals offline and retained attribution on onward transfer. Unassigned U3 yielded one blocked ECO addition on the routed copy.
+- **Interaction.** Name and wrong-category drops, Move preview, cancellation, free Add to Project, SCH Library filter and Place, floating preview veto after source edit, undo/redo, Ctrl+S guidance, Save All and restart. Copy default and separate source exclusion are local safety choices. Requires clean transfer inputs and explicit footprint assignment for foreign placement. Native Windows and macOS unverified.

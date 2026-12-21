@@ -144,6 +144,41 @@ impl Layout {
         }
         layout
     }
+    #[cfg(test)]
+    pub(in crate::desktop::ui) fn check_transfer_restore(
+        mut self,
+        group: &Path,
+        path: &Path,
+        detached: bool,
+    ) -> Result<()> {
+        fs::write(
+            group,
+            serde_json::to_vec(&serde_json::json!({"version":1,"projects":&self.projects}))?,
+        )?;
+        self.group = Some(group.into());
+        self.group_members = self.projects.clone();
+        self.group_identity = identity(group);
+        let mut startup = Startup::default();
+        startup.restore_layout(self.clone(), true, true, false)?;
+        let restored = startup.layout();
+        assert_eq!(restored.active, self.active);
+        assert_eq!(restored.tabs.len(), self.tabs.len());
+        for (new, old) in restored.tabs.iter().zip(&self.tabs) {
+            assert_eq!(new.path, old.path);
+            assert_eq!(new.owner, old.owner);
+        }
+        assert_eq!(
+            restored
+                .tabs
+                .iter()
+                .find(|t| t.path == path)
+                .unwrap()
+                .owner
+                .is_none(),
+            detached
+        );
+        Ok(())
+    }
     fn write(self) -> Result<()> {
         let path = Preferences::path()?.with_file_name("last-desktop.json");
         let dir = path.parent().unwrap();

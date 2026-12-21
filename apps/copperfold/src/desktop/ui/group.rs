@@ -119,6 +119,8 @@ impl DesktopApp {
         let Some(mut next) = self.group.parked.remove(&id) else {
             return;
         };
+        next.remember_drop_origin(self);
+        self.cancel_foreign();
         let old = self.session();
         let keep_free = next.active_view().is_none() || self.documents.project_closed;
         swap(&mut self.free.members, &mut next.free.members);
@@ -295,7 +297,9 @@ impl DesktopApp {
             a.naming_dialog(ctx);
             a.requirement_prompts(ctx);
             a.rename_dialog(ctx);
-            a.membership_dialog(ctx);
+            if self.group.raise != Some(id) {
+                a.membership_dialog(ctx);
+            }
             if a.documents.nav.has_progress() {
                 self.documents.nav.take_progress(&mut a.documents.nav, id);
             }

@@ -600,6 +600,7 @@ impl Command {
             | Self::AnnotateSchematic { .. }
             | Self::BreakWire { .. }
             | Self::SetComponentValues { .. }
+            | Self::PlaceLibrarySnapshot { .. }
             | Self::AddComponent { .. }
             | Self::SetSchematicAppearance { .. }
             | Self::SetSchematicTextPositions { .. }

@@ -6,12 +6,23 @@ use std::path::Path;
 #[derive(Default)]
 pub(super) struct Panel {
     review: Option<Review>,
+    pub free_drop: Option<Id>,
+    drop: Option<Drag>,
+    return_to: Option<DropOrigin>,
     pub attachment: Option<Id>,
     rows: Vec<Row>,
     focus: Option<egui::Id>,
     group: Option<egui::Id>,
     reveal: bool,
     viewers: Vec<std::sync::mpsc::Receiver<String>>,
+}
+struct DropOrigin {
+    owner: Id,
+    travel: navigation::Travel,
+    free_active: Option<Id>,
+    free_focus: Option<Id>,
+    project_focus: Option<Id>,
+    workspace_focus: bool,
 }
 #[derive(Clone, Copy)]
 struct Row {
@@ -20,6 +31,7 @@ struct Row {
     member: Option<(Id, Option<EditorView>)>,
 }
 struct Review {
+    transfer: Option<Transfer>,
     revision: ProjectRevision,
     change: Change,
     notes: Option<Result<Vec<String>>>,
@@ -157,6 +169,7 @@ impl DesktopApp {
             match result {
                 Ok(change) => {
                     self.documents.nav.panel.review = Some(Review {
+                        transfer: None,
                         revision,
                         change,
                         notes: None,
@@ -205,6 +218,10 @@ impl DesktopApp {
                 }
             }
             Change::Remove { items, delete } => {
+                // A normal save replaces files atomically. Only after checking
+                // the host baseline may a detached tab inherit the new handle.
+                self.verify_owner(revision)?;
+                self.reserve_members()?;
                 for i in items {
                     if let Some(m) = self.members().into_iter().find(|m| m.id == i.id) {
                         if m.view == EditorView::Document(Tab::Schematic) {
@@ -296,6 +313,39 @@ impl DesktopApp {
         self.status = "Project membership saved".into();
         Ok(())
     }
+    pub(super) fn remember_drop_origin(&mut self, origin: &DesktopApp) {
+        let panel = &mut self.documents.nav.panel;
+        if panel.drop.is_some() || panel.free_drop.is_some() {
+            panel.return_to = Some(DropOrigin {
+                owner: origin.session(),
+                travel: origin.documents.nav.travel(),
+                free_active: origin.free.active,
+                free_focus: origin.free.focus,
+                project_focus: origin.group.focus,
+                workspace_focus: origin.free.workspace.focused,
+            });
+        }
+    }
+    fn cancel_drop(&mut self) {
+        if let Some(origin) = self.documents.nav.panel.return_to.take() {
+            let message = self.open_notice.take();
+            self.group.raise = Some(origin.owner);
+            self.finish_activation();
+            if self.session() == origin.owner {
+                self.documents.nav.restore_travel(origin.travel);
+                self.free.active = origin
+                    .free_active
+                    .filter(|&key| self.free.views().any(|v| v == EditorView::Free(key)));
+                self.free.focus = origin.free_focus;
+                self.group.focus = origin.project_focus;
+                self.free.workspace.focused = origin.workspace_focus;
+                self.sync_navigation();
+            }
+            if message.is_some() {
+                self.open_notice = message;
+            }
+        }
+    }
     pub(super) fn membership_dialog(&mut self, ctx: &egui::Context) -> bool {
         self.documents
             .nav
@@ -309,7 +359,19 @@ impl DesktopApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
                 Err(std::sync::mpsc::TryRecvError::Empty) => true,
             });
+        if let Some(id) = self.documents.nav.panel.free_drop.take()
+            && !self.group.inactive
+        {
+            self.transfer_free(id);
+        }
+        if let Some(d) = self.documents.nav.panel.drop.take()
+            && !self.group.inactive
+            && let Err(e) = self.review_transfer(d)
+        {
+            self.open_feedback(format!("No transfer · {e:#}"));
+        }
         let Some(mut r) = self.documents.nav.panel.review.take() else {
+            self.cancel_drop();
             return false;
         };
         let mut cancel = ctx.input(|i| i.viewport().close_requested());
@@ -323,6 +385,23 @@ impl DesktopApp {
             ui.heading(format!("Save project membership · {}",self.state.as_ref().map_or("",|s|&s.manifest.name)));
             let mut button="Save membership";
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-240.).max(100.)).show(ui,|ui|{
+                if let Some(t)=&mut r.transfer {
+                    ui.label(format!("Destination project · {}",self.client.record.manifest_path.display()));
+                    ui.radio_value(&mut t.moving,false,"Copy · keep source membership");
+                    ui.add_enabled_ui(t.effects.is_ok(),|ui|{
+                        ui.radio_value(&mut t.moving,true,"Move · save copy first, then exclude source without deleting the original file");
+                    });
+                    match &t.effects {
+                        Err(e)=>{ui.label(format!("Cannot move · {e:#}"));}
+                        Ok(lines) if t.moving=>{
+                            ui.label("Source exclusion effects");
+                            for line in lines{ui.label(line);}
+                            ui.label("Open originals become Free Documents. A failed exclusion leaves both copies.");
+                        }
+                        _=>{}
+                    }
+                    button=if t.moving{"Move"}else{"Copy"};
+                }
                 match &mut r.change{
                     Change::Add(items)=>{
                         ui.label("Copies are independent and will not track later source edits. Other formats join as attachments only.");
@@ -374,12 +453,17 @@ impl DesktopApp {
         });
         if !cancel && !response.should_close() {
             if confirm {
-                match self.save_membership(r.revision, r.change.clone()) {
-                    Ok(()) => return true,
+                match self.confirm_membership(&r) {
+                    Ok(()) => {
+                        self.documents.nav.panel.return_to = None;
+                        return true;
+                    }
                     Err(e) => r.error = format!("{e:#}"),
                 }
             }
             self.documents.nav.panel.review = Some(r);
+        } else {
+            self.cancel_drop();
         }
         true
     }
@@ -486,6 +570,7 @@ impl DesktopApp {
         group
     }
     pub(super) fn end_group(&mut self, r: &egui::Response, parent: Option<egui::Id>) {
+        self.project_drop(r);
         let p = &mut self.documents.nav.panel;
         // The header allocates its response in a child UI. Resolve the
         // temporary group key only once the header has returned its real ID.
@@ -546,17 +631,9 @@ impl DesktopApp {
         if let Some(revision) = self.revision {
             r.dnd_set_drag_payload(Drag(id, group, revision));
         }
+        self.project_drop(r);
         if let Some(drag) = r.dnd_hover_payload::<Drag>()
-            && drag.2.session_id != self.session()
-        {
-            if r.dnd_release_payload::<Drag>().is_some() {
-                self.open_feedback(
-                    "Cross-project transfer is unavailable. No files changed.".into(),
-                );
-            }
-            return;
-        }
-        if let Some(drag) = r.dnd_hover_payload::<Drag>()
+            && drag.2.session_id == self.session()
             && drag.1 == group
             && drag.0 != id
         {
@@ -695,6 +772,119 @@ fn toggle(ui: &egui::Ui, id: egui::Id, open: bool) -> bool {
     true
 }
 
+struct Transfer {
+    revision: ProjectRevision,
+    exclude: Change,
+    effects: Result<Vec<String>>,
+    moving: bool,
+}
+impl DesktopApp {
+    pub(super) fn project_drop(&mut self, r: &egui::Response) {
+        if let Some(d) = r.dnd_hover_payload::<Drag>()
+            && d.2.session_id != self.session()
+        {
+            outline(r);
+            if let Some(d) = r.dnd_release_payload::<Drag>() {
+                self.documents.nav.panel.drop = Some(*d);
+                self.group.raise = Some(self.session());
+            }
+        }
+    }
+    fn transfer_source(&mut self, revision: ProjectRevision) -> Result<&mut DesktopApp> {
+        let a = self
+            .group
+            .parked
+            .get_mut(&revision.session_id)
+            .context("Source closed")?;
+        a.verify_owner(revision)?;
+        ensure!(
+            a.documents.dirty.is_empty()
+                && a.documents.pending.is_empty()
+                && !a.membership_drawing_dirty()
+                && !a.library_busy()
+                && !a.show_project_options
+                && !a.flow.dirty(0)
+                && !a.flow.dirty(1),
+            "Save or discard source project edits separately and retry"
+        );
+        Ok(a)
+    }
+    fn review_transfer(&mut self, Drag(id, _, revision): Drag) -> Result<()> {
+        let dest = self.client.record.manifest_path.clone();
+        let a = self.transfer_source(revision)?;
+        let p = &a.client.record.manifest_path;
+        let mut full = a.state.clone().context("Source unavailable")?;
+        if let Some(sch) = &a.documents.full_schematic {
+            full.schematic = sch.clone();
+        }
+        let rm = Removal::review(p, &full, id)?;
+        let path = p.parent().unwrap().join(&rm.path);
+        let mut item =
+            Addition::review(&dest, path.clone()).with_context(|| path.display().to_string())?;
+        ensure!(
+            dest.parent().unwrap().join(&item.path) != path,
+            "Choose an independent destination"
+        );
+        item.owner = Some(p.clone());
+        let exclude = Change::Remove {
+            items: vec![rm],
+            delete: false,
+        };
+        let effects = eda_engine::Engine::new(full).preview_membership(p, exclude.clone());
+        self.review_membership(Ok(Change::Add(vec![item])));
+        self.documents
+            .nav
+            .panel
+            .review
+            .as_mut()
+            .context("Destination unavailable")?
+            .transfer = Some(Transfer {
+            revision,
+            exclude,
+            effects,
+            moving: false,
+        });
+        Ok(())
+    }
+    fn confirm_membership(&mut self, r: &Review) -> Result<()> {
+        if let Some(t) = &r.transfer {
+            self.verify_owner(r.revision)?;
+            self.transfer_source(t.revision)?;
+            ensure!(
+                !t.moving || t.effects.is_ok(),
+                "Resolve source dependencies before moving"
+            );
+        }
+        self.save_membership(r.revision, r.change.clone())?;
+        if let Some(t) = &r.transfer
+            && t.moving
+        {
+            self.finish_move(t);
+        }
+        Ok(())
+    }
+    // Rebase the global navigation before detaching an open source. At no
+    // point can a same-ID destination tab become the detached free file.
+    fn finish_move(&mut self, t: &Transfer) {
+        let dest = self.session();
+        let path = self.client.record.manifest_path.clone();
+        let source = t.revision.session_id;
+        let result = self.transfer_source(t.revision).map(|_| ()).and_then(|_| {
+            self.group.raise = Some(source);
+            self.finish_activation();
+            let result = self.save_membership(t.revision, t.exclude.clone());
+            self.group.raise = Some(dest);
+            self.finish_activation();
+            result
+        });
+        if let Err(e) = result {
+            self.open_feedback(format!("Copy saved in {}. Source exclusion failed · {e:#}. Both projects retain their copies. Resolve the source problem and use Remove from Project → Exclude on the original. Do not copy again.",path.display()));
+        } else {
+            self.status = "Move saved · original file retained on disk".into();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,6 +938,404 @@ mod tests {
         );
         assert!(free::Lease::acquire(&file, true).is_err());
         assert!(project_io::load_project(&project)?.schematic.id.is_nil());
+        Ok(())
+    }
+    fn editor(path: &Path, state: &ProjectState) -> Result<Box<DesktopApp>> {
+        project_io::save_all(path, state)?;
+        let host = Host::start(path, SessionMode::Visible)?;
+        let mut app = Box::new(DesktopApp::new(
+            Client::attach_as(path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        ));
+        app.reserve_members()?;
+        Ok(app)
+    }
+    #[test]
+    fn transfer_copy_move_and_recover_stale_exclusion() -> Result<()> {
+        for mode in ["copy", "move", "partial", "stale", "replaced"] {
+            let root = tempfile::Builder::new().prefix("transfer").tempdir()?;
+            let src = root.path().join("A/P.edaproj");
+            let dst = root.path().join("B/P.edaproj");
+            let s = fixture::empty_project("Demo");
+            let mut a = editor(&src, &s)?;
+            a.select_tab(Tab::Schematic);
+            let rev = a.revision.unwrap();
+            let mut target = fixture::project_only("Demo");
+            target.manifest.id = s.manifest.id;
+            let b = editor(&dst, &target)?;
+            let owner = b.session();
+            a.add_owner(b);
+            a.group.raise = Some(owner);
+            a.finish_activation();
+            a.review_transfer(Drag(s.schematic.id, egui::Id::NULL, rev))?;
+            let mut r = a.documents.nav.panel.review.take().unwrap();
+            let t = r.transfer.as_mut().unwrap();
+            assert!(!t.moving);
+            assert!(t.effects.is_ok(), "{:?}", t.effects);
+            t.moving = mode != "copy";
+            let Change::Add(items) = &r.change else {
+                unreachable!()
+            };
+            let path = &items[0].source;
+            let change = |app: &mut DesktopApp| {
+                let source = app.group.parked.get_mut(&rev.session_id).unwrap();
+                let id = source.state.as_ref().unwrap().schematic.sheets[0].id;
+                assert!(
+                    source.execute_result(Command::PlaceJunction {
+                        sheet_id: id,
+                        position: coordinate(Point::new(1, 1))
+                    }),
+                    "{}",
+                    source.status
+                );
+            };
+            match mode {
+                "partial" => {
+                    a.save_membership(r.revision, r.change.clone())?;
+                    change(&mut a);
+                    a.finish_move(t);
+                    assert!(
+                        a.open_notice
+                            .as_deref()
+                            .is_some_and(|n| n.contains("Do not copy again")),
+                        "{:?}",
+                        a.open_notice
+                    );
+                }
+                "replaced" | "stale" => {
+                    if mode == "stale" {
+                        change(&mut a);
+                    } else {
+                        std::fs::rename(path, path.with_extension("old"))?;
+                        std::fs::copy(path.with_extension("old"), path)?;
+                    }
+                    assert!(a.confirm_membership(&r).is_err());
+                    assert!(project_io::load_project(&dst)?.schematic.id.is_nil());
+                    continue;
+                }
+                _ => a.confirm_membership(&r)?,
+            }
+            assert_eq!(a.session(), owner);
+            assert_eq!(a.active_view(), Some(EditorView::Document(Tab::Schematic)));
+            assert_eq!(a.free.existing(path).is_some(), mode == "move");
+            assert!(path.exists());
+            let layout = startup::Layout::exit(&a);
+            drop(a);
+            layout.check_transfer_restore(
+                &root.path().join("Local.edagroup"),
+                path,
+                mode == "move",
+            )?;
+            assert_eq!(
+                project_io::load_project(&src)?.schematic.id.is_nil(),
+                mode == "move"
+            );
+            assert_eq!(project_io::load_project(&dst)?.schematic.id, s.schematic.id);
+        }
+        Ok(())
+    }
+    #[test]
+    fn transfer_foreign_multipart_offline_and_cancel() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("transfer").tempdir()?;
+        let src = root.path().join("A/P.edaproj");
+        let dst = root.path().join("B/P.edaproj");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/libraries/kicad-74hc02");
+        let part =
+            eda_engine::library::open_source("kicad", path.to_str().unwrap())?.resolve("74HC02")?;
+        let id = part
+            .other_units
+            .iter()
+            .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+            .unwrap()
+            .id;
+        let original = fixture::empty_project("Gates");
+        let mut engine = eda_engine::Engine::new(original.clone());
+        engine.execute(
+            engine.revision(),
+            Command::ImportLibraryPart {
+                part: Box::new(part),
+            },
+        )?;
+        let mut b = editor(&dst, &original)?;
+        b.select_tab(Tab::Schematic);
+        let target = b.session();
+        let mut library = engine.snapshot().clone();
+        library
+            .manifest
+            .documents
+            .iter_mut()
+            .find(|d| d.id == library.symbols.id)
+            .unwrap()
+            .path = "Gates.edaschlib".into();
+        let a = editor(&src, &library)?;
+        let source = a.session();
+        b.add_owner(a);
+        let start = |app: &mut DesktopApp| {
+            app.activate(EditorView::Document(Tab::Schematic));
+            assert!(app.foreign_activate(source, EditorView::Document(Tab::Symbols)));
+            app.finish_activation();
+            app.place_library(id);
+            app.finish_activation();
+            assert_eq!(
+                app.session(),
+                target,
+                "{:?} {}",
+                app.open_notice,
+                app.status
+            );
+            assert!(app.foreign.is_some());
+        };
+        start(&mut b);
+        b.cancel_foreign();
+        assert!(b.documents.dirty.is_empty());
+        assert_eq!(b.state.as_ref().unwrap().symbols, original.symbols);
+        start(&mut b);
+        b.select_tab(Tab::Pcb);
+        assert!(b.foreign.is_none());
+        start(&mut b);
+        let click = |app: &mut DesktopApp, x| {
+            let mut preview = app.state.clone().unwrap();
+            preview
+                .symbols
+                .symbols
+                .push(app.foreign.as_ref().unwrap().current().symbol.clone());
+            app.place_component_at(&preview, Point::new(x, 10_000_000));
+        };
+        click(&mut b, 10_000_000);
+        assert_eq!(
+            b.state.as_ref().unwrap().schematic.components.len(),
+            1,
+            "{}",
+            b.status
+        );
+        click(&mut b, 30_000_000);
+        assert_eq!(
+            b.state.as_ref().unwrap().schematic.components.len(),
+            2,
+            "{}",
+            b.status
+        );
+        b.cancel_foreign();
+        b.change_history(false);
+        b.change_history(false);
+        assert!(b.documents.dirty.is_empty(), "{:?}", b.documents.dirty);
+        b.change_history(true);
+        b.change_history(true);
+        b.request(Operation::SaveDocument {
+            document_id: original.schematic.id,
+        });
+        assert!(b.status.contains("symbol definition"), "{}", b.status);
+        b.begin_group_review(&egui::Context::default(), group::Scope::Save);
+        assert!(b.documents.dirty.is_empty(), "{:?}", b.open_notice);
+        assert_eq!(b.status, "Saved all modified documents");
+        start(&mut b);
+        let a = b.group.parked.get_mut(&source).unwrap();
+        let sheet_id = a.state.as_ref().unwrap().schematic.sheets[0].id;
+        assert!(a.execute_result(Command::PlaceJunction {
+            sheet_id,
+            position: coordinate(Point::new(1, 1))
+        }));
+        click(&mut b, 50_000_000);
+        assert!(b.foreign.is_none());
+        assert_eq!(b.state.as_ref().unwrap().schematic.components.len(), 2);
+        start(&mut b);
+        let p = src.with_extension("old");
+        std::fs::rename(&src, &p)?;
+        std::fs::copy(p, &src)?;
+        click(&mut b, 50_000_000);
+        assert!(b.foreign.is_none());
+        assert_eq!(b.state.as_ref().unwrap().schematic.components.len(), 2);
+        let saved = project_io::load_project(&dst)?;
+        let sheet_path = dst.parent().unwrap().join(b.document_name(Tab::Schematic));
+        let saved_revision = b.revision.unwrap();
+        let third = root.path().join("C/P.edaproj");
+        let c = editor(&third, &fixture::project_only("Empty"))?;
+        let session = c.session();
+        b.add_owner(c);
+        b.group.raise = Some(session);
+        b.finish_activation();
+        b.review_transfer(Drag(original.schematic.id, egui::Id::NULL, saved_revision))?;
+        let mut review = b.documents.nav.panel.review.take().unwrap();
+        review.transfer.as_mut().unwrap().moving = true;
+        b.confirm_membership(&review)?;
+        assert!(
+            b.free.existing(&sheet_path).is_some(),
+            "{:?}",
+            b.open_notice
+        );
+        assert!(project_io::load_project(&dst)?.schematic.id.is_nil());
+        drop(b);
+        std::fs::rename(src.parent().unwrap(), root.path().join("Offline"))?;
+        std::fs::rename(dst.parent().unwrap(), root.path().join("OfflineB"))?;
+        let state = project_io::load_project(&third)?;
+        assert_eq!(saved.schematic.components, state.schematic.components);
+        assert_eq!(
+            saved.manifest.extensions["extension.free_source"],
+            state.manifest.extensions["extension.free_source"]
+        );
+        assert!(
+            state.manifest.extensions["extension.free_source"][&id.to_string()]
+                .contains("Gates.edaschlib")
+        );
+        let parts = &state.schematic.components;
+        assert_eq!(parts[0].package_id, parts[1].package_id);
+        assert!(
+            parts
+                .iter()
+                .all(|c| c.footprint_id.is_none() && c.package_id.is_some())
+        );
+        assert!(
+            state.manifest.extensions["extension.free_source"][&id.to_string()]
+                .contains(&original.symbols.id.to_string())
+        );
+        let nets = eda_engine::connectivity::compile(&state);
+        let pins = nets
+            .iter()
+            .flat_map(|n| &n.pins)
+            .map(|p| p.number.as_str())
+            .collect::<HashSet<_>>();
+        assert_eq!(pins, HashSet::from(["4", "5", "6", "8", "9", "10"]));
+        Ok(())
+    }
+    #[test]
+    fn transfer_cancel_empty_target_and_choose_free_owner() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("transfer").tempdir()?;
+        let left = root.path().join("A/P.edaproj");
+        let right = root.path().join("B/P.edaproj");
+        let s = fixture::empty_project("Demo");
+        let mut a = editor(&left, &s)?;
+        a.select_tab(Tab::Schematic);
+        let rev = a.revision.unwrap();
+        let b = editor(&right, &fixture::project_only("Demo"))?;
+        let dest = b.session();
+        a.add_owner(b);
+        let b = a.group.parked.get_mut(&dest).unwrap();
+        b.documents.nav.panel.drop = Some(Drag(s.schematic.id, egui::Id::NULL, rev));
+        b.group.raise = Some(dest);
+        let ctx = egui::Context::default();
+        a.dispatch_group(&ctx);
+        assert_eq!(a.session(), dest);
+        a.documents.nav.panel.drop = None;
+        a.cancel_drop();
+        assert_eq!(a.session(), rev.session_id);
+        assert_eq!(a.active_view(), Some(EditorView::Document(Tab::Schematic)));
+        let free = root.path().join("Free.edasch");
+        let sch = fixture::empty_project("New").schematic;
+        cfb::write(&free, &model_codec::encode_schematic(&sch)?)?;
+        let key = a.free.detached(free::Snapshot::read_reserved(&free, None)?);
+        a.activate_free(key);
+        a.transfer_free(key);
+        assert_eq!(a.documents.nav.panel.review.take().unwrap().revision, rev);
+        let b = a.group.parked.get_mut(&dest).unwrap();
+        b.documents.nav.panel.free_drop = Some(key);
+        b.group.raise = Some(dest);
+        a.dispatch_group(&ctx);
+        assert_eq!(a.session(), dest);
+        a.transfer_free(key);
+        let r = a.documents.nav.panel.review.take().unwrap();
+        a.confirm_membership(&r)?;
+        assert_eq!(a.free.existing(&free), Some(key));
+        assert_eq!(project_io::load_project(&right)?.schematic.id, sch.id);
+        assert_eq!(
+            project_io::load_project(&left)?.schematic.id,
+            s.schematic.id
+        );
+        Ok(())
+    }
+    #[test]
+    fn transfer_rejects_divergent_same_id_pin_before_placement() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("transfer").tempdir()?;
+        let s = fixture::empty_project("Demo");
+        let mut a = editor(&root.path().join("A/P.edaproj"), &s)?;
+        a.select_tab(Tab::Symbols);
+        let mut other = s.clone();
+        let part = other
+            .symbols
+            .symbols
+            .iter_mut()
+            .find(|s| !s.pins.is_empty() && eda_engine::generic::family_of(s).is_none())
+            .unwrap();
+        let id = part.id;
+        part.pins[0].name.push_str("changed");
+        let mut b = editor(&root.path().join("B/P.edaproj"), &other)?;
+        b.select_tab(Tab::Schematic);
+        let target = b.session();
+        b.add_owner(a);
+        let source = b.group.parked.keys().copied().next().unwrap();
+        assert!(b.foreign_activate(source, EditorView::Document(Tab::Symbols)));
+        b.finish_activation();
+        b.place_library(id);
+        b.finish_activation();
+        assert_eq!(b.session(), source);
+        assert!(
+            b.open_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("Divergent")),
+            "{:?} {}",
+            b.open_notice,
+            b.status
+        );
+        let target = &b.group.parked[&target];
+        assert!(target.foreign.is_none() && target.documents.dirty.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn transfer_cancel_and_refusal_preserve_library_placement_target() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("transfer").tempdir()?;
+        let s = fixture::power_io();
+        let mut a = editor(&root.path().join("Logic/P.edaproj"), &s)?;
+        a.select_tab(Tab::Schematic);
+        let rev = a.revision.unwrap();
+        let mut b = editor(
+            &root.path().join("Other/P.edaproj"),
+            &fixture::empty_project("Bare"),
+        )?;
+        b.select_tab(Tab::Schematic);
+        let dest = b.session();
+        a.add_owner(b);
+        assert!(a.foreign_activate(dest, EditorView::Document(Tab::Schematic)));
+        a.finish_activation();
+        assert!(a.foreign_activate(rev.session_id, EditorView::Document(Tab::Schematic)));
+        a.finish_activation();
+        a.select_tab(Tab::Symbols);
+        let expected = a.documents.nav.travel();
+        let focus = a.group.focus;
+        let ctx = egui::Context::default();
+        for refused in [false, true] {
+            let b = a.group.parked.get_mut(&dest).unwrap();
+            b.documents.nav.panel.drop = Some(Drag(
+                s.output_job.id,
+                egui::Id::NULL,
+                if refused { rev.next() } else { rev },
+            ));
+            b.group.raise = Some(dest);
+            a.dispatch_group(&ctx);
+            assert_eq!(a.session(), dest);
+            if refused {
+                assert!(!a.membership_dialog(&ctx));
+                assert!(a.open_notice.take().unwrap().contains("No transfer"));
+            } else {
+                let d = a.documents.nav.panel.drop.take().unwrap();
+                a.review_transfer(d)?;
+                a.documents.nav.panel.review.take().unwrap();
+                a.cancel_drop();
+            }
+            a.dispatch_group(&ctx);
+            assert_eq!(a.session(), rev.session_id);
+            assert_eq!(a.active_view(), Some(EditorView::Document(Tab::Symbols)));
+            assert_eq!(a.group.focus, focus);
+            assert_eq!(a.documents.nav.travel(), expected);
+            assert_eq!(
+                a.free.target(&a.documents.nav),
+                Some(EditorView::Document(Tab::Schematic))
+            );
+        }
+        a.place_library(s.schematic.components[0].symbol_id);
+        a.finish_activation();
+        assert_eq!(a.session(), rev.session_id);
+        assert_eq!(a.active_view(), Some(EditorView::Document(Tab::Schematic)));
+        assert!(a.foreign.is_none());
         Ok(())
     }
 }

@@ -28,6 +28,7 @@ fn adopt_sheet(
     s: &mut ProjectState,
     path: &Path,
     library_base: u64,
+    owner: Option<&ProjectState>,
     notes: &mut Vec<String>,
 ) -> Result<()> {
     let doc = cfb::read(path)?;
@@ -42,7 +43,62 @@ fn adopt_sheet(
     );
     let mut isolated = crate::fixture::project_only("");
     isolated.schematic = sch.clone();
-    let (_, defs) = crate::free_symbols::decode(&isolated, &doc)?;
+    let (_, mut defs) = crate::free_symbols::decode(&isolated, &doc)?;
+    if let Some(owner) = owner {
+        let name = owner
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.kind == SymbolLibrary)
+            .and_then(|d| Path::new(&d.path).file_name())
+            .context("Missing symbol library")?
+            .to_string_lossy();
+        for c in &sch.components {
+            let sym = owner
+                .symbols
+                .symbols
+                .iter()
+                .find(|x| x.id == c.symbol_id)
+                .context("Missing source definition")?;
+            if let Some(fp) = c.footprint_id {
+                let source = owner
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|x| x.id == fp)
+                    .context("Missing source footprint")?;
+                ensure!(
+                    s.footprints.footprints.contains(source),
+                    "{} requires the matching local footprint {}",
+                    c.designator,
+                    source.name
+                );
+            }
+            // A prior independent acquisition remains attributed to its
+            // original library when this sheet moves to a third project.
+            let def = if let Some(raw) = owner
+                .manifest
+                .extensions
+                .get("extension.free_source")
+                .and_then(|m| m.get(&sym.id.to_string()))
+            {
+                let source = serde_json::from_str::<String>(raw)?;
+                let (id, basename) = source
+                    .split_once(" · ")
+                    .context("Invalid symbol attribution")?;
+                crate::free_symbols::Definition::new(id.parse()?, basename, sym)
+            } else {
+                crate::free_symbols::Definition::new(owner.symbols.id, &name, sym)
+            };
+            def.validate()?;
+            ensure!(
+                defs.get(&sym.id).is_none_or(|x| x.symbol == def.symbol),
+                "Stale embedded symbol {}",
+                sym.name
+            );
+            defs.entry(sym.id).or_insert(def);
+        }
+    }
     let mut defs: Vec<_> = defs.into_values().collect();
     defs.sort_by_key(|d| d.symbol.id);
     for def in defs {
@@ -177,6 +233,7 @@ pub(super) fn add(
     s: &mut ProjectState,
     root: &Path,
     mut files: Vec<(DocumentKind, PathBuf, String)>,
+    sources: &std::collections::HashMap<PathBuf, ProjectState>,
     notes: &mut Vec<String>,
     generated: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<()> {
@@ -244,7 +301,7 @@ pub(super) fn add(
         );
         let mut install = || -> Result<()> {
             match k {
-                Schematic => adopt_sheet(s, &path, library_base, notes)?,
+                Schematic => adopt_sheet(s, &path, library_base, sources.get(&path), notes)?,
                 SymbolLibrary => {
                     s.symbols = codec::decode_symbols(&cfb::read(&path)?)?;
                     library_base = s.symbols.revision;

@@ -114,7 +114,7 @@ impl Command {
             Self::GenerateFootprints { .. } => "Generate library footprints",
             Self::PutGeneric { .. } => "Configure generic component",
             Self::ImportLibraryPart { .. } => "Import library part",
-            Self::AddComponent { .. } => "Add component",
+            Self::PlaceLibrarySnapshot { .. } | Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
             Self::SetSchematicAppearance { .. } => "Change schematic colors",
             Self::SetSchematicTextPositions { .. } | Self::SetSchematicTextPosition { .. } => {

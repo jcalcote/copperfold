@@ -23,6 +23,8 @@ pub struct Addition {
     pub source: PathBuf,
     pub path: String,
     stamp: String,
+    #[serde(default)]
+    pub owner: Option<PathBuf>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Removal {
@@ -255,6 +257,7 @@ impl Addition {
             source,
             path,
             stamp,
+            owner: None,
         })
     }
 }
@@ -359,6 +362,7 @@ impl Engine {
                 ensure!(!items.is_empty(), "Select files");
                 let mut seen = HashSet::new();
                 let mut native_files = vec![];
+                let mut sources = std::collections::HashMap::new();
                 for item in items {
                     let m = &mut next.manifest;
                     let src = &item.source;
@@ -417,6 +421,16 @@ impl Engine {
                             kind: k,
                             format_version: 1,
                         });
+                        if let Some(p) = item.owner {
+                            let owner = project_io::load_project(&p)?;
+                            ensure!(
+                                owner.manifest.documents.iter().any(
+                                    |d| d.id == id && p.parent().unwrap().join(&d.path) == *src
+                                ),
+                                "Wrong source project"
+                            );
+                            sources.insert(src.clone(), owner);
+                        }
                         native_files.push((k, src.clone(), item.path));
                     } else {
                         let id = Id::new_v4();
@@ -426,7 +440,14 @@ impl Engine {
                 }
                 if !native_files.is_empty() {
                     design = true;
-                    native::add(&mut next, root, native_files, &mut notes, &mut generated)?;
+                    native::add(
+                        &mut next,
+                        root,
+                        native_files,
+                        &sources,
+                        &mut notes,
+                        &mut generated,
+                    )?;
                     for (name, _) in &generated {
                         let dest = relative(root, name)?;
                         ensure!(independent(&dest, project)?, "Another owner · {name}");

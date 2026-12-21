@@ -31,7 +31,31 @@ pub(super) struct Navigation {
     pub cameras: HashMap<Tab, (Option<Camera>, zoom::ZoomHistory)>,
     pub drawing_views: HashMap<Id, (Id, f32, Option<usize>)>,
 }
+/// Global tab order and activation history in the originating owner's frame.
+/// A membership preview can temporarily switch owners, even to an empty one.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Travel {
+    order: Vec<EditorView>,
+    recent: Vec<EditorView>,
+    history: Vec<EditorView>,
+    cursor: usize,
+}
 impl Navigation {
+    pub(super) fn travel(&self) -> Travel {
+        Travel {
+            order: self.order.clone(),
+            recent: self.recent.clone(),
+            history: self.history.clone(),
+            cursor: self.cursor,
+        }
+    }
+    pub(super) fn restore_travel(&mut self, t: Travel) {
+        self.order = t.order;
+        self.recent = t.recent;
+        self.history = t.history;
+        self.cursor = t.cursor;
+    }
+
     pub(super) fn has_progress(&self) -> bool {
         self.progress.is_some()
     }

@@ -421,11 +421,28 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
                 sym.artwork.len(),
                 sym.annotations.len()
             );
+            if let Some(source) = s
+                .manifest
+                .extensions
+                .get("extension.free_source")
+                .and_then(|m| m.get(&sym.id.to_string()))
+                .and_then(|v| serde_json::from_str::<String>(v).ok())
+            {
+                let _ = writeln!(text, "Independent symbol copy · {source}");
+            }
             if let Some(o) = &sym.import {
                 let _ = writeln!(
                     text,
                     "{} · {} · revision {}\nPrefix {} · Footprint {}",
-                    o.provider, o.device_key, o.revision, o.prefix, o.footprint_id
+                    o.provider,
+                    o.device_key,
+                    o.revision,
+                    o.prefix,
+                    if o.footprint_id.is_nil() {
+                        "unassigned".to_owned()
+                    } else {
+                        o.footprint_id.to_string()
+                    }
                 );
                 for alt in &o.alternate_footprint_ids {
                     let _ = writeln!(text, "Alternate footprint {alt}");
@@ -598,7 +615,7 @@ impl DesktopApp {
             }
         }
     }
-    fn place_library(&mut self, id: Id) {
+    pub(super) fn place_library(&mut self, id: Id) {
         if self.document_status() != self.revision {
             self.refresh();
             self.status = "Project changed. Select the symbol again.".into();
@@ -614,11 +631,12 @@ impl DesktopApp {
             return;
         }
         let name = sym.name.clone();
-        if matches!(
-            self.free.target(&self.documents.nav),
-            Some(EditorView::Other(..))
-        ) {
-            self.open_feedback("Cross-project placement unavailable. Activate a schematic in this project or a free sheet.".into());
+        if let Some(EditorView::Other(owner, navigation::ProjectView::Tab(tab))) =
+            self.free.target(&self.documents.nav)
+        {
+            if let Err(e) = self.place_foreign(owner, tab, id) {
+                self.open_feedback(format!("{e:#}"));
+            }
             return;
         }
         let Some(navigation::EditorView::Document(target)) = self.free.target(&self.documents.nav)
@@ -655,7 +673,11 @@ impl DesktopApp {
         self.tool = Tool::Component;
         self.selection.replace(None);
         self.placement_paused = false;
-        self.status = "Place component · Click to place · Esc to cancel".into();
+        self.status = format!(
+            "Place component · {} · {} · Esc to cancel",
+            self.document_name(target),
+            self.client.record.manifest_path.display()
+        );
     }
 }
 fn entries(s: &ProjectState, pcb: bool, collapsed: &HashSet<Id>) -> Vec<Row<Id>> {
@@ -975,6 +997,207 @@ impl Browser {
         }
     }
 }
+use anyhow::{Context, Result as PlacementResult, ensure};
+use eda_engine::free_symbols::Definition;
+
+pub(super) struct Foreign {
+    source: ProjectRevision,
+    target: ProjectRevision,
+    sheet: Id,
+    parts: Vec<Definition>,
+    index: usize,
+}
+impl Foreign {
+    pub(super) fn current(&self) -> &Definition {
+        &self.parts[self.index]
+    }
+}
+impl DesktopApp {
+    pub(super) fn verify_owner(&mut self, expected: ProjectRevision) -> PlacementResult<()> {
+        ensure!(
+            self.revision == Some(expected)
+                && self.document_status() == Some(expected)
+                && self.desktop_files()?.current
+                && !self.documents.project_closed,
+            "Project or files changed · reopen and review {}",
+            self.client.record.manifest_path.display()
+        );
+        Ok(())
+    }
+    fn place_foreign(&mut self, owner: Id, tab: Tab, id: Id) -> PlacementResult<()> {
+        let source = self.revision.context("Source unavailable")?;
+        self.verify_owner(source)?;
+        let lib = &self.state.as_ref().context("Missing library")?.symbols;
+        ensure!(
+            !self.documents.dirty.contains(&lib.id) && !self.library_busy(),
+            "Save library edits first"
+        );
+        let sym = lib
+            .symbols
+            .iter()
+            .find(|s| s.id == id)
+            .context("Missing symbol")?;
+        let path = self.document_name(Tab::Symbols);
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .context("Missing library name")?
+            .to_string_lossy();
+        let mut parts = vec![Definition::new(lib.id, &name, sym)];
+        if let Some(u) = sym.unit {
+            parts.extend(
+                lib.symbols
+                    .iter()
+                    .filter(|s| {
+                        s.unit.is_some_and(|x| {
+                            x.family == u.family && x.style == u.style && x.number > u.number
+                        })
+                    })
+                    .map(|s| Definition::new(lib.id, &name, s)),
+            );
+            parts.sort_by_key(|p| p.symbol.unit.unwrap().number);
+            for pair in parts.windows(2) {
+                ensure!(
+                    pair[0].symbol.unit.unwrap().number.checked_add(1)
+                        == Some(pair[1].symbol.unit.unwrap().number),
+                    "Missing or duplicate unit"
+                );
+            }
+        }
+        let b = self
+            .group
+            .parked
+            .get_mut(&owner)
+            .context("Target project closed")?;
+        let target = b.revision.context("Target unavailable")?;
+        ensure!(
+            b.tab != tab || b.documents.hierarchy.compiled.is_none(),
+            "Compiled target is read-only"
+        );
+        b.verify_owner(target)?;
+        ensure!(
+            b.documents.tabs.contains(&tab)
+                && b.tool == Tool::Select
+                && !b.dragging
+                && !b.library_busy(),
+            "Finish the current command on the target sheet first"
+        );
+        let mut trial = b.state.clone().context("Missing target")?;
+        if let Some(full) = &b.documents.full_schematic {
+            trial.schematic = full.clone();
+        }
+        for def in &parts {
+            ensure!(
+                b.foreign_history
+                    .get(&def.symbol.id)
+                    .is_none_or(|sym| sym == &def.symbol),
+                "Divergent symbol from an earlier placement · {}",
+                def.symbol.name
+            );
+            def.acquire(&mut trial)?;
+        }
+        eda_format::project_io::validate_project(&trial)?;
+        ensure!(
+            self.foreign_activate(owner, EditorView::Document(tab)),
+            "Cannot activate target"
+        );
+        let b = self.group.parked.get_mut(&owner).unwrap();
+        let sheet = b
+            .state
+            .as_ref()
+            .and_then(|s| s.schematic.sheets.first())
+            .context("Missing sheet")?
+            .id;
+        b.designator = next_designator(&trial, &trial.schematic, id);
+        b.value = parts[0].symbol.name.clone();
+        b.foreign = Some(Foreign {
+            source,
+            target,
+            sheet,
+            parts,
+            index: 0,
+        });
+        b.symbol = Some(id);
+        b.placement_catalog = None;
+        b.placement_package = None;
+        b.placement_footprint = None;
+        b.offline.pending = None;
+        b.preview_pin = None;
+        b.preview_rotation = 0;
+        b.preview_mirrored = false;
+        b.tool = Tool::Component;
+        b.selection.replace(None);
+        b.placement_paused = false;
+        b.status = format!(
+            "Place unbound copy · {} · {} · Esc cancels",
+            b.document_name(tab),
+            b.client.record.manifest_path.display()
+        );
+        Ok(())
+    }
+    pub(super) fn cancel_foreign(&mut self) {
+        if self.foreign.take().is_some() {
+            self.tool = Tool::Select;
+            self.placement_paused = false;
+            self.symbol = None;
+            self.placement_package = None;
+        }
+    }
+    pub(super) fn foreign_command(&mut self, cmd: Command) -> PlacementResult<Command> {
+        let Some(f) = &self.foreign else {
+            return Ok(cmd);
+        };
+        let (source, target) = (f.source, f.target);
+        ensure!(
+            self.tool == Tool::Component
+                && self.active_view() == Some(EditorView::Document(self.tab))
+                && matches!(&cmd,Command::AddComponent{sheet_id,symbol_id,..} if *sheet_id==f.sheet && *symbol_id==f.current().symbol.id),
+            "Placement target changed"
+        );
+        let definition = Box::new(f.current().clone());
+        self.verify_owner(target)?;
+        self.group
+            .parked
+            .get_mut(&source.session_id)
+            .context("Library project closed")?
+            .verify_owner(source)?;
+        Ok(Command::PlaceLibrarySnapshot {
+            definition,
+            placement: Box::new(cmd),
+        })
+    }
+    pub(super) fn advance_foreign(&mut self) {
+        let Some(f) = self.foreign.as_mut() else {
+            return;
+        };
+        let state = self.state.as_ref().unwrap();
+        let sch = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        f.target = self.revision.unwrap();
+        self.foreign_history
+            .insert(f.current().symbol.id, f.current().symbol.clone());
+        f.index = (f.index + 1) % f.parts.len();
+        self.symbol = Some(f.current().symbol.id);
+        if f.index == 0 {
+            self.placement_package = None;
+            self.designator = next_designator(state, sch, f.current().symbol.id);
+        } else {
+            self.placement_package = sch
+                .components
+                .iter()
+                .find(|c| c.designator == self.designator && c.sheet_id == f.sheet)
+                .and_then(|c| c.package_id);
+        }
+        self.status = format!(
+            "Place unbound copy · {} · {} · Esc cancels",
+            self.document_name(self.tab),
+            self.client.record.manifest_path.display()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

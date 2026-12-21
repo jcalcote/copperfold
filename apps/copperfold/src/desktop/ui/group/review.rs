@@ -570,7 +570,13 @@ impl DesktopApp {
         } else if !review.scope.closes() && !review.disconnected.is_empty() {
             self.open_feedback(format!("Skipped disconnected project views: {}. Close those projects and reopen to reconnect.",review.disconnected.iter().map(|(_,p)|p.as_str()).collect::<Vec<_>>().join(", ")));
         } else if review.scope == Scope::Save {
-            self.open_feedback("Saved all modified documents".into());
+            self.status = "Saved all modified documents".into();
+            for a in self.group.parked.values_mut() {
+                if a.status.contains("Save All") {
+                    a.status.clone_from(&self.status);
+                }
+            }
+            self.open_feedback(self.status.clone());
         }
         ctx.request_repaint();
     }

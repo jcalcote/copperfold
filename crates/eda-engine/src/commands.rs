@@ -487,6 +487,10 @@ pub enum Command {
     ImportLibraryPart {
         part: Box<crate::library::LibraryPart>,
     },
+    PlaceLibrarySnapshot {
+        definition: Box<crate::free_symbols::Definition>,
+        placement: Box<Command>,
+    },
     AddComponent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_part: Option<Id>,
@@ -1099,6 +1103,17 @@ impl Engine {
         let mut next = self.saved.clone();
         copy_documents(&self.state, &mut next, &ids);
         eda_format::project_io::validate_project(&next).map_err(|e| {
+            if let Some(component) = next
+                .schematic
+                .components
+                .iter()
+                .find(|c| !next.symbols.symbols.iter().any(|s| s.id == c.symbol_id))
+            {
+                return format!(
+                    "Use Save All to save {} with its new symbol definition and project settings.",
+                    component.designator
+                );
+            }
             format!("Save All to keep the design and linked libraries together. {e}")
         })?;
         self.check_terminals(&next, &ids, false)
@@ -3998,6 +4013,27 @@ fn apply_with_binding(
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             Ok((objects, documents, vec![]))
         }
+        Command::PlaceLibrarySnapshot {
+            definition,
+            placement,
+        } => {
+            if !matches!(&*placement, Command::AddComponent {symbol_id, footprint_id:None,catalog_part:None,..} if *symbol_id == definition.symbol.id)
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let added = definition
+                .acquire(state)
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            let (mut ids, mut docs, pending) =
+                apply_with_binding(state, *placement, optimize_wires, false)?;
+            if added {
+                ids.push(definition.symbol.id);
+                docs.extend([state.symbols.id, state.manifest.id]);
+            }
+            eda_format::project_io::validate_project(state)
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            Ok((ids, docs, pending))
+        }
         Command::AddComponent {
             catalog_part,
             package_id,
@@ -4037,7 +4073,7 @@ fn apply_with_binding(
                 symbol
                     .import
                     .as_ref()
-                    .filter(|_| bind)
+                    .filter(|o| bind && !o.footprint_id.is_nil())
                     .map(|o| o.footprint_id)
             });
             if let Some(selected) = catalog_part

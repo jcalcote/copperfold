@@ -496,6 +496,8 @@ pub struct DesktopApp {
     numbering: eda_engine::annotation::Numbering,
     pack_strict: bool,
     part_change: Option<(Id, Id, ProjectRevision)>,
+    foreign: Option<project_library::Foreign>,
+    foreign_history: HashMap<Id, eda_model::Symbol>,
     placement_package: Option<Id>,
     placement_footprint: Option<Id>,
     cam: Option<cam::Editor>,
@@ -800,6 +802,8 @@ impl DesktopApp {
             numbering: Default::default(),
             pack_strict: false,
             part_change: None,
+            foreign: None,
+            foreign_history: Default::default(),
             placement_package: None,
             placement_footprint: None,
             placement_catalog: None,
@@ -1335,6 +1339,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.cancel_foreign();
         self.drawing = Default::default();
         self.bus = None;
         self.harness = None;
@@ -2347,6 +2352,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             );
             ui.small(self.client.record.manifest_path.display().to_string());
             self.drop_free(&project);
+            self.project_drop(&project);
             if project.clicked() || project.secondary_clicked() {
                 self.group.selected = true;
                 self.documents.nav.panel.attachment = None;
@@ -3260,7 +3266,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 } else {
                     if self.tool == Tool::Component {
                         ui.strong("Placement Properties");
-                        if let Some(s) = state
+                        if let Some(f) = &self.foreign {
+                            ui.label(format!(
+                                "{} · unbound copy from {}",
+                                f.current().symbol.name,
+                                f.current().basename
+                            ));
+                        } else if let Some(s) = state
                             .symbols
                             .symbols
                             .iter()
@@ -3894,7 +3906,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     value: self.value.clone(),
                 }
             };
+            let cmd = match self.foreign_command(cmd) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.cancel_foreign();
+                    self.open_feedback(format!("Placement cancelled · {e:#}"));
+                    return;
+                }
+            };
             if !self.execute_result(cmd) {
+                return;
+            }
+            if self.foreign.is_some() {
+                self.advance_foreign();
                 return;
             }
             if symbol.unit.is_some() {
@@ -3973,6 +3997,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.rotate_selection(turn);
         }
         let mut state = self.state.clone().expect("open editor");
+        if let Some(f) = &self.foreign
+            && self.tool == Tool::Component
+            && !state
+                .symbols
+                .symbols
+                .iter()
+                .any(|s| s.id == f.current().symbol.id)
+        {
+            state.symbols.symbols.push(f.current().symbol.clone());
+        }
         if let Some((_, symbol)) = &self.offline.pending
             && self.tool == Tool::Component
             && Some(symbol.id) == self.symbol
@@ -6375,6 +6409,10 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.tool != Tool::Component && self.foreign.take().is_some() {
+            self.placement_package = None;
+            self.symbol = None;
+        }
         self.preferences.palette.install(ui.ctx());
         if self.documents.exiting {
             return;

@@ -946,14 +946,15 @@ impl DesktopApp {
             );
             if let Some(transfer) = r.dnd_release_payload::<Transfer>() {
                 if self.group.inactive {
-                    self.open_feedback("Activate this project before adding a free file.".into());
+                    self.documents.nav.panel.free_drop = Some(transfer.0);
+                    self.group.raise = Some(self.session());
                 } else {
                     self.transfer_free(transfer.0);
                 }
             }
         }
     }
-    fn transfer_free(&mut self, id: Id) {
+    pub(super) fn transfer_free(&mut self, id: Id) {
         if let Some(tab) = self.free.tabs.iter().find(|s| s.key == id) {
             if tab.dirty() {
                 self.open_feedback(
@@ -969,7 +970,11 @@ impl DesktopApp {
         }
     }
     pub(super) fn free_tree(&mut self, ui: &mut egui::Ui, search: &str) {
-        let project = self.owner_suffix(self);
+        let project = format!(
+            "{} · {}",
+            self.state.as_ref().map_or("", |s| &s.manifest.name),
+            self.owner_suffix(self)
+        );
         let action = self.free.tree(
             ui,
             search,

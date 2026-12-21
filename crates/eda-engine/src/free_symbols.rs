@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 pub const STREAM: &str = "Copperfold/FreeSymbols";
 const LIMIT: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub library: Id,
@@ -222,4 +222,32 @@ pub fn decode(state: &ProjectState, doc: &cfb::NativeDocument) -> Result<(Projec
         ensure!(payload(&s, &registry)? == *bytes, "Unknown embedded fields");
     }
     Ok((s, registry))
+}
+
+impl Definition {
+    /// Acquire a logical symbol only. A matching local symbol keeps its own
+    /// assets and provenance, but this placement remains physically unbound.
+    pub fn acquire(&self, state: &mut ProjectState) -> Result<bool> {
+        self.validate()?;
+        let id = self.symbol.id;
+        if let Some(peer) = state.symbols.symbols.iter().find(|x| x.id == id) {
+            ensure!(
+                Self::new(self.library, &self.basename, peer) == *self,
+                "Divergent definition for {} · {id}",
+                self.symbol.name
+            );
+            return Ok(false);
+        }
+        state
+            .manifest
+            .extensions
+            .entry("extension.free_source".into())
+            .or_default()
+            .insert(
+                id.to_string(),
+                serde_json::to_string(&format!("{} · {}", self.library, self.basename))?,
+            );
+        state.symbols.symbols.push(self.symbol.clone());
+        Ok(true)
+    }
 }

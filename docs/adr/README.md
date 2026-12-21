@@ -110,3 +110,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0104](0104-independent-schematic-roots.md) | Preserve independent schematic roots and review connectivity on transfer. |
 | [0105](0105-open-project-sessions.md) | Address projects by live session in shared navigation and close review. |
 | [0106](0106-local-group-files.md) | Save local group references separately from personal layout and recent items. |
+| [0107](0107-project-transfers.md) | Keep transferred sources and acquired logical definitions independent. |

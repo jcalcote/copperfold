@@ -76,7 +76,9 @@ Use **File → Save Project Group As** to put the ordered project list in a new 
 
 **File → Recent Project Groups → All Recent Documents and Projects** shows local close history. The indexed menus show up to nine items each. Under **Preferences**, enable **General → Reopen Last Project Group** and **View → Restore open documents** independently. Both default to off. Hold Ctrl during launch to suppress document restoration. Launching a project or group by path bypasses both options. Desktop history and named tab paths stay in the user configuration directory.
 
-[Cross-project transfers and library placement](docs/specs/retro-02-groups.md) are still pending.
+Drag an independent document onto another project or one of its folders. Review the path, dependencies and connectivity before saving. **Copy** creates an independent file. **Move** saves that copy first, then excludes the original without deleting it. If exclusion fails, both projects keep their copies. Resolve the source issue and use **Remove from Project → Exclude** on the original. For a free file, **Add to Project** names the active project. Drag it onto a different project name to choose that destination.
+
+In a project’s **SCH Library**, **Place** targets the most recently active open schematic across projects and free documents. With no sheet open, it creates a free sheet. Cross-project placement copies the logical symbol on click and leaves the footprint unassigned. Press **Esc** to cancel before placing, or undo after placing. Use **Save All** to save new symbols together with the sheet and project settings. [Project group workflow](docs/specs/retro-02-groups.md)
 
 ### Explore Power IO
 
