@@ -115,6 +115,13 @@ pub fn reviewed_digest(
     }
     Ok(format!("{:x}", h.finalize()))
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingVersion {
+    pub head: String,
+    pub committed: String,
+    pub staged: String,
+    pub bytes: Vec<u8>,
+}
 pub struct Repo<'a> {
     path: &'a Path,
     dir: &'a Path,
@@ -178,6 +185,32 @@ impl<'a> Repo<'a> {
         Ok(String::from_utf8(self.raw(args)?)?
             .trim_end_matches(['\n', '\r'])
             .to_string())
+    }
+    pub fn missing_version(&self, name: &str) -> Result<MissingVersion> {
+        safe(name)?;
+        let head = self.git(&["rev-parse", "--verify", "HEAD"])?;
+        let entries = self.git(&["ls-files", "--stage", "-z", "--", name])?;
+        let entry = entries
+            .strip_suffix(char::from(0))
+            .context("Untracked or staged deletion")?;
+        let (info, path) = entry.split_once('\t').context("Missing index entry")?;
+        let mut fields = info.split_whitespace();
+        ensure!(
+            path == name && matches!(fields.next(), Some("100644" | "100755")),
+            "Conflict, link or ambiguous Git path"
+        );
+        let staged = fields.next().context("Missing Git object")?.to_owned();
+        ensure!(fields.next() == Some("0"), "Resolve the Git conflict first");
+        let committed = self
+            .git(&["rev-parse", "--verify", &format!("{head}:./{name}")])
+            .unwrap_or_default();
+        let bytes = self.raw(&["cat-file", "blob", &staged])?;
+        Ok(MissingVersion {
+            head,
+            committed,
+            staged,
+            bytes,
+        })
     }
     pub fn exists(&self) -> bool {
         self.dir.ancestors().any(|p| p.join(".git").exists())

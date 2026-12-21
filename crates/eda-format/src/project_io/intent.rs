@@ -289,7 +289,7 @@ fn read(path: &Path) -> Result<Option<Checked>> {
         {
             anyhow::bail!("Unverified completion · {e:#}")
         }
-        decode_snapshot(target, Some(root), |_| Ok(None))?;
+        decode_snapshot(target, Some(root), false, |_| Ok(None))?;
     }
     Ok(Some(Checked {
         legacy,

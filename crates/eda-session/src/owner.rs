@@ -141,6 +141,13 @@ pub(crate) fn reserve_members(
 
 impl ProjectOwner {
     pub fn acquire(manifest_path: &Path, mode: SessionMode) -> Result<Self, OwnerError> {
+        Self::open(manifest_path, mode, false)
+    }
+    pub(crate) fn open(
+        manifest_path: &Path,
+        mode: SessionMode,
+        manage: bool,
+    ) -> Result<Self, OwnerError> {
         let manifest_path = manifest_path.canonicalize()?;
         let lock = lock_project(&manifest_path)?;
         eda_engine::commands::rename::check_intent(&manifest_path)
@@ -151,7 +158,11 @@ impl ProjectOwner {
         // editor. Reserve before decoding, and reject a changing membership.
         let manifest = eda_format::manifest::parse_project(&fs::read_to_string(&manifest_path)?)?;
         let members = reserve_members(&manifest_path, &manifest)?;
-        let state = load_project(&manifest_path)?;
+        let state = if manage && members.iter().any(|m| m.identity.is_none()) {
+            eda_format::project_io::inspection_snapshot(&manifest_path)?
+        } else {
+            load_project(&manifest_path)?
+        };
         if state.manifest.documents != manifest.documents
             || members.iter().zip(&manifest.documents).any(|(lease, d)| {
                 let path = manifest_path.parent().unwrap().join(&d.path);

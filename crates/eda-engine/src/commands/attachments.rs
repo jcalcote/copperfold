@@ -660,6 +660,33 @@ pub fn view(
     open(&p)
 }
 
+/// Publish a reviewed, absent member without ever replacing a late arrival.
+pub fn restore_missing(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<()>,
+) -> Result<same_file::Handle> {
+    let parent = path.parent().context("Missing parent")?;
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    let id = same_file::Handle::from_file(stage.as_file().try_clone()?)?;
+    stage.write_all(bytes)?;
+    stage.as_file().sync_all()?;
+    check()?;
+    ensure!(
+        same_file::Handle::from_path(stage.path())? == id && fs::read(stage.path())? == bytes,
+        "Changed stage"
+    );
+    stage.persist_noclobber(path)?;
+    super::rename::sync(path)?;
+    Ok(id)
+}
+
+pub fn check_repaired(old: &ProjectState, next: &ProjectState) -> Result<Vec<String>> {
+    let mut notes = vec![];
+    native::dependencies(old, next, &mut notes)?;
+    Ok(notes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

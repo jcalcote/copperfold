@@ -89,12 +89,21 @@ mod alignment;
 mod drawing;
 mod drill_plots;
 mod exchange;
+mod missing;
 mod pad_masks;
 mod panel_groups;
 mod parameters;
 mod pcb_workspace;
 mod plot_setup;
 mod preferences;
+pub(super) fn manage_missing() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| {
+        preferences::Preferences::load()
+            .unwrap_or_default()
+            .manage_missing
+    })
+}
 mod probe_report;
 mod probe_rules;
 mod project_picker;
@@ -417,6 +426,7 @@ pub struct DesktopApp {
     layouts: layouts::LayoutLibrary,
     docks: DockState,
     client: Client,
+    missing: missing::Panel,
     _host: Option<Host>,
     template_edit: Option<Box<templates::EditRequest>>,
     open_requested: Option<std::path::PathBuf>,
@@ -735,6 +745,7 @@ impl DesktopApp {
             layouts: Default::default(),
             docks: DockState::default(),
             client,
+            missing: Default::default(),
             _host: host,
             template_edit: None,
             open_requested: None,
@@ -2311,6 +2322,32 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn project_rows(&mut self, ui: &mut egui::Ui) {
+        if self.group.inactive
+            && manage_missing()
+            && let Some(host) = &self._host
+        {
+            let names = host.missing_files();
+            if !names.is_empty() {
+                let label = format!(
+                    "!  {} · {} missing · Repair…",
+                    self.client.record.manifest_path.display(),
+                    names.len()
+                );
+                if ui.button(label).clicked() {
+                    self.show_owner();
+                }
+                for n in &names {
+                    ui.weak(n);
+                }
+                if self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.documents.iter().any(|d| names.contains(&d.path)))
+                {
+                    return;
+                }
+            }
+        }
         if let Some(state) = &self.state {
             let project_name = state.manifest.name.clone();
             let documents = state.manifest.documents.clone();
@@ -6441,6 +6478,9 @@ impl eframe::App for DesktopApp {
         }
         self.preferences.palette.install(ui.ctx());
         if self.documents.exiting {
+            return;
+        }
+        if self.missing_panel(ui) {
             return;
         }
         if self.picker.is_some() || self.resolve.is_some() {

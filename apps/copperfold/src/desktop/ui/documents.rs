@@ -127,6 +127,7 @@ impl DesktopApp {
         let row = self.member_row(ui, EditorView::Document(tab), label);
         membership::context(&row, |ui| {
             self.member_actions(ui, EditorView::Document(tab));
+            self.revert_menu(ui, tab);
             if ui.button("Remove from Project…").clicked() {
                 if let Some(id) = self.document_id(tab) {
                     self.review_remove(vec![id]);

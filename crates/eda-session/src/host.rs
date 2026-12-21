@@ -18,6 +18,7 @@ pub enum HostError {
     Io(#[from] io::Error),
 }
 
+pub mod missing;
 mod rename;
 mod storage;
 pub use rename::Reviewed;
@@ -59,13 +60,16 @@ fn cursor_index(cursor: Option<&str>, revision: ProjectRevision) -> Result<usize
 
 impl Host {
     pub fn start(manifest_path: &Path, mode: SessionMode) -> Result<Self, HostError> {
-        Self::launch(manifest_path, mode, true)
+        Self::launch(manifest_path, mode, true, false)
     }
 
     /// Load a candidate for the desktop. Until activation only the editor's
     /// initial reads may proceed. A cancelled candidate never accepts edits.
     pub fn prepare_visible(path: &Path) -> Result<Self, HostError> {
-        Self::launch(path, SessionMode::Visible, false)
+        Self::launch(path, SessionMode::Visible, false, false)
+    }
+    pub fn prepare_repairable(path: &Path) -> Result<Self, HostError> {
+        Self::launch(path, SessionMode::Visible, false, true)
     }
 
     pub fn activate(&self) {
@@ -99,11 +103,21 @@ impl Host {
         self.disk.files(&self.record.manifest_path, &engine)
     }
 
-    fn launch(manifest_path: &Path, mode: SessionMode, active: bool) -> Result<Self, HostError> {
+    fn launch(
+        manifest_path: &Path,
+        mode: SessionMode,
+        active: bool,
+        manage: bool,
+    ) -> Result<Self, HostError> {
         let accepting = Arc::new(AtomicBool::new(active));
         let gate = accepting.clone();
-        let owner = ProjectOwner::acquire(manifest_path, mode)?;
+        let owner = ProjectOwner::open(manifest_path, mode, manage)?;
+        let baseline = missing::Baseline::read(
+            owner.manifest_path(),
+            owner.engine.lock().unwrap().saved_snapshot(),
+        );
         let disk = Arc::new(Disk {
+            missing: Mutex::new(baseline),
             interrupted: Mutex::new(None),
             manifest: Mutex::new(Some(same_file::Handle::from_path(owner.manifest_path())?)),
             members: owner.members.clone(),
@@ -158,6 +172,7 @@ impl Drop for Host {
 }
 
 struct Disk {
+    missing: Mutex<missing::Baseline>,
     interrupted: Mutex<Option<Vec<u8>>>,
     manifest: Mutex<Option<same_file::Handle>>,
     stamp: Mutex<String>,
@@ -254,6 +269,7 @@ impl Disk {
         );
         *self.manifest.lock().unwrap() = Some(publication.parent);
         *self.members.lock().unwrap() = next;
+        self.update_baseline(manifest_path, saved);
         *self.stamp.lock().unwrap() = publication.stamp;
         if !self.current(manifest_path, saved) {
             self.stamp.lock().unwrap().clear();
@@ -266,6 +282,7 @@ impl Disk {
         // Acquire before retiring the previous set. Atomic replacements
         // change physical identity even though the path remains the same.
         if let Ok(next) = crate::owner::reserve_members(path, &engine.saved_snapshot().manifest) {
+            self.update_baseline(path, engine.saved_snapshot());
             *self.members.lock().unwrap() = next;
             *self.stamp.lock().unwrap() =
                 vcs::fingerprint(path, engine.saved_snapshot()).unwrap_or_default();
@@ -387,6 +404,53 @@ fn dispatch(
         )
     {
         return Response::error(request.request_id, revision, "Recovery", e.to_string());
+    }
+    // Inspection and reviewed reload must remain available after an external
+    // edit. Other clients may not evaluate or publish stale engineering data.
+    if !matches!(
+        request.operation,
+        Operation::DocumentStatus
+            | Operation::DesktopFiles
+            | Operation::LocalVersions { .. }
+            | Operation::SaveDependencies { .. }
+            | Operation::VersionControl {
+                action: vcs::Action::Status | vcs::Action::Reload,
+                ..
+            }
+    ) && !(matches!(
+        request.operation,
+        Operation::Snapshot | Operation::EditorDocuments
+    ) && matches!(
+        request.origin,
+        eda_engine::undo::Origin::Unspecified | eda_engine::undo::Origin::Desktop
+    )) && !matches!(&request.operation,Operation::PrepareClose{save,..} if save.is_empty())
+        && disk.interrupted.lock().unwrap().is_none()
+        && let Err(error) = disk.check_sources(manifest_path, engine.saved_snapshot())
+    {
+        return Response::error(
+            request.request_id,
+            revision,
+            "ExternalChange",
+            format!("{error:#}"),
+        );
+    }
+    if !matches!(
+        request.operation,
+        Operation::DocumentStatus | Operation::DesktopFiles | Operation::LocalVersions { .. }
+    ) && !(matches!(request.origin, eda_engine::undo::Origin::Desktop)
+        && (matches!(
+            request.operation,
+            Operation::EditorDocuments | Operation::Snapshot | Operation::SaveDependencies { .. }
+        ) || matches!(&request.operation, Operation::PrepareClose{save,..} if save.is_empty())))
+        && disk.interrupted.lock().unwrap().is_none()
+        && disk.incomplete(manifest_path, engine.saved_snapshot())
+    {
+        return Response::error(
+            request.request_id,
+            revision,
+            "MissingSource",
+            "Required source missing or replaced. Repair missing files in the owning desktop or reopen the project.",
+        );
     }
     if let Operation::SaveDependencies { documents } = &request.operation {
         return Response::ok(
@@ -1866,6 +1930,7 @@ fn failed_snapshot_adoption_does_not_rebase_onto_a_changed_destination() -> anyh
             let mut e = eda_engine::Engine::new(eda_engine::fixture::power_io());
             eda_format::project_io::save_all(&path, e.snapshot())?;
             let disk = Disk {
+                missing: Default::default(),
                 interrupted: Mutex::new(None),
                 manifest: Mutex::new(None),
                 stamp: Mutex::new(String::new()),

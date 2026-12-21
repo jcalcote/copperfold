@@ -1795,8 +1795,8 @@ mod tests {
         assert!(app.documents.dirty.is_empty());
         // Force host startup to fail after the new manifest has been saved.
         let sheet = next.with_file_name("Sheet1.edasch");
-        let moved = next.with_file_name("moved");
-        fs::rename(&sheet, &moved).unwrap();
+        let original = fs::read(&sheet).unwrap();
+        fs::write(&sheet, b"invalid schematic").unwrap();
         let mut startup = Startup::opening(app.open_requested.take().unwrap());
         startup.editor = Some(Box::new(app));
         while startup.opening.is_some() {
@@ -1816,7 +1816,7 @@ mod tests {
                 .error
                 .contains(&next.display().to_string())
         );
-        fs::rename(moved, sheet).unwrap();
+        fs::write(&sheet, original).unwrap();
         drop(editor);
         assert_eq!(
             load_project(&path).unwrap().schematic.labels[0].name,
@@ -1940,8 +1940,16 @@ mod tests {
         let start = || Opening::start(path.clone()).worker.join().unwrap();
         let child = root.path().join("IO.edasch");
         fs::rename(&child, child.with_extension("backup")).unwrap();
-        let err = start().err().unwrap();
+        // Strict open (management off) still identifies the exact missing member.
+        let err = super::super::Host::prepare_visible(&path).err().unwrap();
         assert_eq!(err.to_string().matches("IO.edasch").count(), 1);
+        let (_, managed) = start().unwrap().unwrap();
+        let managed = managed.unwrap();
+        assert_eq!(
+            managed.missing_files().into_iter().collect::<Vec<_>>(),
+            ["IO.edasch"]
+        );
+        drop(managed);
         fs::rename(child.with_extension("backup"), &child).unwrap();
         let host =
             super::super::Host::start(&path, eda_session::owner::SessionMode::Background).unwrap();

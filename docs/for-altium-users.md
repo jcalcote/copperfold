@@ -23,6 +23,14 @@ Open **Power IO/power_io.edaproj** from a writable copy of the extracted downloa
 - **Existing designs.** Copperfold cannot open an Altium project or write Altium files. For modern KiCad projects use **File → Import Wizard**. Inspect the connectivity comparison, unresolved dependencies and manufacturing notices before using the new project. Keep the original.
 - **Saving.** Use **Save All** before handing off a revision. Documents save individually. If interrupted, review the recovery choices on reopening and compare the schematic and board before continuing.
 
+### Repair missing documents
+
+With **Preferences → System → General → Advanced → WSM.ManageMissingFiles** enabled, the owning desktop lists missing paths in Projects. Restart after changing this preference. Optional attachments can stay missing while you edit. Recover any required Copy Files inputs before generating their outputs.
+
+Right-click a missing document and choose **Update File Path…**. A file inside the project changes the registered path. An outside file is copied to the original location. For a file already returned to that location, choose **Add Existing to Project…** and confirm replacement. Choose repairs for all missing design files before **Review repairs → Apply repairs**. Check dependencies before removing links. Unsaved work can be retained by restoring the exact original files. After an interruption, check the files already restored before retrying.
+
+For Git projects, **Revert Missing File** restores the indexed version without staging other files. **Revert Local Modifications** replaces an existing saved file with its indexed version. Inspect the staged changes and HEAD first.
+
 ## Find a part
 
 The Components panel uses local definitions and independent catalogs. Your Altium Workspace credentials and managed libraries do not transfer.

@@ -145,6 +145,9 @@ pub fn check_claims(path: &Path, member_owner: Option<&Path>) -> Result<()> {
             .to_str()
             .context("Invalid path")?
             .replace('\\', "/");
+        if !dir.try_exists()? {
+            continue;
+        }
         for entry in fs::read_dir(dir)? {
             let project = entry?.path();
             if member_owner == Some(project.as_path())

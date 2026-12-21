@@ -162,8 +162,11 @@ impl Node {
     }
     fn delete(&self, project: Option<&Path>, progress: &mut Vec<PathBuf>) -> Result<()> {
         for c in &self.children {
-            c.delete(project, progress)
-                .with_context(|| format!("Check remaining source {}", c.path.display()))?;
+            c.delete(
+                project.or_else(|| c.doc.as_ref().and_then(|d| d.project.as_deref())),
+                progress,
+            )
+            .with_context(|| format!("Check remaining source {}", c.path.display()))?;
         }
         self.check()?;
         for root in self.path.ancestors().skip(1) {
@@ -338,7 +341,15 @@ impl Plan {
                     n.path.display()
                 );
                 if self.action == Action::Delete {
-                    bail!("Remove members from the project first. Missing file repair is pending.");
+                    ensure!(
+                        manage_missing() && d.project.is_some() && d.id.is_some(),
+                        "Remove members from the project first or enable WSM.ManageMissingFiles and restart."
+                    );
+                    ensure!(
+                        owner.is_none_or(|prev| prev == d.owner),
+                        "Multiple project owners"
+                    );
+                    owner = Some(d.owner);
                 }
                 if self.action == Action::Rename {
                     ensure!(
@@ -384,8 +395,11 @@ impl Plan {
                 });
         }
         for node in nodes {
-            node.delete(None, progress)
-                .with_context(|| format!("Check remaining selection at {}", node.path.display()))?;
+            node.delete(
+                node.doc.as_ref().and_then(|d| d.project.as_deref()),
+                progress,
+            )
+            .with_context(|| format!("Check remaining selection at {}", node.path.display()))?;
         }
         Ok(())
     }
@@ -470,7 +484,13 @@ impl Plan {
         Ok(())
     }
 }
-fn commands(ui: &mut egui::Ui, root: bool, clip: bool, folder: bool) -> Option<usize> {
+fn commands(
+    ui: &mut egui::Ui,
+    root: bool,
+    clip: bool,
+    folder: bool,
+    can_delete: bool,
+) -> Option<usize> {
     for (i, (name, enabled)) in [
         ("Open", !root),
         ("Refresh  F5", true),
@@ -478,7 +498,7 @@ fn commands(ui: &mut egui::Ui, root: bool, clip: bool, folder: bool) -> Option<u
         ("Copy", true),
         ("Paste", clip && folder),
         ("Rename  F2", !root),
-        ("Delete", !root),
+        ("Delete", !root && can_delete),
     ]
     .into_iter()
     .enumerate()
@@ -821,7 +841,16 @@ impl Tree {
                         }
                     }
                     r.context_menu(|ui| {
-                        if let Some(n) = commands(ui, root, self.clip.is_some(), folder) {
+                        if let Some(n) = commands(
+                            ui,
+                            root,
+                            self.clip.is_some(),
+                            folder,
+                            manage_missing()
+                                || !docs
+                                    .iter()
+                                    .any(|d| d.project.is_some() && d.path.starts_with(p)),
+                        ) {
                             command = Some(n);
                             ui.close();
                         }
@@ -934,6 +963,9 @@ impl Tree {
                 }
                 let nodes = plan.all();
                 let members = nodes.iter().filter(|n| n.doc.is_some()).count();
+                if plan.action==Action::Delete && members>0{
+                    ui.strong("Local only · Members stay registered as missing. Restore them or repair project links before editing. Git staging is unchanged.");
+                }
                 ui.label(format!(
                     "{} paths · {members} members · {} other paths",
                     nodes.len(),
@@ -1090,6 +1122,59 @@ mod tests {
                 .is_err()
         );
         assert!(file.exists());
+        Ok(())
+    }
+    #[test]
+    fn missing_storage_member_and_folder_restore() -> Result<()> {
+        for folder in [false, true] {
+            let tmp = tempfile::tempdir()?;
+            let root = tmp.path().canonicalize()?;
+            let project = root.join("Owner.edaproj");
+            let mut state = eda_engine::fixture::power_io();
+            let d = state
+                .manifest
+                .documents
+                .iter_mut()
+                .find(|d| d.kind == DocumentKind::FootprintLibrary)
+                .unwrap();
+            d.path = "Sheets/Parts.edapcblib".into();
+            let name = d.path.clone();
+            fs::create_dir(root.join("Sheets"))?;
+            project_io::save_all(&project, &state)?;
+            let before = project_io::load_project(&project)?;
+            let copy = root.join("Spare.edapcblib");
+            fs::copy(root.join(&name), &copy)?;
+            let host = Host::start(&project, SessionMode::Visible)?;
+            let mut app = Box::new(DesktopApp::new(
+                Client::attach_as(&project, eda_engine::undo::Origin::Desktop)?,
+                Some(host),
+            ));
+            app.reserve_members()?;
+            let mut desk = Desk::Project(&mut app);
+            let mut tree = Tree::default();
+            let selected = root.join(if folder { "Sheets" } else { &name });
+            tree.plan(
+                Action::Delete,
+                vec![Node::read(&selected, &desk.docs())?],
+                vec![],
+                &desk,
+            )?;
+            tree.plan.take().unwrap().apply(&mut desk, &mut vec![])?;
+            assert!(!selected.exists());
+            assert!(
+                app.client
+                    .request(Operation::DrcRun)?
+                    .error_message
+                    .is_some()
+            );
+            drop(app);
+            let h = Host::prepare_repairable(&project)?;
+            h.activate();
+            let rev = h.engine.lock().unwrap().revision();
+            let c = eda_session::host::missing::Choice::file(&project, &name, &copy)?;
+            h.apply_missing(&h.review_missing(rev, vec![c])?)?;
+            assert_eq!(before, project_io::load_project(&project)?);
+        }
         Ok(())
     }
     #[test]

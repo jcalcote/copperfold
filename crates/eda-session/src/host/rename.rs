@@ -50,7 +50,10 @@ impl Host {
             "Recover interrupted membership change first"
         );
         owner.verify()?;
-        ensure!(self.disk.current(path, saved), "Project files changed");
+        ensure!(
+            !self.disk.incomplete(path, saved) && self.disk.current(path, saved),
+            "Project files changed"
+        );
         let project = reviewed.manifest.plan(stem)?;
         let target = project.new_path();
         let repo = vcs::Repo::new(path);

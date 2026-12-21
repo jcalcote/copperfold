@@ -108,6 +108,9 @@ impl DesktopApp {
                 )
                 .pick_files();
             if let Some(files) = picked {
+                if files.len() == 1 && self.matching_replacement(&files[0]) {
+                    return;
+                }
                 let project = &self.client.record.manifest_path;
                 let items = files
                     .into_iter()
@@ -509,6 +512,18 @@ impl DesktopApp {
                         .parent()
                         .unwrap()
                         .join(path);
+                    if manage_missing()
+                        && let Some(host) = &self._host
+                        && host.missing_files().contains(path)
+                    {
+                        let names = host.missing_files();
+                        self.missing
+                            .row(ui, &self.client.record.manifest_path, path, &names);
+                        if self.missing.has_choices() {
+                            self.show_owner();
+                        }
+                        continue;
+                    }
                     let mut label = path.clone();
                     if !full.is_file() {
                         label.push_str(" · Missing")

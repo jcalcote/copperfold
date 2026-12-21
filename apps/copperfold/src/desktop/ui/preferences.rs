@@ -12,6 +12,7 @@ pub(super) struct Preferences {
     pub reopen_group: bool,
     pub restore_documents: bool,
     pub templates: templates::Settings,
+    pub manage_missing: bool,
     pub manager: bool,
     pub migration: bool,
     pub click_mode: u8,
@@ -41,6 +42,7 @@ impl Default for Preferences {
             reopen_group: false,
             restore_documents: false,
             templates: Default::default(),
+            manage_missing: true,
             manager: true,
             migration: true,
             recovery: Default::default(),
@@ -254,23 +256,32 @@ impl Preferences {
             let id = ui.scope_id().with("advanced search");
             let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
             ui.add(egui::TextEdit::singleline(&mut q).hint_text("Search"));
-            for (key, value) in [
-                ("System.ConstraintManager", &mut self.manager),
-                (
-                    "ConstraintManager.ProjectMigrationWizard",
-                    &mut self.migration,
-                ),
-            ] {
-                if key.to_lowercase().contains(&q.to_lowercase()) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(value, key);
-                        ui.small("Default true");
-                        if ui.button("Reset").clicked() {
-                            *value = true;
-                        }
-                    });
+            ui.label("Change advanced settings with care. Restart Copperfold after applying missing file management changes.");
+            let view=id.with("filter");
+            let mut filter=ui.data(|d|d.get_temp::<usize>(view)).unwrap_or(0);
+            ui.horizontal(|ui|{
+                ui.selectable_value(&mut filter,0,"All");
+                ui.selectable_value(&mut filter,1,"Modified");
+                ui.selectable_value(&mut filter,2,"Open Beta");
+                if ui.add_enabled(!self.manager||!self.migration||!self.manage_missing,egui::Button::new("Reset All")).clicked(){
+                    self.manager=true;self.migration=true;self.manage_missing=true;
                 }
+            });
+            ui.data_mut(|d|d.insert_temp(view,filter));
+            for (key,value,description) in [
+                ("WSM.ManageMissingFiles",&mut self.manage_missing,"Manage missing project documents and repair broken file paths"),
+                ("System.ConstraintManager",&mut self.manager,"Constraint Manager"),
+                ("ConstraintManager.ProjectMigrationWizard",&mut self.migration,"Project Migration Wizard"),
+            ]{
+                if filter==2 || filter==1 && *value || !format!("{key} {description}").to_lowercase().contains(&q.to_lowercase()){continue}
+                ui.horizontal_wrapped(|ui|{
+                    ui.checkbox(value,key);
+                    ui.small(if *value {"Default · true"}else{"User Set · default true"});
+                    if !*value && ui.button("Reset").clicked(){*value=true;}
+                });
+                ui.small(description);
             }
+            if self.manage_missing!=super::manage_missing(){ui.strong("Restart required after applying");}
             ui.data_mut(|d| d.insert_temp(id, q));
         });
     }
@@ -393,6 +404,7 @@ impl StartupPreferences {
                     } else {
                         self.draft.reopen_group = false;
                         self.draft.restore_documents = false;
+                        self.draft.manage_missing = true;
                         self.draft.manager = true;
                         self.draft.migration = true;
                         self.draft.document_path.clear();
@@ -482,6 +494,7 @@ impl Preferences {
             }
             PreferencePage::General => {
                 self.reopen_group = false;
+                self.manage_missing = true;
                 self.manager = defaults.manager;
                 self.migration = defaults.migration;
                 self.directional_selection = defaults.directional_selection;

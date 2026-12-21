@@ -16,7 +16,11 @@ fn open_visible(
     let origin = eda_engine::undo::Origin::Desktop;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let host = loop {
-        match Host::prepare_visible(&path) {
+        match if ui::manage_missing() {
+            Host::prepare_repairable(&path)
+        } else {
+            Host::prepare_visible(&path)
+        } {
             Ok(host) => break host,
             Err(HostError::Owner(OwnerError::AlreadyOwned)) => {
                 // An exiting owner can still hold the file lock after dropping its listener.
@@ -97,6 +101,7 @@ pub fn run(path: &Path) -> Result<()> {
 }
 
 fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
+    ui::manage_missing();
     let options = eframe::NativeOptions {
         viewport: surface::native_window()
             .with_inner_size([1280.0, 800.0])

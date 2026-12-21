@@ -79,3 +79,32 @@ Independent review required one correction batch on 7c3cd5e9. C-I1 blocking. Rem
 Architect repeated the crash and recovery-copy trials with ab9c0bd3 and the Git, ZIP and sibling tests, including the 33 payload byte checks. Opened a Channels copy with a legacy interrupted intent under Linux X11. The dialog listed divergent schematic and board states and explained that legacy evidence cannot establish owner or completeness. Selected Recover and Open Copy then pressed Escape. The destination opened with the recorded support files.
 
 Independent retest approved ab9c0bd3. C-I1–4 fixed including exact preservation of truncated intent, cancellation before confirmation, publication after confirmation, usable independent sources beside unreadable inputs and short filename diagnostic isolation. Full locked suite passed 980 tests, 20 ignored, one fixture assumed symbols always saved before footprints. Changed that test alone to follow actual manifest order. Independent recheck approved 6d2bde6c after twenty consecutive passes and all eight authoring tests passed. Formatting, locked build, workspace all-target Clippy with warnings denied, affected test Clippy, MCP and desktop smoke, parity and Windows GNU compile check passed. Evidence under target/retro/recoverC and target/retro/recover-c-build.
+
+## D · Repair missing project documents
+
+Baseline 7086f6d. Review of 9943f190 required five amendments. D-D1 major aligns Advanced setting behavior with restart and reset. D-D2 and D-D3 blocking address multiple simultaneous failures and deletion with management disabled. D-D4 and D-D5 major distinguish exact-path replacement, repository state and optional file handling. Checked public missing icon and menu images and System Preferences on 2026-12-21.
+Independent design recheck approved 9a104ccb.
+
+### D implementation review · 2026-12-21
+
+Held 03af798c against 9a104ccb. Independent Linux Host and IPC probes on routed and hierarchical copies passed Git PCB recovery, combined repair, blocking DRC on actual absence, allowing it with only an optional attachment missing and refusing removal of required links. Architect exercised the shared desktop build 021dcd67 in isolated X11. Relinking to Alternate.edapcb changed the manifest. Combined IO.edasch and footprint library recovery matched original bytes and the independent Channels pin map. Missing Drawing.pdf remained visible and editing continued. Preliminary tagged Power IO MCP exercise on the preceding build covered all eight R02 names including restore and reopening with J1 back at 12V INPUT. Repeat against the accepted candidate.
+
+| Grouped findings | Reproduction and required change |
+| --- | --- |
+| D-I1 major H6 | A changed VIN pin under the original symbol ID passed review without identifying the change. Show changed definitions or refuse. |
+| D-I2 blocking D-D5 | Replaced or corrupt library allowed stale DRC. Dangling link appeared missing. Detect dependency changes before operations and distinguish invalid inputs. |
+| D-I3 major D-B | Rename to POWER_IO.edapcb then restore lower-case from elsewhere admitted a folded collision. Enforce ownership and path checks. |
+| D-I4 major D-D4 | Returning Drawing.pdf bypassed confirmation. Retain observed attachment losses for explicit adoption. |
+| D-I5 minor D8 | Correct the tooltip for Revert Local Modifications. |
+| D-A1 major D-D2 | After recovery, edit J1 via MCP immediately before external loss of IO.edasch. F5, return file, Add Existing, No then Yes, Review repeatedly fails with stale revision. Require a viable retry preserving the edit. |
+| D-A2 minor D-A | Missing marker rendered as an empty glyph and long copy summaries stretched individual letters. Use legible marker and wrapping. |
+
+One correction pass requested. Independent retest and integrated gates pending.
+
+Independent retest approved 5d314d47 after the combined pass. Changed definitions appeared in review. Replaced, corrupt and aliased libraries blocked DRC. Eight unchanged passes succeeded. Same-size corruption with restored modification time and a new file identity with equal bytes were detected. The Linux fast path uses identity and high-resolution metadata. Uncertain platforms fall back to digest checks. Returning optional attachments stayed pending. The direct member and folder deletion regression passed. Marker and tooltip independently inspected.
+
+Architect exercised shared desktop 91055c90 on isolated Linux X11. After an MCP change to J1 and loss of IO.edasch, F5 displayed the missing source. Add Existing, No, repeat, Yes, review and Apply retained the changed value and dirty document. Ctrl+Z and Save All restored 12V INPUT and cleared the dirty list. The PDF warning remained. On a separate repository Restore document from VCS showed the matching index and HEAD. Reviewed and applied, compared original board bytes, and verified Other.txt remained staged. The scratch repository also contained untracked session metadata. Repeated all eight R02 MCP paths on a fresh v0.1.0 routed copy and reopened in a separate process. The tool list contained 187 names including all 105 tagged names. R14 owns full schema and negative checks.
+
+Unverified routes include desktop preference restart, all grouped open and external shell routes, second-item deletion failure, process interruption during adoption, Git conflicts and native Windows and macOS. Inspection during required member loss uses a read-only data view. Cold start cannot compare a lost file against an unavailable original. Test results here do not imply full interaction parity.
+
+One combined acceptance run on 5d314d47 in target/retro/missingD. Formatting, locked workspace build, all-target workspace Clippy with warnings denied, CLI and MCP smoke, desktop smoke, parity generation and Windows GNU cross-check passed. Locked workspace tests ran with no-fail-fast. 988 passed, 20 ignored and one test still assumed absence always prevents opening. Test-only correction 828ba1da uses corrupt bytes and restores them. Independently approved. Reran the affected desktop binary suite (237 passed, two ignored), formatting and Copperfold all-target Clippy with warnings denied. See target/retro/missing-build/startup-fix-{tests,lint}. Combined result 989 passed, 20 ignored. Accepted the Linux repair implementation with remaining verification work above.

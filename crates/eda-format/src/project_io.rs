@@ -92,7 +92,7 @@ pub fn preview_member(
     let root = manifest_path
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
-    decode_snapshot(manifest, Some(root), |d| {
+    decode_snapshot(manifest, Some(root), false, |d| {
         Ok(replacement.filter(|(id, _)| *id == d.id).map(|(_, b)| b))
     })
 }
@@ -101,16 +101,24 @@ pub fn recovery_snapshot(
     manifest: eda_model::Manifest,
     files: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<ProjectState, FormatError> {
-    decode_snapshot(manifest, None, |d| {
+    decode_snapshot(manifest, None, false, |d| {
         files
             .get(&d.path)
             .map(|b| Some(b.as_slice()))
             .ok_or_else(|| FormatError::Invalid(format!("Missing {}", d.path)))
     })
 }
+/// Only for the desktop repair owner. Retain the complete manifest and decode
+/// present payloads, but defer cross-document checks until every role is back.
+pub fn inspection_snapshot(path: &Path) -> Result<ProjectState, FormatError> {
+    ensure_recovery_clear(path)?;
+    let manifest = parse_project(&fs::read_to_string(path)?)?;
+    decode_snapshot(manifest, Some(path.parent().unwrap()), true, |_| Ok(None))
+}
 fn decode_snapshot<'a>(
     manifest: eda_model::Manifest,
     root: Option<&Path>,
+    inspection: bool,
     replacement: impl Fn(&DocumentRef) -> Result<Option<&'a [u8]>, FormatError>,
 ) -> Result<ProjectState, FormatError> {
     let mut schematic = None;
@@ -124,6 +132,13 @@ fn decode_snapshot<'a>(
     let mut resolved_paths = HashSet::new();
     for reference in &manifest.documents {
         let path = if let Some(root) = root {
+            if inspection {
+                let file = root.join(&reference.path);
+                crate::recovery::safe(&file).map_err(|e| FormatError::Invalid(e.to_string()))?;
+                if !file.try_exists()? {
+                    continue;
+                }
+            }
             let path = document_path(root, reference, true)?;
             if !resolved_paths.insert(path.canonicalize()?) {
                 return Err(FormatError::Invalid(
@@ -232,14 +247,17 @@ fn decode_snapshot<'a>(
         }
     }
     if !manifest.valid_membership()
-        || (manifest.has(DocumentKind::Schematic) && schematic.is_none())
+        || (!inspection && manifest.has(DocumentKind::Schematic) && schematic.is_none())
     {
         return Err(FormatError::Invalid(
             "Missing root or inconsistent project membership".into(),
         ));
     }
     let mut schematic = schematic.unwrap_or_default();
-    if !children.is_empty() && schematic.document(schematic.id).as_ref() != Some(&schematic) {
+    if !inspection
+        && !children.is_empty()
+        && schematic.document(schematic.id).as_ref() != Some(&schematic)
+    {
         return Err(FormatError::Invalid(
             "objects outside root schematic document".into(),
         ));
@@ -267,7 +285,9 @@ fn decode_snapshot<'a>(
         active_bom,
         output_job: output_job.unwrap_or_default(),
     };
-    validate_project(&state)?;
+    if !inspection {
+        validate_project(&state)?;
+    }
     Ok(state)
 }
 

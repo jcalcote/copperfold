@@ -9,7 +9,9 @@ impl Host {
         let project = &self.record.manifest_path;
         self.owner.lock().unwrap().verify()?;
         ensure!(
-            self.accepting.load(Ordering::Acquire) && self.disk.current(project, saved),
+            self.accepting.load(Ordering::Acquire)
+                && !self.disk.incomplete(project, saved)
+                && self.disk.current(project, saved),
             "Project changed. Reopen and review."
         );
         ensure!(

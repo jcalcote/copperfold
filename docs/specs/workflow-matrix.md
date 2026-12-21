@@ -1980,3 +1980,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Six termination boundaries on five fixture copies. Recovered the mixed state with prior member bytes and current support files. Checked offline payloads, hierarchy, ERC, DRC, ECO, non-JSON manufacturing payloads and default RC simulation deck. Successfully extracted from a usable temp beside a broken one, older ZIPs beside a broken one and a local Git revision alone.
 - **Interaction.** Linux X11 startup, File → Open Project → Browse, recovery diagnostics, Cancel back to the existing editor, explicit selection and opening a new folder. Legacy journal completeness cannot be guaranteed. Salvage substitutes one member at a time. Native Windows, macOS, controller power failure, every recents entry and simultaneous loss of multiple unrelated documents unverified.
+
+### 2026-12-21 · W01 PRJ-002 · Repair missing project members
+
+[Altium missing documents](https://www.altium.com/documentation/altium-designer/managing-project-documents) and [System settings](https://www.altium.com/documentation/altium-designer/preferences/system) checked 2026-12-21. [R02e D evidence](../verification/retro-02-recovery.md).
+
+- **Design result.** On disposable Power IO copies, repaired a hierarchical sheet and library together, compared bytes and pin groups, relinked a board inside its project and recovered the registered board from Git without disturbing a staged file. A missing PDF allowed editing. Changed or corrupt libraries stopped stale DRC. The eight historical R02 MCP paths preserved the original J1 value across edit, save, local restore and reopen.
+- **Interaction.** Linux X11 Projects missing rows, Update File Path, combined review, Apply, Restore document from VCS, F5, exact-path Add Existing with No then Yes, retry after a concurrent MCP edit, Undo and Save All exercised. Copperfold uses a dedicated inspection view during required source loss. Native Windows and macOS, all grouped and shell entry routes, preference restart, actual process interruption during repair and partial folder deletion remain unverified.

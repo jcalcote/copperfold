@@ -93,7 +93,7 @@ Baseline fccbe68 · [contract](../specs/retro-02-save.md) · [record](../verific
 
 ### R02e · Backup, history and recovery
 
-Baseline 5539c77 · [contract](../specs/retro-02-recovery.md) · [record](../verification/retro-02-recovery.md). Independent design review approved 129374bb after D1–8 on d28f9bdb. A accepted on Linux at 61c3f25f after independent A-I1–7 rechecks of 62e340fa and 7f20d0f8. Combined suite passed with 969 tests. B on 72e1295 design reviewed at 911493d8, befa95d2 and approved c38f8341. Accepted on Linux at 620ce93d after B-I1–9 independent rechecks (fbd372ce, bb082a40) and corrected test fixture. C on 7cb4939 independently approved at 042e996f after C-D1–4 on a63f6b1a. Accepted after C-I1–4 retest of 7c3cd5e9 at ab9c0bd3 and fixture recheck 6d2bde6c. D missing files next.
+Baseline 5539c77 · [contract](../specs/retro-02-recovery.md) · [record](../verification/retro-02-recovery.md). Independent design review approved 129374bb after D1–8 on d28f9bdb. A accepted on Linux at 61c3f25f after independent A-I1–7 rechecks of 62e340fa and 7f20d0f8. Combined suite passed with 969 tests. B on 72e1295 design reviewed at 911493d8, befa95d2 and approved c38f8341. Accepted on Linux at 620ce93d after B-I1–9 independent rechecks (fbd372ce, bb082a40) and corrected test fixture. C on 7cb4939 independently approved at 042e996f after C-D1–4 on a63f6b1a. Accepted after C-I1–4 retest of 7c3cd5e9 at ab9c0bd3 and fixture recheck 6d2bde6c. D on 7086f6d approved at 9a104ccb after D-D1–5 on 9943f190. D implementation approved on Linux at 5d314d47 after seven grouped corrections on 03af798c, test fixture independently rechecked at 828ba1da. Remaining verification routes listed in the record. Reconcile R02 coverage before R03.
 
 ### Required follow-on coverage
 
