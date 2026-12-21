@@ -183,6 +183,10 @@ impl DesktopApp {
         self.new_drawing = None;
     }
     pub(in crate::desktop::ui) fn drawing_frame(&mut self, ctx: &egui::Context) {
+        if self.new_drawing.is_some() && self.state.as_ref().is_some_and(|s| s.pcb.id.is_nil()) {
+            self.new_drawing = None;
+            self.status = "Add a PCB before creating a Draftsman document.".into();
+        }
         if let Some(choice) = self.new_drawing {
             self.new_document(ctx, choice);
         }

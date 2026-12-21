@@ -391,6 +391,17 @@ impl Panel {
 impl DesktopApp {
     pub(super) fn release_button(&mut self, ui: &mut egui::Ui) {
         if ui.button("Project Releaser").clicked() {
+            if let Some(s) = &self.state
+                && let Err(e) = s.manifest.require(&[
+                    eda_model::DocumentKind::Schematic,
+                    eda_model::DocumentKind::Pcb,
+                    eda_model::DocumentKind::OutputJob,
+                ])
+            {
+                self.status = e;
+                ui.close();
+                return;
+            }
             if self.releaser.is_none()
                 && self.flush_drawing()
                 && let (Some(s), Some(r)) = (&self.state, self.revision)

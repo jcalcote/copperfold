@@ -135,8 +135,14 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
             }
         }
     }
-    let mut schematic =
-        schematic.ok_or_else(|| FormatError::Invalid("missing root schematic".into()))?;
+    if !manifest.valid_membership()
+        || (manifest.has(DocumentKind::Schematic) && schematic.is_none())
+    {
+        return Err(FormatError::Invalid(
+            "Missing root or inconsistent project membership".into(),
+        ));
+    }
+    let mut schematic = schematic.unwrap_or_default();
     if !children.is_empty() && schematic.document(schematic.id).as_ref() != Some(&schematic) {
         return Err(FormatError::Invalid(
             "objects outside root schematic document".into(),
@@ -156,12 +162,11 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     let state = ProjectState {
         manifest,
         schematic,
-        pcb: pcb.ok_or_else(|| FormatError::Invalid("missing PCB".into()))?,
-        symbols: symbols.ok_or_else(|| FormatError::Invalid("missing symbol library".into()))?,
-        footprints: footprints
-            .ok_or_else(|| FormatError::Invalid("missing footprint library".into()))?,
+        pcb: pcb.unwrap_or_default(),
+        symbols: symbols.unwrap_or_default(),
+        footprints: footprints.unwrap_or_default(),
         drawings,
-        output_job: output_job.ok_or_else(|| FormatError::Invalid("missing output job".into()))?,
+        output_job: output_job.unwrap_or_default(),
     };
     validate_project(&state)?;
     Ok(state)
@@ -185,6 +190,30 @@ fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
 }
 
 pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
+    if !state.manifest.valid_membership() {
+        return Err(FormatError::Invalid(
+            "Inconsistent document membership".into(),
+        ));
+    }
+    for (kind, id) in [
+        (DocumentKind::Pcb, state.pcb.id),
+        (DocumentKind::OutputJob, state.output_job.id),
+        (DocumentKind::SymbolLibrary, state.symbols.id),
+        (DocumentKind::FootprintLibrary, state.footprints.id),
+    ] {
+        if state
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.kind == kind)
+            .map(|d| d.id)
+            != (!id.is_nil()).then_some(id)
+        {
+            return Err(FormatError::Invalid(format!(
+                "Missing or inconsistent {kind:?}"
+            )));
+        }
+    }
     let sheet_ids: HashSet<_> = state.schematic.sheets.iter().map(|item| item.id).collect();
     let symbols: HashMap<_, _> = state
         .symbols
@@ -251,7 +280,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         state.output_job.id,
         state.pcb.board.id,
     ] {
-        unique(id)?;
+        if !id.is_nil() {
+            unique(id)?;
+        }
     }
     if state
         .manifest
@@ -375,7 +406,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         .iter()
         .filter_map(|s| s.file.map(|f| f.0))
         .collect();
-    owned.insert(state.schematic.id);
+    if !state.schematic.id.is_nil() {
+        owned.insert(state.schematic.id);
+    }
     if owned != listed {
         return Err(FormatError::Invalid(
             "schematic documents disagree with manifest".into(),
@@ -720,7 +753,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             return Err(FormatError::Invalid("pad net reference".into()));
         }
     }
-    if !state.pcb.valid_fixed_copper() {
+    if !state.pcb.id.is_nil() && !state.pcb.valid_fixed_copper() {
         return Err(FormatError::Invalid("invalid fixed copper".into()));
     }
     for item in &state.pcb.board.fixed_copper {
@@ -996,11 +1029,13 @@ fn ensure_recovery_clear(manifest_path: &Path) -> Result<bool, FormatError> {
     if let Some(items) = inspect_save_intent(manifest_path)? {
         let incomplete: Vec<_> = items
             .iter()
-            .filter(|item| item.state != "target")
             .map(|item| format!("{}={}", item.path, item.state))
             .collect();
-        if !incomplete.is_empty() {
-            return Err(FormatError::InterruptedSave(incomplete.join(", ")));
+        if items.iter().any(|i| i.state != "target") {
+            return Err(FormatError::InterruptedSave(format!(
+                "{}. Preserve these files and use copperfold recover prior-copy before retrying.",
+                incomplete.join(", ")
+            )));
         }
         return Ok(true);
     }
@@ -1035,6 +1070,90 @@ pub fn save_documents(
     state: &ProjectState,
     ids: Option<&[Id]>,
 ) -> Result<(), FormatError> {
+    save_group(manifest_path, state, ids, &[])
+}
+/// Resolve a first-save path. Every parent must already be a real directory.
+pub fn new_path(root: &Path, relative: &str) -> Result<PathBuf, FormatError> {
+    let mut path = root.to_owned();
+    let bad = || {
+        FormatError::Invalid(format!(
+            "Choose a new relative filename in an existing project folder: {relative}"
+        ))
+    };
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_uppercase();
+        if part.trim() != part
+            || part.ends_with('.')
+            || stem.is_empty()
+            || part
+                .chars()
+                .any(|c| c.is_control() || r#"\:*?"<>|"#.contains(c))
+            || matches!(
+                stem.as_str(),
+                "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$"
+            )
+            || (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem[3..].chars().count() == 1
+                && stem[3..].chars().all(char::is_numeric)
+        {
+            return Err(bad());
+        }
+        if parts.peek().is_none()
+            && fs::read_dir(&path)?.any(|e| {
+                e.is_ok_and(|e| {
+                    e.file_name().to_string_lossy().to_lowercase() == part.to_lowercase()
+                })
+            })
+        {
+            return Err(FormatError::Invalid(format!("Already exists: {relative}")));
+        }
+        path.push(part);
+        if parts.peek().is_some()
+            && !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir())
+        {
+            return Err(bad());
+        }
+    }
+    Ok(path)
+}
+
+pub fn save_additions(
+    manifest: &Path,
+    state: &ProjectState,
+    ids: &[Id],
+    new: &[Id],
+) -> Result<(), FormatError> {
+    validate_project(state)?;
+    let root = manifest
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("Project directory".into()))?;
+    let mut paths = HashSet::new();
+    for doc in &state.manifest.documents {
+        if !paths.insert(doc.path.to_lowercase()) {
+            return Err(FormatError::Invalid(format!(
+                "Duplicate filename: {}",
+                doc.path
+            )));
+        }
+        if new.contains(&doc.id) {
+            new_path(root, &doc.path)?;
+        }
+    }
+    save_group(manifest, state, Some(ids), new)
+}
+
+fn save_group(
+    manifest_path: &Path,
+    state: &ProjectState,
+    ids: Option<&[Id]>,
+    new: &[Id],
+) -> Result<(), FormatError> {
     let includes = |id| ids.is_none_or(|ids| ids.contains(&id));
     let root = manifest_path
         .parent()
@@ -1068,6 +1187,12 @@ pub fn save_documents(
     }
     let mut changed = Vec::new();
     for item in pending {
+        if new.contains(&item.id) && (item.path.try_exists()? || item.path.is_symlink()) {
+            return Err(FormatError::Invalid(format!(
+                "Destination occupied: {}",
+                item.path.display()
+            )));
+        }
         if !item.path.try_exists()? || fs::read(&item.path)? != item.bytes {
             changed.push(item);
         }
@@ -1115,14 +1240,104 @@ pub fn save_documents(
         &serde_json::to_vec_pretty(&intent)
             .map_err(|error| FormatError::Invalid(error.to_string()))?,
     )?;
-    for (item, entry) in pending.iter().zip(&intent.entries) {
-        save_bytes(
-            &item.path,
-            item.id,
-            entry.prior_revision.unwrap_or(0),
-            &item.bytes,
-            item.binary,
-        )?;
+    // Install a completed and synced temporary file exclusively. Keep track
+    // only of destinations actually created by this invocation.
+    let mut published = Vec::new();
+    let result = (|| -> Result<(), FormatError> {
+        for (item, entry) in pending.iter().zip(&intent.entries) {
+            if new.contains(&item.id) {
+                use std::io::Write;
+                let path = new_path(root, &entry.path)?;
+                let tmp = path.with_file_name(format!(".{}.pending", Id::new_v4()));
+                let mut f = fs::File::create_new(&tmp)?;
+                let created = (|| -> Result<(), FormatError> {
+                    f.write_all(&item.bytes)?;
+                    f.sync_all()?;
+                    let handle = same_file::Handle::from_file(f)?;
+                    fs::hard_link(&tmp, &path)?;
+                    published.push((item, entry, handle));
+                    Ok(())
+                })();
+                let _ = fs::remove_file(&tmp);
+                created?;
+                history::sync_parent(&path)?;
+                #[cfg(test)]
+                if published.len() == 1 {
+                    crate::save_crash_tests::after_addition(&path, &pending[1].path)?;
+                }
+            } else {
+                if !new.is_empty() && item.path == manifest_path {
+                    #[cfg(test)]
+                    crate::save_crash_tests::before_membership()?;
+                    for (doc, record, handle) in &published {
+                        if same_file::Handle::from_path(&doc.path)? != *handle
+                            || doc.path.is_symlink()
+                            || fs::read(&doc.path)? != doc.bytes
+                        {
+                            return Err(FormatError::Invalid(format!(
+                                "Changed during save: {}",
+                                record.path
+                            )));
+                        }
+                    }
+                    if Some(digest(&fs::read(manifest_path)?)) != entry.prior_hash {
+                        return Err(FormatError::Invalid("Project changed during save".into()));
+                    }
+                }
+                save_bytes(
+                    &item.path,
+                    item.id,
+                    entry.prior_revision.unwrap_or(0),
+                    &item.bytes,
+                    item.binary,
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        if new.is_empty() {
+            return Err(err);
+        }
+        let unchanged = |entry: &SaveEntry| {
+            fs::read(root.join(&entry.path)).is_ok_and(|b| Some(digest(&b)) == entry.prior_hash)
+        };
+        if intent.entries.last().is_some_and(unchanged) {
+            let mut clear = true;
+            for (item, entry, handle) in published {
+                if same_file::Handle::from_path(&item.path).as_ref().ok() != Some(&handle)
+                    || item.path.is_symlink()
+                    || !item.path.canonicalize().is_ok_and(|p| {
+                        p == root.canonicalize().unwrap_or_default().join(&entry.path)
+                    })
+                    || !fs::read(&item.path).is_ok_and(|b| b == item.bytes)
+                    || fs::remove_file(&item.path).is_err()
+                    || history::sync_parent(&item.path).is_err()
+                {
+                    clear = false;
+                }
+            }
+            if clear
+                && intent
+                    .entries
+                    .iter()
+                    .filter(|e| !new.contains(&e.document_id))
+                    .all(unchanged)
+            {
+                fs::remove_file(&intent_path)?;
+                history::sync_parent(&intent_path)?;
+                return Err(err);
+            }
+        }
+        return Err(FormatError::InterruptedSave(format!(
+            "{err}. Partial save: {}. Preserve these files and use copperfold recover prior-copy before retrying.",
+            intent
+                .entries
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
     }
     #[cfg(test)]
     crate::save_crash_tests::boundary("before_intent_removal");

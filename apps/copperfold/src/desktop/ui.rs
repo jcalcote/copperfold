@@ -921,7 +921,7 @@ impl DesktopApp {
             self.refreshed = Instant::now();
             return;
         }
-        match self.client.request(Operation::EditorSnapshot) {
+        match self.client.request(Operation::EditorDocuments) {
             Ok(response) => {
                 if self.tab == Tab::Pcb && self.dragging {
                     self.route_drag = None;
@@ -952,7 +952,9 @@ impl DesktopApp {
                 self.revision = Some(response.project_revision);
                 if let Some(value) = response.result {
                     match serde_json::from_value(value) {
-                        Ok((state, history)) => {
+                        Ok((state, history, pending, dirty)) => {
+                            self.documents.pending = pending;
+                            self.documents.dirty = dirty;
                             self.history_actions = history;
                             sync_component_draft(
                                 self.component_draft.as_mut(),
@@ -985,6 +987,33 @@ impl DesktopApp {
                                 .iter()
                                 .any(|s| s.file.is_some())
                                 .then(|| state.schematic.clone());
+                            let present = |tab: &Tab| match tab {
+                                Tab::Schematic => state.manifest.has(DocumentKind::Schematic),
+                                Tab::Pcb => state.manifest.has(DocumentKind::Pcb),
+                                Tab::OutputJob => state.manifest.has(DocumentKind::OutputJob),
+                                _ => true,
+                            };
+                            self.documents.tabs.retain(present);
+                            if !present(&self.tab) {
+                                if self.state.is_none() && self.documents.tabs.is_empty() {
+                                    if present(&Tab::Pcb) {
+                                        self.documents.tabs.push(Tab::Pcb);
+                                    } else if present(&Tab::OutputJob) {
+                                        self.documents.tabs.push(Tab::OutputJob);
+                                    }
+                                }
+                                self.tab = self
+                                    .documents
+                                    .tabs
+                                    .first()
+                                    .copied()
+                                    .unwrap_or(Tab::Schematic);
+                                self.reset_editor_interaction();
+                                self.documents.focus = self.documents.tabs.first().copied();
+                            }
+                            if self.documents.focus.as_ref().is_some_and(|t| !present(t)) {
+                                self.documents.focus = None;
+                            }
                             self.documents.tabs.retain(|t| !matches!(t,Tab::Child(id) if !state.manifest.documents.iter().any(|d|d.id==*id)));
                             if matches!(self.tab,Tab::Child(id) if !state.manifest.documents.iter().any(|d|d.id==id))
                             {
@@ -1091,6 +1120,10 @@ impl DesktopApp {
     }
 
     fn select_tab(&mut self, tab: Tab) {
+        if !matches!(tab, Tab::Drawing(_)) && self.document_id(tab).is_none() {
+            self.status = "Add the requested document to this project first.".into();
+            return;
+        }
         if self.tab != tab && !self.flush_drawing() {
             return;
         }
@@ -1249,6 +1282,9 @@ impl DesktopApp {
             operation,
             Operation::SaveAll | Operation::SaveDocument { .. }
         ) {
+            if self.name_before_save(&operation) {
+                return;
+            }
             self.git.refresh = true;
         }
         match self.client.request(operation) {
@@ -1334,6 +1370,14 @@ impl DesktopApp {
     }
 
     fn propose(&mut self) {
+        if let Some(s) = &self.state
+            && let Err(e) = s
+                .manifest
+                .require(&[DocumentKind::Schematic, DocumentKind::Pcb])
+        {
+            self.status = e;
+            return;
+        }
         match self.client.propose_eco() {
             Ok(proposal) => {
                 self.eco_checks.clear();
@@ -1573,6 +1617,7 @@ impl DesktopApp {
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 if active && self.tab!=Tab::OutputJob && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
+                    self.new_documents(ui);
                     if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
                     if active && ui.button("Draftsman Document…").clicked(){self.new_drawing=Some(0);ui.close();}
                     if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
@@ -1604,6 +1649,10 @@ impl DesktopApp {
                     )
                     .clicked()
                 {
+                    self.save_tab(self.tab);
+                    ui.close();
+                }
+                if active && self.unnamed(self.tab) && ui.button("Save As…").clicked() {
                     self.save_tab(self.tab);
                     ui.close();
                 }
@@ -1748,6 +1797,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
+                ui.menu_button("Add New to Project",|ui|self.new_documents(ui));
                 if active && self.tab.is_design(){ self.release_button(ui); }
                 self.add_child_button(ui);
                 if active && ui.button("ActiveBOM…").clicked(){self.bom=Some(Default::default());ui.close();}
@@ -2086,6 +2136,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 project_name
             };
             self.git.summary(ui);
+            if ui.small_button("Save").clicked() {
+                if let Some(tab) = self.documents.focus {
+                    if let Some(document_id) = self.document_id(tab) {
+                        self.request(Operation::SaveDocument { document_id });
+                    }
+                } else {
+                    self.request(Operation::SaveDocument {
+                        document_id: project_id,
+                    });
+                }
+            }
             if ui.small_button("Validate Project").clicked() {
                 self.check(Operation::ErcRun);
             }
@@ -2117,6 +2178,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     ui.close();
                 }
                 ui.menu_button("Add New to Project", |ui| {
+                    self.new_documents(ui);
                     if ui.button("Draftsman Document…").clicked() {
                         self.new_drawing = Some(0);
                         ui.close();
@@ -2170,7 +2232,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .show(ui, |ui| {
                     for document in &documents {
                         if document.kind == DocumentKind::OutputJob {
-                            self.document_entry(ui, Tab::OutputJob);
+                            egui::CollapsingHeader::new("Output Job Files")
+                                .default_open(true)
+                                .show(ui, |ui| self.document_entry(ui, Tab::OutputJob));
                         }
                     }
                 });
@@ -2198,14 +2262,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 });
             ui.separator();
             self.variant_project_tree(ui);
-            if let Some(count) = physical_count {
+            if !documents.iter().any(|d| d.kind == DocumentKind::Schematic) {
+                ui.small("No schematic");
+            } else if let Some(count) = physical_count {
                 ui.small(format!(
                     "{schematic_count} symbols · {count} physical parts"
                 ));
             } else {
                 ui.small(format!("{schematic_count} schematic parts"));
             }
-            ui.small(format!("{pcb_count} PCB parts · {net_count} nets"));
+            if documents.iter().any(|d| d.kind == DocumentKind::Pcb) {
+                ui.small(format!("{pcb_count} PCB parts · {net_count} nets"));
+            } else {
+                ui.small("No PCB");
+            }
         }
     }
 
@@ -6398,6 +6468,7 @@ impl eframe::App for DesktopApp {
         self.simulation_window(ui.ctx());
         self.rename_dialog(ui.ctx());
         self.close_dialog(ui.ctx());
+        self.naming_dialog(ui.ctx());
         self.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());
         self.planning_dialog(ui.ctx());

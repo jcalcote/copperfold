@@ -73,7 +73,7 @@ pub struct Constraint {
     pub unit: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,10 +94,15 @@ pub struct OutputJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectState {
     pub manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Schematic::inactive")]
     pub schematic: Schematic,
+    #[serde(default, skip_serializing_if = "Pcb::inactive")]
     pub pcb: Pcb,
+    #[serde(default, skip_serializing_if = "SymbolLibrary::inactive")]
     pub symbols: SymbolLibrary,
+    #[serde(default, skip_serializing_if = "FootprintLibrary::inactive")]
     pub footprints: FootprintLibrary,
+    #[serde(default, skip_serializing_if = "OutputJob::inactive")]
     pub output_job: OutputJob,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub drawings: BTreeMap<Id, DrawingFile>,
@@ -278,4 +283,87 @@ pub struct Alternate {
     pub manufacturer: String,
     pub mpn: String,
     pub source: String,
+}
+
+impl Schematic {
+    fn inactive(&self) -> bool {
+        self.id.is_nil()
+    }
+}
+
+impl SymbolLibrary {
+    fn inactive(&self) -> bool {
+        self.id.is_nil()
+    }
+}
+
+impl FootprintLibrary {
+    fn inactive(&self) -> bool {
+        self.id.is_nil()
+    }
+}
+
+impl Pcb {
+    fn inactive(&self) -> bool {
+        self.id.is_nil()
+    }
+}
+
+impl OutputJob {
+    fn inactive(&self) -> bool {
+        self.id.is_nil()
+    }
+}
+
+impl Manifest {
+    pub fn has(&self, kind: DocumentKind) -> bool {
+        self.documents.iter().any(|d| d.kind == kind)
+    }
+    pub fn require(&self, kinds: &[DocumentKind]) -> Result<(), String> {
+        for &k in kinds {
+            if !self.has(k) {
+                return Err(format!(
+                    "Add {} to this project first.",
+                    match k {
+                        DocumentKind::Pcb => "a PCB",
+                        DocumentKind::Schematic => "a schematic",
+                        DocumentKind::OutputJob => "an Output Job File",
+                        _ => "a schematic or PCB",
+                    }
+                ));
+            }
+        }
+        Ok(())
+    }
+    const MEMBERSHIP: &str = "extension.copperfold_membership";
+    fn absence(&self) -> Option<BTreeMap<String, String>> {
+        use DocumentKind::*;
+        let absent = [Schematic, Pcb, SymbolLibrary, FootprintLibrary, OutputJob]
+            .into_iter()
+            .filter(|&k| !self.has(k))
+            .map(|k| format!("{k:?}"))
+            .collect::<Vec<_>>();
+        (!absent.is_empty()).then(|| {
+            BTreeMap::from([
+                ("version".into(), "1".into()),
+                ("absent".into(), format!("\"{}\"", absent.join(","))),
+            ])
+        })
+    }
+    pub fn update_membership(&mut self) {
+        if let Some(entries) = self.absence() {
+            self.extensions.insert(Self::MEMBERSHIP.into(), entries);
+        } else {
+            self.extensions.remove(Self::MEMBERSHIP);
+        }
+    }
+    pub fn valid_membership(&self) -> bool {
+        use DocumentKind::*;
+        let resources = self.has(Schematic) || self.has(Pcb);
+        self.extensions.get(Self::MEMBERSHIP) == self.absence().as_ref()
+            && (!self.has(Drawing) || self.has(Pcb))
+            && resources == self.has(SymbolLibrary)
+            && resources == self.has(FootprintLibrary)
+            && !self.documents.iter().any(|d| d.id.is_nil())
+    }
 }

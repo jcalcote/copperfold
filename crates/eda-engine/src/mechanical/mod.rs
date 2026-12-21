@@ -330,6 +330,9 @@ pub(crate) fn footprint_model(
 }
 impl Scene {
     pub fn build(s: &ProjectState, variant: Option<Id>) -> Result<Self> {
+        s.manifest
+            .require(&[eda_model::DocumentKind::Pcb])
+            .map_err(anyhow::Error::msg)?;
         let rules = rules(s);
         let [thick, height, gap] = rules;
         ensure!((0.01..=50.).contains(&thick), "Invalid board thickness");

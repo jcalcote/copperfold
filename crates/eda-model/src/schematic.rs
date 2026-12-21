@@ -28,7 +28,7 @@ pub const STANDARD_PAPER: &[(&str, i64, i64)] = &[
     paper("ANSI E", 11176, 8636),
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schematic {
     pub id: Id,
     pub revision: u64,
@@ -1347,7 +1347,7 @@ pub struct CatalogPart {
     pub symbol_id: Id,
     pub footprint_id: Id,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolLibrary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solutions: Vec<crate::sourcing::Solutions>,
@@ -1360,7 +1360,7 @@ pub struct SymbolLibrary {
     pub symbols: Vec<Symbol>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintLibrary {
     pub id: Id,
     pub revision: u64,

@@ -763,6 +763,9 @@ impl Book {
         Ok(())
     }
     pub fn render(&self, s: &ProjectState) -> Result<Vec<Page>> {
+        s.manifest
+            .require(&[eda_model::DocumentKind::Pcb])
+            .map_err(anyhow::Error::msg)?;
         ensure!(!self.documents.is_empty(), "Create a drawing first");
         self.documents
             .iter()

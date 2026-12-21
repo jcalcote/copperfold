@@ -147,7 +147,7 @@ impl DesktopApp {
         if let Some((_, ratio)) = l.split {
             self.panes.fraction = ratio.clamp(0.18, 0.82);
             for tab in [Tab::Schematic, Tab::Pcb] {
-                if !self.documents.tabs.contains(&tab) {
+                if self.document_id(tab).is_some() && !self.documents.tabs.contains(&tab) {
                     self.documents.tabs.push(tab);
                 }
             }

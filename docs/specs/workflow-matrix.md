@@ -1783,3 +1783,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - Result. Created and edited local parameters, saved and reopened a two-sheet project and checked resolved PDF text, stale rejection and undo/redo. Very long values can require zoom for legibility.
 - Interaction. Checked first-launch Preferences, desktop Default Locations, all three New entries, Project Options via menu, panel button, project context and idle schematic O, direct edits and properties, spreadsheet paste, Refresh, dirty ERC interlock and visible title updates. Windows/macOS, broader preferences, other parameter consumers and hosted sources remain unverified.
+
+### W01 / PRJ-001 · Empty local project and first documents · 2026-12-21
+
+[Public tutorials and E1–6 acceptance criteria](retro-01-empty.md) · [review and test record](../verification/retro-01-empty.md). Linux X11 on disposable native projects.
+
+- **Design result.** Filter reopened with a wired 10k resistor before PCB creation. Adding a PCB gave a 152.4 × 101.6 mm outline. One ECO added R1. Reopening and comparing gave zero changes. Board-first retained board bytes when adding a sheet. Adding an Output Job first retained settings without creating board data. All 31 subsets of missing standard references were rejected on tagged Power IO copies.
+- **Interaction.** Exercised Empty, context Schematic, Project menu PCB, File menu Output Job File, PCB and Schematic, native Browse, Escape, conflict and retry, Recent, Undo/Redo, Validate and Execute. Distinguished active-editor Save from focused Projects Save with two dirty sources and separate hash checks. First save collects all draft names together. Copperfold supports one root board and one file containing multiple logical jobs. Additional menu permutations, other native platforms and live Altium comparison remain unverified.

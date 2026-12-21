@@ -48,6 +48,10 @@ pub fn export(
     path: &Path,
     settings: Settings,
 ) -> Result<Report> {
+    state
+        .manifest
+        .require(&[eda_model::DocumentKind::Pcb])
+        .map_err(anyhow::Error::msg)?;
     ensure!(
         path.file_name().is_some() && path.to_str().is_some_and(|p| !p.trim().is_empty()),
         "Choose a new output file"

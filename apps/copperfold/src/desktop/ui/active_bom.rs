@@ -160,6 +160,10 @@ impl DesktopApp {
         let (Some(mut d), Some(rev)) = (self.bom.take(), self.revision) else {
             return;
         };
+        if self.state.as_ref().is_some_and(|s| s.schematic.id.is_nil()) {
+            self.status = "Add a schematic before opening ActiveBOM.".into();
+            return;
+        }
         if self.sourcing.open {
             self.bom = Some(d);
             return;

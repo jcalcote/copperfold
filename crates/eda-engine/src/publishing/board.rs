@@ -142,6 +142,9 @@ impl Board {
     }
 }
 pub fn print(s: &ProjectState, settings: &Print) -> Result<Page> {
+    s.manifest
+        .require(&[eda_model::DocumentKind::Pcb])
+        .map_err(anyhow::Error::msg)?;
     let b = Board::new(s, settings.mirror)?;
     let mut f = settings.clone();
     f.paper.get_or_insert([297., 210.]);

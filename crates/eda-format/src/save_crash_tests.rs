@@ -133,3 +133,98 @@ fn retained_text_history_uses_prior_revision_and_keeps_ten_complete_versions() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+pub(super) fn after_addition(first: &Path, next: &Path) -> std::io::Result<()> {
+    boundary("crash_after_first");
+    match env::var("EDA_TEST_CRASH_STAGE").as_deref() {
+        Ok("occupied") => fs::write(next, b"foreign"),
+        Ok("changed") => {
+            fs::write(first, b"changed")?;
+            Err(std::io::Error::other("changed after first"))
+        }
+        Ok("fail_after_first") => Err(std::io::Error::other("after first")),
+        _ => Ok(()),
+    }
+}
+pub(super) fn before_membership() -> std::io::Result<()> {
+    if env::var("EDA_TEST_CRASH_STAGE").as_deref() == Ok("fail_before_manifest") {
+        return Err(std::io::Error::other("before manifest"));
+    }
+    Ok(())
+}
+
+#[test]
+fn addition_child() {
+    let Some(path) = env::var_os("EDA_TEST_ADDITION") else {
+        return;
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&source).unwrap();
+    let documents: Vec<_> = state.manifest.documents.iter().map(|d| d.id).collect();
+    let mut ids = documents.clone();
+    ids.push(state.manifest.id);
+    assert!(crate::project_io::save_additions(Path::new(&path), &state, &ids, &documents).is_err());
+}
+
+#[test]
+fn first_publication_preserves_prior_membership_and_foreign_changes() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut previous = load_project(&source).unwrap().manifest;
+    let docs = std::mem::take(&mut previous.documents);
+    previous.update_membership();
+    for stage in [
+        "occupied",
+        "changed",
+        "fail_after_first",
+        "fail_before_manifest",
+        "crash_after_first",
+        "before_intent_removal",
+    ] {
+        let dir = env::temp_dir().join(format!("eda-first-{}", Id::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("Filter.edaproj");
+        fs::write(&path, crate::manifest::write_project(&previous).unwrap()).unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "save_crash_tests::addition_child"])
+            .env("EDA_TEST_ADDITION", &path)
+            .env("EDA_TEST_CRASH_STAGE", stage)
+            .output()
+            .unwrap();
+        let crashed = matches!(stage, "crash_after_first" | "before_intent_removal");
+        assert_eq!(
+            output.status.code(),
+            Some(if crashed { 86 } else { 0 }),
+            "{stage} {output:?}"
+        );
+        let first = dir.join(&docs[0].path);
+        if stage == "before_intent_removal" {
+            assert_eq!(load_project(&path).unwrap().manifest.documents, docs);
+        } else if crashed || stage == "changed" {
+            let message = load_project(&path).unwrap_err().to_string();
+            assert!(
+                message.contains(&docs[0].path) && message.contains("prior-copy"),
+                "{message}"
+            );
+            let copy = dir.join("recovered");
+            recover_prior_copy(&path, &copy).unwrap();
+            assert_eq!(
+                load_project(&copy.join("Filter.edaproj")).unwrap().manifest,
+                previous
+            );
+            if stage == "changed" {
+                assert_eq!(fs::read(first).unwrap(), b"changed");
+            }
+        } else {
+            assert_eq!(load_project(&path).unwrap().manifest, previous);
+            assert!(!first.exists());
+            if stage == "occupied" {
+                assert_eq!(fs::read(dir.join(&docs[1].path)).unwrap(), b"foreign");
+            } else {
+                assert!(docs.iter().all(|d| !dir.join(&d.path).exists()));
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

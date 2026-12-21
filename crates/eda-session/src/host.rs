@@ -183,9 +183,58 @@ fn dispatch(
             "owner handshake failed",
         );
     }
+    use eda_model::DocumentKind::*;
+    let dependencies: &[_] = match &request.operation {
+        Operation::Release {
+            action: Release::Cancel,
+            ..
+        } => &[],
+        Operation::Release { .. } => &[Schematic, Pcb, OutputJob],
+        Operation::OutputsGenerate { .. } => &[OutputJob],
+        Operation::ErcRun => &[Schematic],
+        Operation::EcoPropose | Operation::EcoValidate { .. } => &[Schematic, Pcb],
+        Operation::DirectReport { choices, .. }
+            if matches!(
+                choices.generator,
+                eda_model::outputs::Generator::Bom
+                    | eda_model::outputs::Generator::Consolidated
+                    | eda_model::outputs::Generator::Variants
+            ) =>
+        {
+            &[Schematic]
+        }
+        Operation::DrcRun
+        | Operation::DirectFabrication { .. }
+        | Operation::DirectReport { .. }
+        | Operation::Ipc2581 { .. }
+        | Operation::ResolveRules { .. }
+        | Operation::ProbeReport { .. } => &[Pcb],
+        Operation::LocalVersions { document_id }
+        | Operation::RestoreLocalVersion { document_id, .. }
+        | Operation::FilterObjects { document_id, .. }
+            if !engine
+                .snapshot()
+                .manifest
+                .documents
+                .iter()
+                .any(|d| d.id == *document_id) =>
+        {
+            return Response::error(
+                request.request_id,
+                revision,
+                "MissingDocument",
+                "Unknown document",
+            );
+        }
+        _ => &[],
+    };
+    if let Err(e) = engine.snapshot().manifest.require(dependencies) {
+        return Response::error(request.request_id, revision, "MissingDocument", e);
+    }
     let saving = matches!(
         &request.operation,
-        Operation::SaveDrawingAs { .. }
+        Operation::SaveNamed { .. }
+            | Operation::SaveDrawingAs { .. }
             | Operation::RenameDocument { .. }
             | Operation::SaveAll
             | Operation::SaveDocument { .. }
@@ -407,11 +456,128 @@ fn dispatch_editor(
     request: Request,
 ) -> Response {
     let revision = engine.revision();
+    if let Operation::AddDocument {
+        expected_revision,
+        kind,
+        name,
+        page,
+    } = request.operation
+    {
+        if expected_revision != revision {
+            return Response::error(
+                request.request_id,
+                revision,
+                "StaleRevision",
+                "Project changed before addition",
+            );
+        }
+        if name.is_none() && request.origin != eda_engine::undo::Origin::Desktop {
+            return Response::error(
+                request.request_id,
+                revision,
+                "NameRequired",
+                "Supply a project-relative document name",
+            );
+        }
+        return match engine.add_document(manifest_path, kind, name.as_deref(), page.map(|p| *p)) {
+            Ok(doc) => Response::ok(request.request_id, engine.revision(), doc),
+            Err(e) => Response::error(request.request_id, revision, "AddFailed", e.to_string()),
+        };
+    }
+    if !engine.pending().is_empty() {
+        let mut names = Default::default();
+        let choices = match &request.operation {
+            Operation::SaveDrawingAs { .. } => {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "NameRequired",
+                    "Save new documents before drawing Save As.",
+                );
+            }
+            Operation::SaveAll => {
+                Some((engine.dirty_documents().iter().copied().collect(), vec![]))
+            }
+            Operation::SaveDocument { document_id } => Some((vec![*document_id], vec![])),
+            Operation::SaveNamed {
+                expected_revision,
+                save,
+                discard,
+                ..
+            }
+            | Operation::ResolveDocuments {
+                expected_revision,
+                save,
+                discard,
+            } => {
+                let mut seen = std::collections::HashSet::new();
+                if *expected_revision != revision
+                    || !save
+                        .iter()
+                        .chain(discard)
+                        .all(|id| engine.dirty_documents().contains(id) && seen.insert(*id))
+                {
+                    return Response::error(
+                        request.request_id,
+                        revision,
+                        "StaleRevision",
+                        "Document selection changed. Review your choices again.",
+                    );
+                }
+                if let Operation::SaveNamed { names: n, .. } = &request.operation {
+                    if request.origin != eda_engine::undo::Origin::Desktop {
+                        return Response::error(
+                            request.request_id,
+                            revision,
+                            "NameRequired",
+                            "Name interactive drafts from the editor.",
+                        );
+                    }
+                    names = n.clone();
+                }
+                Some((save.clone(), discard.clone()))
+            }
+            _ => None,
+        };
+        if let Some((save, discard)) = choices {
+            let touched = engine
+                .related_documents(&save)
+                .into_iter()
+                .chain(engine.related_documents(&discard))
+                .any(|id| {
+                    id == engine.snapshot().manifest.id || engine.pending().contains_key(&id)
+                });
+            if touched {
+                return match engine.resolve_pending(manifest_path, &save, &discard, &names) {
+                    Ok(()) => Response::ok(request.request_id, engine.revision(), true),
+                    Err(e) => {
+                        Response::error(request.request_id, revision, "SaveFailed", e.to_string())
+                    }
+                };
+            }
+        }
+    }
     match request.operation {
+        Operation::SaveNamed { .. } | Operation::AddDocument { .. } => Response::error(
+            request.request_id,
+            revision,
+            "StaleRevision",
+            "Review the new documents again",
+        ),
         Operation::Release { .. } | Operation::VersionControl { .. } => unreachable!(),
         Operation::ProjectGet => {
             Response::ok(request.request_id, revision, &engine.snapshot().manifest)
         }
+        Operation::EditorDocuments => Response::ok(
+            request.request_id,
+            revision,
+            (
+                engine.snapshot(),
+                engine.history_actions(),
+                engine.pending(),
+                engine.dirty_documents(),
+            ),
+        ),
         Operation::EditorSnapshot => Response::ok(
             request.request_id,
             revision,
@@ -761,6 +927,11 @@ fn dispatch_editor(
             }
         }
         Operation::SaveDocument { document_id } => {
+            if document_id == engine.snapshot().manifest.id
+                && !engine.dirty_documents().contains(&document_id)
+            {
+                return Response::ok(request.request_id, revision, true);
+            }
             let group = engine.related_documents(&[document_id]);
             let saved = if group.len() == 1 {
                 save_one(manifest_path, engine.snapshot(), document_id)

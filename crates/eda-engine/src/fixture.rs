@@ -857,3 +857,27 @@ pub fn empty_project(name: &str) -> ProjectState {
     }
     state
 }
+
+/// A local PCB project with no documents, catalog or design defaults.
+pub fn project_only(name: &str) -> ProjectState {
+    let mut manifest = Manifest {
+        id: Id::new_v4(),
+        name: name.into(),
+        format_version: 1,
+        revision: 0,
+        documents: vec![],
+        constraints: vec![],
+        extensions: Default::default(),
+        variants: Default::default(),
+    };
+    manifest.update_membership();
+    ProjectState {
+        manifest,
+        schematic: Default::default(),
+        pcb: Default::default(),
+        symbols: Default::default(),
+        footprints: Default::default(),
+        drawings: Default::default(),
+        output_job: Default::default(),
+    }
+}

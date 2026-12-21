@@ -51,7 +51,12 @@ pub fn run(arguments: &[String]) -> Result<()> {
         .context("attach to project owner")?;
     if matches!(action.as_str(), "sim-parts" | "simulate" | "sim-verify") {
         use eda_engine::simulation;
-        let parts = simulation::catalog(&client.snapshot()?);
+        let state = client.snapshot()?;
+        state
+            .manifest
+            .require(&[eda_model::DocumentKind::Schematic])
+            .map_err(anyhow::Error::msg)?;
+        let parts = simulation::catalog(&state);
         if action == "sim-parts" {
             println!("{}", serde_json::to_string_pretty(&parts)?);
         } else {
@@ -140,6 +145,17 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 action,
                 stamp: String::new(),
                 expected_revision: client.request(Operation::DocumentStatus)?.project_revision,
+            })?
+        }
+        "add-document" => {
+            let [kind, name] = rest else {
+                bail!("Expected schematic, pcb or output_job and a project-relative name")
+            };
+            client.request(Operation::AddDocument {
+                expected_revision: client.request(Operation::ProjectGet)?.project_revision,
+                kind: serde_json::from_value(serde_json::json!(kind))?,
+                name: Some(name.clone()),
+                page: None,
             })?
         }
         "project" => client.request(Operation::ProjectGet)?,
@@ -265,7 +281,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
     };
     if matches!(
         action.as_str(),
-        "apply-eco" | "library-import" | "step-attach"
+        "add-document" | "apply-eco" | "library-import" | "step-attach"
     ) && host.is_some()
         && response.error_code.is_none()
     {
@@ -275,12 +291,10 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
     }
     println!("{}", serde_json::to_string_pretty(&response)?);
-    if matches!(
-        action.as_str(),
-        "ipc2581" | "local-release" | "step-attach" | "library-import" | "testpoints" | "filter"
-    ) && let Some(error) = response.error_message
-    {
-        bail!("{error}");
+    // Findings belong to a successfully completed check. An owner error
+    // means the operation itself failed, even with a valid JSON response.
+    if let Some(code) = response.error_code {
+        bail!("{}", response.error_message.unwrap_or(code));
     }
     drop(host);
     Ok(())

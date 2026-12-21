@@ -7,7 +7,21 @@ Altium uses a text project file that references separate binary design documents
 
 ## Directory and names
 
-The reference project lives in one directory. The first release uses `*.edaproj` (manifest), `*.edasch` (schematic), `*.edapcb` (board), `*.edaschlib` (symbols), `*.edapcblib` (footprints), and `*.edaoutjob` (output settings). Paths in the manifest are relative to its directory, use `/` as separator, and may not escape through `..` or a symlink. The working directory also contains `.eda/history/` and, only during Save All, `.eda/save-all.intent`. These are local recovery files, not design documents. A project may move as a directory without rewriting references.
+The reference project lives in one directory. The first release uses `*.edaproj` (manifest), `*.edasch` (schematic), `*.edapcb` (board), `*.edaschlib` (symbols), `*.edapcblib` (footprints), and `*.edaoutjob` (output settings). Paths in the manifest are relative to its directory, use `/` as separator, and may not escape through `..` or a symlink. The working directory also contains `.eda/history/` and, during grouped saves, `.eda/save-all.intent`. These are local recovery files, not design documents. A project may move as a directory without rewriting references.
+
+## Intentional absence and first publication
+
+[PRJ-001 R01c](retro-01-empty.md), 2026-12-21. A partial project declares the ordered subset of missing roles in the versioned extension below. This example describes an empty project.
+
+```ini
+[extension.copperfold_membership]
+absent = "Schematic,Pcb,SymbolLibrary,FootprintLibrary,OutputJob"
+version = 1
+```
+
+A schematic or PCB requires both linked libraries. Loading checks the exact declaration against the references and opens every listed document. The last addition removes the extension. An undeclared missing role, missing listed file or missing root among child files fails loading. Complete projects retain the original representation.
+
+First-save destinations are new files in the project directory or existing ordinary subdirectories. The owner preflights the group, persists `.eda/save-all.intent`, installs synced new files with exclusive hard links and replaces the manifest last. A filesystem without hard-link support fails the save. Existing named edits retain their usual individual replacements. Before manifest publication an ordinary error removes only new files whose identities and contents still match this operation. Changed files and ambiguous partial saves remain for inspection. After interruption, inspect the paths with `copperfold recover inspect <manifest>` and reconstruct the verified prior membership using `copperfold recover prior-copy <manifest> <new-directory>`. Keep the original directory for comparison. An intent with every target verified can reopen normally.
 
 ## Text manifest, version 1
 

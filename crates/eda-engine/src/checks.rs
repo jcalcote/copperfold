@@ -23,6 +23,12 @@ fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: Str
 }
 
 pub fn erc(state: &ProjectState) -> Vec<Finding> {
+    if let Err(e) = state
+        .manifest
+        .require(&[eda_model::DocumentKind::Schematic])
+    {
+        return vec![finding("MISSING_DOCUMENT", state.manifest.id, vec![], e)];
+    }
     let mut findings = electrical::source(state);
     let mut pairs = Vec::new();
     let physical = crate::channels::expanded(state);
@@ -822,6 +828,9 @@ mod board_rules;
 mod surface;
 
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
+    if let Err(e) = state.manifest.require(&[eda_model::DocumentKind::Pcb]) {
+        return vec![finding("MISSING_DOCUMENT", state.manifest.id, vec![], e)];
+    }
     let document_id = state.pcb.id;
     let rules = constraints(state);
     let shapes = copper(state);

@@ -214,6 +214,13 @@ pub fn prepare(
     bypass: bool,
     mut progress: impl FnMut(&str) -> Result<()>,
 ) -> Result<Prepared> {
+    s.manifest
+        .require(&[
+            eda_model::DocumentKind::Schematic,
+            eda_model::DocumentKind::Pcb,
+            eda_model::DocumentKind::OutputJob,
+        ])
+        .map_err(anyhow::Error::msg)?;
     progress("Prepare · checking saved project and destination")?;
     let dest = destination(s, &config)?;
     paths::available(&dest)?;

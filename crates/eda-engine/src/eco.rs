@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EcoProposal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
     pub id: Id,
     pub project_revision: ProjectRevision,
     pub schematic_revision: u64,
@@ -198,6 +200,26 @@ pub fn mapped_footprint_pad(
 }
 
 pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
+    let mut proposal = EcoProposal {
+        unavailable: state
+            .manifest
+            .require(&[
+                eda_model::DocumentKind::Schematic,
+                eda_model::DocumentKind::Pcb,
+            ])
+            .err(),
+        id: Id::new_v4(),
+        project_revision: revision,
+        schematic_revision: state.schematic.revision,
+        symbol_revision: state.symbols.revision,
+        footprint_revision: state.footprints.revision,
+        constraint_revision: state.manifest.revision,
+        pcb_revision: state.pcb.revision,
+        rows: vec![],
+    };
+    if proposal.unavailable.is_some() {
+        return proposal;
+    }
     let physical = crate::channels::expanded(state);
     let state = physical.as_ref();
     let mut rows = Vec::new();
@@ -678,16 +700,7 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
         }
     }
     order_width_updates(&mut rows[first_rule..], &state.pcb.applied_constraints);
-    let mut proposal = EcoProposal {
-        id: Id::new_v4(),
-        project_revision: revision,
-        schematic_revision: state.schematic.revision,
-        symbol_revision: state.symbols.revision,
-        footprint_revision: state.footprints.revision,
-        constraint_revision: state.manifest.revision,
-        pcb_revision: state.pcb.revision,
-        rows,
-    };
+    proposal.rows = rows;
     crate::signals::propose(state, &mut proposal);
     proposal
 }
@@ -843,6 +856,12 @@ fn seed_lengths(state: &mut ProjectState, footprint: Id, pads: &[PcbPad]) {
 }
 
 pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id]) -> EcoExecution {
+    if proposal.unavailable.is_some() || state.schematic.id.is_nil() || state.pcb.id.is_nil() {
+        return EcoExecution {
+            executed: vec![],
+            pending: enabled.to_vec(),
+        };
+    }
     let mut executed = Vec::new();
     let mut pending = Vec::new();
     for (row, check) in proposal.rows.iter().zip(validate_rows(proposal, enabled)) {

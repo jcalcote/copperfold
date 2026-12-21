@@ -1,0 +1,616 @@
+use eda_engine::{Command, Coordinate, fixture, undo::Origin};
+use eda_format::project_io::{load_project, save_all};
+use eda_model::{DocumentKind::*, Id, Unit};
+use eda_session::{
+    host::Host,
+    ipc::{Client, Operation},
+    owner::SessionMode,
+};
+use std::fs;
+#[test]
+fn empty_to_named_sheet_to_update_pcb() {
+    let root = std::env::temp_dir().join(format!("filter-{}", Id::new_v4()));
+    let path = root.join("Filter.edaproj");
+    let s = fixture::project_only("Filter");
+    save_all(&path, &s).unwrap();
+    assert_eq!(s, load_project(&path).unwrap());
+    let open = || {
+        let h = Host::start(&path, SessionMode::Visible).unwrap();
+        (h, Client::attach_as(&path, Origin::Desktop).unwrap())
+    };
+    let (host, c) = open();
+    let get = |op| c.request(op).unwrap();
+    let revision = get(Operation::Snapshot).project_revision;
+    assert!(
+        get(Operation::Snapshot)
+            .result
+            .unwrap()
+            .get("pcb")
+            .is_none()
+    );
+    for op in [
+        Operation::ErcRun,
+        Operation::DrcRun,
+        Operation::EcoPropose,
+        Operation::OutputsGenerate {
+            destination: root.join("out"),
+            checked_revision: revision,
+        },
+    ] {
+        assert_eq!(get(op).error_code.as_deref(), Some("MissingDocument"));
+    }
+    assert!(!root.join("out").exists());
+    let add = Operation::AddDocument {
+        expected_revision: revision,
+        kind: Schematic,
+        name: None,
+        page: None,
+    };
+    assert!(get(add.clone()).error_message.is_none());
+    assert_eq!(get(add).error_code.as_deref(), Some("StaleRevision"));
+    assert!(get(Operation::ErcRun).error_message.is_none());
+    assert!(get(Operation::SaveAll).error_message.is_some());
+    assert!(load_project(&path).unwrap().manifest.documents.is_empty());
+    let draft = c.snapshot().unwrap();
+    let sheet = draft.schematic.sheets[0].id;
+    let mm = |v: &str| Coordinate {
+        x: v.into(),
+        y: "50".into(),
+        unit: Unit::Millimeter,
+    };
+    let exec = |cmd| {
+        let r = c
+            .execute(get(Operation::ProjectGet).project_revision, cmd)
+            .unwrap();
+        assert_eq!(r.error_message, None);
+        c.last_command_result(r).unwrap().transaction_id.unwrap()
+    };
+    exec(Command::AddComponent {
+        catalog_part: None,
+        package_id: None,
+        mirrored: false,
+        cut_wire: None,
+        sheet_id: sheet,
+        symbol_id: draft.symbols.symbols[0].id,
+        footprint_id: Some(draft.footprints.footprints[0].id),
+        designator: "J1".into(),
+        value: "Filter".into(),
+        rotation: 0,
+        position: mm("50"),
+    });
+    let transaction_id = exec(Command::PlaceWire {
+        sheet_id: sheet,
+        vertices: vec![mm("5"), mm("10")],
+    });
+    exec(Command::Undo { transaction_id });
+    exec(Command::Redo { transaction_id });
+    fs::create_dir(root.join("src")).unwrap();
+    let save = |name: &str| {
+        get(Operation::SaveNamed {
+            expected_revision: get(Operation::ProjectGet).project_revision,
+            save: vec![draft.schematic.id],
+            discard: vec![],
+            names: [(draft.schematic.id, name.into())].into(),
+        })
+    };
+    fs::write(root.join("Taken.edasch"), b"foreign").unwrap();
+    for bad in [
+        "../bad",
+        "NUL",
+        "Taken",
+        "src//bad",
+        "missing/Filter",
+        "src/con.txt",
+    ] {
+        assert!(save(bad).error_message.is_some(), "{bad}");
+    }
+    assert_eq!(fs::read(root.join("Taken.edasch")).unwrap(), b"foreign");
+    assert_eq!(save("src/Filter").error_message, None);
+    drop(host);
+    let saved = load_project(&path).unwrap();
+    assert_eq!(saved.schematic.sheets[0].id, sheet);
+    assert_eq!(saved.schematic.wires.len(), 1);
+    assert!(!saved.schematic.bindings.is_empty());
+    assert!(!saved.manifest.has(Pcb));
+    let (host, c) = open();
+    let get = |op| c.request(op).unwrap();
+    let op = || Operation::AddDocument {
+        expected_revision: get(Operation::ProjectGet).project_revision,
+        kind: Pcb,
+        name: Some("src/Filter".into()),
+        page: None,
+    };
+    assert_eq!(get(op()).error_message, None);
+    assert!(get(op()).error_message.is_some());
+    let proposal = c.propose_eco().unwrap();
+    assert!(!proposal.rows.is_empty());
+    assert_eq!(
+        c.execute(
+            proposal.project_revision,
+            Command::ApplyEco {
+                enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+                proposal
+            }
+        )
+        .unwrap()
+        .error_message,
+        None
+    );
+    assert_eq!(get(Operation::SaveAll).error_message, None);
+    drop(host);
+    let both = load_project(&path).unwrap();
+    assert_eq!(both.pcb.components.len(), 1);
+    assert_eq!(
+        both.pcb.board.outline[2],
+        eda_model::Point::new(60_000_000, 40_000_000)
+    );
+    assert!(!both.manifest.has(OutputJob));
+    assert!(eda_engine::eco::propose(&both, revision).rows.is_empty());
+    fs::remove_file(root.join("src/Filter.edapcb")).unwrap();
+    assert!(load_project(&path).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn board_first_and_discard_group_preserve_project_options() {
+    let root = std::env::temp_dir().join(format!("pcb-{}", Id::new_v4()));
+    let path = root.join("Board.edaproj");
+    let state = fixture::project_only("Board");
+    save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let get = |op| c.request(op).unwrap();
+    let rev = || get(Operation::ProjectGet).project_revision;
+    let add = |kind| {
+        let r = get(Operation::AddDocument {
+            expected_revision: rev(),
+            kind,
+            name: None,
+            page: None,
+        });
+        assert_eq!(r.error_message, None);
+        serde_json::from_value::<eda_model::DocumentRef>(r.result.unwrap())
+            .unwrap()
+            .id
+    };
+    let pcb = add(Pcb);
+    let draft = c.snapshot().unwrap();
+    assert_eq!(get(Operation::DrcRun).error_message, None);
+    assert!(get(Operation::ErcRun).error_message.is_some());
+    assert!(c.propose_eco().is_err());
+    assert!(
+        get(Operation::ObjectGet {
+            object_id: draft.pcb.board.id
+        })
+        .error_message
+        .is_none()
+    );
+    assert_eq!(
+        c.execute(
+            rev(),
+            Command::SetStack {
+                stack: eda_model::stack::preset(4)
+            }
+        )
+        .unwrap()
+        .error_message,
+        None
+    );
+    let save = |id, name: &str| {
+        get(Operation::SaveNamed {
+            expected_revision: rev(),
+            save: vec![id],
+            discard: vec![],
+            names: [(id, name.into())].into(),
+        })
+    };
+    assert_eq!(save(pcb, "Board").error_message, None);
+    let board = load_project(&path).unwrap();
+    assert_eq!(board.pcb.board.copper_layers, 4);
+    assert_eq!(board.pcb.id, pcb);
+    assert!(!board.manifest.has(OutputJob));
+    let original = fs::read(root.join("Board.edapcb")).unwrap();
+    let project = state.manifest.id;
+    let job = add(OutputJob);
+    let sh = add(Schematic);
+    let opts = vec![eda_model::parameters::Parameter {
+        name: "Project".into(),
+        value: "Board".into(),
+    }];
+    let before = rev();
+    assert_eq!(
+        c.execute(
+            rev(),
+            Command::SetProjectParameters {
+                parameters: opts.clone()
+            }
+        )
+        .unwrap()
+        .error_message,
+        None
+    );
+    let review = |expected_revision, save, discard| {
+        get(Operation::ResolveDocuments {
+            expected_revision,
+            save,
+            discard,
+        })
+    };
+    assert!(
+        review(before, vec![project], vec![sh, job])
+            .error_message
+            .is_some()
+    );
+    assert!(
+        review(rev(), vec![project, job], vec![sh])
+            .error_message
+            .is_some()
+    );
+    assert!(save(sh, "Board").error_message.is_some());
+    assert!(!root.join("Board.edasch").exists());
+    assert!(
+        get(Operation::SaveDocument {
+            document_id: project
+        })
+        .error_message
+        .is_some()
+    );
+    assert_eq!(
+        review(rev(), vec![project], vec![sh, job]).error_message,
+        None
+    );
+    assert_eq!(
+        get(Operation::DocumentStatus).result,
+        Some(serde_json::json!([]))
+    );
+    assert_eq!(
+        load_project(&path).unwrap().manifest.parameters().unwrap(),
+        opts
+    );
+    assert_eq!(fs::read(root.join("Board.edapcb")).unwrap(), original);
+    assert_eq!(c.snapshot().unwrap().pcb, board.pcb);
+    let job = add(OutputJob);
+    assert_eq!(
+        c.execute(
+            rev(),
+            Command::SetOutputJob {
+                gerber_layers: vec!["top_copper".into()],
+                drill_enabled: false,
+                drc_enabled: false
+            }
+        )
+        .unwrap()
+        .error_message,
+        None
+    );
+    assert_eq!(save(job, "Fabrication").error_message, None);
+    drop(host);
+    let after = load_project(&path).unwrap();
+    assert_eq!(after.output_job.id, job);
+    assert!(!after.output_job.drill_enabled);
+    assert!(!after.manifest.has(Schematic));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn job_first_then_two_drafts_with_stale_dialog() {
+    let root = std::env::temp_dir().join(format!("job-{}", Id::new_v4()));
+    let path = root.join("Board.edaproj");
+    let initial = fixture::project_only("Board");
+    save_all(&path, &initial).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let agent = Client::attach_as(&path, Origin::Mcp).unwrap();
+    let get = |op| c.request(op).unwrap();
+    let rev = || get(Operation::ProjectGet).project_revision;
+    let add = |kind| {
+        let r = get(Operation::AddDocument {
+            expected_revision: rev(),
+            kind,
+            name: None,
+            page: None,
+        });
+        assert_eq!(r.error_message, None);
+        serde_json::from_value::<eda_model::DocumentRef>(r.result.unwrap())
+            .unwrap()
+            .id
+    };
+    let job = add(OutputJob);
+    let root_id = initial.manifest.id;
+    let save = |expected_revision, save, names| {
+        get(Operation::SaveNamed {
+            expected_revision,
+            save,
+            discard: vec![],
+            names,
+        })
+    };
+    assert_eq!(
+        save(rev(), vec![job], [(job, "Fabrication".into())].into()).error_message,
+        None
+    );
+    let file = root.join("Fabrication.edaoutjob");
+    let original = fs::read(&file).unwrap();
+    let destination = root.join("out");
+    assert!(
+        get(Operation::OutputsGenerate {
+            destination: destination.clone(),
+            checked_revision: rev()
+        })
+        .error_message
+        .is_some()
+    );
+    assert!(!destination.exists());
+    assert!(load_project(&path).unwrap().symbols.id.is_nil());
+    let sh = add(Schematic);
+    let pcb = add(Pcb);
+    let old = rev();
+    let rename = eda_engine::outputs::Edit::AddJob {
+        name: "Assembly".into(),
+    };
+    assert_eq!(
+        agent
+            .execute(old, Command::EditOutputs { edit: rename })
+            .unwrap()
+            .error_message,
+        None
+    );
+    let names = || [(pcb, "Board".into()), (sh, "Board".into())].into();
+    assert_eq!(
+        save(old, vec![root_id], names()).error_code.as_deref(),
+        Some("StaleRevision")
+    );
+    assert!(!root.join("Board.edapcb").exists());
+    assert_eq!(
+        get(Operation::SaveDocument { document_id: job }).error_message,
+        None
+    );
+    assert_ne!(fs::read(&file).unwrap(), original);
+    let saved = load_project(&path).unwrap();
+    assert_eq!(saved.manifest.documents.len(), 1);
+    assert_eq!(saved.output_job.layout.unwrap().inactive.len(), 1);
+    let before = fs::read(&path).unwrap();
+    assert!(
+        save(
+            rev(),
+            vec![root_id],
+            [(sh, "Board".into()), (pcb, "../bad".into())].into()
+        )
+        .error_message
+        .is_some()
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!root.join("Board.edasch").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
+        assert!(
+            save(
+                rev(),
+                vec![root_id],
+                [(sh, "Board".into()), (pcb, "alias/bad".into())].into()
+            )
+            .error_message
+            .is_some()
+        );
+    }
+    assert_eq!(save(rev(), vec![root_id], names()).error_message, None);
+    drop(host);
+    let state = load_project(&path).unwrap();
+    assert_eq!(state.manifest.documents.len(), 5);
+    assert_eq!(state.schematic.id, sh);
+    assert_eq!(state.pcb.id, pcb);
+    assert!(
+        !state
+            .manifest
+            .extensions
+            .contains_key("extension.copperfold_membership")
+    );
+    let original = state.manifest;
+    let write = |manifest: &eda_model::Manifest| {
+        fs::write(
+            &path,
+            eda_format::manifest::write_project(manifest).unwrap(),
+        )
+        .unwrap()
+    };
+    for count in [1, 3, 5] {
+        let mut damaged = original.clone();
+        damaged.documents.truncate(5 - count);
+        write(&damaged);
+        assert!(load_project(&path).is_err());
+    }
+    let mut damage = initial.manifest;
+    for (key, bad) in [("version", "2"), ("absent", "\"Schematic\"")] {
+        let mut altered = damage.clone();
+        altered
+            .extensions
+            .get_mut("extension.copperfold_membership")
+            .unwrap()
+            .insert(key.into(), bad.into());
+        write(&altered);
+        assert!(load_project(&path).is_err());
+    }
+    damage.documents = original.documents;
+    write(&damage);
+    assert!(load_project(&path).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn dependent_drafts_cannot_outlive_a_discarded_root() {
+    for kind in [Pcb, Schematic] {
+        for publish in [false, true] {
+            let root = std::env::temp_dir().join(format!("related-{}", Id::new_v4()));
+            let path = root.join("Test.edaproj");
+            let initial = fixture::project_only("Test");
+            let project = initial.manifest.id;
+            save_all(&path, &initial).unwrap();
+            let host = Host::start(&path, SessionMode::Visible).unwrap();
+            let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+            let get = |op| c.request(op).unwrap();
+            let rev = || get(Operation::ProjectGet).project_revision;
+            let added = get(Operation::AddDocument {
+                expected_revision: rev(),
+                kind,
+                name: None,
+                page: None,
+            });
+            let source = serde_json::from_value::<eda_model::DocumentRef>(added.result.unwrap())
+                .unwrap()
+                .id;
+            let s = c.snapshot().unwrap();
+            let cmd = if kind == Pcb {
+                let mut book = eda_engine::publishing::Book::read(&s).unwrap();
+                book.documents
+                    .push(eda_engine::publishing::Drawing::standard(&s));
+                Command::SetDocumentation {
+                    book: serde_json::json!(book),
+                }
+            } else {
+                Command::AddChildSheet {
+                    parent: s.schematic.sheets[0].id,
+                    name: "IO".into(),
+                    position: Coordinate {
+                        x: "30".into(),
+                        y: "126".into(),
+                        unit: Unit::Millimeter,
+                    },
+                }
+            };
+            assert_eq!(c.execute(rev(), cmd).unwrap().error_message, None);
+            let before = c.snapshot().unwrap();
+            let dependent = before
+                .manifest
+                .documents
+                .iter()
+                .find(|d| d.id != source && matches!(d.kind, Drawing | Schematic))
+                .unwrap();
+            let expected_revision = rev();
+            let dirty = get(Operation::DocumentStatus).result;
+            for save in [vec![], vec![project, dependent.id]] {
+                let r = get(Operation::ResolveDocuments {
+                    expected_revision,
+                    save,
+                    discard: vec![source],
+                });
+                assert!(r.error_message.unwrap().contains("related documents"));
+                assert_eq!(rev(), expected_revision);
+                assert_eq!(c.snapshot().unwrap(), before);
+                assert_eq!(get(Operation::DocumentStatus).result, dirty);
+                assert_eq!(load_project(&path).unwrap(), initial);
+            }
+            let op = if publish {
+                Operation::SaveNamed {
+                    expected_revision,
+                    save: vec![source],
+                    discard: vec![],
+                    names: [(source, "Test".into())].into(),
+                }
+            } else {
+                Operation::ResolveDocuments {
+                    expected_revision,
+                    save: vec![],
+                    discard: vec![project, source, dependent.id],
+                }
+            };
+            assert_eq!(get(op).error_message, None);
+            assert_eq!(
+                get(Operation::DocumentStatus).result,
+                Some(serde_json::json!([]))
+            );
+            drop(host);
+            let reopened = load_project(&path).unwrap();
+            assert_eq!(reopened.manifest.has(kind), publish);
+            assert_eq!(root.join(&dependent.path).exists(), publish);
+            assert_eq!(reopened.manifest.documents.contains(dependent), publish);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn direct_outputs_only_require_their_real_sources() {
+    use eda_engine::export::{DirectReport, OutputManifest};
+    use eda_model::outputs::Generator::{Bom, PickPlace};
+    for kinds in [vec![Schematic], vec![Pcb], vec![Schematic, Pcb]] {
+        let root = std::env::temp_dir().join(format!("direct-{}", Id::new_v4()));
+        let path = root.join("Test.edaproj");
+        save_all(&path, &fixture::project_only("Test")).unwrap();
+        let host = Host::start(&path, SessionMode::Background).unwrap();
+        let c = Client::attach_as(&path, Origin::Mcp).unwrap();
+        let get = |op| c.request(op).unwrap();
+        let rev = || get(Operation::ProjectGet).project_revision;
+        for &kind in &kinds {
+            let r = get(Operation::AddDocument {
+                expected_revision: rev(),
+                kind,
+                name: Some("Test".into()),
+                page: None,
+            });
+            assert_eq!(r.error_message, None);
+        }
+        assert_eq!(get(Operation::SaveAll).error_message, None);
+        let s = c.snapshot().unwrap();
+        assert!(!s.manifest.has(OutputJob));
+        let check = |manifest: OutputManifest| {
+            assert!(!manifest.job_id.is_nil());
+            assert!(!manifest.files.is_empty());
+            assert!(
+                !manifest
+                    .document_revisions
+                    .contains_key(&manifest.job_id.to_string())
+            );
+            assert!(
+                manifest.document_revisions.keys().all(|id| s
+                    .manifest
+                    .documents
+                    .iter()
+                    .any(|d| d.id.to_string() == *id))
+            );
+        };
+        for (generator, source) in [(Bom, Schematic), (PickPlace, Pcb)] {
+            let choices = DirectReport {
+                generator,
+                report: Default::default(),
+                flags: vec![],
+                variant: None,
+            };
+            let destination = root.join(format!("{generator:?}"));
+            let reply = get(Operation::DirectReport {
+                destination: destination.clone(),
+                checked_revision: rev(),
+                choices: Box::new(choices.clone()),
+            });
+            if kinds.contains(&source) {
+                assert_eq!(reply.error_message, None);
+                check(serde_json::from_value(reply.result.unwrap()).unwrap());
+            } else {
+                assert!(choices.snapshot(&s).is_err());
+                assert_eq!(reply.error_code.as_deref(), Some("MissingDocument"));
+                assert!(!destination.exists());
+            }
+        }
+        if kinds.contains(&Pcb) {
+            check(
+                eda_engine::export::direct(
+                    &s,
+                    rev(),
+                    &root.join("plots"),
+                    Default::default(),
+                    vec!["top_copper".into()],
+                    false,
+                )
+                .unwrap(),
+            );
+        }
+        assert_eq!(c.snapshot().unwrap(), s);
+        assert_eq!(
+            get(Operation::DocumentStatus).result,
+            Some(serde_json::json!([]))
+        );
+        drop(host);
+        assert!(!load_project(&path).unwrap().manifest.has(OutputJob));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

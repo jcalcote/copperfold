@@ -11,6 +11,7 @@ pub(super) struct NewProject {
     name: String,
     location: String,
     git: bool,
+    starter: bool,
     parameters: super::parameters::Grid,
     pub(super) error: String,
 }
@@ -31,6 +32,7 @@ impl Default for NewProject {
             edit_session: egui::Id::unique(eda_model::Id::new_v4()),
             name: "New PCB Project".into(),
             git: false,
+            starter: false,
             parameters: Default::default(),
             error: String::new(),
             location: location.display().to_string(),
@@ -255,15 +257,20 @@ impl NewProject {
         before_publish: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<PathBuf> {
         let path = self.destination()?;
-        let mut state = eda_engine::fixture::empty_project(self.name.trim());
+        let mut state = if self.starter {
+            eda_engine::fixture::empty_project(self.name.trim())
+        } else {
+            eda_engine::fixture::project_only(self.name.trim())
+        };
         state
             .manifest
             .set_parameters(&self.parameters.rows)
             .map_err(anyhow::Error::msg)?;
-        let sheet = &mut state.schematic.sheets[0];
-        sheet.width = format.width;
-        sheet.height = format.height;
-        sheet.page = format.style.clone();
+        if let Some(sheet) = state.schematic.sheets.first_mut() {
+            sheet.width = format.width;
+            sheet.height = format.height;
+            sheet.page = format.style.clone();
+        }
 
         stage_project(&path, &state, before_publish)?;
         self.setup_git(&path)?;
@@ -283,8 +290,9 @@ impl NewProject {
         ui.group(|ui| {
             ui.label("Location  ·  Local Projects");
             ui.label("Project Type  ·  PCB");
-            ui.strong("Copperfold starter");
-            ui.small("Schematic, PCB, symbol and footprint libraries and Output Job");
+            ui.radio_value(&mut self.starter, false, "<Empty>");
+            ui.radio_value(&mut self.starter, true, "Copperfold starter")
+                .on_hover_text("Schematic, PCB, symbol and footprint libraries and Output Job");
         });
         ui.label("Project name");
         if ui
@@ -845,6 +853,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut project = form(root.path(), "Multivibrator");
         assert!(!project.git);
+        project.starter = true;
         project.git = true;
         let format = PageFormat {
             width: 333_000_000,
@@ -916,6 +925,7 @@ mod tests {
             .unwrap();
         let mut app = DesktopApp::new(client, host);
         app.new_project = form(root.path(), "Next");
+        app.new_project.starter = true;
         let next = app.new_project.destination().unwrap();
         let ctx = egui::Context::default();
         assert!(app.execute_result(Command::SetNetLabel {

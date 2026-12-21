@@ -69,7 +69,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         vias: vec![],
         applied_constraints: vec![],
     };
-    let state = ProjectState {
+    let mut state = ProjectState {
         manifest: Manifest {
             variants: Default::default(),
             id: Id::new_v4(),
@@ -118,6 +118,25 @@ fn empty_project() -> (ProjectState, Id, Id) {
             extensions: BTreeMap::new(),
         },
     };
+    use eda_model::DocumentKind as D;
+    for (id, kind, path) in [
+        (state.schematic.id, D::Schematic, "sheet.edasch"),
+        (state.pcb.id, D::Pcb, "board.edapcb"),
+        (state.symbols.id, D::SymbolLibrary, "symbols.edaschlib"),
+        (
+            state.footprints.id,
+            D::FootprintLibrary,
+            "footprints.edapcblib",
+        ),
+        (state.output_job.id, D::OutputJob, "output.edaoutjob"),
+    ] {
+        state.manifest.documents.push(eda_model::DocumentRef {
+            id,
+            kind,
+            path: path.into(),
+            format_version: 1,
+        });
+    }
     (state, sheet_id, symbol_id)
 }
 

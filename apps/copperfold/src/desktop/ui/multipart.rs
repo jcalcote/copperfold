@@ -532,6 +532,16 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn back_annotation_dialog(&mut self, ctx: &egui::Context) {
+        if self.review_back_annotation
+            && let Some(s) = &self.state
+            && let Err(e) = s.manifest.require(&[
+                eda_model::DocumentKind::Schematic,
+                eda_model::DocumentKind::Pcb,
+            ])
+        {
+            self.status = e;
+            self.review_back_annotation = false;
+        }
         if !self.review_back_annotation {
             return;
         }

@@ -49,6 +49,13 @@ impl DesktopApp {
             return;
         }
         let Some(s) = &self.state else { return };
+        if s.schematic.id.is_nil() {
+            if d.open || d.requested.is_some() {
+                self.status = "Add a schematic before simulation.".into();
+            }
+            *d = Default::default();
+            return;
+        }
         if !d.initialized {
             d.file = self.client.record.manifest_path.with_extension("edasim");
             if d.file.exists() {

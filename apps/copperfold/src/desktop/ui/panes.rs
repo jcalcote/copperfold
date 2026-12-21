@@ -180,7 +180,18 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn split_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        if tab.is_design() {
+        if ui.button("Save").clicked() {
+            self.save_tab(tab);
+            ui.close();
+        }
+        if ui.button("Save All").clicked() {
+            self.request(Operation::SaveAll);
+            ui.close();
+        }
+        if tab.is_design()
+            && self.document_id(Tab::Schematic).is_some()
+            && self.document_id(Tab::Pcb).is_some()
+        {
             for (name, vertical) in [("Split Vertical", true), ("Split Horizontal", false)] {
                 if ui.button(name).clicked() {
                     for doc in [Tab::Schematic, Tab::Pcb] {

@@ -952,6 +952,21 @@ pub fn direct_settings_name(project: Id, manifest: &Path) -> String {
     let key = hash(manifest.as_os_str().as_encoded_bytes());
     format!("fabrication-{project}-{key}.json")
 }
+/// Direct outputs own transient settings even when no job file is listed.
+/// Keep the profile identity stable for repeatable settings hashes.
+fn direct_snapshot(state: &ProjectState) -> ProjectState {
+    let mut snapshot = state.clone();
+    if !state.manifest.has(eda_model::DocumentKind::OutputJob) {
+        let key = Sha256::digest(format!("{}:direct-output", state.manifest.id));
+        snapshot.output_job = eda_model::OutputJob {
+            id: Id::from_slice(&key[..16]).expect("16-byte profile identity"),
+            name: "Direct output".into(),
+            ..Default::default()
+        };
+    }
+    snapshot
+}
+
 pub fn direct(
     state: &ProjectState,
     revision: ProjectRevision,
@@ -960,7 +975,7 @@ pub fn direct(
     layers: Vec<String>,
     drill: bool,
 ) -> Result<OutputManifest, ExportError> {
-    let mut snapshot = state.clone();
+    let mut snapshot = direct_snapshot(state);
     let j = &mut snapshot.output_job;
     j.layout = None;
     j.extensions.clear();
@@ -986,7 +1001,13 @@ pub struct DirectReport {
 }
 impl DirectReport {
     pub fn snapshot(&self, state: &ProjectState) -> Result<ProjectState, String> {
-        let mut s = state.clone();
+        use eda_model::DocumentKind;
+        state.manifest.require(match self.generator {
+            G::Bom => &[DocumentKind::Schematic],
+            G::PickPlace => &[DocumentKind::Pcb],
+            _ => return Err("Choose a BOM or pick and place report".into()),
+        })?;
+        let mut s = direct_snapshot(state);
         let j = &mut s.output_job;
         j.extensions.clear();
         j.registration = None;
@@ -1027,7 +1048,14 @@ pub(crate) fn generate_set(
     direct: Option<G>,
     copies: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<OutputManifest, ExportError> {
+    use eda_model::DocumentKind;
     use eda_model::project::AssemblyOutput;
+    if direct.is_none() {
+        state
+            .manifest
+            .require(&[DocumentKind::OutputJob])
+            .map_err(ExportError::Variant)?;
+    }
     let job = &state.output_job;
     job.check_layout().map_err(ExportError::Layout)?;
     let profile = crate::outputs::profile(state);
@@ -1069,6 +1097,34 @@ pub(crate) fn generate_set(
         order.insert(0, G::Pdf);
         None
     };
+    for g in &order {
+        let required: &[_] = match g {
+            G::CopyFiles => &[],
+            G::SchematicPrints | G::Erc | G::Bom | G::Consolidated | G::Variants => {
+                &[DocumentKind::Schematic]
+            }
+            G::Pdf => {
+                let b = crate::publishing::Book::read(state)
+                    .map_err(|e| ExportError::Documentation(e.to_string()))?;
+                if b.schematic_pdf {
+                    state
+                        .manifest
+                        .require(&[DocumentKind::Schematic])
+                        .map_err(ExportError::Variant)?;
+                }
+                if b.board_pdf || b.drawing_pdf {
+                    &[DocumentKind::Pcb]
+                } else {
+                    &[]
+                }
+            }
+            _ => &[DocumentKind::Pcb],
+        };
+        state
+            .manifest
+            .require(required)
+            .map_err(ExportError::Variant)?;
+    }
     let destination = &actual;
     reject_links(destination)?;
     let variant = crate::assembly::job_variant(state);
@@ -1121,8 +1177,11 @@ pub(crate) fn generate_set(
             (state.pcb.id.to_string(), state.pcb.revision),
             (state.symbols.id.to_string(), state.symbols.revision),
             (state.footprints.id.to_string(), state.footprints.revision),
-            (state.output_job.id.to_string(), state.output_job.revision),
         ]);
+        if state.manifest.has(DocumentKind::OutputJob) {
+            document_revisions.insert(state.output_job.id.to_string(), state.output_job.revision);
+        }
+        document_revisions.remove(&Id::nil().to_string());
         if order.contains(&G::Pdf)
             && let Ok(book) = crate::publishing::Book::read(state)
             && book.drawing_pdf

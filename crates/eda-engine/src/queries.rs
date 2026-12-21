@@ -29,6 +29,9 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
     if id == state.manifest.id {
         return serde_json::to_value(&state.manifest).ok();
     }
+    if !state.manifest.documents.iter().any(|d| d.id == id) {
+        return None;
+    }
     if let Some(doc) = state.schematic.document(id) {
         return serde_json::to_value(&doc).ok();
     }
@@ -49,6 +52,9 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
 
 pub fn objects(state: &ProjectState, document_id: Id) -> Option<Vec<ObjectView>> {
     let mut result = Vec::new();
+    if !state.manifest.documents.iter().any(|d| d.id == document_id) {
+        return None;
+    }
     if let Some(doc) = state.schematic.document(document_id) {
         for item in &doc.sheets {
             result.push(view(item.id, document_id, "sheet", item));
@@ -164,6 +170,9 @@ pub fn object_get(state: &ProjectState, id: Id) -> Option<ObjectView> {
             .iter()
             .filter_map(|s| s.file.map(|f| f.0)),
     ) {
+        if doc.is_nil() {
+            continue;
+        }
         if let Some(found) = objects(state, doc)?
             .into_iter()
             .find(|object| object.id == id)

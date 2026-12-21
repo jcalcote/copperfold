@@ -1,5 +1,7 @@
 # Requalifying the 0.1.0 feature set
 
+[Release order and review policy](retrospective.md)
+
 Historical scope [v0.1.0](https://github.com/jcalcote/copperfold/tree/v0.1.0) at d6f1e5f. Repair current main starting at 59bb19c. No changes to historical releases. Run the [milestone process](../../.agents/skills/copperfold-milestone/SKILL.md) serially. Preserve later work. Require fresh independent reviews even for apparently working behavior. Reopen affected scenarios after later changes.
 
 ## Coverage and exit
@@ -28,7 +30,7 @@ Baseline dcb40dc · [contract](../specs/retro-01-options.md) · [record](../veri
 
 ### R01c · Empty project and first documents
 
-C6, Filter tutorial. Required. Next detailed design after R01b.
+Baseline 171ec29 · [contract](../specs/retro-01-empty.md) · [record](../verification/retro-01-empty.md). C6, Filter tutorial. Contract 524736d approved after independent recheck. Independent implementation review and integrated checks passed after three corrections. Continue R01d.
 
 ### R01d · Local project templates
 

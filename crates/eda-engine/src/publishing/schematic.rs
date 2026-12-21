@@ -5,6 +5,9 @@ use eda_model::{
 };
 const NET: &str = "#132a9c";
 pub fn schematics(s: &ProjectState, print: &Print) -> Result<Vec<Page>> {
+    s.manifest
+        .require(&[eda_model::DocumentKind::Schematic])
+        .map_err(anyhow::Error::msg)?;
     render(s, print, None)
 }
 /// Render only the requested page, retaining the print set's numbering and total.

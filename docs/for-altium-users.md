@@ -10,7 +10,8 @@ This guide focuses on where Copperfold differs, how to complete common tasks and
 
 Open **Power IO/power_io.edaproj** from a writable copy of the extracted download. Right-click the schematic tab, choose **Split Vertical**, open the PCB in the second pane and use **Tools → Cross Probe** on J3 pin 1. The corresponding +5V pad should come into view. Press **Esc** to finish.
 
-- **Starting fresh.** Choose **New Project**. The location is a parent directory. Copperfold creates a subdirectory using the project name and supplies an initial sheet and board.
+- **Starting fresh.** Choose **New Project**. Copperfold creates a folder named for your project under the selected parent directory. **`<Empty>`** starts with just the project. Right-click its name in Projects and choose **Add New to Project → Schematic** or **PCB**. Add **Output Job File** when you want saved manufacturing settings. Choose **Copperfold starter** at creation to get all three immediately.
+- **First save.** Name each pending document in the same dialog. You can give the sheet and PCB the same name. Saving the group also saves project settings and any new supporting libraries. Cancel keeps your edits in memory. Choose another name if a file already exists.
 - **Moving a project.** Copy the project directory, including its libraries and setups. The `.edaproj` manifest refers to separate files. A spreadsheet, PDF or model linked by web address still needs network access.
 - **Existing designs.** Copperfold cannot open an Altium project or write Altium files. For modern KiCad projects use **File → Import Wizard**. Inspect the connectivity comparison, unresolved dependencies and manufacturing notices before using the new project. Keep the original.
 - **Saving.** Use **Save All** before handing off a revision. Documents save individually. If interrupted, review the recovery choices on reopening and compare the schematic and board before continuing.

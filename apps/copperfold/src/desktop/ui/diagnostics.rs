@@ -125,6 +125,10 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
 
 impl DesktopApp {
     pub(super) fn design_rule_checker(&mut self, ctx: &egui::Context) {
+        if self.drc_dialog && self.state.as_ref().is_some_and(|s| s.pcb.id.is_nil()) {
+            self.status = "Add a PCB before running Design Rule Check.".into();
+            self.drc_dialog = false;
+        }
         self.waiver_dialog(ctx);
         if !self.drc_dialog {
             return;
@@ -810,6 +814,10 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn violations_panel(&mut self, ui: &mut egui::Ui) {
+        if self.state.as_ref().is_some_and(|s| s.pcb.id.is_nil()) {
+            ui.label("Add a PCB before checking design rules.");
+            return;
+        }
         if ui
             .add_enabled(
                 self.diagnostics.omitted_batch_rules.len() < BATCH_RULES.len(),

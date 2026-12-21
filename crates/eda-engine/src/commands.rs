@@ -1,3 +1,4 @@
+mod membership;
 mod rename;
 use crate::undo::{HistoryAction, Origin};
 use eda_model::units::parse_length;
@@ -906,6 +907,7 @@ pub struct PreparedDiscard {
 }
 
 pub struct Engine {
+    pending: std::collections::BTreeMap<Id, bool>,
     saved: ProjectState,
     dirty: std::collections::BTreeSet<Id>,
     state: ProjectState,
@@ -917,6 +919,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(state: ProjectState) -> Self {
         Self {
+            pending: Default::default(),
             saved: state.clone(),
             dirty: Default::default(),
             state,
@@ -1056,7 +1059,9 @@ impl Engine {
         // Revision numbers are concurrency stamps. Undoing back to saved contents is clean.
         macro_rules! compare {
             ($field:ident) => {
-                if changed.contains(&self.state.$field.id) {
+                if changed.contains(&self.state.$field.id)
+                    && !self.pending.contains_key(&self.state.$field.id)
+                {
                     self.saved.$field.revision = self.state.$field.revision;
                     if self.saved.$field == self.state.$field {
                         self.dirty.remove(&self.state.$field.id);
@@ -1196,6 +1201,7 @@ impl Engine {
                 pending_eco_row_ids: Vec::new(),
             });
         }
+        command.require_documents(&self.state.manifest)?;
         let mut next = self.state.clone();
         let label = command.history_label();
         let trial = matches!(
@@ -1262,6 +1268,11 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
+        if documents.contains(&Id::nil()) {
+            return Err(EngineError::Hierarchy(
+                "Required project document is missing".into(),
+            ));
+        }
         if documents.contains(&next.pcb.id) {
             let p = &mut next.pcb;
             if !trial && !p.board.routing.generated.is_empty() {
@@ -1298,26 +1309,28 @@ impl Engine {
                 "Board cutouts must stay inside the outline and cannot touch each other",
             ));
         }
-        crate::placement::guard(&self.state, &mut next)?;
-        crate::signals::validate(&next.pcb, &next.pcb.board.signals)?;
-        next.pcb
-            .board
-            .routing
-            .validate(&next.pcb)
-            .map_err(EngineError::SlideBlocked)?;
-        if !next.pcb.valid_stack() {
-            return Err(EngineError::SlideBlocked(
-                "Copper layer or via span is unavailable in this stack",
-            ));
-        }
-        if !next.pcb.valid_primitives()
-            || !next.pcb.board.pours.valid(&next.pcb.nets)
-            || next.pcb.board.fixed_copper.iter().any(|item| {
-                item.net_id
-                    .is_some_and(|n| !next.pcb.nets.iter().any(|net| net.id == n))
-            })
-        {
-            return Err(EngineError::PolygonNet);
+        if !next.pcb.id.is_nil() {
+            crate::placement::guard(&self.state, &mut next)?;
+            crate::signals::validate(&next.pcb, &next.pcb.board.signals)?;
+            next.pcb
+                .board
+                .routing
+                .validate(&next.pcb)
+                .map_err(EngineError::SlideBlocked)?;
+            if !next.pcb.valid_stack() {
+                return Err(EngineError::SlideBlocked(
+                    "Copper layer or via span is unavailable in this stack",
+                ));
+            }
+            if !next.pcb.valid_primitives()
+                || !next.pcb.board.pours.valid(&next.pcb.nets)
+                || next.pcb.board.fixed_copper.iter().any(|item| {
+                    item.net_id
+                        .is_some_and(|n| !next.pcb.nets.iter().any(|net| net.id == n))
+                })
+            {
+                return Err(EngineError::PolygonNet);
+            }
         }
         if next == self.state {
             return Ok(CommandResult {
@@ -1394,6 +1407,9 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
         };
     }
     copy!(manifest);
+    if src.schematic.id != dst.schematic.id && ids.contains(&src.schematic.id) {
+        dst.schematic.clone_from(&src.schematic);
+    }
     for id in ids {
         if let Some(file) = src.drawings.get(id) {
             dst.drawings.insert(*id, file.clone());

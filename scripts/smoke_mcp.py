@@ -607,6 +607,84 @@ def main():
         assert process.returncode == 0, process.stderr.read()
         print("MCP routing: unwind, replace, round, teardrop and DRC passed")
 
+        # Empty local project. Checks using snapshots require the same
+        # dependencies as calls that run directly inside the owner.
+        empty = pathlib.Path(temporary) / "Filter"
+        empty.mkdir()
+        manifest = empty / "Filter.edaproj"
+        manifest.write_text(
+            '[project]\nformat_version = 1\nname = "Filter"\n'
+            'id = "23d96890-2341-47c5-86d9-3b9a7263488b"\ndocument_revision = 0\n'
+            '[extension.copperfold_membership]\nversion = 1\n'
+            'absent = "Schematic,Pcb,SymbolLibrary,FootprintLibrary,OutputJob"\n',
+            encoding="utf-8")
+        binary = process.args[0]
+        process = subprocess.Popen(
+            [binary, "mcp", str(manifest)], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", bufsize=1)
+        replies = queue.Queue()
+        threading.Thread(target=read_replies, daemon=True).start()
+        request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                   clientInfo=dict(name="membership-smoke", version="1")))
+        request("notifications/initialized", notification=True)
+        assert "eda.document_add" in names
+        project = call("eda.project_get", {})
+        assert not project["result"]["documents"]
+        rev = project["project_revision"]
+        for tool in ["erc_run", "drc_review", "eco_propose", "simulation_parts",
+                     "outputs_get", "mechanical_report", "documentation_get",
+                     "signal_report", "active_bom", "copper_report"]:
+            reply = call("eda." + tool, {})
+            assert reply.get("error_code"), (tool, reply)
+        pdf = empty / "empty.pdf"
+        reply = call("eda.documentation_pdf", dict(expected_revision=rev,
+                     source="pcb", destination=str(pdf)))
+        assert reply.get("error_code") and not pdf.exists()
+        cli = [binary, "cli", str(manifest)]
+
+        def failed_cli(*arguments):
+            result = subprocess.run(cli + list(arguments), capture_output=True, timeout=15)
+            reply = json.loads(result.stdout)
+            assert result.returncode != 0 and reply["error_code"], (arguments, reply)
+            return reply
+
+        for action in ("erc", "drc", "eco"):
+            assert failed_cli(action)["error_code"] == "MissingDocument"
+        output = empty / "outputs"
+        failure = failed_cli("export", str(output))
+        assert failure["error_code"] == "MissingDocument"
+        assert "Add an Output Job File" in failure["error_message"] and not output.exists()
+        args = dict(expected_revision=rev, kind="schematic", name="Filter")
+        addition = call("eda.document_add", args)
+        assert not addition["error_code"], addition
+        assert call("eda.document_add", args)["error_code"] == "StaleRevision"
+        assert not call("eda.erc_run", {})["error_code"]
+        assert call("eda.drc_run", {})["error_code"]
+        assert not call("eda.document_save", dict(document_id=addition["result"]["id"]))["error_code"]
+        process.stdin.close()
+        process.wait(timeout=10)
+        assert process.returncode == 0, process.stderr.read()
+        assert failed_cli("drc")["error_code"] == "MissingDocument"
+        assert not json.loads(subprocess.check_output(cli + ["erc"]))["error_code"]
+        assert not json.loads(subprocess.check_output(cli + ["add-document", "pcb", "Filter"]))["error_code"]
+        docs = json.loads(subprocess.check_output(cli + ["project"]))["result"]["documents"]
+        assert {d["kind"] for d in docs} == {"schematic", "pcb", "symbol_library", "footprint_library"}
+        assert not json.loads(subprocess.check_output(cli + ["eco"]))["error_code"]
+        assert not json.loads(subprocess.check_output(cli + ["add-document", "output_job", "Fabrication"]))["error_code"]
+        output.mkdir()
+        (output / "protected.txt").write_text("occupied")
+        assert failed_cli("export", str(output))["error_code"] == "OutputFailed"
+        assert (output / "protected.txt").read_text() == "occupied"
+        # An unrouted Power IO board after ECO has real DRC findings.
+        findings = pathlib.Path(temporary) / "findings"
+        shutil.copytree(ROOT / "fixtures" / "power_io", findings,
+                        ignore=shutil.ignore_patterns(".eda", "outputs"))
+        power_cli = [binary, "cli", str(findings / "power_io.edaproj")]
+        subprocess.check_output(power_cli + ["apply-eco"], timeout=15)
+        drc = json.loads(subprocess.check_output(power_cli + ["drc"], timeout=15))
+        assert not drc["error_code"] and drc["result"]
+        print("MCP and CLI document dependencies, addition, stale rejection and reopen passed")
+
 
 if __name__ == "__main__":
     main()

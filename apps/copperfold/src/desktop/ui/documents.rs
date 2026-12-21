@@ -28,6 +28,8 @@ struct Rename {
 }
 
 pub(super) struct Documents {
+    naming: Option<Naming>,
+    pub pending: std::collections::BTreeMap<Id, bool>,
     rename: Option<Rename>,
     pub full_schematic: Option<eda_model::Schematic>,
     pub hierarchy: super::hierarchy::HierarchyUi,
@@ -49,6 +51,8 @@ impl Default for Documents {
             focus: Some(Tab::Schematic),
             selections: Default::default(),
             dirty: Default::default(),
+            naming: None,
+            pending: Default::default(),
             rename: None,
             review: None,
             exiting: false,
@@ -59,23 +63,26 @@ impl Default for Documents {
 
 impl DesktopApp {
     pub(super) fn document_id(&self, tab: Tab) -> Option<Id> {
-        self.state.as_ref().map(|s| match tab {
-            Tab::Schematic => self
-                .documents
-                .full_schematic
-                .as_ref()
-                .map_or(s.schematic.id, |sch| sch.id),
-            Tab::Child(id) => id,
-            Tab::Pcb => s.pcb.id,
-            Tab::OutputJob => s.output_job.id,
-            Tab::Drawing(i) => s
-                .manifest
-                .documents
-                .iter()
-                .filter(|r| r.kind == DocumentKind::Drawing)
-                .nth(i)
-                .map_or(s.output_job.id, |r| r.id),
-        })
+        self.state
+            .as_ref()
+            .map(|s| match tab {
+                Tab::Schematic => self
+                    .documents
+                    .full_schematic
+                    .as_ref()
+                    .map_or(s.schematic.id, |sch| sch.id),
+                Tab::Child(id) => id,
+                Tab::Pcb => s.pcb.id,
+                Tab::OutputJob => s.output_job.id,
+                Tab::Drawing(i) => s
+                    .manifest
+                    .documents
+                    .iter()
+                    .filter(|r| r.kind == DocumentKind::Drawing)
+                    .nth(i)
+                    .map_or(s.output_job.id, |r| r.id),
+            })
+            .filter(|id| !id.is_nil())
     }
 
     pub(super) fn document_label(&self, tab: Tab) -> String {
@@ -114,10 +121,14 @@ impl DesktopApp {
                 self.remove_drawing(i);
                 ui.close();
             }
+            if self.unnamed(tab) && ui.button("Save As…").clicked() {
+                self.save_tab(tab);
+                ui.close();
+            }
             let save_as = matches!(tab, Tab::Drawing(_)) && ui.button("Save As…").clicked();
-            let mut rename = ui.button("Rename…").clicked() || save_as;
+            let mut rename = !self.unnamed(tab) && ui.button("Rename…").clicked() || save_as;
             ui.menu_button("History & Version Control", |ui| {
-                if !matches!(tab, Tab::Drawing(_)) {
+                if !self.unnamed(tab) && !matches!(tab, Tab::Drawing(_)) {
                     rename |= ui.button("Rename…").clicked();
                 }
                 self.git.menu(ui);
@@ -315,12 +326,19 @@ impl DesktopApp {
         if !matches!(target, CloseTarget::Tab(_)) && !self.can_leave_publication() {
             return;
         }
-        if self.documents.review.is_some() || !self.finish_label_name() {
+        if self.closing() || !self.finish_label_name() {
             return;
         }
         let Some(revision) = self.document_status() else {
             return;
         };
+        if self.revision != Some(revision) {
+            self.refresh();
+            if self.revision != Some(revision) {
+                self.status = "Project changed. Review close choices again.".into();
+                return;
+            }
+        }
         let scope = match target {
             CloseTarget::Tab(tab) => self.document_id(tab),
             _ => None,
@@ -329,6 +347,18 @@ impl DesktopApp {
             .documents
             .dirty
             .iter()
+            .filter(|id| {
+                !self.documents.pending.contains_key(id)
+                    || self.state.as_ref().is_some_and(|s| {
+                        s.manifest.documents.iter().any(|d| {
+                            d.id == **id
+                                && !matches!(
+                                    d.kind,
+                                    DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
+                                )
+                        })
+                    })
+            })
             .filter(|id| scope.is_none_or(|target| target == **id))
             .map(|&id| (id, true))
             .collect();
@@ -399,7 +429,7 @@ impl DesktopApp {
     }
 
     pub(super) fn closing(&self) -> bool {
-        self.documents.review.is_some()
+        self.documents.review.is_some() || self.documents.naming.is_some()
     }
 
     pub(super) fn window_close(&mut self, ctx: &egui::Context) {
@@ -417,6 +447,7 @@ impl DesktopApp {
         let mut cancel = false;
         let response = surface::dialog(ctx, "close modified documents").show(ctx, |ui| {
             ui.heading("Save changes before closing?");
+            if !self.documents.pending.is_empty(){ui.set_max_width(480.);ui.label("Save or discard all new documents and libraries together. Saving them also saves project settings. To retain only project changes, select just the project.");}
             let single = review.choices.len() == 1;
             for (id, save) in &mut review.choices {
                 let name = self
@@ -488,6 +519,34 @@ impl DesktopApp {
             .choices
             .iter()
             .partition::<Vec<_>, _>(|(_, save)| *save);
+        if save
+            .iter()
+            .any(|(id, _)| self.documents.pending.contains_key(id))
+            && !discard
+                .iter()
+                .any(|(id, _)| self.documents.pending.contains_key(id))
+            && self.documents.pending.values().any(|v| *v)
+        {
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|s| discard.iter().any(|(id, _)| *id == s.manifest.id))
+            {
+                review.error = Some(
+                    "Select the project too. New documents must be saved with project settings."
+                        .into(),
+                );
+                self.documents.review = Some(review);
+                return;
+            }
+            self.begin_naming(
+                review.revision,
+                save.iter().map(|p| p.0).collect(),
+                discard.iter().map(|p| p.0).collect(),
+                Some(review.target),
+            );
+            return;
+        }
         let result = self.client.request(Operation::ResolveDocuments {
             expected_revision: review.revision,
             save: save.into_iter().map(|(id, _)| id).collect(),
@@ -513,5 +572,248 @@ impl DesktopApp {
             Err(e) => review.error = Some(e.to_string()),
         }
         self.documents.review = Some(review);
+    }
+}
+
+struct Naming {
+    revision: ProjectRevision,
+    save: Vec<Id>,
+    discard: Vec<Id>,
+    close: Option<CloseTarget>,
+    fields: Vec<(Id, String, String)>,
+    error: String,
+    focus: bool,
+}
+
+impl DesktopApp {
+    pub(super) fn new_documents(&mut self, ui: &mut egui::Ui) {
+        for (kind, label, tab) in [
+            (DocumentKind::Schematic, "Schematic", Tab::Schematic),
+            (DocumentKind::Pcb, "PCB", Tab::Pcb),
+            (DocumentKind::OutputJob, "Output Job File", Tab::OutputJob),
+        ] {
+            if ui.button(label).clicked() {
+                ui.close();
+                if !self.flush_drawing() || !self.finish_label_name() {
+                    return;
+                }
+                let Some(expected_revision) = self.revision else {
+                    return;
+                };
+                let p = &self.preferences.new_sheet;
+                let page = (kind == DocumentKind::Schematic)
+                    .then(|| Box::new((p.width, p.height, p.style.clone())));
+                match self.client.request(Operation::AddDocument {
+                    kind,
+                    expected_revision,
+                    name: None,
+                    page,
+                }) {
+                    Ok(r) if r.error_code.is_none() => {
+                        self.refresh();
+                        self.select_tab(tab);
+                        self.status = format!(
+                            "Added {label}. Save As to name all new documents and save project settings together."
+                        );
+                    }
+                    Ok(r) => self.status = r.error_message.unwrap_or_default(),
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+        }
+    }
+    pub(super) fn unnamed(&self, tab: Tab) -> bool {
+        self.document_id(tab)
+            .is_some_and(|id| self.documents.pending.get(&id) == Some(&true))
+    }
+    pub(super) fn name_before_save(&mut self, operation: &Operation) -> bool {
+        let (Some(state), Some(revision)) = (&self.state, self.revision) else {
+            return false;
+        };
+        let save = match operation {
+            Operation::SaveAll => self.documents.dirty.iter().copied().collect(),
+            Operation::SaveDocument { document_id } => vec![*document_id],
+            _ => return false,
+        };
+        if !save
+            .iter()
+            .any(|id| *id == state.manifest.id || self.documents.pending.contains_key(id))
+        {
+            return false;
+        }
+        self.begin_naming(revision, save, vec![], None)
+    }
+    fn begin_naming(
+        &mut self,
+        revision: ProjectRevision,
+        save: Vec<Id>,
+        discard: Vec<Id>,
+        close: Option<CloseTarget>,
+    ) -> bool {
+        let Some(s) = &self.state else {
+            return false;
+        };
+        let fields: Vec<_> = s
+            .manifest
+            .documents
+            .iter()
+            .filter(|d| self.documents.pending.get(&d.id) == Some(&true))
+            .filter_map(|d| {
+                let (name, ext) = d.path.rsplit_once('.')?;
+                Some((d.id, name.to_string(), format!(".{ext}")))
+            })
+            .collect();
+        if fields.is_empty() {
+            return false;
+        }
+        self.documents.naming = Some(Naming {
+            revision,
+            save,
+            discard,
+            close,
+            fields,
+            error: String::new(),
+            focus: true,
+        });
+        true
+    }
+    pub(super) fn naming_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.documents.naming.take() else {
+            return;
+        };
+        let root = self.client.record.manifest_path.parent().unwrap();
+        let mut save = false;
+        let mut cancel = false;
+        let r=surface::dialog(ctx,"first save").show(ctx,|ui|{
+            ui.heading("Save As");
+            ui.set_max_width(480.);
+            ui.label("All new documents, their libraries and project settings will be saved together. Choose names relative to the project folder.");
+            ui.small(root.display().to_string());
+            for (id,name,suffix) in &mut form.fields {
+                ui.push_id(*id,|ui|ui.horizontal(|ui|{
+                    let field=ui.text_edit_singleline(name);
+                    if form.focus {
+                        field.request_focus();
+                        if let Some(mut st)=egui::TextEdit::load_state(ctx,field.id){
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0),egui::text::CCursor::new(name.chars().count()))));
+                            st.store(ctx,field.id);
+                        }
+                        form.focus=false;
+                    }
+                    ui.label(suffix.as_str());
+                    if ui.button("Browse…").clicked() && let Some(p)=rfd::FileDialog::new().set_directory(root).set_file_name(format!("{name}{suffix}")).add_filter(suffix.as_str(),&[&suffix[1..]]).save_file(){
+                        if let Some(relative)=p.strip_prefix(root).ok().and_then(|p|p.to_str()){
+                            *name=relative.strip_suffix(suffix.as_str()).unwrap_or(relative).replace('\\',"/");
+                            form.error.clear();
+                        }else{form.error="Choose a file inside this project.".into();}
+                    }
+                }));
+            }
+            if !form.error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&form.error);}
+            ui.horizontal(|ui|{
+                save=ui.button("Save").clicked()||ui.input(|i|i.key_pressed(egui::Key::Enter));
+                cancel=ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || r.should_close() {
+            return;
+        }
+        if save {
+            let names = form
+                .fields
+                .iter()
+                .map(|(id, stem, _)| (*id, stem.clone()))
+                .collect();
+            match self.client.request(Operation::SaveNamed {
+                expected_revision: form.revision,
+                save: form.save.clone(),
+                discard: form.discard.clone(),
+                names,
+            }) {
+                Ok(r) if r.error_code.is_none() => {
+                    self.git.refresh = true;
+                    self.refresh();
+                    self.status = "Saved new documents and project settings".into();
+                    if let Some(target) = form.close {
+                        self.finish_close(ctx, target);
+                    }
+                    return;
+                }
+                Ok(r) => form.error = r.error_message.unwrap_or_default(),
+                Err(e) => form.error = e.to_string(),
+            }
+        }
+        self.documents.naming = Some(form);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eda_format::project_io::{load_project, save_all};
+    use eda_session::owner::SessionMode;
+    #[test]
+    fn first_save_cancel_then_discard_removes_all_draft_tabs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Filter.edaproj");
+        let initial = eda_engine::fixture::project_only("Filter");
+        save_all(&path, &initial).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let client = Client::attach_as(&path, eda_engine::undo::Origin::Desktop).unwrap();
+        let mut app = DesktopApp::new(client, Some(host));
+        let ctx = egui::Context::default();
+        assert!(app.documents.tabs.is_empty());
+        for (kind, tab) in [
+            (DocumentKind::Schematic, Tab::Schematic),
+            (DocumentKind::Pcb, Tab::Pcb),
+        ] {
+            let r = app
+                .client
+                .request(Operation::AddDocument {
+                    kind,
+                    expected_revision: app.revision.unwrap(),
+                    name: None,
+                    page: None,
+                })
+                .unwrap();
+            assert_eq!(r.error_message, None);
+            app.refresh();
+            app.select_tab(tab);
+            assert!(app.unnamed(tab));
+            assert!(app.document_label(tab).ends_with(" *"));
+        }
+        app.save_tab(Tab::Schematic);
+        assert_eq!(app.documents.naming.as_ref().unwrap().fields.len(), 2);
+        let before = app.documents.dirty.clone();
+        for events in [
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_| app.naming_dialog(&ctx),
+            )
+            .textures_delta
+            .clear();
+        }
+        assert!(!app.closing());
+        assert_eq!(app.documents.dirty, before);
+        assert_eq!(load_project(&path).unwrap(), initial);
+        app.start_close(&ctx, CloseTarget::Tab(Tab::Pcb));
+        app.documents.review.as_mut().unwrap().choices[0].1 = false;
+        app.apply_close_review(&ctx);
+        assert!(app.documents.tabs.is_empty());
+        assert!(app.documents.focus.is_none());
+        assert!(app.documents.dirty.is_empty());
+        assert_eq!(load_project(&path).unwrap(), initial);
     }
 }

@@ -32,7 +32,7 @@ pub struct BoardGraphic {
     pub triangles: Vec<[Point; 3]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     #[serde(default, skip_serializing_if = "crate::timing::Plan::empty")]
     pub timing: crate::timing::Plan,
@@ -184,7 +184,7 @@ pub struct Via {
     pub layer_mask: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pcb {
     pub id: Id,
     pub revision: u64,

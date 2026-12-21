@@ -2,7 +2,7 @@ use super::*;
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
-fn valid_stem(s: &str) -> bool {
+pub(super) fn valid_stem(s: &str) -> bool {
     let base = s
         .split('.')
         .next()

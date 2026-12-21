@@ -62,6 +62,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         };
         properties.insert((*name).into(), json!({"type": kind}));
     }
+    if tool == "eda.document_add" {
+        properties.insert(
+            "kind".into(),
+            json!({"enum":["schematic","pcb","output_job"]}),
+        );
+    }
     let layer = json!({"type":"string","pattern":"^(top_copper|bottom_copper|inner_([1-9]|[1-5][0-9]|6[0-2]))$"});
     if tool == "eda.pcb_unwind_routes" {
         properties.insert("both_directions".into(), json!({"type":"boolean"}));
@@ -703,6 +709,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_search", "Search an external library by device name. Use official:all for LibrePCB or online for EasyEDA manufacturer part number and LCSC search. Page by offset in groups of 100.", vec!["provider","source","query"]),
         ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
+        ("eda.document_add","Add a schematic, PCB or Output Job File with a new project-relative name. Save the document to publish membership, resources and project settings together.",vec!["expected_revision","kind","name"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
         ("eda.variant_create","Create a named assembly variant or copy an existing population.",vec!["expected_revision","name","description"]),
         ("eda.variant_edit","Edit variant name and description without changing its identity.",vec!["expected_revision","variant_id","name","description"]),
@@ -953,6 +960,7 @@ impl EdaMcp {
                 let s: eda_model::ProjectState =
                     serde_json::from_value(resp.result.ok_or("No project")?)
                         .map_err(|e| e.to_string())?;
+                s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
                 let id = Id::new_v4();
                 if spec.alternatives.len() > 64 {
                     return Err("Up to 64 routing alternatives per analysis".into());
@@ -1102,6 +1110,7 @@ impl EdaMcp {
  "eda.active_bom"=>{
  let boards=match args.get("boards"){None=>1,Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};
  let state=self.client.snapshot().map_err(|e|e.to_string())?;
+ state.manifest.require(&[eda_model::DocumentKind::Schematic])?;
  let checked=eda_engine::active_bom::check_population(&state);
  return Ok(CallToolResult::structured(json!({"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.is_ok().then(||eda_engine::active_bom::procurement(&state,boards)),"error":checked.err()})))
  },
@@ -1128,6 +1137,7 @@ impl EdaMcp {
             "eda.schematic_copy_selection" => {
                 let ids:Vec<Id>=serde_json::from_value(args.remove("object_ids").ok_or("missing object_ids")?).map_err(|e|e.to_string())?;
                 let state=self.client.snapshot().map_err(|e|e.to_string())?;
+ state.manifest.require(&[eda_model::DocumentKind::Schematic])?;
                 let portable:bool=serde_json::from_value(args.remove("portable").unwrap_or(Value::Bool(false))).map_err(|e|e.to_string())?;
                 let block=if portable{eda_engine::schematic_selection::Block::snippet(&state,&ids)}else{eda_engine::schematic_selection::Block::capture(&state,&ids)}.map_err(|e|e.to_string())?;
                 return Ok(CallToolResult::structured(json!({"block":block})));
@@ -1155,7 +1165,9 @@ impl EdaMcp {
                 return Ok(CallToolResult::structured(json!({"spice_asset":candidate,"source":fit.source,"is_amps":sat,"n":n,"confidence":"two-point approximation, forward region only","reviewed":false})));
             }
             "eda.simulation_parts"|"eda.simulation_models"|"eda.simulation_run" => {
-                let (parts, targets)=eda_engine::simulation::schematic_targets(&self.client.snapshot().map_err(|e|e.to_string())?);
+                let project=self.client.snapshot().map_err(|e|e.to_string())?;
+                project.manifest.require(&[eda_model::DocumentKind::Schematic])?;
+                let (parts, targets)=eda_engine::simulation::schematic_targets(&project);
                 if name=="eda.simulation_parts"{
                     let definitions=targets.models.iter().map(|(reference,assets)|(reference,assets.iter().map(|a| &a.definition).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_,_>>();
                     return Ok(CallToolResult::structured(json!({"parts":parts,"spice_models":definitions})));
@@ -1183,10 +1195,12 @@ impl EdaMcp {
             "eda.routing_start"|"eda.routing_status"|"eda.routing_cancel"|"eda.routing_pause"|"eda.routing_resume"|"eda.routing_stop"|"eda.routing_apply_batch"=>return self.routing_job(name,args),
             "eda.copper_report"=>{
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
  return Ok(CallToolResult::structured(json!({"islands":eda_engine::pours::report(&s)})));
 }
 "eda.copper_preview"=>{
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
  let spec=serde_json::from_value(args.remove("spec").ok_or("Missing spec")?).map_err(|e|e.to_string())?;
  let (next,summary)=eda_engine::pours::preview(&s,&spec).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!({"summary":summary,"islands":eda_engine::pours::report(&next),"vias":&next.pcb.vias[s.pcb.vias.len()..]})));
@@ -1194,15 +1208,18 @@ impl EdaMcp {
 "eda.swap_suggestions"=>{
  let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
  let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
+ s.manifest.require(&[eda_model::DocumentKind::Schematic,eda_model::DocumentKind::Pcb])?;
  let suggestions=eda_engine::signals::suggestions(&s,arg_id(&args,"component_id")?).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"suggestions":suggestions})));
 }
 "eda.signal_report"=>{
  use eda_engine::signals;
  let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
  let sheets=s.schematic.sheets.iter().map(|sh|json!({"sheet":sh.id,"pairs":sh.pairs,"choices":signals::drawings(&s,sh.id)})).collect::<Vec<_>>();
  return Ok(CallToolResult::structured(json!({"swap_groups":s.symbols.swap_groups,"timing":s.pcb.board.timing,"paths":signals::timing::reports(&s),"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
  }
+ "eda.document_add"=>self.client.request(Operation::AddDocument{expected_revision:arg_revision(&mut args)?,kind:serde_json::from_value(args.remove("kind").ok_or("Required kind")?).map_err(|e|e.to_string())?,name:Some(args.get("name").and_then(Value::as_str).ok_or("Required relative name")?.into()),page:None}),
  "eda.project_get" => {
      let mut reply = self.client.request(Operation::ProjectGet).map_err(|e|e.to_string())?;
      if let Some(result) = &mut reply.result {
@@ -1242,6 +1259,7 @@ impl EdaMcp {
             "eda.pcb_gloss_tracks" => self.client.execute(arg_revision(&mut args)?, Command::GlossTracks),
             "eda.drc_review"=>{
                 let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
                 use eda_engine::{checks,reporting as r};
                 let base=checks::constraints(&s);
                 let findings:Vec<_>=checks::drc(&s).into_iter().map(|f|json!({"key":r::finding_key(&f),"finding":f})).collect();
@@ -1262,6 +1280,8 @@ impl EdaMcp {
                 let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
                 let rev=snapshot.project_revision;
                 let s=serde_json::from_value(snapshot.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
+                let s:eda_model::ProjectState=s;
+                if name!="eda.documentation_pdf"{s.manifest.require(&[eda_model::DocumentKind::Pcb])?;}
                 let book=docs::Book::read(&s).map_err(|e|e.to_string())?;
                 if name=="eda.documentation_get"{
                     let stale:Vec<_>=book.documents.iter().map(|d|d.stale(&s)).collect();
@@ -1285,6 +1305,7 @@ impl EdaMcp {
             "eda.outputs_get"=>{
  let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
  let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
+ s.manifest.require(&[eda_model::DocumentKind::OutputJob])?;
  return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"registration":s.output_job.registration.unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
  }
             "eda.ipc2581" => {

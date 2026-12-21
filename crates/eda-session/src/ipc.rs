@@ -25,6 +25,19 @@ pub enum Operation {
         stamp: String,
         expected_revision: ProjectRevision,
     },
+    AddDocument {
+        expected_revision: ProjectRevision,
+        kind: eda_model::DocumentKind,
+        name: Option<String>,
+        page: Option<Box<(i64, i64, eda_model::schematic::PageStyle)>>,
+    },
+    EditorDocuments,
+    SaveNamed {
+        expected_revision: ProjectRevision,
+        save: Vec<Id>,
+        discard: Vec<Id>,
+        names: std::collections::BTreeMap<Id, String>,
+    },
     ProjectGet,
     Snapshot,
     EditorSnapshot,
@@ -174,6 +187,8 @@ pub enum ClientError {
     Json(#[from] serde_json::Error),
     #[error("response request ID mismatch")]
     WrongResponse,
+    #[error("{0}")]
+    Rejected(String),
 }
 
 pub fn read_line_bounded(stream: &mut impl Read) -> io::Result<Vec<u8>> {
@@ -303,6 +318,9 @@ impl Client {
 
     pub fn propose_eco(&self) -> Result<EcoProposal, ClientError> {
         let response = self.request(Operation::EcoPropose)?;
+        if let Some(e) = response.error_message {
+            return Err(ClientError::Rejected(e));
+        }
         serde_json::from_value(response.result.ok_or(ClientError::WrongResponse)?)
             .map_err(ClientError::from)
     }
