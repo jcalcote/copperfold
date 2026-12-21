@@ -444,6 +444,7 @@ dependencies = [
  "embed-resource",
  "form_urlencoded",
  "image",
+ "jiff",
  "keyring",
  "resvg 0.47.0",
  "rfd",
@@ -1841,6 +1842,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]

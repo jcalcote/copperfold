@@ -11,6 +11,7 @@ digikey-production = []
 
 [dependencies]
 csv = "1.4.0"
+jiff = { version="1.0.3", default-features=false, features=["tz-system","tzdb-zoneinfo"] }
 eda-engine = { path = "../../crates/eda-engine" }
 eda-format = { path = "../../crates/eda-format" }
 eda-model = { path = "../../crates/eda-model" }

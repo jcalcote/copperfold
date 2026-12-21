@@ -2,7 +2,7 @@
 
 These specifications turn the Altium Designer clone goal into observable behavior and data contracts that implementation and tests must satisfy. The [design](../designs/altium-eda-application.md) gives the architecture and planned file inventory; these documents define each first-slice contract as it is completed. Altium behavior is the default for supported workflows; document a departure instead of silently inventing one.
 
-[Roadmap to 1.0](../plans/road-to-1.0.md) · [Altium workflow parity inventory](../parity/README.md)
+[Release workflow reviews](../plans/retrospective.md) · [Roadmap to 1.0](../plans/road-to-1.0.md) · [Altium workflow parity inventory](../parity/README.md)
 
 | Specification | Status | Scope |
 | --- | --- | --- |

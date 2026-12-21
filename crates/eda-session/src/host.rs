@@ -21,6 +21,7 @@ pub enum HostError {
 pub struct Host {
     pub record: OwnerRecord,
     pub engine: Arc<Mutex<eda_engine::Engine>>,
+    accepting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -53,6 +54,31 @@ fn cursor_index(cursor: Option<&str>, revision: ProjectRevision) -> Result<usize
 
 impl Host {
     pub fn start(manifest_path: &Path, mode: SessionMode) -> Result<Self, HostError> {
+        Self::launch(manifest_path, mode, true)
+    }
+
+    /// Load a candidate for the desktop. Until activation only the editor's
+    /// initial reads may proceed. A cancelled candidate never accepts edits.
+    pub fn prepare_visible(path: &Path) -> Result<Self, HostError> {
+        Self::launch(path, SessionMode::Visible, false)
+    }
+
+    pub fn activate(&self) {
+        self.accepting.store(true, Ordering::Release);
+    }
+
+    /// Check the reviewed revision and retire under the same lock as dispatch,
+    /// including requests that connected earlier but are still queued.
+    pub fn retire(&self, expected: ProjectRevision) -> bool {
+        let Ok(engine) = self.engine.lock() else {
+            return false;
+        };
+        engine.revision() == expected && self.accepting.swap(false, Ordering::AcqRel)
+    }
+
+    fn launch(manifest_path: &Path, mode: SessionMode, active: bool) -> Result<Self, HostError> {
+        let accepting = Arc::new(AtomicBool::new(active));
+        let gate = accepting.clone();
         let owner = ProjectOwner::acquire(manifest_path, mode)?;
         let record = owner.record.clone();
         let engine = owner.engine.clone();
@@ -60,7 +86,7 @@ impl Host {
         let ready = std::sync::mpsc::sync_channel(1);
         let stop_thread = stop.clone();
         let worker = thread::spawn(move || {
-            let result = serve(owner, stop_thread, &ready.0);
+            let result = serve(owner, gate, stop_thread, &ready.0);
             if let Err(error) = result {
                 eprintln!("session host stopped: {error}");
             }
@@ -72,6 +98,7 @@ impl Host {
         Ok(Self {
             record,
             engine,
+            accepting,
             stop,
             thread: Some(worker),
         })
@@ -92,6 +119,7 @@ impl Drop for Host {
 
 fn serve(
     owner: ProjectOwner,
+    accepting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ready: &std::sync::mpsc::SyncSender<io::Result<()>>,
 ) -> io::Result<()> {
@@ -121,6 +149,7 @@ fn serve(
         let Ok(mut connection) = connection else {
             continue;
         };
+        let gate = accepting.clone();
         let disk = disk.clone();
         let release = release.clone();
         let owner_engine = owner.engine.clone();
@@ -147,6 +176,7 @@ fn serve(
             let response = dispatch(
                 &owner_record,
                 &owner_engine,
+                &gate,
                 &manifest_path,
                 &disk,
                 &release,
@@ -164,6 +194,7 @@ fn serve(
 fn dispatch(
     record: &OwnerRecord,
     engine: &Mutex<eda_engine::Engine>,
+    accepting: &AtomicBool,
     manifest_path: &Path,
     disk: &Mutex<String>,
     review: &Mutex<Review>,
@@ -181,6 +212,19 @@ fn dispatch(
             revision,
             "WrongOwner",
             "owner handshake failed",
+        );
+    }
+    if !accepting.load(Ordering::Acquire)
+        && !matches!(
+            request.operation,
+            Operation::Snapshot | Operation::EditorDocuments | Operation::DocumentStatus
+        )
+    {
+        return Response::error(
+            request.request_id,
+            revision,
+            "SessionUnavailable",
+            "Project is opening or closing. Retry after the transition.",
         );
     }
     use eda_model::DocumentKind::*;
@@ -279,7 +323,7 @@ fn dispatch(
             | Operation::RenameDocument { .. }
             | Operation::SaveAll
             | Operation::SaveDocument { .. }
-    ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} if !save.is_empty());
+    ) || matches!(&request.operation,Operation::ResolveDocuments{save,..} | Operation::PrepareClose{save,..} if !save.is_empty());
     let changed = || {
         vcs::fingerprint(manifest_path, engine.saved_snapshot())
             .map_or(true, |h| h != *disk.lock().unwrap())
@@ -561,6 +605,7 @@ fn dispatch_editor(
             Err(e) => Response::error(request.request_id, revision, "AddFailed", e.to_string()),
         };
     }
+    let defer = matches!(request.operation, Operation::PrepareClose { .. });
     if !engine.pending().is_empty() {
         let mut names = Default::default();
         let choices = match &request.operation {
@@ -576,7 +621,13 @@ fn dispatch_editor(
                 Some((engine.dirty_documents().iter().copied().collect(), vec![]))
             }
             Operation::SaveDocument { document_id } => Some((vec![*document_id], vec![])),
-            Operation::SaveNamed {
+            Operation::PrepareClose {
+                expected_revision,
+                save,
+                discard,
+                ..
+            }
+            | Operation::SaveNamed {
                 expected_revision,
                 save,
                 discard,
@@ -601,7 +652,9 @@ fn dispatch_editor(
                         "Document selection changed. Review your choices again.",
                     );
                 }
-                if let Operation::SaveNamed { names: n, .. } = &request.operation {
+                if let Operation::SaveNamed { names: n, .. }
+                | Operation::PrepareClose { names: n, .. } = &request.operation
+                {
                     if request.origin != eda_engine::undo::Origin::Desktop {
                         return Response::error(
                             request.request_id,
@@ -625,7 +678,13 @@ fn dispatch_editor(
                     id == engine.snapshot().manifest.id || engine.pending().contains_key(&id)
                 });
             if touched {
-                return match engine.resolve_pending(manifest_path, &save, &discard, &names) {
+                return match engine.resolve_pending_for_close(
+                    manifest_path,
+                    &save,
+                    &discard,
+                    &names,
+                    defer,
+                ) {
                     Ok(()) => Response::ok(request.request_id, engine.revision(), true),
                     Err(e) => {
                         Response::error(request.request_id, revision, "SaveFailed", e.to_string())
@@ -913,7 +972,13 @@ fn dispatch_editor(
         Operation::DocumentStatus => {
             Response::ok(request.request_id, revision, engine.dirty_documents())
         }
-        Operation::ResolveDocuments {
+        Operation::PrepareClose {
+            expected_revision,
+            save,
+            discard,
+            ..
+        }
+        | Operation::ResolveDocuments {
             expected_revision,
             save,
             discard,
@@ -970,7 +1035,8 @@ fn dispatch_editor(
                 );
             }
             engine.mark_saved(&save);
-            if let Some(next) = restored
+            if !defer
+                && let Some(next) = restored
                 && let Err(error) = engine.commit_discard_as(next, request.origin)
             {
                 return Response::error(

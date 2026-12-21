@@ -1,4 +1,5 @@
 //! Project-free desktop and shared local PCB project creation form.
+use super::project_picker::{self, Picker};
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
@@ -353,7 +354,7 @@ impl NewProject {
     fn setup_git(&self, path: &Path) -> Result<()> {
         if self.git {
             eda_engine::vcs::Repo::new(path).init().with_context(|| {
-                format!("Saved {} but Git setup failed. Use File → Open Project to open it and retry Git setup", path.display())
+                format!("Saved {} but Git setup failed. Use File > Open Project to open it and retry Git setup", path.display())
             })?;
         }
         Ok(())
@@ -483,8 +484,16 @@ impl NewProject {
     }
 }
 
-fn recent_file() -> Result<PathBuf> {
-    Ok(Preferences::path()?.with_file_name("recent-projects.json"))
+pub(super) fn history(closed: bool) -> Result<Vec<PathBuf>> {
+    read_recent(&recent_file(closed)?)
+}
+
+fn recent_file(closed: bool) -> Result<PathBuf> {
+    Ok(Preferences::path()?.with_file_name(if closed {
+        "closed-projects.json"
+    } else {
+        "recent-projects.json"
+    }))
 }
 
 fn read_recent(path: &Path) -> Result<Vec<PathBuf>> {
@@ -495,8 +504,10 @@ fn read_recent(path: &Path) -> Result<Vec<PathBuf>> {
     }
 }
 
-pub(super) fn remember_project(manifest: &Path) -> Result<Vec<PathBuf>> {
-    let path = recent_file()?;
+fn remember_project(manifest: &Path, closed: bool) -> Result<()> {
+    remember_at(&recent_file(closed)?, manifest)
+}
+fn remember_at(path: &Path, manifest: &Path) -> Result<()> {
     let dir = path.parent().context("Missing preferences directory")?;
     std::fs::create_dir_all(dir)?;
     let lock = std::fs::OpenOptions::new()
@@ -506,24 +517,68 @@ pub(super) fn remember_project(manifest: &Path) -> Result<Vec<PathBuf>> {
         .truncate(false)
         .open(path.with_extension("lock"))?;
     lock.lock()?;
-    let mut recent = read_recent(&path)?;
+    let mut recent = read_recent(path)?;
     recent.retain(|p| p != manifest);
     recent.insert(0, manifest.to_owned());
-    recent.truncate(12);
+    recent.truncate(64);
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(file.as_file_mut(), &recent)?;
-    file.persist(&path)?;
-    Ok(recent)
+    file.persist(path)?;
+    Ok(())
 }
 
-pub(super) fn recent_choices(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> {
+pub(super) fn recent_menu(
+    ui: &mut egui::Ui,
+    current: Option<&Path>,
+    picker: &mut Option<Picker>,
+) -> Option<PathBuf> {
     let mut chosen = None;
-    for path in recent {
-        if ui.button(path.display().to_string()).clicked() {
-            chosen = Some(path.clone());
+    ui.menu_button("Recent Projects", |ui| {
+        match history(true) {
+            Ok(paths) => {
+                let mut count = 0;
+                for p in paths
+                    .into_iter()
+                    .filter(|p| Some(p.as_path()) != current)
+                    .take(9)
+                {
+                    count += 1;
+                    let title = format!("{count}  {}", p.display());
+                    if ui
+                        .add(egui::Button::new(title).truncate())
+                        .on_hover_text(p.display().to_string())
+                        .clicked()
+                    {
+                        chosen = Some(p);
+                        ui.close();
+                    }
+                }
+                if count == 0 {
+                    ui.label("No recently closed projects");
+                }
+            }
+            Err(e) => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("History unavailable: {e}"),
+                );
+            }
         }
-    }
+        ui.separator();
+        if ui.button("More Recently Closed Projects…").clicked() {
+            *picker = Some(Picker::closed(current));
+            ui.close();
+        }
+    });
     chosen
+}
+
+fn dropped(ctx: &egui::Context) -> Result<Option<PathBuf>> {
+    ctx.input(|i| match i.raw.dropped_files.as_slice() {
+        [] => Ok(None),
+        [file] if project_picker::manifest(file.path()) => Ok(Some(file.path().to_owned())),
+        _ => anyhow::bail!("Drop one local .edaproj file at a time."),
+    })
 }
 
 #[derive(Default)]
@@ -535,6 +590,7 @@ pub(crate) struct Startup {
     creating: bool,
     preferences: Option<super::preferences::StartupPreferences>,
     recent: Option<Vec<PathBuf>>,
+    picker: Option<Picker>,
     error: String,
 }
 
@@ -553,8 +609,8 @@ impl Opening {
         let worker = std::thread::spawn(move || {
             p.check()?;
             let source = p.path();
-            let host = super::Host::start(source, eda_session::owner::SessionMode::Visible)
-                .context("Edit needs a closed template")?;
+            let host =
+                super::Host::prepare_visible(source).context("Edit needs a closed template")?;
             p.check()?;
             let client = super::Client::attach_as(source, eda_engine::undo::Origin::Desktop)?;
             Ok(Some((client, Some(host))))
@@ -567,13 +623,30 @@ impl Opening {
     }
 
     fn start(path: PathBuf) -> Self {
+        Self::load(path, None)
+    }
+
+    fn load(path: PathBuf, expected: Option<same_file::Handle>) -> Self {
         let (send, recovery) = std::sync::mpsc::channel();
         let source = path.clone();
         let worker = std::thread::spawn(move || {
-            super::super::open_visible(&source, |message| {
+            let check = || -> Result<()> {
+                if let Some(expected) = &expected {
+                    ensure!(
+                        source.canonicalize()? == source
+                            && &same_file::Handle::from_path(&source)? == expected,
+                        "Selected project changed. Select it again."
+                    );
+                }
+                Ok(())
+            };
+            check()?;
+            let session = super::super::open_visible(&source, |message| {
                 let (reply, answer) = std::sync::mpsc::channel();
                 send.send((message, reply)).is_ok() && answer.recv().unwrap_or(false)
-            })
+            })?;
+            check()?;
+            Ok(session)
         });
         Self {
             path,
@@ -602,15 +675,22 @@ impl Startup {
                 .show();
             let _ = reply.send(answer == rfd::MessageDialogResult::Yes);
         }
+        let mut cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
                 ui.spinner();
                 ui.heading("Opening project…");
-                ui.label(loading.path.display().to_string());
+                ui.add(egui::Label::new(loading.path.display().to_string()).truncate());
+                cancel |= ui.button("Cancel").clicked();
             });
         });
         ui.ctx().request_repaint();
+        if cancel {
+            self.opening = None;
+            self.open_failed("Opening cancelled".into());
+            return;
+        }
         if !loading.worker.is_finished() {
             return;
         }
@@ -621,28 +701,69 @@ impl Startup {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Project loader stopped")));
         let message = match result {
             Ok(Some((client, host))) => {
+                let mut next = Box::new(DesktopApp::new(client, host));
+                if next.state.is_none() {
+                    self.open_failed(format!(
+                        "Could not read {}: {}",
+                        loading.path.display(),
+                        next.status
+                    ));
+                    return;
+                }
+                let path = &next.client.record.manifest_path;
+                let mut warnings = Vec::new();
                 if let Some(editor) = &mut self.editor {
-                    // An attached agent may have changed the old project while we waited.
-                    if editor.revision.is_none() || editor.document_status() != editor.revision {
+                    if editor.client.record.session_id == next.client.record.session_id
+                        || editor.client.record.manifest_path == *path
+                    {
+                        self.open_failed(
+                            "Destination is the current project. Select another project.".into(),
+                        );
+                        return;
+                    }
+                    if next._host.is_none()
+                        && !next
+                            .client
+                            .request(eda_session::ipc::Operation::ProjectGet)
+                            .is_ok_and(|r| r.error_code.is_none() && r.result.is_some())
+                    {
                         self.open_failed(format!(
-                            "Current project changed. Review it and retry File → Open Project for {}",
-                            loading.path.display()
+                            "Project owner unavailable for {}. Retry opening the project.",
+                            path.display()
                         ));
                         return;
                     }
-                    editor.activate_project(client.record.manifest_path.clone(), client, host);
-                } else {
-                    let mut editor = DesktopApp::new(client, host);
-                    editor.recent_projects =
-                        remember_project(&editor.client.record.manifest_path).unwrap_or_default();
-                    self.editor = Some(Box::new(editor));
+                    if !editor.retire_view() {
+                        self.open_failed(format!("Current project changed. Review it and retry File > Open Project for {}", loading.path.display()));
+                        return;
+                    }
+                    if let Err(e) = remember_project(&editor.client.record.manifest_path, true) {
+                        warnings.push(format!("Could not record closed project: {e}"));
+                    }
+                    std::mem::swap(&mut editor.views, &mut next.views);
+                    next.views.clear_project();
                 }
+                if let Some(host) = &next._host {
+                    host.activate();
+                }
+                if let Err(e) = remember_project(path, false) {
+                    warnings.push(format!("Could not record opened project: {e}"));
+                }
+                if !warnings.is_empty() {
+                    next.open_notice = Some(warnings.join(" · "));
+                }
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                        "Copperfold — {}",
+                        path.display()
+                    )));
+                self.editor = Some(next);
                 self.error.clear();
                 return;
             }
             Ok(None) => "Open cancelled".into(),
             Err(e) => format!(
-                "Could not open {}. Retry with File → Open Project: {e:#}",
+                "Could not open {}. Retry with File > Open Project: {e}",
                 loading.path.display()
             ),
         };
@@ -654,12 +775,21 @@ impl Startup {
             if editor.new_project_open {
                 editor.new_project.error = message;
             } else {
-                editor.status = message;
+                editor.open_feedback(message);
             }
         } else {
             self.error = message;
         }
     }
+}
+
+pub(super) fn notice(ui: &mut egui::Ui, message: &str) {
+    egui::ScrollArea::vertical()
+        .id_salt("open_notice")
+        .max_height(90.)
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(message).wrap());
+        });
 }
 
 impl eframe::App for Startup {
@@ -670,7 +800,7 @@ impl eframe::App for Startup {
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 let opening = self.opening.take().unwrap();
                 self.open_failed(format!(
-                    "Opening cancelled. Use File → Open Project to retry {}",
+                    "Opening cancelled. Use File > Open Project to retry {}",
                     opening.path.display()
                 ));
                 return;
@@ -679,16 +809,45 @@ impl eframe::App for Startup {
             return;
         }
         if let Some(editor) = &mut self.editor {
+            if !editor.new_project_open
+                && !editor.closing()
+                && editor.resolve.is_none()
+                && editor.picker.is_none()
+                && !editor.documents.exiting
+                && editor.component_editor.is_none()
+                && !editor.library_busy()
+            {
+                match dropped(ui.ctx()) {
+                    Ok(Some(path)) => editor.resolve = Some(project_picker::Resolve::new(path)),
+                    Err(e) => editor.open_feedback(e.to_string()),
+                    _ => {}
+                }
+            }
             editor.ui(ui, frame);
             if let Some(p) = editor.template_edit.take() {
                 self.opening = Some(Opening::edit(p));
+                ui.ctx().request_repaint();
+            } else if let Some(dest) = editor.switch_requested.take() {
+                self.opening = Some(Opening::load(dest.path, Some(dest.file)));
                 ui.ctx().request_repaint();
             } else if let Some(path) = editor.open_requested.take() {
                 self.opening = Some(Opening::start(path));
                 ui.ctx().request_repaint();
             }
-            if editor.documents.project_closed {
-                self.recent = Some(editor.recent_projects.clone());
+            if editor.documents.project_closed || editor.documents.exiting {
+                self.error.clear();
+                if let Err(e) = remember_project(&editor.client.record.manifest_path, true) {
+                    self.error = format!("Could not record closed project: {e}");
+                    if editor.documents.exiting {
+                        rfd::MessageDialog::new()
+                            .set_title("Recent Projects")
+                            .set_description(&self.error)
+                            .show();
+                    }
+                }
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Title("Copperfold".into()));
+                self.recent = None;
                 self.editor = None;
                 ui.ctx().request_repaint();
             }
@@ -696,11 +855,19 @@ impl eframe::App for Startup {
         }
         let mut open = false;
         let recent = self.recent.get_or_insert_with(|| {
-            recent_file()
-                .and_then(|p| read_recent(&p))
-                .unwrap_or_default()
+            history(false).unwrap_or_else(|e| {
+                self.error = format!("Recent projects unavailable: {e}");
+                vec![]
+            })
         });
-        let mut selected = None;
+        let mut selected = project_picker::show(ui.ctx(), &mut self.picker);
+        if self.picker.is_none() && !self.creating && self.preferences.is_none() {
+            match dropped(ui.ctx()) {
+                Ok(Some(p)) => selected = Some(p),
+                Err(e) => self.error = e.to_string(),
+                _ => {}
+            }
+        }
         egui::Panel::top("file").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -715,6 +882,7 @@ impl eframe::App for Startup {
                         }
                     });
                     self.import_wizard.menu(ui);
+                    selected = recent_menu(ui, None, &mut self.picker).or(selected.take());
                     if ui.button("Open Project…").clicked() {
                         open = true;
                         ui.close();
@@ -762,10 +930,18 @@ impl eframe::App for Startup {
             if !recent.is_empty() {
                 ui.separator();
                 ui.heading("Recent Projects");
-                selected = recent_choices(ui, recent);
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - 110.).max(60.))
+                    .show(ui, |ui| {
+                        for path in recent.iter().take(12) {
+                            if ui.button(path.display().to_string()).clicked() {
+                                selected = Some(path.clone());
+                            }
+                        }
+                    });
             }
             if !self.error.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                notice(ui, &self.error);
             }
         });
         let path = if let Some(path) = self.import_wizard.show(ui.ctx()) {
@@ -783,7 +959,9 @@ impl eframe::App for Startup {
                 }
             }
         } else if open {
-            super::super::pick_project(None)
+            self.picker = Some(Picker::recent(None));
+            ui.ctx().request_repaint();
+            None
         } else {
             selected
         };
@@ -799,6 +977,33 @@ mod tests {
     use super::*;
     use eda_format::project_io::{load_project, save_all};
     use std::fs;
+
+    #[test]
+    fn concurrent_history_preserves_legacy_entries_and_rejects_invalid_json() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("recent-projects.json");
+        let legacy: Vec<_> = (0..12)
+            .map(|i| root.path().join(format!("{i}/same.edaproj")))
+            .collect();
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        std::thread::scope(|scope| {
+            for i in 12..44 {
+                let file = &path;
+                let name = root.path().join(format!("{i}/same.edaproj"));
+                scope.spawn(move || remember_at(file, &name).unwrap());
+            }
+        });
+        let all = read_recent(&path).unwrap();
+        assert_eq!(all.len(), 44);
+        assert_eq!(&all[32..], &legacy);
+        remember_at(&path, &legacy[3]).unwrap();
+        let all = read_recent(&path).unwrap();
+        assert_eq!(all.len(), 44);
+        assert_eq!(all[0], legacy[3]);
+        fs::write(&path, b"broken").unwrap();
+        assert!(remember_at(&path, &legacy[1]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"broken");
+    }
 
     fn form(parent: &Path, name: &str) -> NewProject {
         NewProject {
@@ -1050,6 +1255,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+        host.as_ref().unwrap().activate();
         let mut app = DesktopApp::new(client, host);
         app.new_project = form(root.path(), "Next");
         app.new_project.starter = true;
@@ -1132,6 +1338,134 @@ mod tests {
         assert_eq!(load_project(&next).unwrap().manifest.name, "Next");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn replaced_manifest_cannot_switch_back_to_the_retiring_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a/test.edaproj");
+        let b = root.path().join("b/test.edaproj");
+        for path in [&a, &b] {
+            save_all(path, &eda_engine::fixture::power_io()).unwrap();
+        }
+        let b = b.canonicalize().unwrap();
+        let (client, owner) = Opening::start(a.clone())
+            .worker
+            .join()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        owner.as_ref().unwrap().activate();
+        let selected = same_file::Handle::from_path(&b).unwrap();
+        fs::rename(&b, b.with_extension("old")).unwrap();
+        std::os::unix::fs::symlink(a, &b).unwrap();
+        let error = Opening::load(b, Some(selected))
+            .worker
+            .join()
+            .unwrap()
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("changed"));
+        assert!(
+            client
+                .request(eda_session::ipc::Operation::ProjectGet)
+                .unwrap()
+                .error_code
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn retired_target_rejected_before_handoff_with_status_bar_hidden() {
+        use super::super::{Client, CloseTarget, Host};
+        use eda_session::owner::SessionMode;
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a/test.edaproj");
+        let b = root.path().join("b/test.edaproj");
+        for path in [&a, &b] {
+            save_all(path, &eda_engine::fixture::project_only("Demo")).unwrap();
+        }
+        let primary = Host::start(&a, SessionMode::Visible).unwrap();
+        let other = Host::start(&b, SessionMode::Visible).unwrap();
+        let mut view = DesktopApp::new(Client::attach(&a).unwrap(), Some(primary));
+        view.show_status = false;
+        let ctx = egui::Context::default();
+        let destination = project_picker::Destination {
+            path: b.canonicalize().unwrap(),
+            file: same_file::Handle::from_path(&b).unwrap(),
+        };
+        view.start_close(&ctx, CloseTarget::Open(destination));
+        let dest = view.switch_requested.take().unwrap();
+        let job = Opening::load(dest.path, Some(dest.file));
+        while !job.worker.is_finished() {
+            std::thread::yield_now();
+        }
+        let revision = other.engine.lock().unwrap().revision();
+        assert!(other.retire(revision));
+        let mut startup = Startup {
+            editor: Some(Box::new(view)),
+            opening: Some(job),
+            ..Default::default()
+        };
+        ctx.run_ui(Default::default(), |ui| startup.loading(ui))
+            .textures_delta
+            .clear();
+        let editor = startup.editor.unwrap();
+        assert!(
+            editor
+                .open_notice
+                .as_ref()
+                .unwrap()
+                .contains("owner unavailable")
+        );
+        assert!(
+            editor
+                .client
+                .request(eda_session::ipc::Operation::ProjectGet)
+                .unwrap()
+                .error_code
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disconnected_secondary_can_exit_without_saving() {
+        use super::super::{Client, CloseTarget, Host};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.edaproj");
+        let state = eda_engine::fixture::project_only("Demo");
+        save_all(&path, &state).unwrap();
+        let owner = Host::start(&path, eda_session::owner::SessionMode::Visible).unwrap();
+        let mut view = DesktopApp::new(Client::attach(&path).unwrap(), None);
+        drop(owner);
+        view.start_close(&egui::Context::default(), CloseTarget::Window);
+        assert!(view.documents.exiting);
+        assert_eq!(load_project(&path).unwrap(), state);
+    }
+
+    #[test]
+    fn missing_child_and_background_owner_report_the_problem_and_allow_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+        let state = load_project(&source).unwrap();
+        let path = root.path().join("power_io.edaproj");
+        save_all(&path, &state).unwrap();
+        let start = || Opening::start(path.clone()).worker.join().unwrap();
+        let child = root.path().join("IO.edasch");
+        fs::rename(&child, child.with_extension("backup")).unwrap();
+        let err = start().err().unwrap();
+        assert_eq!(err.to_string().matches("IO.edasch").count(), 1);
+        fs::rename(child.with_extension("backup"), &child).unwrap();
+        let host =
+            super::super::Host::start(&path, eda_session::owner::SessionMode::Background).unwrap();
+        let err = start().err().unwrap();
+        assert!(format!("{err:#}").contains("background"));
+        drop(host);
+        let (client, host) = start().unwrap().unwrap();
+        assert!(host.is_some());
+        assert_eq!(client.snapshot().unwrap().manifest.id, state.manifest.id);
+    }
+
     #[test]
     fn loading_reuses_the_visible_session_and_releases_the_lock() {
         let folder = tempfile::tempdir().unwrap();
@@ -1142,6 +1476,7 @@ mod tests {
             .unwrap();
         let (client, owner) = start().unwrap().unwrap();
         assert!(owner.is_some());
+        owner.as_ref().unwrap().activate();
         let (attached, other) = start().unwrap().unwrap();
         assert!(other.is_none());
         assert_eq!(attached.record.session_id, client.record.session_id);

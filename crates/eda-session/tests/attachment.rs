@@ -420,3 +420,92 @@ fn external_edits_block_overwrites_without_losing_the_editor_copy() {
     drop(host);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn desktop_switch_keeps_discarded_board_until_revision_checked_retirement() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let original = eda_format::project_io::load_project(&fixture).unwrap();
+    let folder = std::env::temp_dir().join(format!("copperfold-handoff-{}", Id::new_v4()));
+    let path = folder.join("power_io.edaproj");
+    save_all(&path, &original).unwrap();
+    let host = Host::prepare_visible(&path).unwrap();
+    let actor = Client::attach(&path).unwrap();
+    let desktop = Client::attach_as(&path, eda_engine::undo::Origin::Desktop).unwrap();
+    let change = |name: &str| Command::SetComponentValues {
+        component_ids: vec![original.schematic.components[0].id],
+        value: name.into(),
+    };
+    let initial = actor
+        .request(Operation::DocumentStatus)
+        .unwrap()
+        .project_revision;
+    assert_eq!(
+        actor
+            .execute(initial, change("early"))
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("SessionUnavailable")
+    );
+    host.activate();
+    let sheet = desktop.execute(initial, change("saved")).unwrap();
+    assert_eq!(sheet.error_message, None);
+    let edit = desktop
+        .execute(
+            sheet.project_revision,
+            Command::SetTrackWidths {
+                track_ids: vec![original.pcb.tracks[0].id],
+                width: "0.31".into(),
+                unit: Unit::Millimeter,
+            },
+        )
+        .unwrap();
+    assert_eq!(edit.error_message, None);
+    let prepare = |expected_revision| {
+        desktop
+            .request(Operation::PrepareClose {
+                expected_revision,
+                save: vec![original.schematic.id],
+                discard: vec![original.pcb.id],
+                names: Default::default(),
+            })
+            .unwrap()
+    };
+    let prepared = prepare(edit.project_revision);
+    assert_eq!(prepared.error_message, None);
+    let after_save = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(after_save.pcb, original.pcb);
+    let active = actor.snapshot().unwrap();
+    assert_ne!(active.pcb, original.pcb);
+    assert_eq!(active.schematic, after_save.schematic);
+    assert_ne!(active.schematic, original.schematic);
+    // Hold the handoff here and run an attached write in the exact gap
+    // between save and receiving the new project.
+    let late = actor
+        .execute(prepared.project_revision, change("second"))
+        .unwrap();
+    assert_eq!(late.error_message, None);
+    assert!(!host.retire(prepared.project_revision));
+    let retained = actor.snapshot().unwrap();
+    assert_eq!(retained.pcb, active.pcb);
+    assert_ne!(retained.schematic, active.schematic);
+    let retry = prepare(late.project_revision);
+    assert_eq!(retry.error_message, None);
+    assert!(host.retire(retry.project_revision));
+    assert_eq!(
+        actor
+            .execute(retry.project_revision, change("too late"))
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("SessionUnavailable")
+    );
+    drop(host);
+    let reopened = Host::start(&path, SessionMode::Visible).unwrap();
+    let disk = Client::attach(&path).unwrap().snapshot().unwrap();
+    assert_eq!(disk.pcb, original.pcb);
+    assert_eq!(disk.schematic, retained.schematic);
+    drop(reopened);
+    std::fs::remove_dir_all(folder).unwrap();
+}

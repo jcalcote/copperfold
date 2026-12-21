@@ -16,16 +16,22 @@ fn open_visible(
     let origin = eda_engine::undo::Origin::Desktop;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let host = loop {
-        match Host::start(&path, SessionMode::Visible) {
+        match Host::prepare_visible(&path) {
             Ok(host) => break host,
             Err(HostError::Owner(OwnerError::AlreadyOwned)) => {
                 // An exiting owner can still hold the file lock after dropping its listener.
                 let attached = Client::attach_as(&path, origin).and_then(|client| {
-                    client.request(Operation::ProjectGet)?;
+                    if let Some(message) = client.request(Operation::ProjectGet)?.error_message {
+                        return Err(eda_session::ipc::ClientError::Rejected(message));
+                    }
                     Ok(client)
                 });
                 match attached {
                     Ok(client) if client.record.mode == SessionMode::Visible => {
+                        anyhow::ensure!(
+                            client.record.manifest_path == path,
+                            "Selected project changed. Select it again."
+                        );
                         return Ok(Some((client, None)));
                     }
                     Ok(_) => anyhow::bail!("Project is owned by a background session"),
@@ -66,12 +72,16 @@ fn open_visible(
                 }
                 eda_format::project_io::recover_prior_copy(&path, &folder)?;
                 path = folder.join(path.file_name().expect("project filename"));
-                break Host::start(&path, SessionMode::Visible)?;
+                break Host::prepare_visible(&path)?;
             }
             Err(error) => return Err(error.into()),
         }
     };
     let client = Client::attach_as(&path, origin)?;
+    anyhow::ensure!(
+        client.record.manifest_path == path && host.record.session_id == client.record.session_id,
+        "Selected project changed. Select it again."
+    );
     Ok(Some((client, Some(host))))
 }
 

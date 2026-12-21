@@ -330,6 +330,17 @@ impl Engine {
         discard: &[Id],
         names: &BTreeMap<Id, String>,
     ) -> Result<()> {
+        self.resolve_pending_for_close(path, save, discard, names, false)
+    }
+
+    pub fn resolve_pending_for_close(
+        &mut self,
+        path: &Path,
+        save: &[Id],
+        discard: &[Id],
+        names: &BTreeMap<Id, String>,
+        defer_discard: bool,
+    ) -> Result<()> {
         let root = self.state.manifest.id;
         let keep = self.pending.keys().any(|id| save.contains(id));
         let drop_group = self.pending.keys().any(|id| discard.contains(id));
@@ -463,7 +474,7 @@ impl Engine {
                     .all(|id| discarded.contains(id)),
             "Save or discard related documents together"
         );
-        if !discarded.is_empty() {
+        if !discarded.is_empty() && (!defer_discard || drop_group) {
             let prepared = candidate
                 .prepare_discard(&discarded)
                 .map_err(anyhow::Error::msg)?;
@@ -475,7 +486,15 @@ impl Engine {
         if !group.is_empty() {
             project_io::save_additions(path, &candidate.state, &group, &new)?;
         }
-        if drop_group || !discarded.is_empty() {
+        if defer_discard && drop_group {
+            // The published manifest excludes drafts. Keep them live until
+            // handoff, including any dependencies and the undo stack.
+            self.saved = candidate.saved;
+            self.update_dirty(&group);
+            self.revision = self.revision.next();
+            return Ok(());
+        }
+        if drop_group || (!defer_discard && !discarded.is_empty()) {
             self.undo.clear();
             self.redo.clear();
         } else {

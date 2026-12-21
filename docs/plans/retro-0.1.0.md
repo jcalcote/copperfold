@@ -53,6 +53,19 @@ Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../ver
 C9, project setup and downstream rules presentation with R08. Required. Verify both paths and reopen before parent acceptance.
 Baseline e47673a · [contract](../specs/retro-01-constraint-mode.md) · [record](../verification/retro-01-constraint-mode.md). Design 4f9d8e4e approved after recheck. Implementation 1795f273 approved after eight fixes. Linux acceptance passed. Continue R02.
 
+## R02 · Open and manage native projects
+
+### R02a · Find and open local projects
+
+Baseline baee93a · [contract](../specs/retro-02-open.md) · [record](../verification/retro-02-open.md). Design eca408c4 and implementation bd46ec70 approved after recheck. Linux integration passed. Continue R02b.
+
+### Required follow-on coverage
+
+- R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.
+- R02c. Project groups, open and close sets, recent documents and mixed history, focus and ownership.
+- R02d. Selective Save, Save As, Save All, Close, project membership and native identity.
+- R02e. Recovery and local history, prior versions and restored projects. Repeat original workflows on tagged project copies.
+
 ## Queue
 
 Each subsequent slot is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

@@ -1,12 +1,11 @@
 use super::*;
 use crate::desktop::surface;
-use std::path::PathBuf;
 
 pub(super) enum CloseTarget {
     Tab(Tab),
     Window,
     Project,
-    Open(PathBuf),
+    Open(project_picker::Destination),
     Template(Box<templates::EditRequest>),
     New,
 }
@@ -51,7 +50,8 @@ pub(super) struct Documents {
     pub selections: HashMap<Tab, Vec<Id>>,
     pub dirty: HashSet<Id>,
     review: Option<CloseReview>,
-    exiting: bool,
+    pub(super) exiting: bool,
+    reviewed: Option<ProjectRevision>,
     pub project_closed: bool,
 }
 
@@ -72,6 +72,7 @@ impl Default for Documents {
             rename: None,
             review: None,
             exiting: false,
+            reviewed: None,
             project_closed: false,
         }
     }
@@ -365,6 +366,17 @@ impl DesktopApp {
             return;
         }
         let Some(revision) = self.document_status() else {
+            // An attached window may outlive its owner. It can still leave
+            // the view without modifying any project.
+            if self._host.is_none() && matches!(target, CloseTarget::Window | CloseTarget::Project)
+            {
+                if matches!(target, CloseTarget::Window) {
+                    self.documents.exiting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.documents.project_closed = true;
+                }
+            }
             return;
         };
         if self.revision != Some(revision) {
@@ -399,7 +411,7 @@ impl DesktopApp {
             .collect();
         choices.sort_by_key(|(id, _)| *id);
         if choices.is_empty() {
-            self.finish_close(ctx, target);
+            self.finish_close(ctx, target, revision);
         } else {
             self.documents.review = Some(CloseReview {
                 target,
@@ -410,7 +422,35 @@ impl DesktopApp {
         }
     }
 
-    fn finish_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
+    pub(super) fn retire_view(&mut self) -> bool {
+        // A secondary window owns no session. Its unchecked edits stay
+        // available in the primary window.
+        let expected = self.documents.reviewed.take();
+        let accepted = if let Some(host) = &self._host {
+            expected.is_some_and(|rev| host.retire(rev))
+        } else {
+            expected.is_some() && self.document_status() == expected
+        };
+        if !accepted {
+            self.refresh();
+            self.status = "Current project changed. Review changes and retry.".into();
+            return false;
+        }
+        true
+    }
+
+    fn finish_close(
+        &mut self,
+        ctx: &egui::Context,
+        target: CloseTarget,
+        revision: ProjectRevision,
+    ) {
+        if !matches!(target, CloseTarget::Tab(_)) {
+            self.documents.reviewed = Some(revision);
+            if matches!(target, CloseTarget::Project | CloseTarget::Window) && !self.retire_view() {
+                return;
+            }
+        }
         match target {
             CloseTarget::Tab(tab) => {
                 if tab == Tab::Bom {
@@ -442,8 +482,8 @@ impl DesktopApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             CloseTarget::Template(p) => self.template_edit = Some(p),
-            CloseTarget::Open(path) => self.open_requested = Some(path),
-            CloseTarget::New => self.create_project_files(),
+            CloseTarget::Open(dest) => self.switch_requested = Some(dest),
+            CloseTarget::New => self.create_project_files(revision),
         }
     }
 
@@ -486,6 +526,8 @@ impl DesktopApp {
         let mut cancel = false;
         let response = surface::dialog(ctx, "close modified documents").show(ctx, |ui| {
             ui.heading("Save changes before closing?");
+            let shared = self._host.is_none() && !matches!(review.target, CloseTarget::Tab(_));
+            if shared {ui.label("Unsaved changes stay in the owning window.");}
             if !self.documents.pending.is_empty(){ui.set_max_width(480.);ui.label("Save or discard all new documents and libraries together. Saving them also saves project settings. To retain only project changes, select just the project.");}
             if self.documents.coupled_job.is_some(){ui.label("Save or discard the changed Output Job with the new multilayer PCB.");}
             let single = review.choices.len() == 1;
@@ -521,7 +563,7 @@ impl DesktopApp {
                     .button(if single {
                         "Save"
                     } else {
-                        "Save selected and discard others"
+                        if shared {"Save selected and leave others"} else {"Save selected and discard others"}
                     })
                     .clicked()
                 {
@@ -531,7 +573,7 @@ impl DesktopApp {
                     apply = true;
                 }
                 if ui
-                    .button(if single { "Discard" } else { "Discard all" })
+                    .button(if shared {"Leave unsaved"} else if single { "Discard" } else { "Discard all" })
                     .clicked()
                 {
                     for (_, save) in &mut review.choices {
@@ -585,17 +627,31 @@ impl DesktopApp {
             );
             return;
         }
-        let result = self.client.request(Operation::ResolveDocuments {
-            expected_revision: review.revision,
-            save: save.into_iter().map(|(id, _)| id).collect(),
-            discard: discard.into_iter().map(|(id, _)| id).collect(),
-        });
+        let expected_revision = review.revision;
+        let save = save.into_iter().map(|p| p.0).collect();
+        let discard = discard.into_iter().map(|p| p.0).collect();
+        let result = self
+            .client
+            .request(if matches!(review.target, CloseTarget::Tab(_)) {
+                Operation::ResolveDocuments {
+                    expected_revision,
+                    save,
+                    discard,
+                }
+            } else {
+                Operation::PrepareClose {
+                    expected_revision,
+                    save,
+                    discard,
+                    names: Default::default(),
+                }
+            });
         match result {
             Ok(r) if r.error_code.is_none() => {
                 self.page_draft = None;
                 self.component_draft = None;
                 self.refresh();
-                self.finish_close(ctx, review.target);
+                self.finish_close(ctx, review.target, r.project_revision);
                 return;
             }
             Ok(r) if r.error_code.as_deref() == Some("StaleRevision") => {
@@ -1017,18 +1073,29 @@ impl DesktopApp {
                 .iter()
                 .map(|(id, stem, _)| (*id, stem.clone()))
                 .collect();
-            match self.client.request(Operation::SaveNamed {
-                expected_revision: form.revision,
-                save: form.save.clone(),
-                discard: form.discard.clone(),
-                names,
-            }) {
+            match self
+                .client
+                .request(if matches!(form.close, None | Some(CloseTarget::Tab(_))) {
+                    Operation::SaveNamed {
+                        expected_revision: form.revision,
+                        save: form.save.clone(),
+                        discard: form.discard.clone(),
+                        names,
+                    }
+                } else {
+                    Operation::PrepareClose {
+                        expected_revision: form.revision,
+                        save: form.save.clone(),
+                        discard: form.discard.clone(),
+                        names,
+                    }
+                }) {
                 Ok(r) if r.error_code.is_none() => {
                     self.git.refresh = true;
                     self.refresh();
                     self.status = "Saved new documents and project settings".into();
                     if let Some(target) = form.close {
-                        self.finish_close(ctx, target);
+                        self.finish_close(ctx, target, r.project_revision);
                     }
                     return;
                 }
@@ -1045,6 +1112,46 @@ mod tests {
     use super::*;
     use eda_format::project_io::{load_project, save_all};
     use eda_session::owner::SessionMode;
+    #[test]
+    fn leaving_secondary_with_unnamed_documents_keeps_primary_dirty() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Secondary.edaproj");
+        let initial = eda_engine::fixture::project_only("Secondary");
+        save_all(&path, &initial).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let client = Client::attach_as(&path, eda_engine::undo::Origin::Desktop).unwrap();
+        let mut view = DesktopApp::new(client, None);
+        for kind in [DocumentKind::Schematic, DocumentKind::Pcb] {
+            let r = view
+                .client
+                .request(Operation::AddDocument {
+                    kind,
+                    expected_revision: view.revision.unwrap(),
+                    name: None,
+                    page: None,
+                })
+                .unwrap();
+            assert_eq!(r.error_message, None);
+            view.refresh();
+        }
+        let drafts = view.client.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        view.start_close(&ctx, CloseTarget::Project);
+        for (_, save) in &mut view.documents.review.as_mut().unwrap().choices {
+            *save = false;
+        }
+        view.apply_close_review(&ctx);
+        assert!(view.documents.project_closed);
+        drop(view);
+        let primary = Client::attach(&path).unwrap();
+        assert_eq!(primary.snapshot().unwrap(), drafts);
+        let state = host.engine.lock().unwrap();
+        assert!(state.pending().values().any(|v| *v));
+        assert!(state.dirty_documents().contains(&drafts.pcb.id));
+        assert!(state.dirty_documents().contains(&drafts.schematic.id));
+        assert_eq!(load_project(&path).unwrap(), initial);
+    }
+
     #[test]
     fn first_save_cancel_then_discard_removes_all_draft_tabs() {
         let root = tempfile::tempdir().unwrap();

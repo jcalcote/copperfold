@@ -90,6 +90,7 @@ mod plot_setup;
 mod preferences;
 mod probe_report;
 mod probe_rules;
+mod project_picker;
 mod publishing;
 mod query_panel;
 mod reports;
@@ -400,6 +401,8 @@ pub struct DesktopApp {
     _host: Option<Host>,
     template_edit: Option<Box<templates::EditRequest>>,
     open_requested: Option<std::path::PathBuf>,
+    switch_requested: Option<project_picker::Destination>,
+    open_notice: Option<String>,
     board_failed: bool,
     preparing: Option<std::thread::JoinHandle<eda_engine::pours::PreparedFill>>,
     state: Option<ProjectState>,
@@ -445,7 +448,8 @@ pub struct DesktopApp {
     focused: Option<(Tab, Point)>,
     place_accelerator: bool,
     drc_dialog: bool,
-    recent_projects: Vec<std::path::PathBuf>,
+    picker: Option<project_picker::Picker>,
+    resolve: Option<project_picker::Resolve>,
     tool: Tool,
     cross_select: bool,
     selection: Selection,
@@ -711,6 +715,8 @@ impl DesktopApp {
             _host: host,
             template_edit: None,
             open_requested: None,
+            switch_requested: None,
+            open_notice: None,
             board_failed: false,
             preparing: None,
             state: None,
@@ -743,7 +749,8 @@ impl DesktopApp {
             focused: None,
             place_accelerator: false,
             drc_dialog: false,
-            recent_projects: Vec::new(),
+            picker: None,
+            resolve: None,
             tool: Tool::Select,
             cross_select: false,
             selection: Default::default(),
@@ -1669,18 +1676,11 @@ impl DesktopApp {
                 });
                 if ui.button("Open Project…").clicked() {
                     ui.close();
-                    self.open_project(ui.ctx());
+                    self.picker = Some(project_picker::Picker::recent(Some(&self.client.record.manifest_path)));
                 }
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
-                if !self.recent_projects.is_empty() {
-                    ui.menu_button("Recent Projects", |ui| {
-                        if let Some(path) = startup::recent_choices(ui, &self.recent_projects) {
-                            ui.close();
-                            self.request_open_path(ui.ctx(),path);
-                        }
-                    });
-                }
+                if let Some(path) = startup::recent_menu(ui, Some(&self.client.record.manifest_path), &mut self.picker) {self.resolve=Some(project_picker::Resolve::new(path));}
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
@@ -5642,12 +5642,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
-    fn create_project_files(&mut self) {
+    fn open_feedback(&mut self, message: String) {
+        self.open_notice = Some(message);
+    }
+
+    fn create_project_files(&mut self, reviewed: ProjectRevision) {
         // A client may have edited the old project since close review.
         let Some(revision) = self.document_status() else {
             return;
         };
-        if !self.documents.dirty.is_empty() || self.revision != Some(revision) {
+        if reviewed != revision || self.revision != Some(revision) {
             self.new_project.error =
                 "Current project changed. Review changes and try again.".into();
             self.new_project_open = true;
@@ -5657,7 +5661,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         match self.new_project.create(&self.preferences.new_sheet) {
             Ok(path) => {
                 // Loading takes over the window. Keep this form for recovery
-                // until activate_project confirms the switch.
+                // until startup confirms the switch.
                 self.new_project_open = true;
                 self.open_requested = Some(path);
             }
@@ -5666,116 +5670,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.new_project_open = true;
             }
         }
-    }
-
-    fn open_project(&mut self, ctx: &egui::Context) {
-        let directory = self
-            .client
-            .record
-            .manifest_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
-        let Some(path) = super::pick_project(Some(directory)) else {
-            return;
-        };
-        self.request_open_path(ctx, path);
-    }
-
-    fn request_open_path(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
-        let Ok(path) = path.canonicalize() else {
-            self.status = format!("Cannot open {}", path.display());
-            return;
-        };
-        if self.client.record.manifest_path.canonicalize().ok() == Some(path.clone()) {
-            self.status = format!("Already open: {}", path.display());
-            return;
-        }
-        self.start_close(ctx, CloseTarget::Open(path));
-    }
-
-    fn activate_project(&mut self, path: std::path::PathBuf, client: Client, host: Option<Host>) {
-        self.simulation = Default::default();
-        self.recent_projects =
-            startup::remember_project(&client.record.manifest_path).unwrap_or_default();
-        self.measure_selection = false;
-        self.net_status_open = false;
-        self.show_board_report = false;
-        self.history_actions = [None, None];
-        self.local_versions = None;
-        self.review_duplicate_vias = false;
-        self.wire_vertices = None;
-        self.annotate = None;
-        self.board_edge = None;
-        self.pcb_ui.clear_gesture();
-        self.page_draft = None;
-        self.styles = None;
-        self.component_editor = None;
-        self.git = Default::default();
-        self.releaser = None;
-        self.publisher = None;
-        self.cam = None;
-        self.draftsman = None;
-        self.new_drawing = None;
-        self.client = client;
-        self.mechanical = Default::default();
-        self._host = host;
-        self.preparing = None;
-        self.board_failed = false;
-        self.state = None;
-        self.revision = None;
-        self.eco = None;
-        self.eco_view = Default::default();
-        self.diagnostics = Default::default();
-        self.show_project_options = false;
-        self.flow = Default::default();
-        self.physical_ui = Default::default();
-        self.show_constraints = false;
-        self.constraint_net = None;
-        self.sch_nets = Default::default();
-        self.drill_group = None;
-        self.panel_mode = Default::default();
-        self.board_net_search.clear();
-        self.hidden_connections.clear();
-        self.highlight_net = None;
-        self.selection.replace(None);
-        self.component_draft = None;
-        self.dragging = false;
-        self.wire_vertex_drag = None;
-        self.wire_segment_drag = None;
-        self.route_drag = None;
-        self.offline = Default::default();
-        self.symbol = None;
-        self.placement_package = None;
-        self.placement_footprint = None;
-        self.placement_catalog = None;
-        self.sourcing = Default::default();
-        self.preview_pin = None;
-        self.clear_draft();
-        self.tab = Tab::Schematic;
-        self.documents = Documents::default();
-        self.panes = Default::default();
-        self.views.clear_project();
-        self.reset_editor_interaction();
-        self.zoom_history = Default::default();
-        self.zoom_open = false;
-        self.restore_view = false;
-        self.schematic_camera = None;
-        self.pcb_camera = None;
-        self.focused = None;
-        self.tool = Tool::Select;
-        self.placement_paused = false;
-        self.output_dir = path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("outputs")
-            .display()
-            .to_string();
-        self.inspected_output = None;
-        self.output_result = None;
-        self.output_generated_dir = None;
-        self.new_project_open = false;
-        self.status = format!("Opened {}", path.display());
-        self.refresh();
     }
 
     fn new_project_dialog(&mut self, ui: &mut egui::Ui) {
@@ -6395,6 +6289,33 @@ impl DesktopApp {
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.preferences.palette.install(ui.ctx());
+        if self.documents.exiting {
+            return;
+        }
+        if self.picker.is_some() || self.resolve.is_some() {
+            self.open_notice = None;
+            let ctx = ui.ctx();
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.picker = None;
+                self.resolve = None;
+                return;
+            }
+            if let Some(path) = project_picker::show(ctx, &mut self.picker) {
+                self.resolve = Some(project_picker::Resolve::new(path));
+            }
+            if let Some(result) = project_picker::resolve(ctx, &mut self.resolve) {
+                match result {
+                    Ok(dest) if dest.path == self.client.record.manifest_path => {
+                        self.open_feedback(format!("Already open: {}", dest.path.display()));
+                    }
+                    Ok(dest) => self.start_close(ctx, CloseTarget::Open(dest)),
+                    Err(e) => self.open_feedback(e),
+                }
+            }
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+            ui.disable();
+        }
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 egui::Id::unique("IEC symbols"),
@@ -6508,6 +6429,18 @@ impl eframe::App for DesktopApp {
             });
             self.menu(ui);
         });
+        if let Some(message) = &self.open_notice {
+            let mut dismiss = false;
+            egui::Panel::bottom("project_feedback").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    dismiss = ui.button("Dismiss").clicked();
+                    startup::notice(ui, message);
+                });
+            });
+            if dismiss {
+                self.open_notice = None;
+            }
+        }
         if self.show_status {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
@@ -6578,7 +6511,7 @@ impl eframe::App for DesktopApp {
         self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());
         if let Some(path) = self.import_wizard.show(ui.ctx()) {
-            self.request_open_path(ui.ctx(), path);
+            self.resolve = Some(project_picker::Resolve::new(path));
         }
         self.hierarchy_dialog(ui.ctx());
         if self.tab.is_schematic()

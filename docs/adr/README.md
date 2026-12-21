@@ -100,3 +100,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0094](0094-local-symbol-options.md) | Keep local symbol authoring settings independent of electrical definitions. |
 | [0095](0095-active-bom-ownership.md) | Separate purchasing layouts and production quantity from approvals and per-board manufacturing. |
 | [0096](0096-constraint-workflows.md) | Keep the constraint workflow with the project and transfer source requirements through review. |
+| [0097](0097-project-handoff.md) | Preserve unsaved work until a new project session is ready. |

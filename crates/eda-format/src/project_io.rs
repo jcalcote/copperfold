@@ -17,7 +17,12 @@ use std::path::{Path, PathBuf};
 fn document_path(root: &Path, doc: &DocumentRef, must_exist: bool) -> Result<PathBuf, FormatError> {
     let path = root.join(&doc.path);
     if must_exist || path.exists() || path.is_symlink() {
-        let actual = path.canonicalize()?;
+        let actual = path.canonicalize().map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("Cannot access {}: {error}", path.display()),
+            )
+        })?;
         let root = root.canonicalize()?;
         if !actual.starts_with(root) {
             return Err(FormatError::Invalid(

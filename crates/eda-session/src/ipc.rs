@@ -49,6 +49,13 @@ pub enum Operation {
     },
     BomSnapshot,
     EditorDocuments,
+    /// Validate close choices and publish saves, retaining every unsaved edit.
+    PrepareClose {
+        expected_revision: ProjectRevision,
+        save: Vec<Id>,
+        discard: Vec<Id>,
+        names: std::collections::BTreeMap<Id, String>,
+    },
     SaveNamed {
         expected_revision: ProjectRevision,
         save: Vec<Id>,
