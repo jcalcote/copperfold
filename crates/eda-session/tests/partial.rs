@@ -748,3 +748,111 @@ fn reviewed_job_is_revision_checked_and_desktop_owned() {
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn active_bom_first_save_history_and_external_change() {
+    let root = std::env::temp_dir().join(format!("bom-{}", Id::new_v4()));
+    let path = root.join("Bare.edaproj");
+    let s = fixture::project_only("Bare");
+    save_all(&path, &s).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let get = |op| c.request(op).unwrap();
+    let revision = || get(Operation::ProjectGet).project_revision;
+    let add = |name: &str| Operation::AddBom {
+        expected_revision: revision(),
+        name: name.into(),
+        settings: Default::default(),
+    };
+    for bad in ["../Escape", "/absolute", "CON", "", ".eda/bom"] {
+        assert!(get(add(bad)).error_message.is_some());
+    }
+    assert!(load_project(&path).unwrap().manifest.documents.is_empty());
+    assert_eq!(
+        get(Operation::BomSnapshot).error_code.as_deref(),
+        Some("MissingDocument")
+    );
+    let op = add("Order");
+    assert_eq!(get(op.clone()).error_message, None);
+    assert_eq!(get(op).error_code.as_deref(), Some("StaleRevision"));
+    assert!(get(add("Another")).error_message.is_some());
+    let snapshot = get(Operation::BomSnapshot);
+    assert_eq!(snapshot.error_code, None);
+    let empty: eda_model::ProjectState = serde_json::from_value(snapshot.result.unwrap()).unwrap();
+    assert!(eda_engine::active_bom::check_population(&empty).is_err());
+    assert!(eda_engine::active_bom::report(&empty, 1).is_empty());
+    let b = load_project(&path).unwrap().active_bom.unwrap();
+    let document_id = b.id;
+    assert_eq!(
+        get(Operation::DocumentGet { document_id }).result,
+        Some(serde_json::to_value(&b).unwrap())
+    );
+    let mut settings = b.settings;
+    settings.quantity = 1_000_000;
+    assert_eq!(
+        c.execute(
+            revision(),
+            Command::SetActiveBom {
+                settings: Box::new(settings)
+            }
+        )
+        .unwrap()
+        .error_message,
+        None
+    );
+    assert_eq!(
+        get(Operation::SaveDocument { document_id }).error_message,
+        None
+    );
+    let versions = get(Operation::LocalVersions { document_id })
+        .result
+        .unwrap();
+    let key = versions[0]["key"].as_str().unwrap();
+    let cmd = eda_session::local_history::restore(&path, &c.snapshot().unwrap(), document_id, key)
+        .unwrap();
+    assert_eq!(c.execute(revision(), cmd).unwrap().error_message, None);
+    assert_eq!(
+        c.snapshot().unwrap().active_bom.unwrap().settings.quantity,
+        1
+    );
+    assert_eq!(
+        get(Operation::SaveDocumentAs {
+            document_id,
+            expected_revision: revision(),
+            stem: "Copy".into()
+        })
+        .error_message,
+        None
+    );
+    assert_eq!(
+        get(Operation::RenameDocument {
+            document_id,
+            expected_revision: revision(),
+            stem: "Latest".into()
+        })
+        .error_message,
+        None
+    );
+    let latest = root.join("Latest.edabom");
+    assert!(
+        latest.exists() && root.join("Order.edabom").exists() && !root.join("Copy.edabom").exists()
+    );
+    assert_eq!(
+        load_project(&path).unwrap().active_bom.unwrap().id,
+        document_id
+    );
+    fs::write(&latest, "damaged").unwrap();
+    assert_eq!(
+        get(Operation::SaveAll).error_code.as_deref(),
+        Some("ExternalChange")
+    );
+    assert_eq!(
+        get(Operation::BomSnapshot).error_code.as_deref(),
+        Some("ExternalChange")
+    );
+    drop(host);
+    assert!(load_project(&path).is_err());
+    fs::remove_file(latest).unwrap();
+    assert!(load_project(&path).is_err());
+    fs::remove_dir_all(root).unwrap();
+}

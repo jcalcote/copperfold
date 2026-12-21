@@ -535,6 +535,7 @@ pub fn procurement(s: &ProjectState, boards: u32) -> String {
 /// Order review uses the BOM population and every designator, independent of
 /// Report Manager filters. Keep stale rows inspectable for repair.
 pub fn check_population(s: &ProjectState) -> Result<(), String> {
+    s.manifest.require(&[eda_model::DocumentKind::Schematic])?;
     let g = eda_model::outputs::Generator::Bom;
     if s.output_job.population(g).is_some() {
         let v = assembly::population(s, g).ok_or("Missing BOM variant")?;

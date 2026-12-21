@@ -139,7 +139,7 @@ impl DesktopApp {
                         .map(|c| c.id)
                 })
                 .collect(),
-            Tab::OutputJob | Tab::Drawing(_) => HashSet::new(),
+            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => HashSet::new(),
         };
         if ui
             .add_enabled(

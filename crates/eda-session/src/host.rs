@@ -191,6 +191,7 @@ fn dispatch(
         } => &[],
         Operation::Release { .. } => &[Schematic, Pcb, OutputJob],
         Operation::OutputsGenerate { .. } => &[OutputJob],
+        Operation::BomSnapshot if !engine.snapshot().manifest.has(ActiveBom) => &[Schematic],
         Operation::ErcRun => &[Schematic],
         Operation::EcoPropose | Operation::EcoValidate { .. } => &[Schematic, Pcb],
         Operation::DirectReport { choices, .. }
@@ -234,7 +235,14 @@ fn dispatch(
     let saving = matches!(
         &request.operation,
         Operation::SaveNamed { .. }
+            | Operation::AddBom { .. }
+            | Operation::RemoveBom { .. }
+            | Operation::AddDocument {
+                kind: ActiveBom,
+                ..
+            }
             | Operation::SaveDrawingAs { .. }
+            | Operation::SaveDocumentAs { .. }
             | Operation::RenameDocument { .. }
             | Operation::SaveAll
             | Operation::SaveDocument { .. }
@@ -435,7 +443,7 @@ fn dispatch(
             ),
         };
     }
-    if saving && changed() {
+    if (saving || matches!(request.operation, Operation::BomSnapshot)) && changed() {
         return Response::error(
             request.request_id,
             revision,
@@ -523,12 +531,12 @@ fn dispatch_editor(
     if !engine.pending().is_empty() {
         let mut names = Default::default();
         let choices = match &request.operation {
-            Operation::SaveDrawingAs { .. } => {
+            Operation::SaveDrawingAs { .. } | Operation::SaveDocumentAs { .. } => {
                 return Response::error(
                     request.request_id,
                     revision,
                     "NameRequired",
-                    "Save new documents before drawing Save As.",
+                    "Save new documents before Save As.",
                 );
             }
             Operation::SaveAll => {
@@ -628,7 +636,9 @@ fn dispatch_editor(
         Operation::HistoryActions => {
             Response::ok(request.request_id, revision, engine.history_actions())
         }
-        Operation::Snapshot => Response::ok(request.request_id, revision, engine.snapshot()),
+        Operation::BomSnapshot | Operation::Snapshot => {
+            Response::ok(request.request_id, revision, engine.snapshot())
+        }
         Operation::RedoTip => Response::ok(request.request_id, revision, engine.redo_tip()),
         Operation::LocalVersions { document_id } => match crate::local_history::versions(
             manifest_path,
@@ -907,6 +917,11 @@ fn dispatch_editor(
             document_id,
             stem,
             expected_revision,
+        }
+        | Operation::SaveDocumentAs {
+            document_id,
+            stem,
+            expected_revision,
         } => {
             if revision != expected_revision {
                 return Response::error(
@@ -916,12 +931,46 @@ fn dispatch_editor(
                     "Project changed. Reopen Save As.",
                 );
             }
-            match engine.save_drawing_as(manifest_path, document_id, &stem) {
+            match engine.save_document_as(manifest_path, document_id, &stem) {
                 Ok(()) => {
                     Response::ok(request.request_id, engine.revision(), serde_json::json!({}))
                 }
                 Err(e) => {
                     Response::error(request.request_id, revision, "SaveFailed", e.to_string())
+                }
+            }
+        }
+        Operation::AddBom {
+            expected_revision,
+            name,
+            settings,
+        } => {
+            if expected_revision != revision {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "StaleRevision",
+                    "Project changed. Retry creation.",
+                );
+            }
+            match engine.add_bom(manifest_path, &name, *settings) {
+                Ok(d) => Response::ok(request.request_id, engine.revision(), d),
+                Err(e) => Response::error(request.request_id, revision, "AddFailed", e.to_string()),
+            }
+        }
+        Operation::RemoveBom { expected_revision } => {
+            if expected_revision != revision {
+                return Response::error(
+                    request.request_id,
+                    revision,
+                    "StaleRevision",
+                    "Project changed. Retry removal.",
+                );
+            }
+            match engine.remove_bom(manifest_path) {
+                Ok(()) => Response::ok(request.request_id, engine.revision(), true),
+                Err(e) => {
+                    Response::error(request.request_id, revision, "RemoveFailed", e.to_string())
                 }
             }
         }

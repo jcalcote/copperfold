@@ -179,7 +179,7 @@ impl DesktopApp {
         let mode = match self.tab {
             Tab::Drawing(_) => Mode::Drawing,
             Tab::Pcb => Mode::Board,
-            Tab::OutputJob => {
+            Tab::Bom | Tab::OutputJob => {
                 self.status = "Choose a documentation output to configure in the Output Job".into();
                 return;
             }

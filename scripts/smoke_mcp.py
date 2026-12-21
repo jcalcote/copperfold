@@ -618,6 +618,7 @@ def main():
             '[extension.copperfold_membership]\nversion = 1\n'
             'absent = "Schematic,Pcb,SymbolLibrary,FootprintLibrary,OutputJob"\n',
             encoding="utf-8")
+        bare_manifest = manifest.read_bytes()
         binary = process.args[0]
         process = subprocess.Popen(
             [binary, "mcp", str(manifest)], stdin=subprocess.PIPE,
@@ -683,6 +684,30 @@ def main():
         subprocess.check_output(power_cli + ["apply-eco"], timeout=15)
         drc = json.loads(subprocess.check_output(power_cli + ["drc"], timeout=15))
         assert not drc["error_code"] and drc["result"]
+        # An explicit ActiveBOM on a bare project exposes its settings, but
+        # cannot provide a procurement CSV without a schematic.
+        bare = pathlib.Path(temporary) / "bare-bom"
+        bare.mkdir()
+        manifest = bare / "Filter.edaproj"
+        manifest.write_bytes(bare_manifest)
+        process = subprocess.Popen(
+            [binary, "mcp", str(manifest)], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", bufsize=1)
+        replies = queue.Queue()
+        threading.Thread(target=read_replies, daemon=True).start()
+        request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                   clientInfo=dict(name="bare-bom-smoke", version="1")))
+        request("notifications/initialized", notification=True)
+        rev = call("eda.project_get", {})["project_revision"]
+        addition = call("eda.document_add", dict(expected_revision=rev, kind="active_bom", name="Order"))
+        assert not addition["error_code"], addition
+        review = call("eda.active_bom", {})
+        assert review["document"]["id"] == addition["result"]["id"]
+        assert review["document"]["settings"]["quantity"] == review["boards"] == 1
+        assert review["lines"] == [] and review["csv"] is None and "schematic" in review["error"]
+        process.stdin.close()
+        process.wait(timeout=10)
+        assert process.returncode == 0, process.stderr.read()
         print("MCP and CLI document dependencies, addition, stale rejection and reopen passed")
 
 

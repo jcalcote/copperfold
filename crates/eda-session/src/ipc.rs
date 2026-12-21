@@ -25,6 +25,14 @@ pub enum Operation {
         stamp: String,
         expected_revision: ProjectRevision,
     },
+    AddBom {
+        expected_revision: ProjectRevision,
+        name: String,
+        settings: Box<eda_model::bom::Settings>,
+    },
+    RemoveBom {
+        expected_revision: ProjectRevision,
+    },
     AddJobDefault {
         expected_revision: ProjectRevision,
         job: Box<eda_model::OutputJob>,
@@ -39,6 +47,7 @@ pub enum Operation {
         name: Option<String>,
         page: Option<Box<eda_model::schematic::SheetDefaults>>,
     },
+    BomSnapshot,
     EditorDocuments,
     SaveNamed {
         expected_revision: ProjectRevision,
@@ -104,6 +113,11 @@ pub enum Operation {
     },
     SaveAll,
     SaveDrawingAs {
+        document_id: Id,
+        stem: String,
+        expected_revision: ProjectRevision,
+    },
+    SaveDocumentAs {
         document_id: Id,
         stem: String,
         expected_revision: ProjectRevision,

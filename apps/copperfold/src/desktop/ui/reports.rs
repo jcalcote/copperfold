@@ -85,7 +85,7 @@ impl DesktopApp {
             ui.set_width((ctx.content_rect().width() - 70.).min(880.));
             let g = d.settings.generator;
             ui.heading(if g == G::Bom {
-                "Report Manager · Bill of Materials · ActiveBOM"
+                "Report Manager · Bill of Materials · Source: Project (per board)"
             } else {
                 "Pick and Place Setup"
             });

@@ -267,6 +267,7 @@ pub fn render(table: PlacementTable, separator: char) -> String {
 }
 
 pub struct BomLine<'a> {
+    pub occurrences: Vec<Id>,
     pub alternate: Option<&'a eda_model::project::Alternate>,
     pub generic: Option<&'a eda_model::schematic::GenericRatings>,
     pub catalog: Option<&'a eda_model::schematic::CatalogPart>,
@@ -369,7 +370,7 @@ fn grouped<'a>(
             ))
             .or_insert_with(|| (alternate, Vec::new()))
             .1
-            .push(designator);
+            .push((designator, id));
     }
     let mut lines: Vec<_> = groups
         .into_iter()
@@ -379,7 +380,11 @@ fn grouped<'a>(
                 (alternate, mut designators),
             )| {
                 designators.sort_unstable();
+                let (designators, mut occurrences): (Vec<_>, Vec<_>) =
+                    designators.into_iter().unzip();
+                occurrences.sort_unstable();
                 BomLine {
+                    occurrences,
                     alternate,
                     generic,
                     catalog: catalog
@@ -408,6 +413,8 @@ fn grouped<'a>(
                             .is_some_and(|other| std::ptr::eq(choice, other))
                 })
             {
+                same.occurrences.extend(line.occurrences);
+                same.occurrences.sort_unstable();
                 same.designators.extend(line.designators);
                 same.designators.sort_unstable();
             } else {

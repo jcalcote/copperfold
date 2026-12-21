@@ -225,6 +225,7 @@ enum Tab {
     Child(Id),
     Pcb,
     OutputJob,
+    Bom,
     Drawing(usize),
 }
 impl Tab {
@@ -477,6 +478,8 @@ pub struct DesktopApp {
     placement_footprint: Option<Id>,
     cam: Option<cam::Editor>,
     bom: Option<active_bom::Dialog>,
+    bom_editor: active_bom::Dialog,
+    bom_creation: Option<active_bom::Creation>,
     library_updates: Option<library_updates::Dialog>,
     sourcing: sourcing::Browser,
     placement_catalog: Option<Id>,
@@ -773,6 +776,8 @@ impl DesktopApp {
             placement_catalog: None,
             cam: None,
             bom: None,
+            bom_editor: Default::default(),
+            bom_creation: None,
             library_updates: None,
             sourcing: Default::default(),
             preview_pin: None,
@@ -1007,6 +1012,7 @@ impl DesktopApp {
                             let present = |tab: &Tab| match tab {
                                 Tab::Schematic => state.manifest.has(DocumentKind::Schematic),
                                 Tab::Pcb => state.manifest.has(DocumentKind::Pcb),
+                                Tab::Bom => state.active_bom.is_some(),
                                 Tab::OutputJob => state.manifest.has(DocumentKind::OutputJob),
                                 _ => true,
                             };
@@ -1177,6 +1183,9 @@ impl DesktopApp {
         }
         self.documents.focus = Some(tab);
         self.tab = tab;
+        if tab == Tab::Bom {
+            self.reveal(PanelTab::Properties);
+        }
         if matches!(tab, Tab::Drawing(_)) {
             self.ensure_drawing();
             self.reveal(PanelTab::Properties);
@@ -1188,7 +1197,7 @@ impl DesktopApp {
         match tab {
             Tab::Schematic | Tab::Child(_) => self.load_schematic_grid(),
             Tab::Pcb => self.grid = self.pcb_grid,
-            Tab::OutputJob | Tab::Drawing(_) => {}
+            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
         }
     }
 
@@ -1465,7 +1474,7 @@ impl DesktopApp {
                     }
                 }),
             Tab::Pcb => self.route_command(&self.path),
-            Tab::OutputJob | Tab::Drawing(_) => None,
+            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
         };
         if let Some(command) = command
             && !self.execute_result(command)
@@ -1632,12 +1641,12 @@ impl DesktopApp {
                     ui.close();
                 }
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
-                if active && self.tab!=Tab::OutputJob && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
+                if active && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
                     self.new_documents(ui);
                     if ui.button("Library…").clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
                     if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
-                    if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
+
                     if ui.button("Component…").clicked(){
                         self.footprint_request(footprint_library::Request::Component);ui.close();
                     }
@@ -1818,7 +1827,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 ui.menu_button("Add New to Project",|ui|self.new_documents(ui));
                 if active && self.tab.is_design(){ self.release_button(ui); }
                 self.add_child_button(ui);
-                if active && ui.button("ActiveBOM…").clicked(){self.bom=Some(Default::default());ui.close();}
+                if self.state.is_some() && ui.button("ActiveBOM…").clicked(){self.open_bom();ui.close();}
                 if ui.button("Variants…").clicked(){
                     self.variants.open_all();
                     ui.close();
@@ -1828,7 +1837,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if !self.documents.project_closed {
                     ui.menu_button("History & Version Control", |ui| {
                         self.git.menu(ui);
-                        if active && (self.tab.is_design() || matches!(self.tab,Tab::Drawing(_))) && ui.button("Local History…").clicked() {
+                        if active && (self.tab.is_design() || matches!(self.tab,Tab::Bom|Tab::Drawing(_))) && ui.button("Local History…").clicked() {
                             self.open_local_history();
                             ui.close();
                         }
@@ -1965,9 +1974,10 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 });
             }
                 if active && self.tab.is_schematic(){self.simulation.menu(ui);}
-            if active && self.tab == Tab::Pcb {
+            if active && matches!(self.tab,Tab::Pcb|Tab::Bom) {
                 ui.menu_button("Reports", |ui| {
                     if ui.button("Bill of Materials…").clicked(){self.open_report(eda_model::outputs::Generator::Bom,true);ui.close();}
+                    if self.tab==Tab::Bom{return;}
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.generate_net_status();self.net_status_open=true;ui.close();}
                     if self.mechanical.active{
@@ -2228,7 +2238,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
                 self.add_child_button(ui);
                 if self.state.is_some() && ui.button("ActiveBOM…").clicked() {
-                    self.bom = Some(Default::default());
+                    self.open_bom();
                     ui.close();
                 }
                 if ui.button("Save Project").clicked() {
@@ -2250,12 +2260,30 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             } else {
                                 Tab::Child(document.id)
                             }),
+                            DocumentKind::ActiveBom => Some(Tab::Bom),
                             DocumentKind::Pcb => Some(Tab::Pcb),
                             _ => None,
                         };
                         if let Some(tab) = tab {
                             self.document_entry(ui, tab);
                         }
+                    }
+                    if self.state.as_ref().is_some_and(|s| {
+                        s.active_bom.is_none()
+                            && !self
+                                .documents
+                                .full_schematic
+                                .as_ref()
+                                .unwrap_or(&s.schematic)
+                                .components
+                                .is_empty()
+                    }) {
+                        ui.horizontal(|ui| {
+                            ui.label("ActiveBOM");
+                            if ui.button("+ Create").clicked() {
+                                self.new_bom();
+                            }
+                        });
                     }
                     self.document_drawings(ui);
                 });
@@ -2329,6 +2357,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .map(|d| file_name(&d.path).to_owned())
                     .unwrap_or_else(|| self.drawing_title(i));
             }
+            Tab::Bom => (DocumentKind::ActiveBom, "ActiveBOM"),
             Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
         };
         self.state
@@ -2453,7 +2482,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         ui.separator();
         self.offline.library(ui, &state);
         if ui.button("Part Choices…").clicked() {
-            self.bom = Some(Default::default());
+            self.open_bom();
         }
         if ui.button("Manufacturer Part Search…").clicked()
             || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -2699,6 +2728,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Bom {
+            self.bom_properties(ui);
+            return;
+        }
         if matches!(self.tab, Tab::Drawing(_)) {
             if let Some(e) = self.active_drawing() {
                 e.drawing_controls(ui);
@@ -3418,7 +3451,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                 }
             }
-            Tab::OutputJob | Tab::Drawing(_) => {
+            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
                 ui.label(&state.output_job.name);
                 ui.label("Output settings are in the active Output Job document.");
             }
@@ -3700,7 +3733,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        if self.tab == Tab::OutputJob {
+        if matches!(self.tab, Tab::Bom | Tab::OutputJob) {
             return;
         }
         if let Some(v) = self
@@ -3786,6 +3819,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Bom {
+            self.bom_editor(ui);
+            return;
+        }
         let channel = if self.tab.is_schematic() {
             self.channel_tabs(ui)
         } else {
@@ -3849,7 +3886,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let camera_slot = match self.tab {
             Tab::Schematic | Tab::Child(_) => &mut self.schematic_camera,
             Tab::Pcb => &mut self.pcb_camera,
-            Tab::OutputJob | Tab::Drawing(_) => unreachable!(),
+            Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => unreachable!(),
         };
         let index = usize::from(self.tab == Tab::Pcb);
         let previous = *camera_slot;
@@ -5220,7 +5257,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .iter()
                         .find(|item| Some(item.id) == self.selection.single())
                         .map(|item| (item.position, item.rotation)),
-                    Tab::OutputJob | Tab::Drawing(_) => None,
+                    Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
                 };
                 if let Some((position, rotation)) = component {
                     self.preview_rotation = rotation;
@@ -5836,6 +5873,7 @@ impl DesktopApp {
             || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
+            || self.bom_creation.is_some()
             || self.bom.is_some()
             || self.library_updates.is_some()
             || self.footprint_batch.is_some()
@@ -5845,6 +5883,16 @@ impl DesktopApp {
             || self.unroute_pending.is_some()
             || self.net_name_query.is_some()
         {
+            return;
+        }
+        if self.tab == Tab::Bom {
+            if !ui.ctx().egui_wants_keyboard_input() {
+                for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                        self.change_history(redo);
+                    }
+                }
+            }
             return;
         }
         if self.batch.is_some() {
@@ -6379,6 +6427,7 @@ impl eframe::App for DesktopApp {
         {
             if !waiting_for_board
                 && !self.documents.tabs.is_empty()
+                && self.tab != Tab::Bom
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
             {
                 self.print_active();
@@ -6471,6 +6520,7 @@ impl eframe::App for DesktopApp {
         self.review_gate_swap(ui.ctx());
         self.back_annotation_dialog(ui.ctx());
         self.supplier_dialog(ui.ctx());
+        self.bom_creation(ui.ctx());
         self.bom_dialog(ui.ctx());
         if let Some(editor) = &mut self.cam
             && editor.show(ui.ctx(), &self.preferences.wheel)
@@ -6767,7 +6817,7 @@ fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
                     .flat_map(|item| item.vertices.iter().copied()),
             );
         }
-        Tab::OutputJob | Tab::Drawing(_) => {}
+        Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
     }
     let margin = (5.0 * NATIVE_PER_MM) as i64;
     let x0 = points.iter().map(|p| p.x).min().unwrap_or(0) - margin;
@@ -6861,7 +6911,7 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
                     .find(|shape| shape.object_id == id)
                     .map(|item| item.shape.center())
             }),
-        Tab::OutputJob | Tab::Drawing(_) => None,
+        Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
     }
 }
 

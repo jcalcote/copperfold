@@ -41,3 +41,7 @@ All three fixed. r01d2a_review approved a52016845587b4cfe50eb0504148b2f2b11c5762
 Architect reproduced I02 on the initial consumer PDF and reran after correction. The same file now published Sheet1.edasch. A second desktop creation with Save As BenchReview.edasch showed that filename on canvas and in the PDF generated after closing and reopening, with Jean and POWER LAB. No source metadata leaked in either check.
 
 Linux pinned fmt, locked workspace build, all-target Clippy with warnings denied, locked workspace tests (779 passed, 20 ignored), desktop and MCP smoke, parity generation and Windows GNU compile check passed. One earlier isolated template test failure (OS error 2 in reject_links_new_files_and_expansion_conflicts) did not recur in isolated or complete reruns. Native Windows, macOS and live Altium unverified. Other document types remain separate gates.
+
+## Cross-type acceptance · 2026-12-21
+
+See [PCB](retro-01-pcb-default.md), [job](retro-01-job-default.md), [drawing](retro-01-drawing-default.md), [footprint](retro-01-footprint-default.md), [symbol](retro-01-symbol-default.md) and [ActiveBOM and combined run](retro-01-bom-default.md). Seven supported document settings active together on Linux. Replacement and revocation isolation automated. No harness or multi-board editor. Those four reference menu entries remain ADV-002/003. The original schematic-only check did not establish this result.

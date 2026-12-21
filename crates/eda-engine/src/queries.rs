@@ -44,6 +44,12 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
     if id == state.footprints.id {
         return serde_json::to_value(&state.footprints).ok();
     }
+    if let Some(doc) = state.active_bom.as_ref().filter(|doc| doc.id == id) {
+        return serde_json::to_value(doc).ok();
+    }
+    if let Some(doc) = state.drawings.get(&id) {
+        return serde_json::to_value(doc).ok();
+    }
     if id == state.output_job.id {
         return serde_json::to_value(&state.output_job).ok();
     }

@@ -107,6 +107,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             revision: 0,
             footprints: vec![],
         },
+        active_bom: None,
         drawings: Default::default(),
         output_job: OutputJob {
             registration: None,

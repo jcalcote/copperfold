@@ -43,7 +43,11 @@ Open **Tools → Update From Libraries** from a schematic and scan your revision
 
 To change devices, right-click the symbol and choose **Replace Component**. Choose an acquired project symbol, check its linked footprint and map every old pin to a new one. Only single-part devices with matching visible pin counts and no hidden or shared pins are supported. Check polarity and function yourself. Review the new requirements and **ActiveBOM**, then use **Review PCB ECO** to transfer changes to the board. Undo reverses the schematic batch in one step before any further edit.
 
-Open **Project → ActiveBOM** to manage the selected population. Copperfold keeps this data in the project library. Use a **Part Choice** for a reusable candidate or a **Manufacturer Link** for a project-only alternative. The receiving project must review its own pin and mechanical fit, approve the candidate and enter supplier observations. Quotes and approvals stay local.
+Use **File → New → ActiveBOM Document** to save a production quantity, columns and named layouts. **Project → ActiveBOM** opens the existing document or lets you review choices without adding one. To reuse the layout in new projects, choose **Preferences → Data Management → Templates → Defaults → Add → From File → ActiveBOM Document**. Check the production quantity before accepting it.
+
+**Export order review** uses production quantity and order minimums. The manufacturing BOM uses the project and the report’s own variant and layout, even with ActiveBOM open. Quantities there are per board.
+
+Copperfold stores sourcing decisions in the project symbol library. Use a **Part Choice** for a reusable candidate or a **Manufacturer Link** for a project-only alternative. The receiving project must review its own pin and mechanical fit, approve the candidate and enter supplier observations. Quotes and approvals stay local.
 
 Check the observation date, currency, board count and order multiples before exporting the order review. Refresh stock and prices manually. Copperfold places no orders. A different pinout or land pattern requires a design change and PCB review.
 

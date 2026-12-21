@@ -258,6 +258,10 @@ fn preserves_drawing_freshness_and_checks_all_logical_jobs() -> Result<()> {
     let book = eda_engine::publishing::Book::read(&result)?;
     assert_eq!(book.documents.len(), 2);
     for d in book.documents {
+        assert_eq!(
+            eda_engine::queries::document_get(&result, d.id),
+            Some(serde_json::to_value(&result.drawings[&d.id])?)
+        );
         assert_eq!(d.title, "[ProjectName]");
         assert_eq!(d.stale(&result), d.source.is_empty());
     }
@@ -397,5 +401,28 @@ fn simulation_setup_requires_an_intact_embedded_definition() -> Result<()> {
     let target = root.join("Copy/Copy.edaproj");
     preview(&path).copy(&target, None, |_| Ok(()))?;
     assert_eq!(fs::read(target.with_file_name("bypass.edasim"))?, valid);
+    Ok(())
+}
+
+#[test]
+fn project_template_keeps_constituent_active_bom() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let state = fixture::power_io();
+    let path = source(temp.path(), "Example", &state);
+    let mut engine = eda_engine::Engine::new(state);
+    let doc = engine.add_bom(
+        &path,
+        "[ProjectName]-BOM",
+        eda_model::bom::Settings {
+            quantity: 125,
+            ..Default::default()
+        },
+    )?;
+    let target = temp.path().join("New/New.edaproj");
+    preview(&path).copy(&target, Some(("New", &[])), |_| Ok(()))?;
+    assert!(target.with_file_name("New-BOM.edabom").is_file());
+    let copy = load_project(&target)?.active_bom.unwrap();
+    assert_eq!(copy.id, doc.id);
+    assert_eq!(copy.settings.quantity, 125);
     Ok(())
 }

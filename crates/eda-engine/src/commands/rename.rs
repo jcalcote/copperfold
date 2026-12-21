@@ -22,6 +22,45 @@ pub(super) fn valid_stem(s: &str) -> bool {
 }
 
 impl Engine {
+    pub(super) fn next_membership_revision(&self) -> Result<u64> {
+        self.state
+            .manifest
+            .revision
+            .max(self.saved.manifest.revision)
+            .checked_add(1)
+            .context("Manifest revision overflow")
+    }
+    pub fn save_document_as(&mut self, manifest: &Path, id: Id, stem: &str) -> Result<()> {
+        if self.state.active_bom.as_ref().is_some_and(|b| b.id == id) {
+            ensure!(valid_stem(stem), "Invalid ActiveBOM name");
+            let path = format!("{stem}.edabom");
+            let revision = self.next_membership_revision()?;
+            let update = |s: &mut ProjectState| {
+                if let Some(doc) = s.manifest.documents.iter_mut().find(|d| d.id == id) {
+                    doc.path.clone_from(&path);
+                    s.manifest.revision = revision;
+                }
+            };
+            let mut saved = self.saved.clone();
+            saved.active_bom.clone_from(&self.state.active_bom);
+            update(&mut saved);
+            eda_format::project_io::save_additions(
+                manifest,
+                &saved,
+                &[saved.manifest.id, id],
+                &[id],
+            )?;
+            self.saved = saved;
+            update(&mut self.state);
+            for item in self.undo.iter_mut().chain(&mut self.redo) {
+                update(&mut item.state);
+            }
+            self.dirty.remove(&id);
+            self.revision = self.revision.next();
+            return Ok(());
+        }
+        self.save_drawing_as(manifest, id, stem)
+    }
     pub fn save_drawing_as(&mut self, manifest: &Path, id: Id, stem: &str) -> Result<()> {
         ensure!(
             valid_stem(stem) && self.state.drawings.contains_key(&id),

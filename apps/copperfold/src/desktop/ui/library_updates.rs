@@ -500,7 +500,7 @@ impl DesktopApp {
         if eco {
             self.propose();
         } else if bom {
-            self.bom = Some(Default::default());
+            self.open_bom();
         } else if !close && !modal.should_close() {
             self.library_updates = Some(d);
         }

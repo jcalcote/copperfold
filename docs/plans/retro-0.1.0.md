@@ -46,7 +46,7 @@ Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../ver
 - R01d2d · Draftsman document. Baseline d9584ab · [contract](../specs/retro-01-drawing-default.md) · [record](../verification/retro-01-drawing-default.md). Design 34924281 approved on recheck. Implementation a828969a approved after corrections. Linux integration passed.
 - R01d2e · Footprint library settings. Baseline 0e16031 · [contract](../specs/retro-01-footprint-default.md) · [record](../verification/retro-01-footprint-default.md). Design 24d71e37 approved on recheck. Implementation 6721783d approved after corrections. Linux integration passed.
 - R01d2f · Symbol. Baseline b73b371 · [contract](../specs/retro-01-symbol-default.md) · [record](../verification/retro-01-symbol-default.md). Design 4fc6d87d approved on recheck. Implementation 9365534e approved after corrections. Linux integration passed.
-- R01d2g · ActiveBOM and simultaneous default regression.
+- R01d2g · ActiveBOM and simultaneous default regression. Baseline 9c4b3e2 · [contract](../specs/retro-01-bom-default.md) · [record](../verification/retro-01-bom-default.md). Design approved 958dceb3. Implementation 6d9d6ca4 approved after retest. Linux integration passed. Continue R01e.
 
 ### R01e · PCB constraint mode
 

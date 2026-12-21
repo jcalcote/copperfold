@@ -466,6 +466,9 @@ pub enum Command {
         entry: Box<crate::component_library::Entry>,
         target: crate::generic::Target,
     },
+    SetActiveBom {
+        settings: Box<eda_model::bom::Settings>,
+    },
     EditSolutions {
         design_id: Id,
         edit: Box<crate::active_bom::Edit>,
@@ -1138,6 +1141,20 @@ impl Engine {
         compare!(symbols);
         compare!(footprints);
         compare!(output_job);
+        if let Some(b) = &self.state.active_bom
+            && changed.contains(&b.id)
+        {
+            if self
+                .saved
+                .active_bom
+                .as_ref()
+                .is_some_and(|s| s.id == b.id && s.settings == b.settings)
+            {
+                self.dirty.remove(&b.id);
+            } else {
+                self.dirty.insert(b.id);
+            }
+        }
     }
 
     pub fn history_actions(&self) -> [Option<&HistoryAction>; 2] {
@@ -1455,11 +1472,19 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
     copy!(symbols);
     copy!(footprints);
     copy!(output_job);
+    if src.active_bom.as_ref().is_some_and(|d| ids.contains(&d.id)) {
+        dst.active_bom.clone_from(&src.active_bom);
+    }
 }
 
 // Project history restores document contents. Revision counters always advance
 // from the current session state, including when restoring an older snapshot.
 fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, changed: &[Id]) {
+    if let (Some(old), Some(b)) = (&previous.active_bom, &mut next.active_bom) {
+        b.revision = old
+            .revision
+            .saturating_add(u64::from(changed.contains(&b.id)));
+    }
     for (id, file) in &mut next.drawings {
         file.revision = previous
             .drawings
@@ -3645,6 +3670,14 @@ pub(crate) fn apply_with_options(
         Command::UseRevision { entry, target } => {
             crate::component_library::apply(state, *entry, target)
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))
+        }
+        Command::SetActiveBom { settings } => {
+            settings
+                .validate()
+                .map_err(EngineError::InvalidParameters)?;
+            let b = state.active_bom.as_mut().ok_or(EngineError::UnknownId)?;
+            b.settings = *settings;
+            Ok((vec![b.id], vec![b.id], vec![]))
         }
         Command::EditSolutions { design_id, edit } => {
             crate::active_bom::apply(state, design_id, *edit)

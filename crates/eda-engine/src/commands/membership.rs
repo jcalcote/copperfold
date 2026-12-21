@@ -9,6 +9,7 @@ fn filename(kind: Kind, name: &str) -> Result<String> {
     let extension = match kind {
         Kind::Pcb => "edapcb",
         Kind::Schematic => "edasch",
+        Kind::ActiveBom => "edabom",
         Kind::OutputJob => "edaoutjob",
         _ => anyhow::bail!("Choose Schematic, PCB or Output Job File"),
     };
@@ -45,7 +46,104 @@ impl Engine {
         name: Option<&str>,
         page: Option<eda_model::schematic::SheetDefaults>,
     ) -> Result<DocumentRef> {
+        if kind == Kind::ActiveBom && page.is_none() {
+            return self.add_bom(
+                manifest,
+                name.context("Name the ActiveBOM document")?,
+                Default::default(),
+            );
+        }
         self.add_root(manifest, kind, name, page, None, None)
+    }
+
+    pub fn add_bom(
+        &mut self,
+        manifest: &Path,
+        name: &str,
+        settings: eda_model::bom::Settings,
+    ) -> Result<DocumentRef> {
+        ensure!(
+            self.state.active_bom.is_none(),
+            "Project already has an ActiveBOM Document"
+        );
+        let doc = DocumentRef {
+            id: Id::new_v4(),
+            kind: Kind::ActiveBom,
+            path: filename(Kind::ActiveBom, name)?,
+            format_version: 1,
+        };
+        let b = eda_model::bom::Document {
+            id: doc.id,
+            revision: 1,
+            format_version: 1,
+            settings,
+        };
+        self.publish_bom(manifest, Some((doc.clone(), b)))?;
+        Ok(doc)
+    }
+
+    pub fn remove_bom(&mut self, manifest: &Path) -> Result<()> {
+        let id = self
+            .state
+            .active_bom
+            .as_ref()
+            .context("Missing ActiveBOM")?
+            .id;
+        ensure!(
+            !self.dirty.contains(&id),
+            "Save the ActiveBOM or close and discard its edits before removing it."
+        );
+        self.publish_bom(manifest, None)
+    }
+
+    // Apply membership to the saved project separately so unrelated edits stay dirty.
+    // This is an immediate file operation like Rename. Keep the design's undo stack.
+    fn publish_bom(
+        &mut self,
+        manifest: &Path,
+        member: Option<(DocumentRef, eda_model::bom::Document)>,
+    ) -> Result<()> {
+        let revision = self.next_membership_revision()?;
+        let update = |s: &mut ProjectState| {
+            s.manifest.documents.retain(|d| d.kind != Kind::ActiveBom);
+            s.active_bom = member.as_ref().map(|(r, b)| {
+                s.manifest.documents.push(r.clone());
+                b.clone()
+            });
+            s.manifest.revision = revision;
+        };
+        let mut saved = self.saved.clone();
+        let mut current = self.state.clone();
+        update(&mut saved);
+        update(&mut current);
+        project_io::validate_project(&current)?;
+        let mut group = vec![saved.manifest.id];
+        if let Some((d, _)) = &member {
+            ensure!(
+                !self
+                    .state
+                    .manifest
+                    .documents
+                    .iter()
+                    .any(|other| other.path.eq_ignore_ascii_case(&d.path)),
+                "Name in use"
+            );
+            group.push(d.id);
+        }
+        project_io::save_additions(manifest, &saved, &group, &group[1..])?;
+        if let Some(b) = &self.state.active_bom {
+            self.undo
+                .retain(|item| !item.changed_document_ids.contains(&b.id));
+            self.redo
+                .retain(|item| !item.changed_document_ids.contains(&b.id));
+        }
+        for item in self.undo.iter_mut().chain(&mut self.redo) {
+            update(&mut item.state)
+        }
+        self.state = current;
+        self.saved = saved;
+        self.revision = self.revision.next();
+        Ok(())
     }
 
     pub fn add_pcb(&mut self, manifest: &Path, board: &eda_model::Board) -> Result<DocumentRef> {
@@ -407,6 +505,7 @@ impl Command {
     pub(super) fn require_documents(&self, m: &eda_model::Manifest) -> Result<(), EngineError> {
         use Kind::*;
         m.require(match self {
+            Self::SetActiveBom { .. } => &[ActiveBom],
             Self::SignalTools {
                 spec: crate::signals::Action::Directives { .. },
             }

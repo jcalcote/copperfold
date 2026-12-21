@@ -542,3 +542,136 @@ fn stable_alternate_across_review_reorder_suspend_and_reopen() {
     e.execute(e.revision(), change(V::Reset)).unwrap();
     assert!(assembly::review(e.snapshot(), G::Bom).is_ok());
 }
+
+#[test]
+fn active_document_orders_independently_of_manufacturing_and_library() {
+    use eda_format::project_io::save_one;
+    use eda_model::bom::*;
+    let (seed, design, mut choice) = example();
+    let mut s = seed.snapshot().clone();
+    let r = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap()
+        .clone();
+    for (name, dnp) in [("R201", false), ("R301", true)] {
+        let mut copy = r.clone();
+        copy.designator = name.into();
+        copy.id = Id::new_v4();
+        copy.part_options.dnp = dnp;
+        s.schematic.components.push(copy);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("B.edaproj");
+    save_all(&path, &s).unwrap();
+    let mut e = Engine::new(s);
+    let mut settings = Settings {
+        quantity: 25,
+        ..Default::default()
+    };
+    settings.current.columns[0].alias = "Assembly positions".into();
+    settings.sets.push(Set {
+        name: "First".into(),
+        layout: settings.current.clone(),
+    });
+    settings.current.columns.reverse();
+    settings.sets.push(Set {
+        name: "Second".into(),
+        layout: settings.current.clone(),
+    });
+    settings.current.columns[0].width = 211;
+    let b = e.add_bom(&path, "Order", settings.clone()).unwrap();
+    assert_eq!(
+        load_project(&path).unwrap().active_bom.unwrap().settings,
+        settings
+    );
+    choice.offers.push(Offer {
+        supplier: "Shop".into(),
+        order_code: "SKU".into(),
+        stock: Some(100),
+        unit_micros: Some(20000),
+        currency: "USD".into(),
+        observed: "2026-12-18".into(),
+        source: "Fixture".into(),
+        minimum: 60,
+        multiple: 1,
+        ..Default::default()
+    });
+    run(&mut e, design, save(None, choice));
+    run(&mut e, design, Edit::Approve { index: 0 });
+    let s = e.snapshot();
+    let line = bom::report(s, 25)
+        .into_iter()
+        .find(|l| l.design_id == design && l.fitted)
+        .unwrap();
+    assert_eq!((line.quantity, line.order), (50, Some(60)));
+    let csv = bom::procurement(s, 25);
+    assert!(csv.contains(",50,60,Example,Part-01,Shop,SKU,"));
+    assert!(!csv.contains("R301"));
+    let report = assembly::bom_csv(s);
+    assert!(report.contains("Part-01") && !report.contains("Assembly positions"));
+    assert_eq!(
+        assembly::bill_of_materials(s)
+            .into_iter()
+            .find(|l| l.fitted && bom::design_id(l) == design)
+            .unwrap()
+            .designators
+            .len(),
+        2
+    );
+    let symbol = s.symbols.id;
+    save_one(&path, s, symbol).unwrap();
+    e.mark_saved(&[symbol]);
+    settings.quantity = 88;
+    let edit = Command::SetActiveBom {
+        settings: Box::new(settings),
+    };
+    let rev = e.revision();
+    let transaction_id = e
+        .execute(rev, edit.clone())
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert!(e.execute(rev, edit).is_err());
+    assert!(e.remove_bom(&path).is_err());
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert!(e.dirty_documents().is_empty());
+    e.execute(e.revision(), Command::Redo { transaction_id })
+        .unwrap();
+    e.commit_discard(e.prepare_discard(&[b.id]).unwrap())
+        .unwrap();
+    assert_eq!(
+        e.snapshot().active_bom.as_ref().unwrap().settings.quantity,
+        25
+    );
+    e.remove_bom(&path).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert!(reopened.active_bom.is_none());
+    assert!(dir.path().join("Order.edabom").exists());
+    assert_eq!(assembly::bom_csv(&reopened), report);
+}
+
+#[test]
+fn membership_overflow_is_rejected_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.edaproj");
+    let mut s = fixture::project_only("Test");
+    s.manifest.revision = u64::MAX;
+    save_all(&path, &s).unwrap();
+    let mut e = Engine::new(s.clone());
+    assert!(e.add_bom(&path, "New", Default::default()).is_err());
+    assert_eq!(load_project(&path).unwrap(), s);
+    assert!(!dir.path().join("New.edabom").exists());
+    s.manifest.revision -= 1;
+    let mut e = Engine::new(s);
+    let doc = e.add_bom(&path, "Present", Default::default()).unwrap();
+    let before = e.snapshot().clone();
+    assert!(e.save_document_as(&path, doc.id, "New").is_err());
+    assert!(e.remove_bom(&path).is_err());
+    assert_eq!(load_project(&path).unwrap(), before);
+    assert_eq!(e.snapshot(), &before);
+    assert!(!dir.path().join("New.edabom").exists());
+}

@@ -23,11 +23,14 @@ fn document(
             d.id == id
                 && matches!(
                     d.kind,
-                    DocumentKind::Pcb | DocumentKind::Schematic | DocumentKind::Drawing
+                    DocumentKind::ActiveBom
+                        | DocumentKind::Pcb
+                        | DocumentKind::Schematic
+                        | DocumentKind::Drawing
                 )
         })
         .ok_or_else(|| {
-            FormatError::Invalid("Expected a project schematic, drawing or PCB".into())
+            FormatError::Invalid("Expected a project schematic, ActiveBOM, drawing or PCB".into())
         })?;
     Ok((doc.kind, manifest_path.with_file_name(&doc.path)))
 }
@@ -74,6 +77,15 @@ pub fn restore(
         .ok_or_else(|| FormatError::Invalid("Version is no longer retained".into()))?;
     if !archive.symlink_metadata()?.is_file() {
         return Err(FormatError::Invalid("Invalid archive".into()));
+    }
+    if kind == DocumentKind::ActiveBom {
+        let doc = eda_format::project_io::parse_bom(&std::fs::read(archive)?)?;
+        if doc.id != id {
+            return Err(FormatError::Invalid("Wrong ActiveBOM archive".into()));
+        }
+        return Ok(Command::SetActiveBom {
+            settings: Box::new(doc.settings),
+        });
     }
     if kind == DocumentKind::Drawing {
         use eda_engine::publishing::{Book, Drawing};

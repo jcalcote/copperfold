@@ -147,9 +147,47 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 expected_revision: client.request(Operation::DocumentStatus)?.project_revision,
             })?
         }
+        "active-bom" => {
+            let response = client.request(Operation::BomSnapshot)?;
+            if response.result.is_some() {
+                let mut json = serde_json::to_value(&response)?;
+                json["expected_revision"] = if host.is_some() {
+                    saved_revision(&response)?
+                } else {
+                    json["project_revision"].clone()
+                };
+                println!("{}", serde_json::to_string_pretty(&json)?);
+                return Ok(());
+            }
+            response
+        }
+        "set-active-bom" => {
+            let [expected, settings] = rest else {
+                bail!("Supply expected_revision JSON from active-bom and settings JSON")
+            };
+            let revision = if host.is_some() {
+                let snapshot = client.request(Operation::BomSnapshot)?;
+                if saved_revision(&snapshot)?
+                    != serde_json::from_str::<serde_json::Value>(expected)?
+                {
+                    bail!("StaleRevision: review active-bom again")
+                }
+                snapshot.project_revision
+            } else {
+                serde_json::from_str(expected)?
+            };
+            client.execute(
+                revision,
+                Command::SetActiveBom {
+                    settings: serde_json::from_str(settings)?,
+                },
+            )?
+        }
         "add-document" => {
             let [kind, name] = rest else {
-                bail!("Expected schematic, pcb or output_job and a project-relative name")
+                bail!(
+                    "Expected schematic, pcb, active_bom or output_job and a project-relative name"
+                )
             };
             client.request(Operation::AddDocument {
                 expected_revision: client.request(Operation::ProjectGet)?.project_revision,
@@ -281,7 +319,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
     };
     if matches!(
         action.as_str(),
-        "add-document" | "apply-eco" | "library-import" | "step-attach"
+        "set-active-bom" | "add-document" | "apply-eco" | "library-import" | "step-attach"
     ) && host.is_some()
         && response.error_code.is_none()
     {
@@ -298,4 +336,16 @@ pub fn run(arguments: &[String]) -> Result<()> {
     }
     drop(host);
     Ok(())
+}
+
+// A standalone CLI invocation closes its own session. Bind a later standalone
+// edit to the contents and revisions reviewed, including the design sources.
+fn saved_revision(snapshot: &eda_session::ipc::Response) -> Result<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    let state = snapshot
+        .result
+        .as_ref()
+        .context("Cannot verify ActiveBOM snapshot")?;
+    let digest = Sha256::digest(serde_json::to_vec(state)?);
+    Ok(serde_json::json!({"saved":format!("{digest:x}")}))
 }

@@ -139,6 +139,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 "symbol_library" => DocumentKind::SymbolLibrary,
                 "footprint_library" => DocumentKind::FootprintLibrary,
                 "output_job" => DocumentKind::OutputJob,
+                "active_bom" => DocumentKind::ActiveBom,
                 "drawing" => DocumentKind::Drawing,
                 _ => return Err(FormatError::Invalid("document kind".into())),
             };
@@ -327,6 +328,7 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
             DocumentKind::SymbolLibrary => "symbol_library",
             DocumentKind::FootprintLibrary => "footprint_library",
             DocumentKind::OutputJob => "output_job",
+            DocumentKind::ActiveBom => "active_bom",
             DocumentKind::Drawing => "drawing",
         };
         let mut fields = BTreeMap::from([

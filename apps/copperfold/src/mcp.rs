@@ -65,7 +65,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.document_add" {
         properties.insert(
             "kind".into(),
-            json!({"enum":["schematic","pcb","output_job"]}),
+            json!({"enum":["schematic","pcb","output_job","active_bom"]}),
         );
     }
     let layer = json!({"type":"string","pattern":"^(top_copper|bottom_copper|inner_([1-9]|[1-5][0-9]|6[0-2]))$"});
@@ -605,6 +605,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"integer","minimum":1,"maximum":1000000}),
         );
     }
+    if tool == "eda.set_active_bom" {
+        properties.insert("settings".into(), json!({"type":"object"}));
+    }
     if tool == "eda.edit_solutions" {
         properties.insert("edit".into(),json!({"type":"object","required":["action"],"properties":{"action":{"enum":["save","approve","withdraw","prefer","remove"]},"index":{"type":["integer","null"],"minimum":0},"choice":{"type":"object"}}}));
     }
@@ -709,7 +712,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_search", "Search an external library by device name. Use official:all for LibrePCB or online for EasyEDA manufacturer part number and LCSC search. Page by offset in groups of 100.", vec!["provider","source","query"]),
         ("eda.library_preview", "Preview the native definitions, mapping and limitations of a library device.", vec!["provider","source","key"]),
         ("eda.library_import", "Import a device and footprint into the project for offline placement.", vec!["expected_revision","provider","source","key"]),
-        ("eda.document_add","Add a schematic, PCB or Output Job File with a new project-relative name. Save the document to publish membership, resources and project settings together.",vec!["expected_revision","kind","name"]),
+        ("eda.document_add","Add an ActiveBOM (immediately published), schematic, PCB or Output Job File with a new project-relative name. Save the document to publish membership, resources and project settings together.",vec!["expected_revision","kind","name"]),
         ("eda.project_open", "Return this server's attached visible or background project session.", vec![]),
         ("eda.variant_create","Create a named assembly variant or copy an existing population.",vec!["expected_revision","name","description"]),
         ("eda.variant_edit","Edit variant name and description without changing its identity.",vec!["expected_revision","variant_id","name","description"]),
@@ -818,8 +821,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_compare_revision","Validate an entry and compare against optional component_id before applying.",vec!["entry"]),
         ("eda.library_use_revision","Apply a reviewed library entry using the same place/edit target as eda.schematic_put_generic. Choices require local approval.",vec!["expected_revision","entry","target"]),
         ("eda.datasheet_dimensions","Read-only. Pass a generic spec with physical package for field names. Map relevant datasheet rows into evidence.table, one field = nominal, field = nominal ± tolerance or field = min nominal max per line, - for missing. Identify document, drawing, page, unit and optional revision. Returns unconfirmed draft, retained fields and fit review. Inspect against source before placing.",vec!["spec"]),
-        ("eda.active_bom","Read current output variant, sourcing choices, compatibility blockers, recommended orders and CSV for optional boards count. Choices use zero-based indices. Prices in millionths.",vec![]),
-        ("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
+        ("eda.active_bom","Read current output variant, sourcing choices, compatibility blockers, recommended orders and CSV. Omit boards to use document quantity (one without a document). Explicit boards overrides this read only. Choices use zero-based indices. Prices in millionths.",vec![]),
+        ("eda.set_active_bom","Replace the ActiveBOM document settings returned by eda.active_bom.",vec!["expected_revision","settings"]),("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices. Supported families include physical_presets and a calculation_example in micrometres. Set calculation.density to most, nominal or least.",vec!["query"]),
  ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
@@ -1108,11 +1111,11 @@ impl EdaMcp {
  return Ok(CallToolResult::structured(json!({"proposal":proposal,"review":review})))
  },
  "eda.active_bom"=>{
- let boards=match args.get("boards"){None=>1,Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};
- let state=self.client.snapshot().map_err(|e|e.to_string())?;
- state.manifest.require(&[eda_model::DocumentKind::Schematic])?;
+ let response=self.client.request(Operation::BomSnapshot).map_err(|e|e.to_string())?;
+let state:eda_model::ProjectState=serde_json::from_value(response.result.ok_or_else(||response.error_message.unwrap_or_default())?).map_err(|e|e.to_string())?;
+let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|d.settings.quantity),Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};
  let checked=eda_engine::active_bom::check_population(&state);
- return Ok(CallToolResult::structured(json!({"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.is_ok().then(||eda_engine::active_bom::procurement(&state,boards)),"error":checked.err()})))
+ return Ok(CallToolResult::structured(json!({"project_revision":response.project_revision,"document":state.active_bom,"boards":boards,"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.is_ok().then(||eda_engine::active_bom::procurement(&state,boards)),"error":checked.err()})))
  },
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
@@ -1350,7 +1353,7 @@ impl EdaMcp {
             _ => {
                 let command_name = match name {
                     "eda.footprint_batch_generate"=>"generate_footprints",
-                    "eda.edit_solutions"=>"edit_solutions",
+                    "eda.set_active_bom"=>"set_active_bom","eda.edit_solutions"=>"edit_solutions",
                     "eda.library_apply_updates"=>"update_from_libraries",
                     "eda.library_use_revision"=>"use_revision",
                     "eda.variant_create"=>"create_variant",

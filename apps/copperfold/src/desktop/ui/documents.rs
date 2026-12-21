@@ -89,6 +89,7 @@ impl DesktopApp {
                     .map_or(s.schematic.id, |sch| sch.id),
                 Tab::Child(id) => id,
                 Tab::Pcb => s.pcb.id,
+                Tab::Bom => s.active_bom.as_ref().map_or(Id::nil(), |d| d.id),
                 Tab::OutputJob => s.output_job.id,
                 Tab::Drawing(i) => s
                     .manifest
@@ -131,6 +132,15 @@ impl DesktopApp {
             self.select_tab(tab);
         }
         row.context_menu(|ui| {
+            if tab == Tab::Bom
+                && ui
+                    .button("Remove from Project")
+                    .on_hover_text("Keep the file and all design approvals")
+                    .clicked()
+            {
+                self.remove_bom();
+                ui.close();
+            }
             if let Tab::Drawing(i) = tab
                 && ui.button("Remove from Project").clicked()
             {
@@ -141,7 +151,8 @@ impl DesktopApp {
                 self.save_tab(tab);
                 ui.close();
             }
-            let save_as = matches!(tab, Tab::Drawing(_)) && ui.button("Save As…").clicked();
+            let save_as =
+                matches!(tab, Tab::Bom | Tab::Drawing(_)) && ui.button("Save As…").clicked();
             let mut rename = !self.unnamed(tab) && ui.button("Rename…").clicked() || save_as;
             ui.menu_button("History & Version Control", |ui| {
                 if !self.unnamed(tab) && !matches!(tab, Tab::Drawing(_)) {
@@ -155,7 +166,7 @@ impl DesktopApp {
                     && let Some(revision) = self.revision
                 {
                     let name = self.document_name(tab);
-                    let (stem, suffix) = if save_as {
+                    let (stem, suffix) = if save_as && tab != Tab::Bom {
                         (
                             self.drawing_title(match tab {
                                 Tab::Drawing(i) => i,
@@ -279,7 +290,7 @@ impl DesktopApp {
             let expected_revision = self.revision.unwrap_or(edit.revision);
             let stem = edit.stem.clone();
             let response = self.client.request(if edit.save_as {
-                Operation::SaveDrawingAs {
+                Operation::SaveDocumentAs {
                     document_id,
                     expected_revision,
                     stem,
@@ -394,6 +405,9 @@ impl DesktopApp {
     fn finish_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
         match target {
             CloseTarget::Tab(tab) => {
+                if tab == Tab::Bom {
+                    self.bom_editor = Default::default();
+                }
                 let index = self
                     .documents
                     .tabs
@@ -658,6 +672,10 @@ impl DesktopApp {
                     }
                 }
             }
+        }
+        if self.state.is_some() && ui.button("ActiveBOM Document…").clicked() {
+            self.new_bom();
+            ui.close();
         }
         if self.state.is_some() && ui.button("Draftsman Document…").clicked() {
             self.begin_draftsman();

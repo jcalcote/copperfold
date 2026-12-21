@@ -12,6 +12,7 @@ pub enum DocumentKind {
     FootprintLibrary,
     OutputJob,
     Drawing,
+    ActiveBom,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +95,8 @@ pub struct OutputJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectState {
     pub manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_bom: Option<crate::bom::Document>,
     #[serde(default, skip_serializing_if = "Schematic::inactive")]
     pub schematic: Schematic,
     #[serde(default, skip_serializing_if = "Pcb::inactive")]
@@ -325,6 +328,7 @@ impl Manifest {
                 return Err(format!(
                     "Add {} to this project first.",
                     match k {
+                        DocumentKind::ActiveBom => "an ActiveBOM Document",
                         DocumentKind::Pcb => "a PCB",
                         DocumentKind::Schematic => "a schematic",
                         DocumentKind::OutputJob => "an Output Job File",

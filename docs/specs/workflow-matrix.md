@@ -1839,3 +1839,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Result.** Two-pin standalone library preserved coordinates across grid changes. Coincident hidden and visible terminals retained separate electrical data after drag, undo and file round trip. Inherited two different Symbol and Footprint profiles for one component, verified wired pins, ECO, PCB and compiled nets after reopen.
 - **Interaction.** File creation, P P, repeated pin placement, Escape, Document Options, numeric validation, G and Shift+G, ID rename, Add, startup Defaults and explicit registration, View and per-symbol hidden controls, drag, Ctrl+Z and Ctrl+Y, changing fallback dialog, project editor save. Shared library versus per-project-component options and reverse grid cycle are provisional. Other context permutations, non-Linux pointer interactions, full pin primitive authoring, preset management and library transfer remain for R04.
+
+### W01 / W10 · ActiveBOM ownership and defaults · 2026-12-21
+
+[Public sources and contract](retro-01-bom-default.md) · [Linux X11 checks B1–6](../verification/retro-01-bom-default.md) · PRJ-001 CMP-003.
+
+- **Design result.** On a v0.1.0 routed Power IO copy with a controlled fitted population, the editor and CSV agreed on 50 required and 60 ordered. The separate Project report showed two per board. Discarding member edits and removing the member preserved the saved approval. A new destination using its layout inherited no approval. A second project exercised all seven defaults together and read all seven saved members by ID.
+- **Interaction.** Used File → New, + Create, first save cancellation, Projects Save and Close, double-click reopen, both alias paths, set controls, header resize and movement, quantity, search, order export, report generation, Defaults → Add → From File, changed-file warning, standard fallback and retry. Project submenu, project context creation and library update return not independently exercised by hand. Altium's separate first document and membership saves are grouped. Automatic Report Manager sourcing and broader purchasing remain open.

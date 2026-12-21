@@ -43,7 +43,11 @@ fn row(g: G) -> (&'static str, &'static str, &'static str) {
             "assembly-top.svg, assembly-bottom.svg",
         ),
         G::AssemblyTests => ("Assembly", "Assembly Testpoints", "assembly-testpoints.csv"),
-        G::Bom => ("Report", "Bill of Materials", "bill-of-materials.csv"),
+        G::Bom => (
+            "Report",
+            "Bill of Materials · Project (per board)",
+            "bill-of-materials.csv",
+        ),
         G::Consolidated => ("Report", "Consolidated BOM", "consolidated-bom.csv"),
         G::Variants => ("Report", "Detailed Variant Report", "variant-report.html"),
         G::Erc => ("Validation", "Electrical Rules Check", "erc.json"),

@@ -108,6 +108,7 @@ impl Command {
             Self::SaveCustomPart { .. } => "Save custom component",
             Self::UpdateFromLibraries { .. } => "Update from libraries",
             Self::UseRevision { .. } => "Use component revision",
+            Self::SetActiveBom { .. } => "Edit ActiveBOM settings",
             Self::EditSolutions { .. } => "Edit Part Choices and Manufacturer Links",
             Self::GenerateFootprints { .. } => "Generate library footprints",
             Self::PutGeneric { .. } => "Configure generic component",

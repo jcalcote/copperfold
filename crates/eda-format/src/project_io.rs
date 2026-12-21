@@ -43,6 +43,20 @@ fn document_path(root: &Path, doc: &DocumentRef, must_exist: bool) -> Result<Pat
     Ok(path)
 }
 
+pub fn parse_bom(bytes: &[u8]) -> Result<eda_model::bom::Document, FormatError> {
+    let d: eda_model::bom::Document = serde_json::from_slice(bytes)
+        .map_err(|e| FormatError::Invalid(format!("Invalid ActiveBOM: {e}")))?;
+    validate_bom(&d)?;
+    Ok(d)
+}
+fn validate_bom(d: &eda_model::bom::Document) -> Result<(), FormatError> {
+    if d.format_version != 1 || d.id.is_nil() || d.revision == u64::MAX {
+        return Err(FormatError::Invalid(
+            "Invalid ActiveBOM identity, revision or format".into(),
+        ));
+    }
+    d.settings.validate().map_err(FormatError::Invalid)
+}
 fn read_drawing(path: &Path) -> Result<eda_model::project::DrawingFile, FormatError> {
     serde_json::from_slice(&fs::read(path)?).map_err(|e| FormatError::Invalid(e.to_string()))
 }
@@ -58,6 +72,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     let mut symbols = None;
     let mut footprints = None;
     let mut drawings = std::collections::BTreeMap::new();
+    let mut active_bom = None;
     let mut output_job = None;
     let mut resolved_paths = HashSet::new();
     for reference in &manifest.documents {
@@ -116,6 +131,9 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                     ));
                 }
             }
+            DocumentKind::ActiveBom => {
+                active_bom = Some(parse_bom(&fs::read(path)?)?);
+            }
             DocumentKind::Drawing => {
                 let doc = read_drawing(&path)?;
                 if doc.id != reference.id || drawings.insert(reference.id, doc).is_some() {
@@ -166,6 +184,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
         symbols: symbols.unwrap_or_default(),
         footprints: footprints.unwrap_or_default(),
         drawings,
+        active_bom,
         output_job: output_job.unwrap_or_default(),
     };
     validate_project(&state)?;
@@ -251,6 +270,27 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             Ok(())
         }
     };
+    let mut refs = state
+        .manifest
+        .documents
+        .iter()
+        .filter(|d| d.kind == DocumentKind::ActiveBom);
+    match (refs.next(), &state.active_bom) {
+        (Some(r), Some(d))
+            if refs.next().is_none()
+                && r.id == d.id
+                && r.path.to_lowercase().ends_with(".edabom") =>
+        {
+            validate_bom(d)?;
+            unique(d.id)?;
+        }
+        (None, None) => (),
+        _ => {
+            return Err(FormatError::Invalid(
+                "Expected at most one matching .edabom".into(),
+            ));
+        }
+    }
     let mut count = 0;
     for r in state
         .manifest
@@ -888,6 +928,23 @@ fn render_reference(
         DocumentKind::Pcb => encode_pcb(&state.pcb)?,
         DocumentKind::SymbolLibrary => encode_symbols(&state.symbols)?,
         DocumentKind::FootprintLibrary => encode_footprints(&state.footprints)?,
+        DocumentKind::ActiveBom => {
+            let d = state
+                .active_bom
+                .as_ref()
+                .filter(|d| d.id == reference.id)
+                .ok_or_else(|| FormatError::Invalid("Missing ActiveBOM".into()))?;
+            validate_bom(d)?;
+            if path.try_exists()? && parse_bom(&fs::read(&path)?)?.id != d.id {
+                return Err(FormatError::Invalid("ActiveBOM file changed".into()));
+            }
+            return Ok((
+                path,
+                d.revision,
+                serde_json::to_vec_pretty(d).map_err(|e| FormatError::Invalid(e.to_string()))?,
+                false,
+            ));
+        }
         DocumentKind::Drawing => {
             let d = state
                 .drawings
@@ -979,6 +1036,7 @@ fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<u64>
         return Ok(None);
     }
     match kind {
+        Some(DocumentKind::ActiveBom) => Ok(Some(parse_bom(&fs::read(path)?)?.revision)),
         Some(DocumentKind::Drawing) => Ok(Some(read_drawing(path)?.revision)),
         Some(DocumentKind::OutputJob) => {
             Ok(Some(parse_output_job(&fs::read_to_string(path)?)?.revision))
@@ -1388,8 +1446,12 @@ pub fn save_one(
         return Ok(());
     }
     let previous = prior_revision(&path, kind)?.unwrap_or(0);
-    let binary =
-        kind.is_some_and(|k| !matches!(k, DocumentKind::OutputJob | DocumentKind::Drawing));
+    let binary = kind.is_some_and(|k| {
+        !matches!(
+            k,
+            DocumentKind::ActiveBom | DocumentKind::OutputJob | DocumentKind::Drawing
+        )
+    });
     save_bytes(&path, document_id, previous, &bytes, binary)?;
     history::prune_history(&path, document_id)
 }

@@ -1,3 +1,4 @@
+pub mod bom;
 pub mod ids;
 pub mod outputs;
 pub mod parameters;

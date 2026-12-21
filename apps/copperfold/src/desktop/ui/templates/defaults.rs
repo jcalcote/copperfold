@@ -15,6 +15,7 @@ pub(super) struct Registry {
     schematic: Option<Source>,
     pcb: Option<Source>,
     job: Option<Source>,
+    bom: Option<Source>,
     symbol: Option<Source>,
     footprint: Option<Source>,
     drawing: Option<Source>,
@@ -352,6 +353,14 @@ impl Source {
 
 impl Settings {
     pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.bom
+            && saved.registry.bom.as_ref() != Some(source)
+        {
+            ensure!(
+                BomReview::read(&source.path)?.source == *source,
+                "ActiveBOM Document default changed. Review it again."
+            );
+        }
         if let Some(source) = &self.registry.symbol
             && saved.registry.symbol.as_ref() != Some(source)
         {
@@ -439,6 +448,7 @@ impl Settings {
 pub(super) struct Editor {
     board: Option<BoardReview>,
     job: Option<JobReview>,
+    bom: Option<BomReview>,
     symbol: Option<SymbolReview>,
     footprint: Option<FootprintReview>,
     drawing: Option<DrawingReview>,
@@ -452,6 +462,8 @@ enum Action {
     Pick,
     PickBoard,
     PickJob,
+    PickBom,
+    RevokeBom,
     PickSymbol,
     RevokeSymbol,
     PickFootprint,
@@ -469,6 +481,10 @@ enum Action {
 fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
     ui.menu_button("Add", |ui| {
         ui.menu_button("From File", |ui| {
+            if ui.button("ActiveBOM Document…").clicked() {
+                *choice = Some(Action::PickBom);
+                ui.close();
+            }
             if ui.button("Symbol…").clicked() {
                 *choice = Some(Action::PickSymbol);
                 ui.close();
@@ -499,7 +515,8 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
 
 impl Editor {
     pub(super) fn pending(&self) -> bool {
-        self.symbol.is_some()
+        self.bom.is_some()
+            || self.symbol.is_some()
             || self.footprint.is_some()
             || self.drawing.is_some()
             || self.job.is_some()
@@ -510,6 +527,15 @@ impl Editor {
     fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
         self.error.clear();
         match action {
+            Action::PickBom => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("ActiveBOM Document", &["edabom"])
+                    .pick_file()
+                {
+                    self.bom = Some(BomReview::read(&path)?);
+                }
+            }
+            Action::RevokeBom => s.registry.bom = None,
             Action::PickSymbol => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Symbol", &["edaschlib"])
@@ -585,6 +611,29 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) -> Result<()> {
+        if let Some(review) = &self.bom {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                review.snapshot.verify(&review.source.path).context(
+                    "ActiveBOM changed or unavailable. Refresh preview and review again.",
+                )?;
+                let review = self.bom.take().unwrap();
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.bom = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Refresh preview").clicked() {
+                self.bom = Some(BomReview::read(&review.source.path)?);
+                self.error.clear();
+                self.reveal = true;
+            } else if ui.button("Cancel preview").clicked() {
+                self.error.clear();
+                self.bom = None;
+            }
+            return Ok(());
+        }
         if let Some(review) = &self.symbol {
             if std::mem::take(&mut self.reveal) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -805,6 +854,7 @@ impl Editor {
             }
             for (label, predicate, source) in [
                 ("PCB", pcb as fn(&Path) -> bool, &s.registry.pcb),
+                ("ActiveBOM Document", bom, &s.registry.bom),
                 ("Symbol", symbol, &s.registry.symbol),
             ] {
                 let boards = paths.extract_if(.., |p| predicate(p)).collect::<Vec<_>>();
@@ -872,6 +922,13 @@ impl Editor {
                     Action::PickJob,
                     Action::RevokeJob,
                     "No Output Job default · standard settings",
+                ),
+                (
+                    "ActiveBOM Document",
+                    s.registry.bom.as_ref().map(|s| &s.path),
+                    Action::PickBom,
+                    Action::RevokeBom,
+                    "No ActiveBOM default · Production Quantity 1",
                 ),
                 (
                     "Symbol",
@@ -954,11 +1011,16 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) {
-        if let Err(e) = self.review(ui, s, saved, browser) {
+        let result = self.review(ui, s, saved, browser);
+        let reveal_error = result.is_err();
+        if let Err(e) = result {
             self.error = format!("{e:#}");
         }
         if !self.error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            let error = ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            if reveal_error {
+                error.scroll_to_me(Some(egui::Align::Center));
+            }
         }
     }
 }
@@ -967,6 +1029,100 @@ use eda_model::footprint_view::{Profile, STANDARD};
 pub(super) fn symbol(path: &Path) -> bool {
     path.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("edaschlib"))
+}
+fn bom(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("edabom"))
+}
+pub(in super::super) struct BomReview {
+    source: Source,
+    snapshot: storage::Snapshot,
+    pub(in super::super) settings: eda_model::bom::Settings,
+}
+impl BomReview {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(
+            bom(path) && path.is_absolute() && path.to_str().is_some(),
+            "Choose a local .edabom"
+        );
+        let snapshot = storage::Snapshot::read(path, &mut (8 * 1024 * 1024))?;
+        let settings = eda_format::project_io::parse_bom(&snapshot.bytes)?.settings;
+        Ok(Self {
+            source: Source {
+                path: path.into(),
+                fingerprint: snapshot.fingerprint()?,
+            },
+            snapshot,
+            settings,
+        })
+    }
+    pub(in super::super) fn verify(&self) -> Result<()> {
+        let s = Settings::load()?;
+        ensure!(
+            s.visibility != Visibility::Server && s.registry.bom.as_ref() == Some(&self.source),
+            "ActiveBOM default changed. Review Preferences and retry."
+        );
+        self.snapshot.verify(&self.source.path)
+    }
+    pub(in super::super) fn summary(&self, ui: &mut egui::Ui) {
+        ui.strong(format!(
+            "ActiveBOM · Production Quantity {}",
+            self.settings.quantity
+        ));
+        ui.label(self.source.path.display().to_string());
+        ui.label(format!(
+            "Show Not Fitted: {} · {} BOM Sets",
+            self.settings.show_not_fitted,
+            self.settings.sets.len()
+        ));
+        ui.label("Copies layout and order quantity only. Uses this project's components, variant and sourcing. Review literal names and aliases.");
+        for (name, l) in std::iter::once(("Current", &self.settings.current)).chain(
+            self.settings
+                .sets
+                .iter()
+                .map(|s| (s.name.as_str(), &s.layout)),
+        ) {
+            ui.collapsing(name, |ui| {
+                for c in &l.columns {
+                    ui.label(format!(
+                        "{:?} · {} · {} px · {}",
+                        c.key,
+                        c.title(),
+                        c.width,
+                        if c.visible { "visible" } else { "hidden" }
+                    ));
+                }
+                for sort in &l.sort {
+                    ui.label(format!(
+                        "Sort {:?} {}",
+                        sort.key,
+                        if sort.descending {
+                            "Descending"
+                        } else {
+                            "Ascending"
+                        }
+                    ));
+                }
+            });
+        }
+    }
+}
+impl Settings {
+    pub(in super::super) fn bom_default(&self) -> Result<Option<BomReview>> {
+        if self.visibility == Visibility::Server {
+            return Ok(None);
+        }
+        let Some(source) = &self.registry.bom else {
+            return Ok(None);
+        };
+        let r = BomReview::read(&source.path)
+            .with_context(|| format!("Cannot use {}", source.path.display()))?;
+        ensure!(
+            r.source == *source,
+            "ActiveBOM default changed. Review it again in Preferences."
+        );
+        Ok(Some(r))
+    }
 }
 struct SymbolReview {
     source: Source,
@@ -1578,4 +1734,164 @@ mod tests {
         assert_eq!(restart.registry.schematic, s.registry.schematic);
         Ok(())
     }
+}
+
+#[test]
+fn seven_defaults_are_independent_and_bom_is_reviewed() -> Result<()> {
+    use eda_engine::{Engine, fixture, publishing};
+    use eda_format::{cfb, model_codec, project_io};
+    use std::fs;
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let project = dir.join("Order.edaproj");
+    let mut s = fixture::power_io();
+    s.symbols.view = Some(SymbolOptions {
+        snap_step: 123456,
+        ..Default::default()
+    });
+    let mut view = Profile::default();
+    view.standard[0].color = [4, 5, 6];
+    s.footprints.profile = Some(view);
+    s.schematic.sheets[0]
+        .graphics
+        .push(eda_model::schematic::SheetGraphic {
+            kind: eda_model::schematic::DrawingKind::Line,
+            start: eda_model::Point::new(2_000_000, 5_000_000),
+            end: eda_model::Point::new(9_000_000, 8_000_000),
+            width_um: 200,
+            color: [10, 40, 80],
+        });
+    project_io::save_all(&project, &s)?;
+    let drawing = dir.join("Order.edadtemplate");
+    fs::write(&drawing, publishing::Drawing::standard(&s).template()?)?;
+    let mut settings = eda_model::bom::Settings {
+        quantity: 25,
+        ..Default::default()
+    };
+    settings.current.columns[0].alias = "Positions".into();
+    settings.sets.push(eda_model::bom::Set {
+        name: "Purchase".into(),
+        layout: settings.current.clone(),
+    });
+    settings.current.columns.reverse();
+    settings.sets.push(eda_model::bom::Set {
+        name: "Review".into(),
+        layout: settings.current.clone(),
+    });
+    settings.current.columns[1].width = 227;
+    let path = dir.join("Order.edabom");
+    let new = Engine::new(s.clone()).add_bom(&project, "Order", settings.clone())?;
+    assert!(!storage::discover(dir).sheets.contains(&path));
+    let find = |kind| {
+        dir.join(
+            &s.manifest
+                .documents
+                .iter()
+                .find(|r| r.kind == kind)
+                .unwrap()
+                .path,
+        )
+    };
+    use eda_model::DocumentKind::*;
+    let mut prefs = Settings::default();
+    let r = &mut prefs.registry;
+    r.schematic = Some(Review::read(&find(Schematic))?.source);
+    r.pcb = Some(BoardReview::read(&find(Pcb))?.source);
+    r.job = Some(JobReview::read(&find(OutputJob))?.source);
+    r.symbol = Some(SymbolReview::read(&find(SymbolLibrary))?.source);
+    r.footprint = Some(FootprintReview::read(&find(FootprintLibrary))?.source);
+    r.drawing = Some(DrawingReview::read(&drawing)?.source);
+    r.bom = Some(BomReview::read(&path)?.source);
+    for source in [
+        &r.schematic,
+        &r.pcb,
+        &r.job,
+        &r.symbol,
+        &r.footprint,
+        &r.drawing,
+        &r.bom,
+    ] {
+        r.registered.insert(source.as_ref().unwrap().path.clone());
+    }
+    prefs.validate_change(&Settings::default())?;
+    let bytes = serde_json::to_vec(&prefs)?;
+    for (action, key) in [
+        (Action::Revoke, "schematic"),
+        (Action::RevokeBoard, "pcb"),
+        (Action::RevokeJob, "job"),
+        (Action::RevokeSymbol, "symbol"),
+        (Action::RevokeFootprint, "footprint"),
+        (Action::RevokeDrawing, "drawing"),
+        (Action::RevokeBom, "bom"),
+    ] {
+        let mut restarted: Settings = serde_json::from_slice(&bytes)?;
+        Editor::default().act(action, &mut restarted)?;
+        let mut expected = serde_json::to_value(&prefs)?;
+        expected["registry"][key] = serde_json::Value::Null;
+        assert_eq!(serde_json::to_value(&restarted)?, expected);
+        assert!(restarted.registry.registered.iter().all(|p| p.is_file()));
+        // Replacing this one registration from a different directory with the
+        // same stem must leave the other six fingerprints unchanged.
+        let before = serde_json::to_value(&prefs)?;
+        let from = Path::new(before["registry"][key]["path"].as_str().unwrap());
+        let other = dir.join("Replacement").join(from.file_name().unwrap());
+        fs::create_dir_all(other.parent().unwrap())?;
+        fs::copy(from, &other)?;
+        let source = match key {
+            "schematic" => Review::read(&other)?.source,
+            "pcb" => BoardReview::read(&other)?.source,
+            "job" => JobReview::read(&other)?.source,
+            "symbol" => SymbolReview::read(&other)?.source,
+            "footprint" => FootprintReview::read(&other)?.source,
+            "drawing" => DrawingReview::read(&other)?.source,
+            "bom" => BomReview::read(&other)?.source,
+            _ => unreachable!(),
+        };
+        expected["registry"][key] = serde_json::to_value(source)?;
+        let mut replaced: Settings = serde_json::from_value(expected)?;
+        replaced.registry.registered.insert(other);
+        replaced.folder = dir.join("Unrelated").display().to_string();
+        replaced.validate_change(&prefs)?;
+        let roundtrip: Settings = serde_json::from_slice(&serde_json::to_vec(&replaced)?)?;
+        assert_eq!(roundtrip, replaced);
+        assert_eq!(roundtrip.bom_default()?.unwrap().settings, settings);
+        assert!(replaced.require_current(|| Ok(prefs.clone())).is_err());
+    }
+    let preview = prefs.bom_default()?.unwrap();
+    assert_eq!(preview.settings, settings);
+    for name in ["First", "Second"] {
+        let dest = dir.join(name).join("Dest.edaproj");
+        let empty = fixture::project_only(name);
+        project_io::save_all(&dest, &empty)?;
+        let mut e = Engine::new(empty);
+        let d = e.add_bom(&dest, "Order", prefs.bom_default()?.unwrap().settings)?;
+        assert_ne!(d.id, new.id);
+        assert_eq!(
+            project_io::load_project(&dest)?
+                .active_bom
+                .unwrap()
+                .settings,
+            settings
+        );
+    }
+    let original = fs::read(&path)?;
+    let mut doc = project_io::parse_bom(&original)?;
+    doc.settings.quantity = 24;
+    fs::write(&path, serde_json::to_vec(&doc)?)?;
+    assert!(preview.snapshot.verify(&path).is_err());
+    assert!(prefs.bom_default().is_err());
+    doc.settings.sets[1].layout.columns[0].width = 0;
+    fs::write(&path, serde_json::to_vec(&doc)?)?;
+    assert!(BomReview::read(&path).is_err());
+    let mut bad = serde_json::from_slice::<serde_json::Value>(&original)?;
+    bad["settings"]["rows"] = serde_json::json!(["R1"]);
+    fs::write(&path, serde_json::to_vec(&bad)?)?;
+    assert!(BomReview::read(&path).is_err());
+    cfb::write(&path, &model_codec::encode_symbols(&s.symbols)?)?;
+    assert!(BomReview::read(&path).is_err());
+    fs::remove_file(&path)?;
+    assert!(prefs.bom_default().is_err());
+    prefs.visibility = Visibility::Server;
+    assert!(prefs.bom_default()?.is_none());
+    Ok(())
 }

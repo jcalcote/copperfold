@@ -628,6 +628,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         pcb,
         symbols,
         footprints,
+        active_bom: None,
         drawings: Default::default(),
         output_job,
     };
@@ -854,7 +855,7 @@ pub fn empty_project(name: &str) -> ProjectState {
             DocumentKind::SymbolLibrary => "symbols.edaschlib",
             DocumentKind::FootprintLibrary => "footprints.edapcblib",
             DocumentKind::OutputJob => "fabrication.edaoutjob",
-            DocumentKind::Drawing => continue,
+            DocumentKind::ActiveBom | DocumentKind::Drawing => continue,
         }
         .into();
     }
@@ -880,6 +881,7 @@ pub fn project_only(name: &str) -> ProjectState {
         pcb: Default::default(),
         symbols: Default::default(),
         footprints: Default::default(),
+        active_bom: None,
         drawings: Default::default(),
         output_job: Default::default(),
     }
