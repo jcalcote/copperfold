@@ -201,6 +201,9 @@ impl DesktopApp {
             self.status = "Select at least one rule in the Design Rule Checker".into();
             return;
         }
+        if matches!(operation, Operation::ErcRun) {
+            self.documents.nav.validated = Default::default();
+        }
         let check = if matches!(operation, Operation::DrcRun) {
             Check::Drc
         } else {
@@ -257,6 +260,9 @@ impl DesktopApp {
                 );
                 if omitted > 0 {
                     self.status.push_str(&format!(" · {omitted} rules omitted"));
+                }
+                if check == Check::Erc && Some(response.project_revision) == self.revision {
+                    self.index_validation(response.project_revision);
                 }
                 self.diagnostics.reports[check as usize] = Some(Report {
                     omitted,

@@ -299,6 +299,9 @@ impl Draft {
         }
         Ok(())
     }
+    pub(super) fn generation(&self) -> u64 {
+        Arc::as_ptr(&self.history[self.cursor]) as usize as u64
+    }
     pub(super) fn current(&self) -> &ProjectState {
         &self.history[self.cursor]
     }

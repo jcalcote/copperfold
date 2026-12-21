@@ -34,6 +34,8 @@ pub struct Manifest {
     pub attachments: BTreeMap<Id, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub display_order: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addition_order: Vec<Id>,
     pub constraints: Vec<Constraint>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variants: BTreeMap<Id, AssemblyVariant>,
@@ -323,6 +325,32 @@ impl OutputJob {
 }
 
 impl Manifest {
+    /// Legacy manifests contain no chronology. Freeze this approximation
+    /// before changing membership or moving the first row.
+    pub fn project_order(&self) -> Vec<Id> {
+        let mut rest: std::collections::BTreeSet<_> = self
+            .documents
+            .iter()
+            .map(|d| d.id)
+            .chain(self.attachments.keys().copied())
+            .collect();
+        let mut order = self.addition_order.clone();
+        for id in &order {
+            rest.remove(id);
+        }
+        order.extend(
+            self.display_order
+                .iter()
+                .copied()
+                .filter(|id| rest.remove(id)),
+        );
+        order.extend(rest);
+        order
+    }
+    pub fn freeze_order(&mut self) {
+        self.addition_order = self.project_order();
+    }
+
     /// Keep panel order independent of drawing output and hierarchy order.
     pub fn sync_display_order(&mut self) {
         let mut ids: std::collections::HashSet<_> = self
@@ -331,6 +359,7 @@ impl Manifest {
             .map(|d| d.id)
             .chain(self.attachments.keys().copied())
             .collect();
+        self.addition_order.retain(|id| ids.contains(id));
         self.display_order.retain(|id| ids.remove(id));
         self.display_order.extend(
             self.documents
@@ -339,6 +368,7 @@ impl Manifest {
                 .chain(self.attachments.keys().copied())
                 .filter(|id| ids.contains(id)),
         );
+        self.freeze_order();
     }
 
     pub fn has(&self, kind: DocumentKind) -> bool {
@@ -389,6 +419,9 @@ impl Manifest {
         })
     }
     pub fn update_membership(&mut self) {
+        self.addition_order.retain(|id| {
+            self.documents.iter().any(|d| d.id == *id) || self.attachments.contains_key(id)
+        });
         if let Some(entries) = self.absence() {
             self.extensions.insert(Self::MEMBERSHIP.into(), entries);
         } else {

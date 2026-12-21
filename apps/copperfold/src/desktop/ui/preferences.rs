@@ -7,6 +7,8 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub previews: [bool; 2],
+    pub files: file_view::Options,
     pub panels: PanelSettings,
     pub navigation_dim: u8,
     pub recovery: eda_format::recovery::Policy,
@@ -40,6 +42,8 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            previews: Default::default(),
+            files: Default::default(),
             panels: Default::default(),
             navigation_dim: 65,
             reopen_group: false,
@@ -460,6 +464,7 @@ enum PreferencePage {
     Backup,
     LocalHistory,
     Projects,
+    Insight,
     View,
     Transparency,
     Locations,
@@ -478,7 +483,11 @@ impl Preferences {
             PreferencePage::Navigation => self.navigation_dim = defaults.navigation_dim,
             PreferencePage::Backup => self.recovery.backup = Default::default(),
             PreferencePage::LocalHistory => self.recovery.history = Default::default(),
-            PreferencePage::Projects => self.click_mode = defaults.click_mode,
+            PreferencePage::Projects => {
+                self.click_mode = defaults.click_mode;
+                self.files = defaults.files;
+            }
+            PreferencePage::Insight => self.previews = defaults.previews,
             PreferencePage::Transparency => self.panels.transparency_defaults(),
             PreferencePage::View => {
                 let old = self.panels.clone();
@@ -565,7 +574,7 @@ impl DesktopApp {
                     ui.set_width(150.);
                     ui.strong("System");
  ui.selectable_value(&mut dialog.page,PreferencePage::Navigation,"Navigation");
- ui.selectable_value(&mut dialog.page,PreferencePage::Projects,"Projects Panel");
+ ui.selectable_value(&mut dialog.page,PreferencePage::Insight,"Design Insight");ui.selectable_value(&mut dialog.page,PreferencePage::Projects,"Projects Panel");
  ui.selectable_value(&mut dialog.page,PreferencePage::View,"View");ui.selectable_value(&mut dialog.page,PreferencePage::Transparency,"Transparency");
                     ui.selectable_value(&mut dialog.page,PreferencePage::Locations,locations_label(draft,&self.preferences));
                     ui.selectable_value(&mut dialog.page, PreferencePage::General, "General");
@@ -598,7 +607,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
  ui.heading("Projects Panel");
  ui.label("Single click");
  for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}
- }else if dialog.page==PreferencePage::Transparency{
+ draft.files.controls(ui); }else if dialog.page==PreferencePage::Insight{ui.heading("Design Insight");ui.checkbox(&mut draft.previews[0],"Project Insight");ui.checkbox(&mut draft.previews[1],"Document Insight");}else if dialog.page==PreferencePage::Transparency{
  draft.panels.transparency(ui);
  }else if dialog.page==PreferencePage::View{
  ui.heading("View");ui.checkbox(&mut draft.restore_documents,"Restore open documents");

@@ -173,6 +173,9 @@ impl DesktopApp {
                 app.refresh();
             }
             app.poll_board();
+            if self.preferences.files.vcs && !app.git.dialog_open() {
+                app.git_dialog(ui.ctx());
+            }
             app.preferences = self.preferences.clone();
             app.panel_keys(ui);
         }
@@ -274,10 +277,12 @@ impl DesktopApp {
         self.search_box(ui);
         let search = self.documents.nav.search.clone();
         let group_focus = self.free.workspace.focused;
+
         for id in self.group.order.clone() {
             let Some(a) = self.owner_mut(id) else {
                 continue;
             };
+
             a.group.selected = focus == id && !group_focus;
             a.documents.nav.search.clone_from(&search);
             ui.push_id(id, |ui| a.project_rows(ui));

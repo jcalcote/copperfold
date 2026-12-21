@@ -73,6 +73,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         manifest: Manifest {
             attachments: Default::default(),
             display_order: Default::default(),
+            addition_order: Default::default(),
             variants: Default::default(),
             id: Id::new_v4(),
             name: "Test".into(),

@@ -549,3 +549,25 @@ fn rename_refuses_missing_folded_index_paths_and_allows_own_case_change() {
     e.rename_document(&p, id, "POWER_IO").unwrap();
     assert!(root.join("POWER_IO.edasch").is_file());
 }
+
+#[test]
+fn insight_status_distinguishes_ignored_from_tracked_in_nested_project() {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-b", "main"]);
+    let dir = root.path().join("nested project");
+    let p = setup(&dir);
+    let mut state = load_project(&p).unwrap();
+    state
+        .manifest
+        .attachments
+        .insert(eda_model::Id::new_v4(), "Ignored.txt".into());
+    state.manifest.sync_display_order();
+    save_all(&p, &state).unwrap();
+    fs::write(dir.join("Ignored.txt"), "ignored").unwrap();
+    fs::write(dir.join(".gitignore"), "Ignored.txt\n.eda/\n").unwrap();
+    git(&dir, &["add", "power_io.edasch"]);
+    let status = Repo::new(&p).status(&state).unwrap();
+    assert!(status.tracked.contains("power_io.edasch"));
+    assert!(!status.tracked.contains("Ignored.txt"));
+    assert!(!status.files.contains_key("Ignored.txt"));
+}

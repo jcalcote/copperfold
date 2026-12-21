@@ -340,6 +340,7 @@ impl Engine {
                 })
                 .map(|d| d.id)
                 .collect();
+            saved.manifest.freeze_order();
             saved.manifest.documents.extend(
                 self.state
                     .manifest

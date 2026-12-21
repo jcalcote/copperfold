@@ -339,6 +339,7 @@ impl Engine {
         let root = project.parent().context("Project root")?;
         let before = fs::read(project)?;
         let mut next = self.state.clone();
+        next.manifest.freeze_order();
         next.manifest.sync_display_order();
         let mut notes = vec![];
         let mut generated = vec![];
@@ -417,6 +418,7 @@ impl Engine {
                             "Duplicate native ID · {}",
                             item.path
                         );
+                        m.addition_order.push(id);
                         m.display_order.push(id);
                         m.documents.push(eda_model::DocumentRef {
                             id,
@@ -437,6 +439,7 @@ impl Engine {
                         native_files.push((k, src.clone(), item.path));
                     } else {
                         let id = Id::new_v4();
+                        m.addition_order.push(id);
                         m.display_order.push(id);
                         m.attachments.insert(id, item.path);
                     }
@@ -555,6 +558,7 @@ impl Engine {
         for item in self.undo.iter_mut().chain(&mut self.redo) {
             let prev = &mut item.state.manifest;
             prev.attachments = next.manifest.attachments.clone();
+            prev.addition_order = next.manifest.addition_order.clone();
             prev.display_order = next.manifest.display_order.clone();
             prev.sync_display_order();
         }
@@ -731,6 +735,7 @@ mod tests {
         fs::remove_file(&local)?;
         let s = project_io::load_project(&project)?;
         assert_eq!(s.manifest.display_order, [ids[1], ids[0]]);
+        assert_eq!(s.manifest.project_order(), ids);
         assert!(view(&project, &s, ids[1], |_| panic!()).is_err());
         let items = ids
             .iter()

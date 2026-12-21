@@ -796,6 +796,7 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
     b.check()?;
     let mut changed = Vec::new();
     let prior = s.manifest.documents.clone();
+    let order = s.manifest.project_order();
     s.manifest
         .documents
         .retain(|r| r.kind != DocumentKind::Drawing);
@@ -859,6 +860,7 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
     }
     changed.extend(old.keys().copied());
     if prior != s.manifest.documents {
+        s.manifest.addition_order = order;
         s.manifest.sync_display_order();
         changed.push(s.manifest.id);
     }

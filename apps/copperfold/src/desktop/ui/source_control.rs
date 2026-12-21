@@ -6,6 +6,7 @@ use std::thread::JoinHandle;
 #[derive(Default)]
 pub(super) struct Panel {
     status: Status,
+    failed: bool,
     open: bool,
     tab: usize,
     last: Option<Instant>,
@@ -23,6 +24,9 @@ pub(super) struct Panel {
 }
 const TABS: [&str; 4] = ["Commit", "Show History", "Branches & Remotes", "Release"];
 impl Panel {
+    pub(super) fn dialog_open(&self) -> bool {
+        self.open
+    }
     pub(super) fn show(&mut self, index: usize) {
         self.tab = index;
         self.open = true;
@@ -42,15 +46,32 @@ impl Panel {
         }
         ui.separator();
     }
-    pub(super) fn badge(&self, path: &str) -> Option<&str> {
-        let code = self.status.files.get(&path.replace('\\', "/"))?;
-        Some(if conflict(code) {
+    pub(super) fn badge(&self, path: &str) -> &'static str {
+        if self.last.is_none() || self.failed {
+            return "Unknown";
+        }
+        if self.status.root.is_empty() {
+            return "Standalone";
+        }
+        let normalized = path.replace('\\', "/");
+        let Some(code) = self.status.files.get(&normalized) else {
+            return if self.status.tracked.contains(&normalized) {
+                "Clean"
+            } else {
+                "Unknown"
+            };
+        };
+        if conflict(code) {
             "Conflict"
         } else if code == "??" {
-            "New"
+            "Untracked"
+        } else if code.starts_with(' ') {
+            "Modified"
+        } else if code.ends_with(' ') {
+            "Staged"
         } else {
-            code.trim()
-        })
+            "Staged + modified"
+        }
     }
     fn summary_text(&self) -> String {
         let s = &self.status;
@@ -424,6 +445,7 @@ impl DesktopApp {
                 .unwrap_or_else(|_| Err("Git task interrupted".into()))
             {
                 Err(e) => {
+                    self.git.failed = true;
                     self.git.message = e.clone();
                     self.git.comparison = None;
                     if !matches!(a, Action::Status) {
@@ -459,6 +481,7 @@ impl DesktopApp {
                         g.comparison =
                             Some((g.selected.clone(), matches!(a, Action::MergePreview(_)), d));
                     }
+                    g.failed = false;
                     g.status = r.status;
                     if !g.status.remotes.contains(&g.remote) {
                         g.remote = g.status.remotes.first().cloned().unwrap_or_default();

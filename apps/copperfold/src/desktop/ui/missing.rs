@@ -242,16 +242,19 @@ impl DesktopApp {
         let Some(host) = &self._host else {
             return false;
         };
-        let names = host.missing_files();
-        let refresh = ui.input(|i| i.key_pressed(egui::Key::F5))
+        let refresh = self.documents.nav.insight.checked.is_none()
+            || ui.input(|i| i.key_pressed(egui::Key::F5))
             || self
                 .missing
                 .checked
                 .is_none_or(|t| t.elapsed() > Duration::from_millis(750));
         if refresh {
             self.missing.checked = Some(Instant::now());
+            self.documents.nav.insight.checked = self.missing.checked;
+            self.documents.nav.insight.missing = host.missing_files();
             self.missing.issue = host.source_issue();
         }
+        let names = self.documents.nav.insight.missing.clone();
         if names.is_empty() && !self.missing.open {
             if let Some(msg) = &self.missing.issue {
                 egui::Panel::top("source problem").show(ui, |ui| {

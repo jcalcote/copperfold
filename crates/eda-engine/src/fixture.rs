@@ -611,10 +611,12 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         format_version: 1,
     })
     .collect();
+    let addition_order = documents.iter().map(|d| d.id).collect();
     documents.sort_by_key(|doc| doc.id);
     let manifest = Manifest {
         attachments: Default::default(),
         display_order: Default::default(),
+        addition_order,
         variants: Default::default(),
         id: Id::new_v4(),
         name: "Power IO".into(),
@@ -869,6 +871,7 @@ pub fn project_only(name: &str) -> ProjectState {
     let mut manifest = Manifest {
         attachments: Default::default(),
         display_order: Default::default(),
+        addition_order: Default::default(),
         id: Id::new_v4(),
         name: name.into(),
         format_version: 1,

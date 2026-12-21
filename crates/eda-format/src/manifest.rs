@@ -123,6 +123,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     let revision = get_u64(&project, "document_revision")?;
     let mut documents = Vec::new();
     let mut attachments = BTreeMap::new();
+    let mut addition_order = Vec::new();
     let mut display_order = vec![];
     let mut order = BTreeMap::new();
     let mut constraints = Vec::new();
@@ -259,7 +260,11 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 return Err(FormatError::Invalid("duplicate attachment".into()));
             }
         } else if section_name == "panel" {
-            only_keys(&section, &["order"])?;
+            only_keys(&section, &["order", "added"])?;
+            if section.contains_key("added") {
+                addition_order = serde_json::from_str(&get_string(&section, "added")?)
+                    .map_err(|_| FormatError::Invalid("addition order".into()))?;
+            }
             display_order = serde_json::from_str(&get_string(&section, "order")?)
                 .map_err(|_| FormatError::Invalid("panel order".into()))?;
         } else if section_name.starts_with("extension.") {
@@ -287,6 +292,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         documents,
         attachments,
         display_order,
+        addition_order,
         constraints,
         variants,
         extensions,
@@ -319,6 +325,10 @@ fn validate_panel(m: &Manifest) -> Result<(), FormatError> {
             return Err(FormatError::Invalid(format!("Invalid attachment {path}")));
         }
     }
+    let mut added = ids.clone();
+    if !m.addition_order.iter().all(|id| added.remove(id)) {
+        return Err(FormatError::Invalid("Invalid addition order".into()));
+    }
     if !m.display_order.iter().all(|id| ids.remove(id)) {
         return Err(FormatError::Invalid("Invalid panel order".into()));
     }
@@ -328,13 +338,19 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
     validate_panel(manifest)?;
     manifest.parameters().map_err(FormatError::Invalid)?;
     let mut sections = manifest.extensions.clone();
-    if !manifest.display_order.is_empty() {
+    if !manifest.display_order.is_empty() || !manifest.addition_order.is_empty() {
         sections.insert(
             "panel".into(),
             BTreeMap::from([(
                 "order".into(),
                 q(&serde_json::to_string(&manifest.display_order).unwrap()),
             )]),
+        );
+    }
+    if !manifest.addition_order.is_empty() {
+        sections.get_mut("panel").unwrap().insert(
+            "added".into(),
+            q(&serde_json::to_string(&manifest.addition_order).unwrap()),
         );
     }
     for (id, path) in &manifest.attachments {

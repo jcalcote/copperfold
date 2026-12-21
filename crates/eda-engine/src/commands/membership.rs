@@ -105,6 +105,7 @@ impl Engine {
     ) -> Result<()> {
         let revision = self.next_membership_revision()?;
         let update = |s: &mut ProjectState| {
+            s.manifest.freeze_order();
             s.manifest.documents.retain(|d| d.kind != Kind::ActiveBom);
             s.active_bom = member.as_ref().map(|(r, b)| {
                 s.manifest.documents.push(r.clone());
@@ -292,6 +293,7 @@ impl Engine {
                 .collect();
             next.pcb.board = crate::board_default::instantiate(board, next.pcb.board.id)?;
         }
+        next.manifest.freeze_order();
         next.manifest.documents.extend(additions.iter().cloned());
         next.manifest.sync_display_order();
         next.manifest.update_membership();
@@ -463,6 +465,17 @@ impl Engine {
             s.manifest
                 .display_order
                 .retain(|id| !removed.contains_key(id));
+            s.manifest
+                .addition_order
+                .retain(|id| !removed.contains_key(id));
+            if s.manifest.documents == self.saved.manifest.documents {
+                s.manifest
+                    .addition_order
+                    .clone_from(&self.saved.manifest.addition_order);
+                s.manifest
+                    .display_order
+                    .clone_from(&self.saved.manifest.display_order);
+            }
             s.manifest.update_membership();
             candidate.update_dirty(&[root]);
             if self.pending_job() && !discard.contains(&candidate.state.output_job.id) {

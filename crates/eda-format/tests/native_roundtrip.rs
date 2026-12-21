@@ -43,6 +43,7 @@ fn manifest_round_trip_and_path_rejection() {
     let manifest = Manifest {
         attachments: Default::default(),
         display_order: Default::default(),
+        addition_order: Default::default(),
         variants: Default::default(),
         id,
         name: "Power IO".into(),
@@ -158,4 +159,59 @@ fn cfb_checks_nested_streams_by_full_container_path() {
         Err(eda_format::FormatError::Integrity(message)) if message == "unlisted stream Parts/Other/Data"
     ));
     std::fs::remove_file(path).expect("cleanup");
+}
+
+#[test]
+fn insight_order_survives_reorder_removal_and_readdition() {
+    let [a, job, b, c, other] = [5, 4, 3, 2, 1].map(Id::from_u128);
+    let mut m = Manifest {
+        id: Id::new_v4(),
+        name: "Order".into(),
+        format_version: 1,
+        revision: 0,
+        documents: vec![],
+        attachments: BTreeMap::new(),
+        display_order: vec![],
+        addition_order: vec![],
+        variants: BTreeMap::new(),
+        constraints: vec![],
+        extensions: BTreeMap::new(),
+    };
+    for (id, path, kind) in [
+        (a, "A.edasch", DocumentKind::Schematic),
+        (job, "J.edaoutjob", DocumentKind::OutputJob),
+        (b, "B.edasch", DocumentKind::Schematic),
+        (c, "C.edasch", DocumentKind::Schematic),
+    ] {
+        m.documents.push(DocumentRef {
+            id,
+            path: path.into(),
+            kind,
+            format_version: 1,
+        });
+        m.sync_display_order();
+    }
+    m.attachments.insert(other, "Other.txt".into());
+    m.sync_display_order();
+    m.display_order = vec![c, a, job, b, other];
+    let round = |m: &Manifest| parse_project(&write_project(m).unwrap()).unwrap();
+    let mut m = round(&m);
+    assert_eq!(m.project_order(), [a, job, b, c, other]);
+    let doc = m
+        .documents
+        .remove(m.documents.iter().position(|d| d.id == a).unwrap());
+    m.sync_display_order();
+    m = round(&m);
+    m.documents.push(doc);
+    m.sync_display_order();
+    m = round(&m);
+    assert_eq!(m.project_order(), [job, b, c, other, a]);
+    m.addition_order.clear();
+    m.display_order = vec![a, job];
+    m.freeze_order();
+    assert_eq!(m.project_order(), [a, job, other, c, b]);
+    m.addition_order.push(job);
+    assert!(write_project(&m).is_err());
+    m.addition_order = vec![Id::new_v4()];
+    assert!(write_project(&m).is_err());
 }

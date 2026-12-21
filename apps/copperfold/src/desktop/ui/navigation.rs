@@ -20,6 +20,10 @@ use self::EditorView::*;
 #[derive(Default)]
 pub(super) struct Navigation {
     pub panel: membership::Panel,
+    pub opened: HashSet<Id>,
+    pub insight: insight::Index,
+    pub generated: Vec<std::path::PathBuf>,
+    pub validated: validated::Index,
     pub order: Vec<EditorView>,
     recent: Vec<EditorView>,
     pub history: Vec<EditorView>,
@@ -244,6 +248,19 @@ impl DesktopApp {
             .then_some(Document(self.tab))
     }
     pub(super) fn sync_navigation(&mut self) {
+        if let Some(s) = &self.state {
+            let ids = self
+                .documents
+                .tabs
+                .iter()
+                .filter_map(|t| self.document_id(*t))
+                .collect::<Vec<_>>();
+            self.documents
+                .nav
+                .opened
+                .retain(|id| s.manifest.documents.iter().any(|d| d.id == *id));
+            self.documents.nav.opened.extend(ids);
+        }
         let mut views: Vec<_> = self.documents.tabs.iter().copied().map(Document).collect();
         for i in 0..2 {
             if self.flow.open[i] && (i == 0 || !self.flow.dialog) {
@@ -527,6 +544,22 @@ impl DesktopApp {
                 )
             })
             .inner;
+        let rect = insight::icon(&row);
+        if self.preferences.previews[1]
+            && let Some(to) = self.insight(&row, rect, Some(v))
+        {
+            self.activate_row(to);
+        }
+        if self.preferences.files.paths
+            && row.hovered()
+            && !ui.input(|i| i.pointer.hover_pos().is_some_and(|pt| rect.contains(pt)))
+        {
+            let mut path = self.client.record.manifest_path.clone();
+            if let Document(t) = v {
+                path.set_file_name(self.document_name(t));
+            }
+            row.clone().on_hover_text(path.display().to_string());
+        }
         let at = row.rect.left_top() + egui::vec2(9., 9.);
         let tint = if active {
             ui.visuals().strong_text_color()
@@ -542,17 +575,23 @@ impl DesktopApp {
             self.free.focus = None;
             self.documents.focus = if let Document(t) = v { Some(t) } else { None };
             self.documents.nav.constraint_focus = v == Constraint(0);
-            if row.secondary_clicked() && open
-                || row.double_clicked()
-                || row.clicked()
-                    && (self.preferences.click_mode == 2
-                        || self.preferences.click_mode == 1 && open)
+            if !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift)
+                && (row.secondary_clicked() && open
+                    || row.double_clicked()
+                    || row.clicked()
+                        && (self.preferences.click_mode == 2
+                            || self.preferences.click_mode == 1 && open))
             {
                 self.activate_row(v);
             }
         }
         let id = match v {
-            Document(t) => self.document_id(t),
+            Document(t) => self
+                .state
+                .as_ref()
+                .and_then(|s| self.documents.nav.insight.member(s, v))
+                .map(|d| d.id)
+                .or_else(|| self.document_id(t)),
             Constraint(_) => self.state.as_ref().map(|s| s.manifest.id),
             _ => None,
         };
@@ -576,6 +615,47 @@ impl DesktopApp {
     }
     pub(super) fn member_actions(&mut self, ui: &mut egui::Ui, v: EditorView) -> bool {
         let open = self.documents.nav.order.contains(&v);
+        let selection = &self.documents.nav.panel.selected;
+        if selection.len() > 1 {
+            let selected = self
+                .members()
+                .into_iter()
+                .filter(|m| selection.contains(&m.id))
+                .collect::<Vec<_>>();
+            if ui.button("Open Selected").clicked() {
+                let mut all = selected.clone();
+                if let Some(s) = &self.state {
+                    all.extend(
+                        s.manifest
+                            .attachments
+                            .iter()
+                            .filter(|(id, _)| selection.contains(*id))
+                            .map(|(&id, name)| Member {
+                                id,
+                                name: name.clone(),
+                                view: Free(id),
+                            }),
+                    );
+                }
+                self.batch(all);
+                ui.close();
+            }
+            let targets = selected
+                .iter()
+                .map(|m| m.view)
+                .filter(|v| self.documents.nav.order.contains(v))
+                .collect::<Vec<_>>();
+            for (label, save) in [("Save Selected", true), ("Close Selected", false)] {
+                if ui
+                    .add_enabled(!targets.is_empty(), egui::Button::new(label))
+                    .clicked()
+                {
+                    self.review_selection(targets.clone(), save);
+                    ui.close();
+                }
+            }
+            ui.separator();
+        }
         if ui.button("Open").clicked() {
             self.activate_row(v);
             ui.close();
@@ -644,10 +724,12 @@ impl DesktopApp {
         }
         if !s.manifest.display_order.is_empty() {
             members.sort_by_key(|m| {
-                s.manifest
-                    .display_order
-                    .iter()
-                    .position(|id| *id == m.id)
+                self.documents
+                    .nav
+                    .insight
+                    .display
+                    .get(&m.id)
+                    .copied()
                     .unwrap_or(usize::MAX)
             });
         }
@@ -665,137 +747,55 @@ impl DesktopApp {
             }
         });
     }
-    pub(super) fn member_tree(&mut self, ui: &mut egui::Ui) {
-        let search = self.documents.nav.search.trim().to_lowercase();
-        let (libraries, others): (Vec<_>, Vec<_>) = self
-            .members()
-            .into_iter()
-            .partition(|m| matches!(m.view,Document(t) if t.library().is_some()));
-        let (source, settings): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|m| !matches!(m.view, Constraint(_) | Document(Tab::OutputJob)));
-        self.category(ui, "Source Documents", &source, &search);
-        self.category(ui, "Settings", &settings, &search);
-        if !libraries.is_empty() {
-            self.category(ui, "Libraries", &libraries, &search);
-        }
-        self.attachment_tree(ui, &search);
-    }
-    fn category(&mut self, ui: &mut egui::Ui, title: &str, items: &[Member], search: &str) {
-        let visible = items
-            .iter()
-            .filter(|m| {
-                format!("{} {}", m.name, m.view.kind())
-                    .to_lowercase()
-                    .contains(search)
-            })
-            .collect::<Vec<_>>();
-        if visible.is_empty() && (!search.is_empty() || title == "Output Job Files") {
-            return;
-        }
-        let parent = self.begin_group(ui, title, search);
-        let row = header(title, search)
-            .show(ui, |ui| {
-                for m in visible {
-                    if title == "Libraries" {
-                        self.category(
-                            ui,
-                            if m.view == Document(Tab::Symbols) {
-                                "Schematic Libraries"
-                            } else {
-                                "PCB Libraries"
-                            },
-                            std::slice::from_ref(m),
-                            search,
-                        );
-                    } else if title == "Settings" && m.view == Document(Tab::OutputJob) {
-                        self.category(ui, "Output Job Files", std::slice::from_ref(m), search);
-                    } else if let Document(t) = m.view {
-                        self.document_entry(ui, t)
-                    } else {
-                        let response = self.member_row(
-                            ui,
-                            m.view,
-                            if self.flow.dirty(0) {
-                                "Constraints *"
-                            } else {
-                                "Constraints"
-                            }
-                            .into(),
-                        );
-                        membership::context(&response, |ui| {
-                            self.member_actions(ui, m.view);
-                            rename::buttons(ui, Some("Constraints are part of the project file."));
-                        });
-                    }
-                }
-                if self.free.active.is_none()
-                    && title == "Source Documents"
-                    && search.is_empty()
-                    && self.state.as_ref().is_some_and(|s| {
-                        s.active_bom.is_none()
-                            && !self
-                                .documents
-                                .full_schematic
-                                .as_ref()
-                                .unwrap_or(&s.schematic)
-                                .components
-                                .is_empty()
-                    })
-                {
-                    ui.horizontal(|ui| {
-                        ui.label("ActiveBOM");
-                        if ui.button("+ Create").clicked() {
-                            self.new_bom();
-                            self.show_owner();
-                        }
-                    });
-                }
-            })
-            .header_response;
-        self.end_group(&row, parent);
-        if !items.is_empty() {
-            membership::context(&row, |ui| {
-                if ui.button("Remove All…").clicked() {
-                    self.review_remove(
-                        items
-                            .iter()
-                            .filter_map(|m| matches!(m.view, Document(_)).then_some(m.id))
-                            .collect(),
-                    );
-                    ui.close();
-                }
-                for (text, save) in [("Save All", true), ("Close All", false)] {
-                    let targets: Vec<_> = items
+    pub(super) fn folder_menu(&mut self, row: &egui::Response, items: &[Member]) {
+        membership::context(row, |ui| {
+            if ui.button("Remove All…").clicked() {
+                self.review_remove(
+                    items
                         .iter()
-                        .map(|m| m.view)
-                        .filter(|v| self.documents.nav.order.contains(v))
-                        .collect();
-                    if ui
-                        .add_enabled(!targets.is_empty(), egui::Button::new(text))
-                        .clicked()
-                    {
-                        self.review_selection(targets, save);
-                        ui.close();
-                    }
-                }
-                if ui.button("Open All").clicked() {
-                    self.batch(items.to_vec());
-                    ui.close();
-                }
-                let sheets: Vec<_> = items
+                        .filter_map(|m| (!matches!(m.view, Constraint(_))).then_some(m.id))
+                        .collect(),
+                );
+                ui.close();
+            }
+            for (text, save) in [("Save All", true), ("Close All", false)] {
+                let targets: Vec<_> = items
                     .iter()
-                    .filter(|m| matches!(m.view,Document(t) if t.is_schematic()))
-                    .cloned()
+                    .map(|m| m.view)
+                    .filter(|v| self.documents.nav.order.contains(v))
                     .collect();
-                if !sheets.is_empty() && ui.button("Open All Schematic Documents").clicked() {
-                    self.batch(sheets);
+                if ui
+                    .add_enabled(!targets.is_empty(), egui::Button::new(text))
+                    .clicked()
+                {
+                    self.review_selection(targets, save);
                     ui.close();
                 }
-            });
-        }
+            }
+            if ui.button("Open All").clicked() {
+                self.batch(items.to_vec());
+                ui.close();
+            }
+            let sheets: Vec<_> = items
+                .iter()
+                .filter(|m| matches!(m.view,Document(t) if t.is_schematic()))
+                .cloned()
+                .collect();
+            if !sheets.is_empty() && ui.button("Open All Schematic Documents").clicked() {
+                self.batch(sheets);
+                ui.close();
+            }
+        });
     }
     fn batch(&mut self, items: Vec<Member>) {
+        if let Some(file) = items.iter().find(|m| matches!(m.view, Free(_))) {
+            self.status = format!(
+                "Nothing opened. Open attachments individually, including {}.",
+                file.name
+            );
+            self.open_notice = Some(self.status.clone());
+            return;
+        }
         if items.is_empty() {
             return;
         }
@@ -1133,7 +1133,7 @@ pub(super) fn header(name: &str, search: &str) -> egui::CollapsingHeader {
 pub(super) struct Member {
     pub view: EditorView,
     pub id: Id,
-    name: String,
+    pub name: String,
 }
 struct Progress {
     items: Vec<Member>,
@@ -1571,6 +1571,21 @@ mod tests {
         assert_eq!(c.members[footprints[0]].view, Document(Tab::Footprints));
         assert!(matches_mask("Inputs/Meter.edasch", "M?*SCH"));
         assert!(!matches_mask("Inputs/Meter.edasch", "Inputs*"));
+    }
+    #[test]
+    fn insight_mixed_open_refuses_external_attachment_before_any_activation() {
+        let (_root, mut app) = fixture();
+        let before = app.documents.nav.travel();
+        let mut members = app.members();
+        members.push(Member {
+            id: Id::new_v4(),
+            name: "Notes.txt".into(),
+            view: Free(Id::new_v4()),
+        });
+        app.batch(members);
+        assert_eq!(before, app.documents.nav.travel());
+        assert!(!app.documents.nav.has_progress());
+        assert!(app.status.contains("Notes.txt"));
     }
     #[test]
     fn stale_batch_preflight_does_not_open_earlier_members() {

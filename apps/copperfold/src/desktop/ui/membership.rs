@@ -11,6 +11,9 @@ pub(super) struct Panel {
     return_to: Option<DropOrigin>,
     pub attachment: Option<Id>,
     rows: Vec<Row>,
+    previous: Vec<Id>,
+    pub selected: HashSet<Id>,
+    anchor: Option<Id>,
     focus: Option<egui::Id>,
     group: Option<egui::Id>,
     reveal: bool,
@@ -515,91 +518,84 @@ impl DesktopApp {
             Err(e) => format!("Could not open attachment · {e:#}"),
         }
     }
-    pub(super) fn attachment_tree(&mut self, ui: &mut egui::Ui, search: &str) {
-        let Some(s) = &self.state else { return };
-        let mut all: Vec<_> = s
-            .manifest
-            .attachments
-            .iter()
-            .map(|(&id, n)| (id, n.clone()))
-            .collect();
-        all.sort_by_key(|(id, _)| {
-            s.manifest
-                .display_order
-                .iter()
-                .position(|i| i == id)
-                .unwrap_or(usize::MAX)
-        });
-        let visible: Vec<_> = all
-            .iter()
-            .filter(|(_, n)| format!("attachment {n}").to_lowercase().contains(search))
-            .collect();
-        if visible.is_empty() {
+    pub(super) fn attachment_entry(&mut self, ui: &mut egui::Ui, id: Id, path: &str) {
+        let full = self
+            .client
+            .record
+            .manifest_path
+            .parent()
+            .unwrap()
+            .join(path);
+        if manage_missing() && self.documents.nav.insight.missing.contains(path) {
+            let names = &self.documents.nav.insight.missing;
+            self.missing
+                .row(ui, &self.client.record.manifest_path, path, names);
+            if self.missing.has_choices() {
+                self.show_owner();
+            }
             return;
         }
-        let parent = self.begin_group(ui, "Attachments", search);
-        let row = navigation::header("Attachments", search)
-            .show(ui, |ui| {
-                for &(id, ref path) in visible {
-                    let full = self
-                        .client
-                        .record
-                        .manifest_path
-                        .parent()
-                        .unwrap()
-                        .join(path);
-                    if manage_missing()
-                        && let Some(host) = &self._host
-                        && host.missing_files().contains(path)
-                    {
-                        let names = host.missing_files();
-                        self.missing
-                            .row(ui, &self.client.record.manifest_path, path, &names);
-                        if self.missing.has_choices() {
-                            self.show_owner();
-                        }
-                        continue;
-                    }
-                    let mut label = path.clone();
-                    if !full.is_file() {
-                        label.push_str(" · Missing")
-                    }
-                    if let Some(badge) = self.git.badge(path) {
-                        label.push_str(&format!("  [{badge}]"))
-                    }
-                    let r = ui
-                        .push_id(id, |ui| {
-                            ui.add(
-                                egui::Button::selectable(
-                                    self.documents.nav.panel.attachment == Some(id),
-                                    label,
-                                )
-                                .sense(egui::Sense::click_and_drag()),
-                            )
-                        })
-                        .inner
-                        .on_hover_text(full.display().to_string());
-                    self.panel_row(ui, &r, id, None);
-                    if r.double_clicked() {
-                        self.open_attachment(id)
-                    }
-                    context(&r, |ui| {
-                        if ui.button("Open").clicked() {
-                            self.open_attachment(id);
-                            ui.close();
-                        }
-                        if ui.button("Remove from Project…").clicked() {
-                            self.review_remove(vec![id]);
-                            ui.close();
-                        }
-                    });
-                }
+        let mut label = path.to_owned();
+        if self.documents.nav.insight.missing.contains(path) {
+            label.push_str(" · Missing")
+        }
+        self.decorate(id, path, &mut label);
+        label.insert_str(0, "     ");
+        let r = ui
+            .push_id(id, |ui| {
+                ui.add(
+                    egui::Button::selectable(
+                        self.documents.nav.panel.attachment == Some(id),
+                        label,
+                    )
+                    .sense(egui::Sense::click_and_drag()),
+                )
             })
-            .header_response;
-        self.end_group(&row, parent);
-        context(&row, |ui| {
-            if ui.button("Remove All…").clicked() {
-                self.review_remove(all.iter().map(|(id, _)| *id).collect());
+            .inner;
+        let icon = insight::icon(&r);
+        ui.painter().circle_stroke(
+            icon.left_top() + egui::vec2(9., 9.),
+            3.,
+            (1., ui.visuals().text_color()),
+        );
+        if self.preferences.previews[1] {
+            insight::trigger(
+                &r,
+                icon,
+                (self.session(), id),
+                self.revision.map_or(0, |r| r.sequence),
+                &full.display().to_string(),
+                1,
+                |_| insight::Tile {
+                    name: path.into(),
+                    file: Some(full.clone()),
+                    message: if !self.documents.nav.insight.missing.contains(path) {
+                        "Attachment · Preview unavailable"
+                    } else {
+                        "Missing · Repair project files"
+                    }
+                    .into(),
+                    drawing: None,
+                    view: None,
+                },
+            );
+        }
+        if self.preferences.files.paths
+            && !ui.input(|i| i.pointer.hover_pos().is_some_and(|p| icon.contains(p)))
+        {
+            r.clone().on_hover_text(full.display().to_string());
+        }
+        self.panel_row(ui, &r, id, None);
+        if r.double_clicked() {
+            self.open_attachment(id)
+        }
+        context(&r, |ui| {
+            if ui.button("Open").clicked() {
+                self.open_attachment(id);
+                ui.close();
+            }
+            if ui.button("Remove from Project…").clicked() {
+                self.review_remove(vec![id]);
                 ui.close();
             }
         });
@@ -656,7 +652,7 @@ impl DesktopApp {
         v: Option<EditorView>,
     ) {
         let p = &mut self.documents.nav.panel;
-        let Some(group) = p.group else { return };
+        let group = p.group.unwrap_or_else(|| egui::Id::unique("flat files"));
         let widget = r.id;
         p.rows.push(Row {
             widget,
@@ -664,6 +660,25 @@ impl DesktopApp {
             member: Some((id, v)),
         });
         if r.clicked() || r.secondary_clicked() {
+            let mods = ui.input(|i| i.modifiers);
+            if mods.shift
+                && let Some(first) = p.previous.iter().position(|x| Some(*x) == p.anchor)
+                && let Some(last) = p.previous.iter().position(|x| *x == id)
+            {
+                p.selected = p.previous[first.min(last)..=first.max(last)]
+                    .iter()
+                    .copied()
+                    .collect();
+            } else {
+                if !mods.ctrl && !(r.secondary_clicked() && p.selected.contains(&id)) {
+                    p.selected.clear()
+                }
+                if !p.selected.insert(id) && mods.ctrl {
+                    p.selected.remove(&id);
+                }
+                p.anchor = Some(id);
+            }
+            self.group.selected = true;
             p.focus = Some(widget);
             p.attachment = v.is_none().then_some(id);
             if v.is_none() {
@@ -671,6 +686,9 @@ impl DesktopApp {
                 self.documents.focus = None;
                 self.documents.nav.constraint_focus = false;
             }
+        }
+        if p.selected.contains(&id) && p.selected.len() > 1 {
+            outline(r)
         }
         if p.focus == Some(widget) {
             outline(r);
@@ -685,9 +703,12 @@ impl DesktopApp {
         self.project_drop(r);
         if let Some(drag) = r.dnd_hover_payload::<Drag>()
             && drag.2.session_id == self.session()
-            && drag.1 == group
             && drag.0 != id
         {
+            if self.preferences.files.sort != 0 || drag.1 != group {
+                self.status = "Reorder requires ascending project order in the same folder".into();
+                return;
+            }
             let after = ui.input(|i| {
                 i.pointer
                     .hover_pos()
@@ -717,6 +738,8 @@ impl DesktopApp {
         use egui::Key::*;
         let p = &mut self.documents.nav.panel;
         let rows = std::mem::take(&mut p.rows);
+        p.previous = rows.iter().filter_map(|r| r.member.map(|m| m.0)).collect();
+        p.selected.retain(|i| p.previous.contains(i));
         if ui.input(|i| i.pointer.any_pressed()) {
             p.focus = None;
         }

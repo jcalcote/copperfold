@@ -441,6 +441,7 @@ impl Host {
         );
         let saved = engine.saved_snapshot();
         let mut m = manifest::parse_project(std::str::from_utf8(&project.bytes)?)?;
+
         let original = m.clone();
         self.disk.incomplete(path, saved);
         let members = self.disk.members.lock().unwrap();
@@ -568,6 +569,7 @@ impl Host {
         }
         let membership = m != original;
         if membership {
+            m.addition_order = original.project_order();
             m.update_membership();
             m.sync_display_order();
             m.revision = m.revision.checked_add(1).context("Revision exhausted")?;

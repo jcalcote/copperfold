@@ -634,6 +634,16 @@ impl DesktopApp {
                 Ok(report) => {
                     d.report = Some(report);
                     d.published = true;
+                    if let Some(r) = &d.report {
+                        self.documents.nav.generated = if r.zip {
+                            vec![r.destination.clone()]
+                        } else {
+                            r.files
+                                .iter()
+                                .map(|file| r.destination.join(&file.path))
+                                .collect()
+                        };
+                    }
                     d.preview.clear();
                 }
                 Err(e) => {

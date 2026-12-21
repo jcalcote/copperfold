@@ -76,6 +76,9 @@ pub(super) struct Bar<'a> {
     pub items: &'a [Item],
     pub opt: Options,
     pub middle: bool,
+    pub previews: bool,
+    pub paths: bool,
+    pub icons: Vec<(ViewKey, egui::Response)>,
     pub action: Option<Action>,
     pub pointer: Option<Pos2>,
     pub release: bool,
@@ -144,17 +147,22 @@ impl Bar<'_> {
             "ActiveBOM" => "B",
             _ => "D",
         };
-        let icon = ui
-            .add_sized([18., 22.], egui::Button::selectable(selected, symbol))
-            .on_hover_text(format!("{} · {}", i.kind, i.path));
-        let label = ui
-            .add_sized(
-                [(width - 42.).max(12.), 22.],
-                egui::Button::selectable(selected, &i.label)
-                    .truncate()
-                    .sense(Sense::click_and_drag()),
-            )
-            .on_hover_text(&i.path);
+        let icon = ui.add_sized([18., 22.], egui::Button::selectable(selected, symbol));
+        if self.previews {
+            self.icons.push((v, icon.clone()));
+        } else if self.paths {
+            icon.clone()
+                .on_hover_text(format!("{} · {}", i.kind, i.path));
+        }
+        let label = ui.add_sized(
+            [(width - 42.).max(12.), 22.],
+            egui::Button::selectable(selected, &i.label)
+                .truncate()
+                .sense(Sense::click_and_drag()),
+        );
+        if self.paths {
+            label.clone().on_hover_text(&i.path);
+        }
         if label.drag_started() {
             w.drag_point = None;
             w.drag = Some((v, id))

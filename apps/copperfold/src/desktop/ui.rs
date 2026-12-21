@@ -70,9 +70,12 @@ mod batch;
 mod copper;
 mod designators;
 mod documents;
+mod file_view;
+mod insight;
 mod membership;
 mod navigation;
 mod rename;
+mod validated;
 use navigation::EditorView;
 mod footprint_batch;
 mod guided;
@@ -1134,6 +1137,7 @@ impl DesktopApp {
                                 .nav
                                 .drawing_views
                                 .retain(|id, _| drawings.contains(id));
+                            self.documents.nav.insight = insight::Index::new(&state);
                             self.state = Some(state);
                             self.sync_navigation();
                             self.project_active_sheet();
@@ -2310,7 +2314,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && manage_missing()
             && let Some(host) = &self._host
         {
-            let names = host.missing_files();
+            let index = &mut self.documents.nav.insight;
+            if index
+                .checked
+                .is_none_or(|t| t.elapsed() > Duration::from_millis(750))
+            {
+                index.missing = host.missing_files();
+                index.checked = Some(Instant::now());
+            }
+            let names = index.missing.clone();
             if !names.is_empty() {
                 let label = format!(
                     "!  {} · {} missing · Repair…",
@@ -2392,6 +2404,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             } else {
                 format!("[Active] {label}")
             };
+            let expanded = self.project_header(ui);
             let project = ui.selectable_label(
                 self.group.selected
                     && self.free.focus.is_none()
@@ -2400,6 +2413,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     && !self.documents.nav.constraint_focus,
                 egui::RichText::new(label).strong(),
             );
+            if self.preferences.files.paths {
+                project
+                    .clone()
+                    .on_hover_text(self.client.record.manifest_path.display().to_string());
+            }
             ui.small(self.client.record.manifest_path.display().to_string());
             self.drop_free(&project);
             self.project_drop(&project);
@@ -2459,7 +2477,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             });
 
             ui.separator();
+            if !expanded {
+                return;
+            }
             self.member_tree(ui);
+            self.validated_tree(ui);
             self.variant_project_tree(ui);
             if !documents.iter().any(|d| d.kind == DocumentKind::Schematic) {
                 ui.small("No schematic");
@@ -4160,6 +4182,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(view) = channel {
+                    response.context_menu(|ui| self.clear_validated(ui));
                     state.schematic = view;
                 }
                 if response.clicked()
@@ -4202,6 +4225,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.selection.wire_context = response.interact_pointer_pos();
                 }
                 response.context_menu(|ui| {
+                    self.clear_validated(ui);
                     self.wire_menu(ui, &state, &view);
                     if self.documents.hierarchy.compiled.is_none()
                         && let Some(pos) = self.selection.wire_context

@@ -383,6 +383,24 @@ impl Windows {
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(r).max_rect(area));
             child.set_clip_rect(area.intersect(ui.clip_rect()));
             bar.show(&mut child, self, id, r, views, *v);
+            for (key, r) in bar.icons.drain(..) {
+                let selected = match key {
+                    Free(id) => session.files().insight(id, &r, r.rect),
+                    Other(owner, _) => {
+                        if let Session::Project(a) = session {
+                            a.owner_mut(owner)
+                                .and_then(|o| o.insight(&r, r.rect, Some(key.local())))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if selected.is_some() {
+                    bar.action = Some(Select(key));
+                    egui::Popup::close_all(ui.ctx());
+                }
+            }
             self.target(&child, id, r, area, None);
             let body = child.available_rect_before_wrap();
             let active = self.active == Some(*v);
@@ -469,6 +487,9 @@ impl Session<'_> {
             items: &items,
             opt,
             middle: self.prefs().middle_close,
+            previews: self.prefs().previews[1],
+            paths: self.prefs().files.paths,
+            icons: vec![],
             action: None,
             pointer: None,
             release: false,

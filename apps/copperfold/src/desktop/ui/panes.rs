@@ -66,6 +66,7 @@ impl DesktopApp {
             );
         }
         let channel = self.color_channel();
+        self.highlight_validated(painter, view, state);
         let rects = draw_schematic(
             painter,
             state,

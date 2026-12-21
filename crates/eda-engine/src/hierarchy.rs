@@ -76,6 +76,7 @@ pub(crate) fn add_child_document(
         position,
         entries: vec![],
     });
+    s.manifest.freeze_order();
     s.manifest.documents.push(DocumentRef {
         id: file,
         kind: DocumentKind::Schematic,

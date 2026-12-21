@@ -312,7 +312,7 @@ impl Repo<'_> {
                 };
                 let id = self.git(&["rev-parse", "--verify", &target])?;
                 let prefix = self.prefix()?;
-                let mut allowed = self.managed(state)?;
+                let (mut allowed, _) = self.managed(state)?;
                 allowed.extend(files(&self.read_revision(&id, state)?, self.path)?);
                 for p in self
                     .git(&["diff", "--name-only", "--no-renames", "-z", "HEAD", &id])?

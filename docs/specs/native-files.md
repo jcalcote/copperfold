@@ -51,7 +51,7 @@ The actual fixture uses generated persistent UUIDs, not the illustration IDs. Re
 
 [PRJ-001 / PRJ-005 R02b4](retro-02-membership.md) adds optional version 1 sections. Each `[attachment.<uuid>]` has one required `path` string relative to the manifest. The UUID identifies the local membership. There is no absolute source path, native role or content revision. Missing attachment files remain listed. Legacy readers that cannot preserve these sections reject the project.
 
-`[panel]` has one `order` string containing a JSON array of member UUIDs in display order. Read each category as the corresponding subsequence, with unlisted members following in existing order. Duplicate and unknown entries are invalid. With no section the old order applies. Drawing order, primary sheet and hierarchy references are independent.
+`[panel]` has an `order` string containing a JSON array of member UUIDs in display order. Read each category as the corresponding subsequence, with unlisted members following in existing order. Duplicate and unknown entries are invalid. With no section the old order applies. Drawing order, primary sheet and hierarchy references are independent.
 
 ```ini
 [attachment.00000000-0000-0000-0000-000000000301]
@@ -397,3 +397,7 @@ When the pair is excluded, its supplement and source sections move under
 digests of both files. Re-adding the exact pair reactivates those definitions.
 The review identifies the retained project data. These records contain no
 path back to the source directory.
+
+### Addition order · 2026-12-21
+
+[R03b-I](retro-03-insight.md) adds an optional `added` string to `[panel]`, also a JSON array of member UUIDs. The one-based index includes native and attached documents. Duplicate and unknown IDs are invalid. Complete a missing or partial sequence with unlisted members in explicit display order, then by increasing UUID. The first membership edit or reorder freezes this fallback. Append additions in operation order, remove departed identities and retain positions on rename. Neither presentation sorts nor manual row moves change the sequence. Reading old files leaves bytes untouched. Older readers that reject unknown panel keys require an upgrade to read the new metadata.

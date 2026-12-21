@@ -102,27 +102,18 @@ impl DesktopApp {
         label
     }
 
-    pub(super) fn document_entry(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        let mut label = self.document_label(tab);
-        if let Tab::Child(id) = tab
-            && let Some(full) = &self.documents.full_schematic
-            && let Some(sheet) = full.sheets.iter().find(|s| full.file_id(s) == id)
-            && let Some(parent) = full
-                .sheets
-                .iter()
-                .find(|s| s.symbols.iter().any(|sym| sym.child == sheet.id))
-        {
-            let parent_tab = parent.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
-            label = format!("{label}  (from {})", self.document_name(parent_tab));
+    pub(super) fn document_entry(&mut self, ui: &mut egui::Ui, tab: Tab, m: &navigation::Member) {
+        let mut label = m.name.clone();
+        if self.documents.dirty.contains(&m.id) {
+            label.push_str(" *");
         }
-        if let Some(d) = self.state.as_ref().and_then(|s| {
-            s.manifest
-                .documents
-                .iter()
-                .find(|d| Some(d.id) == self.document_id(tab))
-        }) && let Some(badge) = self.git.badge(&d.path)
+        if self.preferences.files.hierarchy
+            && let Some(name) = self.parent_name(m.id)
         {
-            label.push_str(&format!("  [{badge}]"));
+            label = format!("{label}  (from {name})");
+        }
+        if self.documents.nav.insight.positions.contains_key(&m.id) {
+            self.decorate(m.id, &m.name, &mut label);
         }
         let row = self.member_row(ui, EditorView::Document(tab), label);
         membership::context(&row, |ui| {

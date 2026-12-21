@@ -823,9 +823,18 @@ impl Files {
                                     .truncate()
                                     .sense(egui::Sense::click_and_drag()),
                                 )
-                                .on_hover_text(s.label())
                             })
                             .inner;
+                        let icon = insight::icon(&r);
+                        if prefs.previews[1] && self.insight(s.key, &r, icon).is_some() {
+                            action = Tree::Open(vec![s.key]);
+                        }
+                        if prefs.files.paths
+                            && !ui
+                                .input(|i| i.pointer.hover_pos().is_some_and(|p| icon.contains(p)))
+                        {
+                            r.clone().on_hover_text(s.label());
+                        }
                         ui.painter().circle_filled(
                             r.rect.left_center() + egui::vec2(8., 0.),
                             3.,
@@ -1685,6 +1694,49 @@ impl Files {
             .iter()
             .find(|s| s.key == id && s.lease.identity.is_some())
             .map(|s| &s.lease)
+    }
+}
+impl Files {
+    pub(super) fn insight(&self, id: Id, r: &egui::Response, rect: Rect) -> Option<EditorView> {
+        let tab = self.tabs.iter().find(|s| s.key == id)?;
+        let index = match &tab.data {
+            Content::Design(_, i) => *i,
+            _ => 0,
+        };
+        let revision = tab.draft.as_ref().map_or(0, Draft::generation);
+        insight::trigger(
+            r,
+            rect,
+            (id, index, &tab.lease.path),
+            revision,
+            &tab.lease.path.display().to_string(),
+            1,
+            |_| {
+                let drawing = tab.draft.as_ref().and_then(|d| {
+                    let s = d.current();
+                    match tab.kind {
+                        0 => s
+                            .schematic
+                            .sheets
+                            .get(index)
+                            .map(|p| insight::Drawing::Sheet(&s.schematic, p)),
+                        1 => Some(insight::Drawing::Board(&s.pcb)),
+                        _ => None,
+                    }
+                });
+                insight::Tile {
+                    name: self.short_label(id),
+                    file: None,
+                    view: drawing.is_some().then_some(Free(id)),
+                    message: if drawing.is_none() {
+                        format!("{} · Preview unavailable", self.kind(id))
+                    } else {
+                        String::new()
+                    },
+                    drawing,
+                }
+            },
+        )
     }
 }
 #[cfg(test)]

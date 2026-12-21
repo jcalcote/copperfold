@@ -19,6 +19,9 @@ pub struct Status {
     pub branch: String,
     pub head: String,
     pub files: BTreeMap<String, String>,
+    /// Managed paths present in Git’s index. Separate from commit candidates.
+    #[serde(default)]
+    pub tracked: BTreeSet<String>,
     pub branches: Vec<String>,
     pub remotes: Vec<String>,
     pub tags: Vec<String>,
@@ -374,7 +377,7 @@ impl<'a> Repo<'a> {
         }
         Ok(())
     }
-    fn managed(&self, state: &ProjectState) -> Result<BTreeSet<String>> {
+    fn managed(&self, state: &ProjectState) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
         let mut paths = files(state, self.path)?;
         for name in state.manifest.attachments.values() {
             safe(name)?;
@@ -404,6 +407,8 @@ impl<'a> Repo<'a> {
                 );
             }
         }
+        // ls-files defaults to the current directory's prefix, unlike porcelain.
+        let mut tracked = BTreeSet::new();
         for p in self
             .git(&["ls-files", "-z", "--", "."])?
             .split_terminator('\0')
@@ -411,12 +416,15 @@ impl<'a> Repo<'a> {
             if !p.contains('/') && p.ends_with(".edasim") {
                 paths.insert(p.into());
             }
+            if paths.contains(p) {
+                tracked.insert(p.to_owned());
+            }
         }
         paths.retain(|n| !n.to_ascii_lowercase().ends_with(".edagroup"));
         for name in &paths {
             safe(name)?;
         }
-        Ok(paths)
+        Ok((paths, tracked))
     }
     pub fn status(&self, state: &ProjectState) -> Result<Status> {
         if !self.exists() {
@@ -428,7 +436,7 @@ impl<'a> Repo<'a> {
         let branch = self
             .git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
             .unwrap_or_default();
-        let managed = self.managed(state)?;
+        let (managed, tracked) = self.managed(state)?;
         let mut files = BTreeMap::new();
         let raw = self.git(&[
             "status",
@@ -489,6 +497,7 @@ impl<'a> Repo<'a> {
             branch,
             head,
             files,
+            tracked,
             history,
             stamp,
             branches: list(&["branch", "--format=%(refname:short)"])?,

@@ -121,3 +121,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0115](0115-missing-members.md) | Keep incomplete projects under their original owner and review member repairs together. |
 | [0116](0116-panel-layout.md) | Keep docked and floating panel layouts independent of document ownership. |
 | [0117](0117-document-regions.md) | Arrange open documents across regions while keeping session ownership stable. |
+| [0118](0118-project-order.md) | Track addition order independently of manual tree and drawing order. |
