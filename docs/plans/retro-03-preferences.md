@@ -17,3 +17,5 @@ Configure a tool in startup and continue in a project. Experiment with several p
 ## Acceptance
 
 On isolated profiles compare the persisted values and actual behavior through restart. Change wheel binding, panel transparency, document grouping, sheet defaults, Backup period and history limits. Use all reset scopes with unrelated edits pending and at least one no-op. Include Apply followed by Cancel, invalid numeric input, lock contention and failure retry. Export to a new path and replace, cancel save/load, restore into another profile, inspect file allowlist and test invalid imports. Reopen a disposable Power IO and check project hashes. Exercise R02e D5 scheduling and disabled history controls. Record exact menus, focus, indicators and recovery alongside design outcomes.
+
+[DC-001 and DC-002](deferred-capabilities.md) cover reset and transfer. Shortcut customization is tracked independently under DC-003.

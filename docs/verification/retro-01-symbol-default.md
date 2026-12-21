@@ -33,3 +33,5 @@ Both findings corrected and independently retested by r01d2f_review on 9365534e6
 
 The initial workspace run reused a test executable containing review-only probes through a shared Cargo cache. Excluded that result from acceptance and checked for the real history and consent regressions on rebuild.
 Linux pinned fmt, locked workspace build and tests (814 passed, 20 ignored), all-target Clippy with warnings denied, desktop and MCP smoke, parity and Windows GNU compile check passed. Live Altium, all context variants, native Windows/macOS interactions and full pin editing remain unverified.
+
+Separate work tracked under [DC-015](../plans/deferred-capabilities.md) covers full symbol and pin authoring.

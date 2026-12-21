@@ -47,3 +47,5 @@ Linux pinned fmt, locked workspace build, all-target Clippy with warnings denied
 See [PCB](retro-01-pcb-default.md), [job](retro-01-job-default.md), [drawing](retro-01-drawing-default.md), [footprint](retro-01-footprint-default.md), [symbol](retro-01-symbol-default.md) and [ActiveBOM and combined run](retro-01-bom-default.md). Seven supported document settings active together on Linux. Replacement and revocation isolation automated. No harness or multi-board editor. Those four reference menu entries remain ADV-002/003. The original schematic-only check did not establish this result.
 
 The harness and multi-board document families in the default-type inventory have separate acceptance checks under [DC-021 and DC-022](../plans/deferred-capabilities.md). Neither receives coverage credit here.
+
+Separate work tracked under [DC-019](../plans/deferred-capabilities.md) covers authoring reusable schematic templates.
