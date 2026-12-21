@@ -100,6 +100,7 @@ use eda_model::{
 };
 use eda_session::host::Host;
 use eda_session::ipc::{Client, Operation};
+#[cfg(test)]
 use eda_session::owner::SessionMode;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use panel_groups::{DockState, PanelTab};
@@ -1575,8 +1576,8 @@ impl DesktopApp {
                     if ui.button("Component…").clicked(){
                         self.component_editor=Some(component_editor::Editor::new());ui.close();
                     }
-                    if ui.button("Project…").clicked() {
-                        self.new_project_open = true;
+                    if !self.closing() && ui.button("Project…").clicked() {
+                        self.new_project.begin(&mut self.new_project_open);
                         ui.close();
                     }
                 });
@@ -5468,28 +5469,29 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn create_project_files(&mut self) {
-        let path = match self.new_project.create(&self.preferences.new_sheet) {
-            Ok(path) => path,
-            Err(error) => {
-                self.status = format!("Could not create project: {error:#}");
-                return;
-            }
+        // A client may have edited the old project since close review.
+        let Some(revision) = self.document_status() else {
+            return;
         };
-        let host = match Host::start(&path, SessionMode::Visible) {
-            Ok(host) => host,
-            Err(error) => {
-                self.status = format!("Created project but could not open it: {error}");
-                return;
+        if !self.documents.dirty.is_empty() || self.revision != Some(revision) {
+            self.new_project.error =
+                "Current project changed. Review changes and try again.".into();
+            self.new_project_open = true;
+            self.refresh();
+            return;
+        }
+        match self.new_project.create(&self.preferences.new_sheet) {
+            Ok(path) => {
+                // Loading takes over the window. Keep this form for recovery
+                // until activate_project confirms the switch.
+                self.new_project_open = true;
+                self.open_requested = Some(path);
             }
-        };
-        let client = match Client::attach_as(&path, eda_engine::undo::Origin::Desktop) {
-            Ok(client) => client,
             Err(error) => {
-                self.status = format!("Created project but could not attach to it: {error}");
-                return;
+                self.new_project.error = format!("{error:#}");
+                self.new_project_open = true;
             }
-        };
-        self.activate_project(path, client, Some(host));
+        }
     }
 
     fn open_project(&mut self, ctx: &egui::Context) {
@@ -6177,10 +6179,24 @@ impl eframe::App for DesktopApp {
         self.poll_board();
         self.ensure_drawing();
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+        // Give the modal first access to text and keys. Editor shortcuts also
+        // inspect raw key events independently of widget focus.
+        if self.new_project_open && !self.closing() {
+            self.new_project_dialog(ui);
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+            ui.disable();
+        }
         self.stack_window(ui.ctx());
         self.polygon_window(ui.ctx());
         self.finish_label_name_on_click(ui.ctx());
-        if self.component_editor.is_none() {
+        if self.new_project_open {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.new_project_open = false;
+                self.new_project.error.clear();
+            }
+        } else if self.component_editor.is_none() {
             self.window_close(ui.ctx());
         } else if ui.ctx().input(|i| i.viewport().close_requested()) {
             ui.ctx()
@@ -6307,7 +6323,6 @@ impl eframe::App for DesktopApp {
         self.plot_dialog(ui.ctx());
         self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());
-        self.new_project_dialog(ui);
         if let Some(path) = self.import_wizard.show(ui.ctx()) {
             self.request_open_path(ui.ctx(), path);
         }

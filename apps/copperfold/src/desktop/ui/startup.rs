@@ -3,12 +3,14 @@ use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(super) struct NewProject {
     name: String,
     location: String,
     git: bool,
+    pub(super) error: String,
 }
 
 impl Default for NewProject {
@@ -23,83 +25,305 @@ impl Default for NewProject {
         Self {
             name: "New PCB Project".into(),
             git: false,
+            error: String::new(),
             location: location.display().to_string(),
         }
     }
 }
 
+fn publish(staging: &Path, folder: &Path) -> Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, staging, CWD, folder, RenameFlags::NOREPLACE)?;
+    }
+    #[cfg(windows)]
+    winsafe::MoveFile(
+        staging.to_str().context("Invalid staging path")?,
+        folder.to_str().context("Invalid destination")?,
+    )?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    anyhow::bail!("Exclusive project folder creation is unavailable on this platform");
+    Ok(())
+}
+
+struct StagedFile {
+    path: PathBuf,
+    handle: same_file::Handle,
+    bytes: Vec<u8>,
+}
+
+impl StagedFile {
+    fn unchanged(&self) -> bool {
+        self.path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == self.bytes.len() as u64)
+            && same_file::Handle::from_path(&self.path).is_ok_and(|h| h == self.handle)
+            && fs::read(&self.path).is_ok_and(|b| b == self.bytes)
+    }
+}
+
+// Retain open handles until publication or cleanup. A filename alone cannot
+// distinguish our files from someone else's replacements after a failed save.
+fn stage_project(
+    path: &Path,
+    state: &eda_model::ProjectState,
+    before_publish: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    use std::io::Write;
+    let folder = path.parent().context("missing project folder")?;
+    let parent = folder.parent().context("missing parent folder")?;
+    fs::create_dir_all(parent).context("Choose a writable parent folder")?;
+    let staging = tempfile::tempdir_in(parent)
+        .context("Choose a writable parent folder")?
+        .keep();
+    let directory = same_file::Handle::from_path(&staging)?;
+    let intact = || {
+        !staging.is_symlink()
+            && same_file::Handle::from_path(&staging).is_ok_and(|h| h == directory)
+    };
+    let manifest = staging.join(path.file_name().unwrap());
+    let mut files = Vec::new();
+    let result = (|| -> Result<()> {
+        let rendered = eda_format::project_io::render_starter(&manifest, state);
+        ensure!(intact(), "Staging directory changed");
+        // The native encoder uses a scratch folder for CFB serialization.
+        let local = staging.join(".eda");
+        if !local.is_symlink() {
+            let _ = fs::remove_dir(local.join("tmp"));
+            let _ = fs::remove_dir(local);
+        }
+        for (path, bytes) in rendered? {
+            ensure!(intact(), "Staging directory changed");
+            let mut file = fs::File::create_new(&path)?;
+            let handle = same_file::Handle::from_file(file.try_clone()?)?;
+            let mut written = 0;
+            let write = (|| -> std::io::Result<()> {
+                while written < bytes.len() {
+                    let n = file.write(&bytes[written..])?;
+                    if n == 0 {
+                        return Err(std::io::ErrorKind::WriteZero.into());
+                    }
+                    written += n;
+                }
+                file.sync_all()
+            })();
+            let mut bytes = bytes;
+            bytes.truncate(written);
+            files.push(StagedFile {
+                path,
+                handle,
+                bytes,
+            });
+            write?;
+        }
+        eda_format::project_io::load_project(&manifest)?;
+        before_publish(&manifest)?;
+        ensure!(intact(), "Staging directory changed");
+        ensure!(
+            folder.symlink_metadata().is_err(),
+            "Destination already exists"
+        );
+        ensure!(
+            fs::read_dir(&staging)?.count() == files.len()
+                && files.iter().all(StagedFile::unchanged),
+            "Staged files changed"
+        );
+        ensure!(intact(), "Staging directory changed");
+        #[cfg(unix)]
+        directory.as_file().sync_all()?;
+        #[cfg(not(windows))]
+        {
+            publish(&staging, folder)
+        }
+        #[cfg(windows)]
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for file in files {
+            if intact() && file.unchanged() {
+                let _ = fs::remove_file(&file.path);
+            }
+        }
+        if !intact() || fs::remove_dir(&staging).is_err() {
+            return Err(error).with_context(|| {
+                format!(
+                    "Inspect remaining files in {} before retrying",
+                    staging.display()
+                )
+            });
+        }
+        return Err(error)
+            .context("Check free space and folder permissions or choose a different destination");
+    }
+    #[cfg(windows)]
+    {
+        // Windows may deny a directory move while child files are open.
+        // Once handles are closed we cannot prove ownership for cleanup.
+        drop(files);
+        drop(directory);
+        publish(&staging, folder).with_context(|| {
+            format!(
+                "Could not publish the project. Inspect {} before retrying",
+                staging.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 impl NewProject {
+    // Only explicit New Project actions start a fresh form. Recovery and
+    // close review keep the user's request intact.
+    pub(super) fn begin(&mut self, open: &mut bool) {
+        *self = Self::default();
+        self.choose_available_name();
+        *open = true;
+    }
+
+    fn choose_available_name(&mut self) {
+        let base = self.name.clone();
+        let parent = Path::new(&self.location);
+        for number in 2.. {
+            if parent.join(&self.name).symlink_metadata().is_err() {
+                break;
+            }
+            self.name = format!("{base} {number}");
+        }
+    }
+
     pub(super) fn destination(&self) -> Result<PathBuf> {
         let name = self.name.trim();
         let filename = crate::manifest_filename(name)?;
         ensure!(
-            !self.location.trim().is_empty(),
-            "Choose a project location"
+            !self.name.contains(char::is_control)
+                && !name.contains(['<', '>', '"', '|', '?', '*'])
+                && !name.ends_with('.'),
+            "Remove control characters, trailing dots and < > \" | ? * from the project name"
         );
-        let folder = Path::new(self.location.trim()).join(name);
+        let base = name
+            .split('.')
+            .next()
+            .unwrap()
+            .trim_end()
+            .to_ascii_uppercase();
+        let device = matches!(
+            base.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || base
+            .strip_prefix("COM")
+            .or_else(|| base.strip_prefix("LPT"))
+            .is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n));
         ensure!(
-            !folder.try_exists()?,
-            "Folder already exists: {}",
-            folder.display()
+            !device,
+            "Choose a name other than the reserved device {base}"
         );
+        ensure!(
+            filename.len() <= 255,
+            "Shorten the project name to 247 UTF-8 bytes or fewer"
+        );
+        ensure!(!self.location.trim().is_empty(), "Choose a parent folder");
+        let folder = Path::new(&self.location).join(name);
+        match folder.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "Folder already exists. Choose another name or parent: {}",
+                folder.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => anyhow::bail!("Choose an accessible parent folder: {e}"),
+        }
         Ok(folder.join(filename))
     }
 
     pub(super) fn create(&self, format: &PageFormat) -> Result<PathBuf> {
+        self.create_with(format, |_| Ok(()))
+    }
+
+    fn create_with(
+        &self,
+        format: &PageFormat,
+        before_publish: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<PathBuf> {
         let path = self.destination()?;
-        let folder = path.parent().context("missing project folder")?;
-        std::fs::create_dir_all(folder.parent().context("missing parent folder")?)?;
-        std::fs::create_dir(folder).with_context(|| format!("creating {}", folder.display()))?;
         let mut state = eda_engine::fixture::empty_project(self.name.trim());
         let sheet = &mut state.schematic.sheets[0];
         sheet.width = format.width;
         sheet.height = format.height;
         sheet.page = format.style.clone();
-        eda_format::project_io::save_all(&path, &state)?;
+
+        stage_project(&path, &state, before_publish)?;
+        self.setup_git(&path)?;
+        Ok(path)
+    }
+
+    fn setup_git(&self, path: &Path) -> Result<()> {
         if self.git {
-            eda_engine::vcs::Repo::new(&path).init().with_context(|| {
-                format!(
-                    "Created {} but Git setup failed. Open the project to retry",
-                    path.display()
-                )
+            eda_engine::vcs::Repo::new(path).init().with_context(|| {
+                format!("Saved {} but Git setup failed. Use File → Open Project to open it and retry Git setup", path.display())
             })?;
         }
-        Ok(path)
+        Ok(())
     }
 
     pub(super) fn dialog(&mut self, ctx: &egui::Context, open: &mut bool) -> bool {
         let mut create = false;
-        surface::tool("Create Project")
-            .open(open)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.label("Local Projects · PCB");
-                ui.label("Project name");
-                ui.text_edit_singleline(&mut self.name);
-                ui.label("Parent folder");
-                let hint = "Copperfold creates a folder here with the project’s name and saves the project files inside it.";
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.location).on_hover_text(hint);
-                    if ui.button("Browse…").on_hover_text(hint).clicked()
-                        && let Some(p) = rfd::FileDialog::new().set_title("Choose parent folder").pick_folder()
-                    {
-                        self.location = p.display().to_string();
-                    }
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        surface::dialog(ctx, "create project").show(ctx, |ui| {
+            ui.set_width(420.0_f32.min(ctx.content_rect().width() - 32.));
+            ui.horizontal(|ui| {
+                ui.heading("Create Project");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cancel |= ui.button("×").on_hover_text("Close").clicked();
                 });
-                ui.checkbox(&mut self.git,"Use Git version control").on_hover_text("Use an enclosing repository or create a local one. Review and commit from Projects.");
-                let path = self.destination();
-                match &path {
-                    Ok(p) => {
-                        ui.label("Project file to create");
-                        ui.label(p.display().to_string())
-                    },
-                    Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
-                };
+            });
+            ui.label("Local Projects · PCB");
+            ui.label("Project name");
+            if ui.text_edit_singleline(&mut self.name).changed() {
+                self.error.clear();
+            }
+
+            let hint = "Copperfold creates a folder here with the project’s name and saves the project files inside it.";
+            ui.label("Parent folder").on_hover_text(hint);
+            ui.horizontal(|ui| {
+                if ui.text_edit_singleline(&mut self.location).on_hover_text(hint).changed() {
+                    self.error.clear();
+                }
+                if ui.button("Browse…").on_hover_text(hint).clicked()
+                    && let Some(p) = rfd::FileDialog::new().set_title("Choose parent folder").pick_folder()
+                {
+                    if let Some(parent) = p.to_str() {
+                        self.location = parent.into();
+                        self.error.clear();
+                    } else {
+                        self.error = "Choose a folder with a UTF-8 path".into();
+                    }
+                }
+            });
+            ui.checkbox(&mut self.git, "Use Git version control")
+                .on_hover_text("Use an enclosing repository or create a local one. Review and commit from Projects.");
+            let path = self.destination();
+            match &path {
+                Ok(p) => {
+                    ui.label("Project file to create");
+                    ui.label(p.display().to_string())
+                },
+                Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
+            };
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            }
+            ui.horizontal(|ui| {
                 create = ui
                     .add_enabled(path.is_ok(), egui::Button::new("Create"))
                     .clicked();
+                cancel |= ui.button("Cancel").clicked();
             });
-        create
+        });
+        if cancel || create {
+            self.error.clear();
+            *open = false;
+        }
+        create && !cancel
     }
 }
 
@@ -224,8 +448,10 @@ impl Startup {
                 if let Some(editor) = &mut self.editor {
                     // An attached agent may have changed the old project while we waited.
                     if editor.revision.is_none() || editor.document_status() != editor.revision {
-                        editor.status =
-                            "Current project changed during open. Review it and try again.".into();
+                        self.open_failed(format!(
+                            "Current project changed. Review it and retry File → Open Project for {}",
+                            loading.path.display()
+                        ));
                         return;
                     }
                     editor.activate_project(client.record.manifest_path.clone(), client, host);
@@ -239,10 +465,21 @@ impl Startup {
                 return;
             }
             Ok(None) => "Open cancelled".into(),
-            Err(e) => format!("Could not open {}: {e:#}", loading.path.display()),
+            Err(e) => format!(
+                "Could not open {}. Retry with File → Open Project: {e:#}",
+                loading.path.display()
+            ),
         };
+        self.open_failed(message);
+    }
+
+    fn open_failed(&mut self, message: String) {
         if let Some(editor) = &mut self.editor {
-            editor.status = message;
+            if editor.new_project_open {
+                editor.new_project.error = message;
+            } else {
+                editor.status = message;
+            }
         } else {
             self.error = message;
         }
@@ -255,7 +492,11 @@ impl eframe::App for Startup {
             if ui.ctx().input(|i| i.viewport().close_requested()) && self.editor.is_some() {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.opening = None;
+                let opening = self.opening.take().unwrap();
+                self.open_failed(format!(
+                    "Opening cancelled. Use File → Open Project to retry {}",
+                    opening.path.display()
+                ));
                 return;
             }
             self.loading(ui);
@@ -286,7 +527,8 @@ impl eframe::App for Startup {
                 ui.menu_button("File", |ui| {
                     ui.menu_button("New", |ui| {
                         if ui.button("Project…").clicked() {
-                            self.creating = true;
+                            self.error.clear();
+                            self.new_project.begin(&mut self.creating);
                             ui.close();
                         }
                     });
@@ -302,7 +544,8 @@ impl eframe::App for Startup {
             ui.heading("Projects");
             ui.horizontal(|ui| {
                 if ui.button("New Project…").clicked() {
-                    self.creating = true;
+                    self.error.clear();
+                    self.new_project.begin(&mut self.creating);
                 }
                 open |= ui.button("Open Project…").clicked();
             });
@@ -324,7 +567,8 @@ impl eframe::App for Startup {
                     Some(p)
                 }
                 Err(e) => {
-                    self.error = format!("{e:#}");
+                    self.creating = true;
+                    self.new_project.error = format!("{e:#}");
                     None
                 }
             }
@@ -342,7 +586,309 @@ impl eframe::App for Startup {
 
 #[cfg(test)]
 mod tests {
-    use super::Opening;
+    use super::*;
+    use eda_format::project_io::{load_project, save_all};
+    use std::fs;
+
+    fn form(parent: &Path, name: &str) -> NewProject {
+        NewProject {
+            location: parent.display().to_string(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fresh_request_resets_input_and_suggests_an_unused_name_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = form(root.path(), "NUL");
+        project.error = "previous failure".into();
+        project.git = true;
+        let mut open = false;
+        project.begin(&mut open);
+        assert!(open && !project.git && project.error.is_empty());
+        assert_eq!(project.location, NewProject::default().location);
+        assert!(project.name.starts_with("New PCB Project"));
+
+        let mut project = form(root.path(), "New PCB Project");
+        fs::create_dir(root.path().join("New PCB Project")).unwrap();
+        fs::write(root.path().join("New PCB Project 2"), "occupied").unwrap();
+        project.choose_available_name();
+        assert_eq!(project.name, "New PCB Project 3");
+        assert!(!project.destination().unwrap().parent().unwrap().exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn local_names_are_portable_and_rechecked_at_submit() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path();
+        for bad in [
+            "",
+            " ",
+            ".",
+            "..",
+            "x.",
+            "a/b",
+            "a\\b",
+            "A:",
+            "foo\t",
+            "a\0b",
+            "?",
+            "<",
+            ">",
+            "|",
+            "*",
+            "\"",
+            "nuL.rev",
+            "CoN",
+            "COM¹",
+            "lPt9.txt",
+            "prn .txt",
+            "aUx",
+            &"é".repeat(124),
+        ] {
+            assert!(form(parent, bad).destination().is_err(), "{bad:?}");
+        }
+        assert!(form(Path::new(" "), "a").destination().is_err());
+        let project = form(parent, "  Rev.A 50% β  ");
+        assert_eq!(
+            project.destination().unwrap(),
+            parent.join("Rev.A 50% β/Rev.A 50% β.edaproj")
+        );
+        let dest = parent.join("Rev.A 50% β");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("keep"), "original").unwrap();
+        assert!(project.create(&PageFormat::default()).is_err());
+        assert_eq!(fs::read(dest.join("keep")).unwrap(), b"original");
+        assert!(
+            form(&dest.join("keep"), "nested")
+                .create(&PageFormat::default())
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("missing", parent.join("link")).unwrap();
+            assert!(form(parent, "link").destination().is_err());
+        }
+    }
+
+    #[test]
+    fn first_save_preserves_foreign_files_and_never_replaces_a_racing_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let project = form(root.path(), "Retry");
+        let folder = root.path().join("Retry");
+        let format = PageFormat::default();
+        let mut sentinel = PathBuf::new();
+        assert!(
+            project
+                .create_with(&format, |path| {
+                    sentinel = path.with_file_name("PCB1.edapcb");
+                    fs::write(&sentinel, b"foreign")?;
+                    anyhow::bail!("failed save")
+                })
+                .is_err()
+        );
+        assert!(!folder.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"foreign");
+        assert_eq!(fs::read_dir(sentinel.parent().unwrap()).unwrap().count(), 1);
+        assert!(
+            project
+                .create_with(&format, |_| {
+                    fs::create_dir(&folder)?;
+                    Ok(())
+                })
+                .is_err()
+        );
+        fs::remove_dir(&folder).unwrap();
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert!(project.create(&format).unwrap().exists());
+    }
+
+    #[test]
+    fn staging_replacement_and_foreign_additions_block_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let project = form(root.path(), "Safe");
+        for swap in [false, true] {
+            if swap && cfg!(windows) {
+                // The filesystem may reject moving an open directory.
+                continue;
+            }
+            let mut sentinel = PathBuf::new();
+            let error = project
+                .create_with(&PageFormat::default(), |path| {
+                    let staging = path.parent().unwrap();
+                    if swap {
+                        fs::rename(staging, root.path().join("moved"))?;
+                        fs::create_dir(staging)?;
+                        sentinel = staging.join("PCB1.edapcb");
+                    } else {
+                        sentinel = staging.join("foreign");
+                    }
+                    fs::write(&sentinel, "preserve")?;
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("Inspect"), "{error:#}");
+            assert_eq!(fs::read(&sentinel).unwrap(), b"preserve");
+            assert!(!root.path().join("Safe").exists());
+        }
+    }
+
+    #[test]
+    fn starter_keeps_format_identity_and_optional_git() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = form(root.path(), "Multivibrator");
+        assert!(!project.git);
+        project.git = true;
+        let format = PageFormat {
+            width: 333_000_000,
+            ..Default::default()
+        };
+        let path = project.create(&format).unwrap();
+        assert!(eda_engine::vcs::Repo::new(&path).exists());
+        let state = load_project(&path).unwrap();
+        assert_eq!(state.manifest.name, "Multivibrator");
+        assert_eq!(state.schematic.sheets[0].width, format.width);
+        assert!(state.pcb.components.is_empty() && state.schematic.components.is_empty());
+        assert!(path.with_file_name("Sheet1.edasch").exists());
+        assert!(path.with_file_name("PCB1.edapcb").exists());
+        assert!(path.with_file_name("fabrication.edaoutjob").exists());
+        let (client, _host) = Opening::start(path)
+            .worker
+            .join()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reopened = client.snapshot().unwrap();
+        assert_eq!(reopened.manifest.id, state.manifest.id);
+        assert_eq!(reopened.schematic.id, state.schematic.id);
+        assert_eq!(reopened.pcb.id, state.pcb.id);
+        assert_eq!(reopened.output_job.id, state.output_job.id);
+    }
+
+    #[test]
+    fn git_failure_reports_the_saved_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = form(root.path(), "Local");
+        let dest = project.create(&PageFormat::default()).unwrap();
+        project.git = true;
+        fs::write(dest.with_file_name(".git"), "invalid gitdir").unwrap();
+        let error = project.setup_git(&dest).unwrap_err().to_string();
+        assert!(error.contains(&dest.display().to_string()) && error.contains("Open Project"));
+        assert_eq!(load_project(&dest).unwrap().manifest.name, "Local");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maximum_manifest_leaf_saves_and_opens() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "a".repeat(247);
+        let path = form(root.path(), &name)
+            .create(&PageFormat::default())
+            .unwrap();
+        let (client, _host) = Opening::start(path)
+            .worker
+            .join()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(client.snapshot().unwrap().manifest.name, name);
+    }
+
+    #[test]
+    fn dirty_power_io_review_cancel_failed_save_and_retry() {
+        use super::super::{CloseTarget, Command};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("power_io.edaproj");
+        let state = eda_engine::fixture::power_io();
+        save_all(&path, &state).unwrap();
+        let (client, host) = Opening::start(path.clone())
+            .worker
+            .join()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let mut app = DesktopApp::new(client, host);
+        app.new_project = form(root.path(), "Next");
+        let next = app.new_project.destination().unwrap();
+        let ctx = egui::Context::default();
+        assert!(app.execute_result(Command::SetNetLabel {
+            label_id: state.schematic.labels[0].id,
+            name: Some("SENSE".into()),
+            position: None,
+        }));
+        app.start_close(&ctx, CloseTarget::New);
+        assert!(app.closing());
+        ctx.run_ui(Default::default(), |_| app.close_dialog(&ctx))
+            .textures_delta
+            .clear();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| app.close_dialog(&ctx),
+        )
+        .textures_delta
+        .clear();
+        assert!(!app.closing() && !next.exists());
+        assert!(app.documents.dirty.contains(&state.schematic.id));
+        app.start_close(&ctx, CloseTarget::New);
+        let intent = root.path().join(".eda/save-all.intent");
+        fs::write(&intent, "broken").unwrap();
+        app.apply_close_review(&ctx);
+        assert!(app.closing() && !next.exists());
+        assert_eq!(
+            app.client.snapshot().unwrap().schematic.labels[0].name,
+            "SENSE"
+        );
+        fs::remove_file(intent).unwrap();
+        app.apply_close_review(&ctx);
+        assert_eq!(
+            app.open_requested,
+            Some(next.clone()),
+            "{}",
+            app.new_project.error
+        );
+        assert!(app.documents.dirty.is_empty());
+        // Force host startup to fail after the new manifest has been saved.
+        let sheet = next.with_file_name("Sheet1.edasch");
+        let moved = next.with_file_name("moved");
+        fs::rename(&sheet, &moved).unwrap();
+        let mut startup = Startup::opening(app.open_requested.take().unwrap());
+        startup.editor = Some(Box::new(app));
+        while startup.opening.is_some() {
+            ctx.run_ui(Default::default(), |ui| startup.loading(ui))
+                .textures_delta
+                .clear();
+        }
+        let editor = startup.editor.unwrap();
+        assert_eq!(
+            editor.client.record.manifest_path,
+            path.canonicalize().unwrap()
+        );
+        assert!(editor.new_project_open);
+        assert!(
+            editor
+                .new_project
+                .error
+                .contains(&next.display().to_string())
+        );
+        fs::rename(moved, sheet).unwrap();
+        drop(editor);
+        assert_eq!(
+            load_project(&path).unwrap().schematic.labels[0].name,
+            "SENSE"
+        );
+        assert_eq!(load_project(&next).unwrap().manifest.name, "Next");
+    }
 
     #[test]
     fn loading_reuses_the_visible_session_and_releases_the_lock() {

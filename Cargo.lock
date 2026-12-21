@@ -448,6 +448,8 @@ dependencies = [
  "resvg 0.47.0",
  "rfd",
  "rmcp",
+ "rustix 1.1.6",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

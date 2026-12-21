@@ -58,13 +58,17 @@ pub fn save_document(
         .parent()
         .ok_or_else(|| FormatError::Invalid("parent".into()))?;
     fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .ok_or_else(|| FormatError::Invalid("name".into()))?
-            .to_string_lossy(),
-        Id::new_v4()
-    ));
+    let leaf = path
+        .file_name()
+        .ok_or_else(|| FormatError::Invalid("name".into()))?
+        .to_string_lossy();
+    let suffix = format!("{}.tmp", Id::new_v4());
+    // A valid native file may already use the entire component length limit.
+    let temp = if leaf.len() + suffix.len() + 2 > 255 {
+        parent.join(format!(".{suffix}"))
+    } else {
+        parent.join(format!(".{leaf}.{suffix}"))
+    };
     let operation = (|| {
         let mut file = OpenOptions::new()
             .write(true)

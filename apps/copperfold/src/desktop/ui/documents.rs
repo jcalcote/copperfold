@@ -474,35 +474,43 @@ impl DesktopApp {
         if cancel || response.should_close() {
             return;
         }
+        self.documents.review = Some(review);
         if apply {
-            let (save, discard) = review
-                .choices
-                .iter()
-                .partition::<Vec<_>, _>(|(_, save)| *save);
-            let result = self.client.request(Operation::ResolveDocuments {
-                expected_revision: review.revision,
-                save: save.into_iter().map(|(id, _)| id).collect(),
-                discard: discard.into_iter().map(|(id, _)| id).collect(),
-            });
-            match result {
-                Ok(r) if r.error_code.is_none() => {
-                    self.page_draft = None;
-                    self.component_draft = None;
-                    self.refresh();
-                    self.finish_close(ctx, review.target);
-                    return;
-                }
-                Ok(r) if r.error_code.as_deref() == Some("StaleRevision") => {
-                    self.status =
-                        "Documents changed during review. Review current changes before closing."
-                            .into();
-                    self.refresh();
-                    self.start_close(ctx, review.target);
-                    return;
-                }
-                Ok(r) => review.error = r.error_message,
-                Err(e) => review.error = Some(e.to_string()),
+            self.apply_close_review(ctx);
+        }
+    }
+
+    pub(super) fn apply_close_review(&mut self, ctx: &egui::Context) {
+        let Some(mut review) = self.documents.review.take() else {
+            return;
+        };
+        let (save, discard) = review
+            .choices
+            .iter()
+            .partition::<Vec<_>, _>(|(_, save)| *save);
+        let result = self.client.request(Operation::ResolveDocuments {
+            expected_revision: review.revision,
+            save: save.into_iter().map(|(id, _)| id).collect(),
+            discard: discard.into_iter().map(|(id, _)| id).collect(),
+        });
+        match result {
+            Ok(r) if r.error_code.is_none() => {
+                self.page_draft = None;
+                self.component_draft = None;
+                self.refresh();
+                self.finish_close(ctx, review.target);
+                return;
             }
+            Ok(r) if r.error_code.as_deref() == Some("StaleRevision") => {
+                self.status =
+                    "Documents changed during review. Review current changes before closing."
+                        .into();
+                self.refresh();
+                self.start_close(ctx, review.target);
+                return;
+            }
+            Ok(r) => review.error = r.error_message,
+            Err(e) => review.error = Some(e.to_string()),
         }
         self.documents.review = Some(review);
     }

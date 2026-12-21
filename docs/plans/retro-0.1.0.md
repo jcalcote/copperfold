@@ -1,0 +1,82 @@
+# Requalifying the 0.1.0 feature set
+
+Historical scope [v0.1.0](https://github.com/jcalcote/copperfold/tree/v0.1.0) at d6f1e5f. Repair current main starting at 59bb19c. No changes to historical releases. Run the [milestone process](../../.agents/skills/copperfold-milestone/SKILL.md) serially. Preserve later work. Require fresh independent reviews even for apparently working behavior. Reopen affected scenarios after later changes.
+
+## Coverage and exit
+
+Reconcile tag release notes and RC checks, all 19 entries under docs/specs, W01–14 and their subcases, desktop menus, pointer/keyboard paths, engine commands, CLI actions and 105 MCP definitions against current behavior. Reproduce the tool list with `git show v0.1.0:apps/copperfold/src/mcp.rs | sed -n '/^fn definitions/,/^fn arg_id/p' | grep -oE '"eda\.[a-z0-9_]+"'`. Record each retained, superseded or missing capability against a reviewed requirement. Explicitly account for removed paths. The queue below groups work, it is not evidence of completeness. Expand groups into separately reviewed workflows as needed.
+
+Require paired interaction and result checks, fault recovery and independent retest, including upgraded fixture copies and the blank-board tutorial. Publish no retroactive certification. Any failed required check or unmapped original capability holds completion. Track wider AD gaps with impact and named owner. Keep publication separate.
+
+## Mandatory design coverage review
+
+For each workflow derive an independent list of user tasks from public Altium documentation **before** using existing code or the starter contract to bound expectations. Include tutorial steps, dialog images for each relevant mode, context menus, shortcuts, preferences, alternate paths, subsequent edits and recovery. Record what could not be located. Compare source → requirements → implementation as well as implementation → requirements → source. Classify documented, inferred, Copperfold-only and genuinely separate workflows. Include counterexamples. A matching menu name cannot establish coverage.
+
+If a local task is missing, expand the contract or create a required reviewed child. An exclusion from a child does not remove it from the parent. Reopen earlier approvals if contradictory evidence emerges. A parent remains open until every required child passes and the complete documented workflow is exercised. Keep the entire discovery list visible, including differences without a corresponding historical release note.
+
+## R01 · Local PCB project creation
+
+Baseline 59bb19c · [contract](../specs/retro-01-create.md) · [record](../verification/retro-01-create.md). Reopened fc5cffb after source coverage check. Required children below. Parent open.
+
+### R01a · Safe populated starter
+
+Baseline 59bb19c. See parent contract and record. Contract 7ec9969 approved after recheck. Independent implementation review and architect acceptance passed. Continue R01b.
+
+### R01b · Local project options
+
+C4–5, parameter editing and default location. Required. Next detailed design after R01a.
+
+### R01c · Empty project and first documents
+
+C6, Filter tutorial. Required. Next detailed design after R01b.
+
+### R01d · Local project templates
+
+C7, local templates and automated document naming. Required. Next detailed design after R01c.
+
+### R01e · PCB constraint mode
+
+C9, project setup and downstream rules presentation with R08. Required. Verify both paths and reopen before parent acceptance.
+
+## Queue
+
+Each subsequent slot is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.
+
+| Slot | Tagged scope | Matrix |
+| --- | --- | --- |
+| R02 | Open, recent, switch, add and manage source documents, save, local history, recovery, native identity | W01 |
+| R03 | Workspace panels, layout, navigation, document pairing, filters and selection | W11, W14 |
+| R04 | Components, providers, passive sourcing, local library imports, pin and footprint fidelity | W02 |
+| R05 | Placement, editing, annotations, selection sets, multipart units and swaps | W02 |
+| R06 | Sheet format, grid, wiring, junctions and net labels, movement and repair | W03 |
+| R07 | Hierarchy, terminal sync, sheet extraction and transfer | W03 |
+| R08 | Validation, ERC modes, constraints, findings and repair | W04, W05 |
+| R09 | ECO review and execution, split/merge, identity and gate swap reconciliation | W06 |
+| R10 | Board outline, holes, placement, layer inspection, designators and pad overrides | W07, W14 |
+| R11 | Two-layer routing, vias, push, slide, deformation, gloss and unroute | W08 |
+| R12 | DRC, violation navigation, testpoint assignment and reports | W09 |
+| R13 | Assembly variants, paste, BOM, fabrication, reports and independent CAM | W10 |
+| R14 | Session ownership, versioned commands, CLI, MCP schemas, undo and redo across actors | W12, W13 |
+| R15 | Independent reconciliation, packaged Power IO, Catalog Power IO and Logic Light from blank | W01–14 |
+
+## Historical command cross-check
+
+2026-12-20 · All 105 distinct tagged MCP tool names occur among the 182 definitions at 59bb19c. Presence only. R14 must challenge every tool's schema, revision, domain behavior and errors against its owning workflow, including direct and attached use. Common prefix `eda.` omitted.
+
+| Owner | Original tools |
+| --- | --- |
+| R02 | `project_open`, `project_get`, `document_status`, `document_get`, `local_versions`, `restore_local_version`, `project_save_all`, `document_save` |
+| R03 | `object_get`, `filter_objects`, `object_find` |
+| R04 | `library_search`, `library_preview`, `library_import`, `library_update_units` |
+| R05 | `arrange_components`, `schematic_annotate`, `schematic_set_component_values`, `schematic_set_part_options`, `schematic_pack_components`, `schematic_swap_package_units`, `schematic_set_component_unit`, `schematic_add_component`, `schematic_set_component`, `schematic_transform_component`, `schematic_reposition_selection`, `schematic_copy_selection`, `schematic_paste_selection`, `schematic_move_component`, `schematic_delete_component` |
+| R06 | `schematic_move_junction`, `schematic_delete_junction`, `schematic_break_wire`, `schematic_set_page`, `schematic_set_grid`, `schematic_place_wire`, `schematic_set_wire_vertices`, `schematic_move_wire_segment`, `schematic_delete_wire`, `schematic_place_junction`, `schematic_set_net_label`, `schematic_delete_net_label`, `schematic_place_net_label` |
+| R07 | `schematic_add_child_sheet`, `schematic_set_sheet_geometry`, `schematic_refactor_to_sheet`, `schematic_transfer_to_sheet`, `schematic_place_sheet_terminal`, `schematic_edit_sheet_terminal`, `schematic_synchronize_sheet_terminals` |
+| R08 | `project_set_erc_mode`, `constraints_remove`, `constraints_set`, `erc_run` |
+| R09 | `pcb_stage_gate_swap`, `pcb_resolve_gate_swap`, `eco_propose`, `eco_validate`, `eco_execute` |
+| R10 | `pcb_set_pad_expansions`, `pcb_set_designator_stroke`, `pcb_set_designator_style`, `pcb_set_mounting_hole`, `pcb_remove_mounting_hole`, `pcb_move_board_edge`, `pcb_set_board_outline`, `pcb_move_board`, `pcb_drag_component`, `pcb_move_component` |
+| R11 | `pcb_set_via_tenting`, `pcb_set_via_dimensions`, `pcb_set_via_drills`, `pcb_unroute_connection`, `pcb_unroute_net`, `pcb_delete_routed_copper`, `pcb_set_track_widths`, `pcb_deform_route_corner`, `pcb_drag_route_junction`, `pcb_drag_via`, `pcb_slide_track_segment`, `pcb_gloss_tracks`, `pcb_commit_route`, `pcb_commit_route_with_vias` |
+| R12 | `pcb_set_pad_probe_access`, `set_probe_style`, `set_probe_usage`, `pcb_set_testpoint`, `pcb_manage_testpoints`, `testpoint_report`, `drc_run` |
+| R13 | `variant_create`, `variant_edit`, `variant_set_paste`, `variant_delete`, `variant_set_components`, `outputs_set_variant`, `outputs_set_fabrication`, `outputs_set_assembly`, `outputs_set`, `outputs_generate` |
+| R14 | `history_actions`, `history_undo`, `history_redo`, `history_redo_tip`, `history_get` |
+
+CLI coverage for R14 includes startup and desktop with and without a path, background and MCP ownership, project, filter, library-refresh/search/preview/import, erc, drc, eco, apply-eco, testpoints, save and export. R15 must exercise upgrade with fixtures from the original tag, independent of regenerated current fixtures.

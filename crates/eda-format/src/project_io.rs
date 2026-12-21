@@ -904,6 +904,33 @@ fn render_reference(
     ))
 }
 
+/// Render a flat starter in a private, empty directory. The caller owns
+/// exclusive creation and publication of the directory as a single unit.
+pub fn render_starter(
+    manifest: &Path,
+    state: &ProjectState,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, FormatError> {
+    let root = manifest
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    if fs::read_dir(root)?.next().is_some() {
+        return Err(FormatError::Invalid("starter folder must be empty".into()));
+    }
+    let mut files = Vec::new();
+    for reference in &state.manifest.documents {
+        if Path::new(&reference.path).file_name() != Some(reference.path.as_ref()) {
+            return Err(FormatError::Invalid("starter document filename".into()));
+        }
+        let (path, _, bytes, _) = render_reference(root, reference, state)?;
+        files.push((path, bytes));
+    }
+    files.push((
+        manifest.to_owned(),
+        write_project(&state.manifest)?.into_bytes(),
+    ));
+    Ok(files)
+}
+
 fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<u64>, FormatError> {
     if !path.exists() {
         return Ok(None);

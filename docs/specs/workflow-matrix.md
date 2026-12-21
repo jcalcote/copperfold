@@ -1769,3 +1769,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result** · [Linux evidence](../verification/0.10.0-m12.md). Optimized extracted binary retained electrical job edit, blocked broken board, recovered and produced reviewed 17- and 22-member local ZIPs on disposable Power IO copies. Regenerated the latter from only Sources. Independent film, drill, placement and drawing checks passed.
 - **Interaction** · [Local release](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/design-release/local). Linux X11. Projects right-click and Project menu, configuration, Save All, F9, validation diagnosis, Prepare, review, View, Pack Data and report. See evidence for distinct paths. Alternate shortcuts, remote publication and native Windows/macOS unverified.
+
+## W01 · Local starter retrospective · 2026-12-20
+
+[Creation sources and required branches](retro-01-create.md) · [R01a evidence](../verification/retro-01-create.md). Linux X11.
+
+- Result. Created two native starters, reopened both with clean ERC, DRC and empty ECO. Dirty save and retry, occupied destinations and foreign-file preservation have regression coverage.
+- Interaction. Startup New Project and both File → New → Project entries, folder picker and cancellation, path preview, invalid-name and collision recovery, Create, Projects and Recent Projects exercised. No local-root AD shortcut established. Windows and macOS unverified. Empty projects, parameters, default paths, template selection and constraint mode remain required under PRJ-001.
