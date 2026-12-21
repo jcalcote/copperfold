@@ -960,16 +960,31 @@ impl Files {
         }
     }
     pub(super) fn save_all(&mut self) {
-        for id in self
-            .tabs
-            .iter()
-            .filter(|s| s.dirty())
-            .map(|s| s.key)
-            .collect::<Vec<_>>()
-        {
-            if !self.execute(id, Save) {
-                break;
+        self.save_all_with(|files, id| files.execute(id, Save));
+    }
+    fn save_all_with(&mut self, mut save: impl FnMut(&mut Self, Id) -> bool) {
+        let result = (|| -> Result<()> {
+            for (id, label) in self.dirty_files() {
+                ensure!(save(self, id), "Save cancelled or failed for {label}");
             }
+            if self.workspace.dirty(&[]) {
+                self.workspace.publish(&[], false)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let mut remaining: Vec<_> = self
+                .dirty_files()
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect();
+            if self.workspace.dirty(&[]) {
+                remaining.push("Project group".into());
+            }
+            self.workspace.message = format!(
+                "{e:#}. Completed saves retained. Remaining unsaved: {}",
+                remaining.join(", ")
+            );
         }
     }
     pub(super) fn quick_save(&mut self, ui: &mut egui::Ui, mixed: bool) {

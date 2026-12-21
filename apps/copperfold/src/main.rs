@@ -5,11 +5,11 @@ mod desktop;
 mod mcp;
 
 const USAGE: &str = "\
-Usage: copperfold [project.edaproj]
+Usage: copperfold [project.edaproj|group.edagroup]
        copperfold --background <project.edaproj>
        copperfold cam <folder>
        copperfold cam check <folder>
-       copperfold desktop [project.edaproj]
+       copperfold desktop [project.edaproj|group.edagroup]
        copperfold background <project.edaproj>
        copperfold mcp <project.edaproj> [attach|background|visible]
        copperfold cli <project.edaproj> add-document <schematic|pcb|output_job|active_bom> <relative-name>
@@ -67,7 +67,9 @@ async fn main() -> anyhow::Result<()> {
         [project]
             if std::path::Path::new(project)
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("edaproj")) =>
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("edaproj") || ext.eq_ignore_ascii_case("edagroup")
+                }) =>
         {
             Some(desktop::run(std::path::Path::new(project)))
         }

@@ -72,7 +72,11 @@ In the source build, choose **File → Open Project** again or drop several loca
 
 **Ctrl+S** saves the active document. To save another project’s settings, right-click its name and choose **Save Project**. **Save All** covers every project and free document. **Window → Close Documents** keeps the projects loaded. **Window → Close All** closes the projects too. Review the checked items before confirming. Unchecked changes are discarded when the close succeeds, except for changes retained by a separate owning window.
 
-The [project group](docs/specs/retro-02-groups.md) is temporary. Saving group membership and transferring documents or placing library parts between projects are still pending.
+Use **File → Save Project Group As** to put the ordered project list in a new local `.edagroup` file. This saves references only. Keep the relative folder layout intact if you move the group. Projects on other volumes may use absolute paths. **Save All** also updates a previously saved group when membership changes. **Open Project Group** replaces the open projects after save review and keeps unrelated free files open.
+
+**File → Recent Project Groups → All Recent Documents and Projects** shows local close history. The indexed menus show up to nine items each. Under **Preferences**, enable **General → Reopen Last Project Group** and **View → Restore open documents** independently. Both default to off. Hold Ctrl during launch to suppress document restoration. Launching a project or group by path bypasses both options. Desktop history and named tab paths stay in the user configuration directory.
+
+[Cross-project transfers and library placement](docs/specs/retro-02-groups.md) are still pending.
 
 ### Explore Power IO
 

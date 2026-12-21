@@ -3,6 +3,7 @@ use super::*;
 pub(in crate::desktop::ui) enum Scope {
     Save,
     Exit,
+    Replace,
     All,
     Project(Id),
     Documents(Option<Id>),
@@ -19,12 +20,15 @@ impl Scope {
         }
     }
     fn closes(self) -> bool {
-        matches!(self, Self::Project(_) | Self::Exit | Self::All)
+        matches!(
+            self,
+            Self::Project(_) | Self::Exit | Self::All | Self::Replace
+        )
     }
     fn view(self, app: &DesktopApp, v: EditorView) -> bool {
         match self {
             Self::Same(kind) => app.editor_kind(v) == kind,
-            Self::Documents(Some(_)) | Self::Project(_) => !matches!(v, Free(_)),
+            Self::Replace | Self::Documents(Some(_)) | Self::Project(_) => !matches!(v, Free(_)),
             _ => true,
         }
     }
@@ -47,6 +51,7 @@ pub(in crate::desktop::ui) struct Review {
     scope: Scope,
     owners: Vec<Owner>,
     disconnected: Vec<(Id, String)>,
+    group: Vec<Choice>,
     free: Vec<Choice>,
     files: Vec<Id>,
 }
@@ -99,7 +104,30 @@ impl Review {
                 owners.push(Owner::collect(app, scope)?);
             }
         }
+        let last = matches!(scope, Scope::Project(_))
+            && a.group.parked.is_empty()
+            && a.free.views().next().is_none();
+        let mut group = vec![];
+        if (last
+            || matches!(
+                scope,
+                Scope::All | Scope::Exit | Scope::Replace | Scope::Save
+            ))
+            && a.free.workspace.dirty(&a.ordered_paths())
+        {
+            group.push(Choice {
+                id: Id::nil(),
+                label: format!(
+                    "Membership · {}",
+                    a.free.workspace.path().unwrap().display()
+                ),
+                save: true,
+                name: None,
+                draft: None,
+            });
+        }
         Ok(Self {
+            group,
             scope,
             owners,
             disconnected,
@@ -112,6 +140,7 @@ impl Review {
             .iter_mut()
             .flat_map(|a| &mut a.rows)
             .chain(&mut self.free)
+            .chain(&mut self.group)
     }
     fn apply(&mut self, a: &mut DesktopApp, ctx: &egui::Context) -> Result<()> {
         for owner in &self.owners {
@@ -123,6 +152,14 @@ impl Review {
                 "{} changed. Review again.",
                 owner.title
             );
+        }
+        if let Some(next) = &a.group.replacement {
+            next.check(Some(a))?;
+        }
+        let saving_group = self.group.iter().any(|c| c.save);
+        if saving_group {
+            a.free.workspace.publish(&a.ordered_paths(), false)?;
+            a.free.workspace.message.clear();
         }
         for row in &self.free {
             if row.save {
@@ -164,9 +201,17 @@ impl Review {
         if self.scope == Scope::Save {
             return Ok(());
         }
+        let mut replacement = a.group.replacement.take();
+        if self.scope == Scope::Replace {
+            let original = replacement.take().context("Missing group preflight")?;
+            let path = original.saved.path.clone();
+            let same = saving_group && a.free.workspace.path().as_ref() == Some(&path);
+            let next = original.revalidate(a, same)?;
+            replacement = Some(next);
+        }
         // Retire only after every save succeeded. A late edit reopens all gates.
         if self.scope.closes() {
-            let mut gates: Vec<&Host> = vec![];
+            let mut gates = vec![];
             for owner in &self.owners {
                 let app = a
                     .editors()
@@ -174,7 +219,7 @@ impl Review {
                     .unwrap();
                 let ok = if let Some(h) = &app._host {
                     if h.retire(owner.revision) {
-                        gates.push(h);
+                        gates.push(app.session());
                         true
                     } else {
                         false
@@ -188,10 +233,30 @@ impl Review {
                 };
                 if !ok {
                     for gate in gates {
-                        gate.activate();
+                        a.owner_mut(gate)
+                            .unwrap()
+                            ._host
+                            .as_ref()
+                            .unwrap()
+                            .activate();
                     }
                     anyhow::bail!("{} changed during close. Review again.", owner.title)
                 }
+            }
+            if let Some(mut next) = replacement {
+                if let Err(e) = next.commit(a) {
+                    for gate in gates {
+                        a.owner_mut(gate)
+                            .unwrap()
+                            ._host
+                            .as_ref()
+                            .unwrap()
+                            .activate();
+                    }
+                    return Err(e);
+                }
+                a.group.replacement = Some(next);
+                a.group.ready = true;
             }
         } else {
             self.commit_discards(a)?;
@@ -215,6 +280,12 @@ impl Review {
             for (id, _) in &self.disconnected {
                 a.owner_mut(*id).unwrap().documents.project_closed = true;
             }
+        }
+        if self.scope == Scope::Exit {
+            a.free.exit_layout = Some(startup::Layout::exit(a));
+        }
+        if matches!(self.scope, Scope::All | Scope::Exit) {
+            a.free.workspace.reset = true;
         }
         for &id in &self.files {
             a.remove_free(id);
@@ -459,12 +530,29 @@ impl DesktopApp {
                     self.resolve_review(ctx, review);
                 }
             }
-            Err(e) => self.open_feedback(format!("{e:#}")),
+            Err(e) => {
+                self.cancel_replacement();
+                self.open_feedback(format!("{e:#}"))
+            }
+        }
+    }
+    fn cancel_replacement(&mut self) {
+        if self.group.replacement.take().is_some() {
+            self.free.pending.clear();
+            self.free.cancelled = true;
         }
     }
     fn resolve_review(&mut self, ctx: &egui::Context, mut review: Review) {
         if let Err(e) = review.apply(self, ctx) {
+            self.cancel_replacement();
+            if review.scope == Scope::Replace {
+                self.free.pending.clear();
+                self.free.cancelled = true;
+            }
             let mut dirty = vec![];
+            if self.free.workspace.dirty(&self.ordered_paths()) {
+                dirty.push("Project group".into());
+            }
             self.refresh();
             for a in self.group.parked.values_mut() {
                 a.refresh();
@@ -491,6 +579,7 @@ impl DesktopApp {
             return false;
         };
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.cancel_replacement();
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return true;
         }
@@ -499,6 +588,7 @@ impl DesktopApp {
         let saving = r.scope == Scope::Save;
         let response=surface::dialog(ctx,"group close").show(ctx,|ui|{
         ui.set_width((ctx.content_rect().width()-80.).clamp(260.,620.));
+        if let Some(next)=&self.group.replacement{ui.label(format!("Opening {}",next.saved.path.display()));}
         ui.heading(if saving{"Save As"}else{"Confirm Save for Modified Documents"});
         if !saving {
             ui.label("Save checked items. Unchecked changes will be discarded. New documents and their libraries are grouped with project settings.");
@@ -508,7 +598,7 @@ impl DesktopApp {
             });
         }
         egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-250.).max(120.)).show(ui,|ui|{
-            for (title,rows) in r.owners.iter_mut().map(|o|(o.title.as_str(),&mut o.rows)).chain(std::iter::once(("Free Documents",&mut r.free))){
+            for (title,rows) in r.owners.iter_mut().map(|o|(o.title.as_str(),&mut o.rows)).chain([("Free Documents",&mut r.free),("Project Group",&mut r.group)]){
                 if !rows.is_empty(){ui.strong(title);}
                 for row in rows{
                     if saving{ui.label(&row.label);}else{ui.checkbox(&mut row.save,&row.label);}
@@ -525,6 +615,8 @@ impl DesktopApp {
             self.resolve_review(ctx, r);
         } else if !cancel && !response.should_close() {
             self.group.review = Some(r);
+        } else {
+            self.cancel_replacement();
         }
         true
     }
@@ -854,6 +946,93 @@ mod tests {
             assert!(opened);
             egui::Popup::close_all(&ctx);
         }
+        Ok(())
+    }
+    #[test]
+    fn reopen_current_group_rereads_after_save_and_rolls_back_on_stale_disk() -> Result<()> {
+        let (root, mut a, b) = pair()?;
+        let paths = a.ordered_paths();
+        let path = root.path().join("test.edagroup");
+        a.free.workspace.saved = Some(saved::Saved::write(&path, &paths[..1], None)?);
+        let ctx = egui::Context::default();
+        assert!(a.execute_result(change(&a, "SAVE")));
+        a.group.replacement = Some(saved::Replacement::prepare(&path, Some(&a), &a.free)?);
+        a.begin_group_review(&ctx, Scope::Replace);
+        assert_eq!(a.group.review.as_ref().unwrap().group.len(), 1);
+        a.group.review = None;
+        a.cancel_replacement();
+        assert!(a.free.workspace.dirty(&paths));
+        assert!(!a.documents.dirty.is_empty());
+        let old = a.revision.unwrap();
+        a.group.replacement = Some(saved::Replacement::prepare(&path, Some(&a), &a.free)?);
+        Review::collect(&mut a, Scope::Replace)?.apply(&mut a, &ctx)?;
+        let next = a.group.replacement.take().unwrap();
+        assert!(a.documents.project_closed);
+        let mut a = next.install(&mut a.free, &mut Default::default()).unwrap();
+        assert_eq!(a.ordered_paths(), paths);
+        assert_eq!(a.group.parked[&b].client.record.manifest_path, paths[1]);
+        assert_eq!(load_project(&paths[0])?.schematic.labels[0].name, "SAVE");
+        assert_eq!(a.client.snapshot()?.schematic.labels[0].name, "SAVE");
+        assert!(
+            a.client
+                .execute(old, change(&a, "STALE"))?
+                .error_code
+                .is_some()
+        );
+        assert!(a.execute_result(change(&a, "DISCARD")));
+        a.group.replacement = Some(saved::Replacement::prepare(&path, Some(&a), &a.free)?);
+        let mut review = Review::collect(&mut a, Scope::Replace)?;
+        review.choices().for_each(|r| r.save = false);
+        review.apply(&mut a, &ctx)?;
+        let next = a.group.replacement.take().unwrap();
+        let mut a = next.install(&mut a.free, &mut Default::default()).unwrap();
+        assert_eq!(a.client.snapshot()?.schematic.labels[0].name, "SAVE");
+        assert!(a.execute_result(change(&a, "KEEP")));
+        a.group.replacement = Some(saved::Replacement::prepare(&path, Some(&a), &a.free)?);
+        let mut review = Review::collect(&mut a, Scope::Replace)?;
+        review.choices().for_each(|r| r.save = false);
+        std::fs::write(&path, b"invalid")?;
+        assert!(review.apply(&mut a, &ctx).is_err());
+        assert!(!a.documents.project_closed);
+        assert_eq!(a.client.snapshot()?.schematic.labels[0].name, "KEEP");
+        Ok(())
+    }
+    #[test]
+    fn external_disk_replacement_invalidates_preflight_before_discard() -> Result<()> {
+        let (root, mut app, _) = pair()?;
+        let foreign = root.path().join("External/project.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        save_all(&foreign, &state)?;
+        let _host = Host::start(&foreign, SessionMode::Visible)?;
+        let group = root.path().join("external.edagroup");
+        saved::Saved::write(&group, &[foreign.canonicalize()?], None)?;
+        assert!(app.execute_result(change(&app, "KEEP")));
+        app.group.replacement = Some(saved::Replacement::prepare(&group, Some(&app), &app.free)?);
+        let mut review = Review::collect(&mut app, Scope::Replace)?;
+        review.choices().for_each(|r| r.save = false);
+        let path = foreign.parent().unwrap().join(
+            &state
+                .manifest
+                .documents
+                .iter()
+                .find(|d| d.id == state.schematic.id)
+                .unwrap()
+                .path,
+        );
+        state.schematic.labels[0].name = "CHANGED".into();
+        let other = root.path().join("Other/project.edaproj");
+        save_all(&other, &state)?;
+        std::fs::rename(other.with_file_name(path.file_name().unwrap()), &path)?;
+        assert!(
+            review
+                .apply(&mut app, &egui::Context::default())
+                .unwrap_err()
+                .to_string()
+                .contains("changed on disk")
+        );
+        assert!(!app.documents.project_closed);
+        assert_eq!(app.client.snapshot()?.schematic.labels[0].name, "KEEP");
+        assert!(saved::Replacement::prepare(&group, Some(&app), &app.free).is_err());
         Ok(())
     }
 }

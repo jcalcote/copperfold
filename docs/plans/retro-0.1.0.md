@@ -85,7 +85,7 @@ Baseline b2fdeeb · [contract](../specs/retro-02-membership.md) · [record](../v
 
 ### R02c · Multiple projects and project groups
 
-Baseline 02cacab · [contract](../specs/retro-02-groups.md) · [record](../verification/retro-02-groups.md). Design af5e1de4 independently approved after six findings on b12bdea5. A independently approved on db5962ba after six findings and Linux integration. B saved groups and recents next, C transfers and integrated retest required.
+Baseline 02cacab · [contract](../specs/retro-02-groups.md) · [record](../verification/retro-02-groups.md). Design af5e1de4 independently approved after six findings on b12bdea5. A independently approved on db5962ba after six findings and Linux integration. B design rechecked af5e1de4 on 923ed3a, B independently approved on edd35bca after three findings and Linux retest. C transfers and integrated retest required.
 
 ### Required follow-on coverage
 

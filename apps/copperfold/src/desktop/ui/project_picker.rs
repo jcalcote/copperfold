@@ -86,14 +86,14 @@ struct Row {
 }
 
 #[cfg(not(windows))]
-fn local_date(t: SystemTime) -> Option<String> {
+pub(super) fn local_date(t: SystemTime) -> Option<String> {
     let stamp = jiff::Timestamp::try_from(t).ok()?;
     let local = stamp.to_zoned_datetime(jiff::tz::TimeZone::system());
     Some(local.strftime("%Y-%m-%d %H:%M:%S").to_string())
 }
 
 #[cfg(windows)]
-fn local_date(t: SystemTime) -> Option<String> {
+pub(super) fn local_date(t: SystemTime) -> Option<String> {
     use winsafe::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     let epoch = SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs(11644473600))?;
     let ticks = u64::try_from(t.duration_since(epoch).ok()?.as_nanos() / 100).ok()?;
@@ -181,9 +181,6 @@ impl Picker {
     pub(super) fn recent(current: Option<&Path>) -> Self {
         Self::new(Location::Recent, current)
     }
-    pub(super) fn closed(current: Option<&Path>) -> Self {
-        Self::new(Location::Closed, current)
-    }
     fn new(location: Location, current: Option<&Path>) -> Self {
         let folder = Preferences::load().unwrap_or_default().document_path;
         let dir = if folder.is_empty() {
@@ -242,7 +239,12 @@ impl Picker {
                     Ok(rows) => {
                         self.rows = rows;
                         if self.location != Location::Local {
-                            self.rows.retain(|r| !self.exclude.contains(&r.path));
+                            self.rows.retain(|r| {
+                                !self.exclude.iter().any(|p| {
+                                    p == &r.path
+                                        || same_file::is_same_file(p, &r.path).unwrap_or(false)
+                                })
+                            });
                         }
                         self.sort();
                     }

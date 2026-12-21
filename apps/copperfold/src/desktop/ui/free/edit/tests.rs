@@ -435,3 +435,27 @@ fn inactive_save_as_refuses_before_picker_during_project_wire() -> Result<()> {
     assert_eq!(fs::read(&path)?, original);
     Ok(())
 }
+#[test]
+fn standalone_save_all_reports_cancellation_without_publishing_membership() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = dir.path().join("Project.edaproj");
+    eda_format::project_io::save_all(&project, &fixture())?;
+    let group = dir.path().join("group.edagroup");
+    fs::write(&group, r#"{"version":1,"projects":["Project.edaproj"]}"#)?;
+    let original = fs::read(&group)?;
+    let mut files = Files::default();
+    files.workspace.saved = Some(group::saved::Saved::read(&group)?);
+    let path = dir.path().join("Wire.edasch");
+    cfb::write(&path, &codec::encode_schematic(&fixture().schematic)?)?;
+    let mut tab = Snapshot::read(&path)?;
+    wire(tab.draft.as_mut().unwrap(), &mut tab.lease, 1600)?;
+    files.tabs.push(tab);
+    files.save_all_with(|_, _| false);
+    assert!(files.workspace.save.is_none());
+    assert!(files.workspace.message.contains("Remaining unsaved"));
+    assert!(files.workspace.message.contains("Wire.edasch"));
+    assert!(files.workspace.message.contains("Project group"));
+    assert!(files.has_dirty());
+    assert_eq!(fs::read(&group)?, original);
+    Ok(())
+}

@@ -1,10 +1,17 @@
 //! Project-free desktop and shared local PCB project creation form.
 use super::free;
+use super::group::{
+    Scope,
+    saved::{Replacement, group_path},
+};
+mod history;
 use super::project_picker::{self, Picker};
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
+use eframe::App as _;
 use eframe::egui;
+pub(super) use history::Layout;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -521,57 +528,19 @@ fn remember_at(path: &Path, manifest: &Path) -> Result<()> {
     let mut recent = read_recent(path)?;
     recent.retain(|p| p != manifest);
     recent.insert(0, manifest.to_owned());
-    recent.truncate(64);
+    recent.truncate(512);
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(file.as_file_mut(), &recent)?;
     file.persist(path)?;
     Ok(())
 }
 
-pub(super) fn recent_menu(
-    ui: &mut egui::Ui,
-    current: &[PathBuf],
-    picker: &mut Option<Picker>,
-) -> Option<PathBuf> {
-    let mut chosen = None;
-    ui.menu_button("Recent Projects", |ui| {
-        match history(true) {
-            Ok(paths) => {
-                let mut count = 0;
-                for p in paths.into_iter().filter(|p| !current.contains(p)).take(9) {
-                    count += 1;
-                    let title = format!("{count}  {}", p.display());
-                    if ui
-                        .add(egui::Button::new(title).truncate())
-                        .on_hover_text(p.display().to_string())
-                        .clicked()
-                    {
-                        chosen = Some(p);
-                        ui.close();
-                    }
-                }
-                if count == 0 {
-                    ui.label("No recently closed projects");
-                }
-            }
-            Err(e) => {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("History unavailable: {e}"),
-                );
-            }
-        }
-        ui.separator();
-        if ui.button("More Recently Closed Projects…").clicked() {
-            *picker = Some(Picker::closed(current.first().map(PathBuf::as_path)));
-            ui.close();
-        }
-    });
-    chosen
-}
-
 #[derive(Default)]
 pub(crate) struct Startup {
+    initialized: bool,
+    exited: bool,
+    was_free: bool,
+    dialog: history::Dialog,
     results: Vec<String>,
     files: free::Files,
     nav: super::navigation::Navigation,
@@ -591,6 +560,7 @@ pub(crate) struct Startup {
 type Session = (super::Client, Option<super::Host>);
 
 struct Opening {
+    template: bool,
     path: PathBuf,
     recovery: std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<bool>)>,
     worker: std::thread::JoinHandle<Result<Option<Session>>>,
@@ -610,6 +580,7 @@ impl Opening {
             Ok(Some((client, Some(host))))
         });
         Self {
+            template: true,
             path,
             recovery,
             worker,
@@ -645,6 +616,7 @@ impl Opening {
             Ok(session)
         });
         Self {
+            template: false,
             path,
             recovery,
             worker,
@@ -654,6 +626,13 @@ impl Opening {
 
 impl Startup {
     pub(crate) fn opening(path: PathBuf) -> Self {
+        if group_path(&path) {
+            return Self {
+                initialized: true,
+                files: free::Files::with_request(path),
+                ..Default::default()
+            };
+        }
         Self {
             opening: Some(Opening::start(path)),
             ..Default::default()
@@ -698,6 +677,7 @@ impl Startup {
         let message = match result {
             Ok(Some((client, host))) => {
                 let mut next = Box::new(DesktopApp::new(client, host));
+                next.group.template = loading.template;
                 if next.state.is_none() {
                     self.open_failed(format!(
                         "Could not read {}: {}",
@@ -835,26 +815,67 @@ impl Startup {
 
 pub(super) fn notice(ui: &mut egui::Ui, message: &str) {
     egui::ScrollArea::vertical()
-        .id_salt("open_notice")
+        .id_salt(("open_notice", message))
+        .min_scrolled_height(90.)
         .max_height(90.)
         .show(ui, |ui| {
-            ui.add(egui::Label::new(message).wrap());
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(message).wrap());
+            });
         });
 }
 
-impl eframe::App for Startup {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if self.editor.is_none()
-            && self.files.has_dirty()
-            && ui.input(|i| i.viewport().close_requested())
-        {
+impl Startup {
+    fn open_group(&mut self, ctx: &egui::Context, path: &Path) -> Result<()> {
+        let files = self.editor.as_ref().map_or(&self.files, |a| &a.free);
+        let mut next = Replacement::prepare(path, self.editor.as_deref(), files)?;
+        if let Some(a) = &mut self.editor {
+            a.open_notice = None;
+            a.group.replacement = Some(next);
+            a.begin_group_review(ctx, Scope::Replace);
+            return Ok(());
+        }
+        // A saved group with only free tabs can still have an unsaved
+        // removal. Saving that change must affect a same-group reopen.
+        let same_dirty = self.files.workspace.dirty(&[])
+            && self.files.workspace.path().as_ref() == Some(&next.saved.path);
+        if !self.files.workspace.confirm() {
+            self.stop_open("Opening cancelled".into());
+            return Ok(());
+        }
+        if same_dirty && !self.files.workspace.dirty(&[]) {
+            drop(next);
+            next = Replacement::prepare(path, None, &self.files)?;
+            ensure!(
+                self.files
+                    .workspace
+                    .saved
+                    .as_ref()
+                    .is_some_and(|s| s.unchanged(&next.saved)),
+                "Group changed after save. Retry."
+            );
+        }
+        next.check(None)?;
+        self.results.push(format!("Opened {}", path.display()));
+        self.install(next);
+        self.continue_open();
+        Ok(())
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.editor.is_none() && ui.input(|i| i.viewport().close_requested()) {
             if self.opening.is_some()
                 || self.batch.is_some()
                 || self.picker.is_some()
-                || !self.files.confirm_exit()
+                || self.files.workspace.recent
+                || !self.files.workspace.confirm()
+                || (self.files.has_dirty() && !self.files.confirm_exit())
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.files.workspace.recent = false;
+            } else {
+                self.files.exit_layout = Some(Layout::capture(None, &self.files, &self.nav));
             }
             return;
         }
@@ -922,6 +943,15 @@ impl eframe::App for Startup {
         {
             return;
         }
+        let recent_modal = self.recent_dialog(ui.ctx());
+        if recent_modal {
+            if ui.input(|i| i.viewport().close_requested()) {
+                return;
+            }
+            // Give the modal exclusive input but retain the desktop beneath it.
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+            ui.disable();
+        }
         let allowed = self.editor.as_ref().map_or_else(
             || {
                 self.picker.is_none()
@@ -936,48 +966,60 @@ impl eframe::App for Startup {
             .editor
             .as_deref_mut()
             .map_or(&mut self.files, |app| &mut app.free);
-        let mut paths = std::mem::take(&mut files.requests);
-        paths.extend(ui.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_owned())
-                .collect::<Vec<_>>()
-        }));
-        if allowed && free::shortcut(ui) {
-            paths = free::pick();
-            if paths.is_empty() {
-                return;
+        if !recent_modal {
+            let queued = !files.requests.is_empty();
+            let mut paths = std::mem::take(&mut files.requests);
+            paths.extend(ui.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_owned())
+                    .collect::<Vec<_>>()
+            }));
+            if allowed && free::shortcut(ui) {
+                paths = free::pick();
+                if paths.is_empty() {
+                    return;
+                }
             }
-        }
-        if !paths.is_empty() {
-            files.cancel_drag();
-            if !allowed {
-                self.open_failed(
-                    "Finish or cancel the current command or dialog, then retry Open.".into(),
-                );
-            } else {
-                match free::split(&mut paths) {
-                    Err(e) => self.open_failed(e.to_string()),
-                    Ok(None) => self.batch = Some(free::Batch::start(paths)),
-                    Ok(Some(path)) => {
+            if !paths.is_empty() {
+                files.cancel_drag();
+                if !allowed && !queued {
+                    self.open_failed(
+                        "Finish or cancel the current command or dialog, then retry Open.".into(),
+                    );
+                } else {
+                    if let Some(i) = paths.iter().position(|p| group_path(p)) {
+                        let path = paths.remove(i);
                         files.pending = paths;
-                        if let Some(app) = &mut self.editor {
-                            if let Some(id) = app.already_open(&path) {
-                                app.focus_owner(id);
-                                self.results
-                                    .push(format!("Already open: {}", path.display()));
-                                self.continue_open();
+                        if let Err(e) = self.open_group(ui.ctx(), &path) {
+                            self.open_failed(format!("Cannot open {}: {e:#}", path.display()));
+                        }
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    match free::split(&mut paths) {
+                        Err(e) => self.open_failed(e.to_string()),
+                        Ok(None) => self.batch = Some(free::Batch::start(paths)),
+                        Ok(Some(path)) => {
+                            files.pending = paths;
+                            if let Some(app) = &mut self.editor {
+                                if let Some(id) = app.already_open(&path) {
+                                    app.focus_owner(id);
+                                    self.results
+                                        .push(format!("Already open: {}", path.display()));
+                                    self.continue_open();
+                                } else {
+                                    self.opening = Some(Opening::start(path));
+                                }
                             } else {
                                 self.opening = Some(Opening::start(path));
                             }
-                        } else {
-                            self.opening = Some(Opening::start(path));
                         }
                     }
+                    ui.ctx().request_repaint();
+                    return;
                 }
-                ui.ctx().request_repaint();
-                return;
             }
         }
         if let Some(editor) = &mut self.editor {
@@ -991,11 +1033,7 @@ impl eframe::App for Startup {
                     "Copperfold — {}",
                     editor.client.record.manifest_path.display()
                 )));
-            for path in editor.remove_closed() {
-                if let Err(e) = remember_project(&path, true) {
-                    editor.open_feedback(format!("Could not record closed project: {e}"));
-                }
-            }
+            editor.remove_closed();
             if let Some(p) = editor.template_edit.take() {
                 self.opening = Some(Opening::edit(p));
                 ui.ctx().request_repaint();
@@ -1013,14 +1051,9 @@ impl eframe::App for Startup {
             }
             if editor.documents.project_closed || editor.documents.exiting {
                 self.error.clear();
-                if let Err(e) = remember_project(&editor.client.record.manifest_path, true) {
-                    self.error = format!("Could not record closed project: {e}");
-                    if editor.documents.exiting {
-                        rfd::MessageDialog::new()
-                            .set_title("Recent Projects")
-                            .set_description(&self.error)
-                            .show();
-                    }
+                let replacement = editor.group.replacement.take();
+                if replacement.is_none() && editor.free.views().next().is_none() {
+                    editor.free.workspace.reset = true;
                 }
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Title("Copperfold".into()));
@@ -1031,10 +1064,20 @@ impl eframe::App for Startup {
                     std::mem::take(&mut editor.documents.nav).into_standalone(&mut self.files);
                 self.prefs = None;
                 self.editor = None;
+                if let Some(next) = replacement {
+                    self.results
+                        .push(format!("Opened {}", next.saved.path.display()));
+                    self.install(next);
+                    self.continue_open();
+                }
                 ui.ctx().request_repaint();
             }
             if let Some(app) = &mut self.editor {
-                if self.opening.is_none() && app.resolve.is_none() && !app.closing() {
+                if self.opening.is_none()
+                    && app.resolve.is_none()
+                    && !app.closing()
+                    && app.group.replacement.is_none()
+                {
                     app.free.pending.clear();
                 }
                 if !app.free.requests.is_empty() {
@@ -1106,6 +1149,7 @@ impl eframe::App for Startup {
                     }
                     ui.menu_button("New", |ui| {
                         if ui.button("Design Project Group").clicked() {
+                            self.files.workspace.reset = true;
                             self.error.clear();
                             ui.close();
                         }
@@ -1119,7 +1163,7 @@ impl eframe::App for Startup {
                         }
                     });
                     self.import_wizard.menu(ui);
-                    selected = recent_menu(ui, &[], &mut self.picker).or(selected.take());
+                    self.files.standalone_menu(ui);
                     if ui.button("Open Project…").clicked() {
                         open = true;
                         ui.close();
@@ -1145,12 +1189,23 @@ impl eframe::App for Startup {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Projects");
-                ui.label("Project Group 1").context_menu(|ui| {
+                let group = self.files.workspace.row(ui, &[]);
+                group.context_menu(|ui| {
+                    self.files.workspace.menu(ui, &mut self.files.requests);
+                    if ui.button("Save All").clicked() {
+                        if self.files.workspace.dirty(&[]) {
+                            self.files.workspace.save = Some(false);
+                        }
+                        ui.close();
+                    }
                     if ui.button("Add Existing Project…").clicked() {
                         open = true;
                         ui.close();
                     }
                 });
+                if self.files.workspace.focused && ui.small_button("Save").clicked() {
+                    self.files.workspace.save = Some(false);
+                }
                 if free::quick(ui) {
                     self.files.requests = free::pick();
                 }

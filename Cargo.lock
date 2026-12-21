@@ -446,6 +446,7 @@ dependencies = [
  "image",
  "jiff",
  "keyring",
+ "objc2-app-kit 0.3.2",
  "resvg 0.47.0",
  "rfd",
  "rmcp",
@@ -458,6 +459,7 @@ dependencies = [
  "tokio",
  "uuid",
  "winsafe",
+ "x11rb",
 ]
 
 [[package]]

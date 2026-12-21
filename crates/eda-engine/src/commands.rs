@@ -5532,6 +5532,12 @@ fn apply_with_binding(
 }
 
 impl Engine {
+    /// Reopen a validated disk snapshot under the existing host lock.
+    /// Keep the session identity but invalidate every pre-close revision.
+    pub fn reopen_project(&mut self, state: ProjectState) {
+        self.drafts = [false; 2];
+        self.reload_checkout(state);
+    }
     pub(crate) fn reload_checkout(&mut self, state: ProjectState) {
         let next = self.revision.next();
         let drafts = self.drafts;

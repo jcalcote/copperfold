@@ -10,6 +10,22 @@ use std::time::Duration;
 
 use crate::owner::{OwnerError, OwnerRecord, read_record};
 
+/// File identities come from the owner's held handles, even if a pathname
+/// has subsequently been replaced. A client must never bless the replacement
+/// by sampling a fresh handle while closing its view.
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct DesktopFiles {
+    pub current: bool,
+    pub manifest: Option<u64>,
+    pub members: Vec<(PathBuf, u64)>,
+}
+pub fn file_identity(handle: &same_file::Handle) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    handle.hash(&mut hash);
+    hash.finish()
+}
+
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,6 +140,7 @@ pub enum Operation {
     ErcRun,
     DrcRun,
     DocumentStatus,
+    DesktopFiles,
     ResolveDocuments {
         expected_revision: ProjectRevision,
         save: Vec<Id>,

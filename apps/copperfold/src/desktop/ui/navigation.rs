@@ -308,6 +308,7 @@ impl DesktopApp {
         self.finish_label_name() && self.flush_drawing()
     }
     pub(super) fn activate(&mut self, v: EditorView) -> bool {
+        self.free.workspace.focused = false;
         self.group.focus = None;
         match v {
             Other(id, _) => return self.foreign_activate(id, v.local()),

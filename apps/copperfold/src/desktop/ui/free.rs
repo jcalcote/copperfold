@@ -9,7 +9,7 @@ use egui::Key;
 use same_file::Handle;
 use std::path::{Path, PathBuf};
 
-const TYPES: [(&str, &str); 7] = [
+pub(super) const TYPES: [(&str, &str); 7] = [
     ("edasch", "Schematic"),
     ("edapcb", "PCB"),
     ("edaschlib", "Schematic Library"),
@@ -20,11 +20,12 @@ const TYPES: [(&str, &str); 7] = [
 ];
 
 pub(super) fn pick() -> Vec<PathBuf> {
-    let mut extensions = vec!["edaproj"];
+    let mut extensions = vec!["edaproj", "edagroup"];
     extensions.extend(TYPES.map(|t| t.0));
     let mut picker = rfd::FileDialog::new()
         .set_title("Open")
         .add_filter("Supported files", &extensions)
+        .add_filter("Project group", &["edagroup"])
         .add_filter("Copperfold project", &["edaproj"]);
     for (ext, name) in TYPES {
         picker = picker.add_filter(name, &[ext]);
@@ -86,6 +87,9 @@ pub(super) use edit::{Action, save_menu};
 
 #[derive(Default)]
 pub(super) struct Files {
+    pub workspace: group::saved::Workspace,
+    pub exit_layout: Option<startup::Layout>,
+    pub cancelled: bool,
     pub new_project: bool,
     tabs: Vec<Snapshot>,
     pub active: Option<Id>,
@@ -920,6 +924,7 @@ impl DesktopApp {
         self.flow.active = None;
         self.free.active = Some(key);
         self.documents.nav.panel.attachment = None;
+        self.free.workspace.focused = false;
         self.free.focus = Some(key);
         self.documents.focus = None;
         self.documents.nav.constraint_focus = false;
@@ -1029,7 +1034,7 @@ impl DesktopApp {
         self.free.members = members;
         Ok(())
     }
-    fn owner(&self, path: &Path) -> Option<EditorView> {
+    pub(super) fn owner(&self, path: &Path) -> Option<EditorView> {
         let id = self.free.members.iter().find(|(_, l)| l.matches(path))?.0;
         self.members()
             .into_iter()
@@ -1279,11 +1284,12 @@ impl Files {
     fn select(&mut self, nav: &mut Navigation, id: Id) {
         self.cancel_drag();
         self.active = Some(id);
+        self.workspace.focused = false;
         self.focus = Some(id);
         nav.sync(self.views().collect(), Some(Free(id)));
     }
     fn close(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
-        if !self.confirm(&[id]) {
+        if (self.tabs.len() == 1 && !self.workspace.confirm()) || !self.confirm(&[id]) {
             return;
         }
         self.remove_tab(nav, prefs, id);
@@ -1314,7 +1320,7 @@ impl Files {
             .filter(|s| kind.is_none_or(|k| k == TYPES[s.kind].1))
             .map(|s| s.key)
             .collect::<Vec<_>>();
-        if self.confirm(&ids) {
+        if (ids.len() != self.tabs.len() || self.workspace.confirm()) && self.confirm(&ids) {
             for id in ids {
                 self.remove_tab(nav, prefs, id);
             }
@@ -1388,6 +1394,7 @@ impl Files {
                             ui.close();
                         }
                     });
+                    self.standalone_menu(ui);
                     self.file_menu(ui, false);
                     if menu(ui) {
                         self.requests = pick();
@@ -1449,7 +1456,12 @@ impl Files {
             .size_range(165.0..=380.0)
             .show(ui, |ui| {
                 ui.heading("Projects");
-                ui.strong("Project Group 1").context_menu(|ui| {
+                let group = self.workspace.row(ui, &[]);
+                if group.clicked() || group.secondary_clicked() {
+                    self.focus = None;
+                }
+                group.context_menu(|ui| {
+                    self.workspace.menu(ui, &mut self.requests);
                     if ui.button("Add Existing Project…").clicked() {
                         *open = true;
                         ui.close();
@@ -1459,7 +1471,13 @@ impl Files {
                         ui.close();
                     }
                 });
-                self.project_button(ui);
+                if self.workspace.focused && self.focus.is_none() {
+                    if ui.small_button("Save").clicked() {
+                        self.workspace.save = Some(false);
+                    }
+                } else {
+                    self.project_button(ui);
+                }
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut nav.search)
@@ -1586,6 +1604,20 @@ impl Files {
     }
 }
 
+impl Files {
+    pub(super) fn with_request(path: PathBuf) -> Self {
+        Self {
+            requests: vec![path],
+            ..Default::default()
+        }
+    }
+    pub(super) fn named(&self, id: Id) -> Option<&Lease> {
+        self.tabs
+            .iter()
+            .find(|s| s.key == id && s.lease.identity.is_some())
+            .map(|s| &s.lease)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

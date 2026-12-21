@@ -21,6 +21,7 @@ pub enum HostError {
 pub struct Host {
     pub record: OwnerRecord,
     pub engine: Arc<Mutex<eda_engine::Engine>>,
+    disk: Arc<Disk>,
     accepting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -76,17 +77,37 @@ impl Host {
         engine.revision() == expected && self.accepting.swap(false, Ordering::AcqRel)
     }
 
+    /// Verify the disk baseline held by this session before a group handoff.
+    pub fn desktop_files(&self) -> crate::ipc::DesktopFiles {
+        let Ok(engine) = self.engine.lock() else {
+            return Default::default();
+        };
+        self.disk.files(&self.record.manifest_path, &engine)
+    }
+
     fn launch(manifest_path: &Path, mode: SessionMode, active: bool) -> Result<Self, HostError> {
         let accepting = Arc::new(AtomicBool::new(active));
         let gate = accepting.clone();
         let owner = ProjectOwner::acquire(manifest_path, mode)?;
+        let disk = Arc::new(Disk {
+            manifest: Mutex::new(Some(same_file::Handle::from_path(owner.manifest_path())?)),
+            members: owner.members.clone(),
+            stamp: Mutex::new(
+                vcs::fingerprint(
+                    owner.manifest_path(),
+                    owner.engine.lock().unwrap().snapshot(),
+                )
+                .map_err(io::Error::other)?,
+            ),
+        });
+        let live = disk.clone();
         let record = owner.record.clone();
         let engine = owner.engine.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let ready = std::sync::mpsc::sync_channel(1);
         let stop_thread = stop.clone();
         let worker = thread::spawn(move || {
-            let result = serve(owner, gate, stop_thread, &ready.0);
+            let result = serve(owner, live, gate, stop_thread, &ready.0);
             if let Err(error) = result {
                 eprintln!("session host stopped: {error}");
             }
@@ -98,6 +119,7 @@ impl Host {
         Ok(Self {
             record,
             engine,
+            disk,
             accepting,
             stop,
             thread: Some(worker),
@@ -118,11 +140,35 @@ impl Drop for Host {
 }
 
 struct Disk {
+    manifest: Mutex<Option<same_file::Handle>>,
     stamp: Mutex<String>,
     members: Arc<Mutex<Vec<crate::lease::Lease>>>,
 }
 impl Disk {
+    fn files(&self, path: &Path, engine: &eda_engine::Engine) -> crate::ipc::DesktopFiles {
+        use crate::ipc::{DesktopFiles, file_identity};
+        let manifest = self.manifest.lock().unwrap();
+        let members = self.members.lock().unwrap();
+        let current = manifest
+            .as_ref()
+            .is_some_and(|h| same_file::Handle::from_path(path).is_ok_and(|live| *h == live))
+            && vcs::fingerprint(path, engine.saved_snapshot())
+                .is_ok_and(|h| h == *self.stamp.lock().unwrap())
+            && members.iter().all(|m| {
+                m.identity.as_deref() == same_file::Handle::from_path(&m.path).ok().as_ref()
+            });
+        DesktopFiles {
+            current,
+            manifest: manifest.as_ref().map(file_identity),
+            members: members
+                .iter()
+                .filter_map(|m| Some((m.path.clone(), file_identity(m.identity.as_deref()?))))
+                .collect(),
+        }
+    }
+
     fn published(&self, path: &Path, engine: &eda_engine::Engine) {
+        *self.manifest.lock().unwrap() = same_file::Handle::from_path(path).ok();
         // Acquire before retiring the previous set. Atomic replacements
         // change physical identity even though the path remains the same.
         if let Ok(next) = crate::owner::reserve_members(path, &engine.saved_snapshot().manifest) {
@@ -137,20 +183,11 @@ impl Disk {
 }
 fn serve(
     owner: ProjectOwner,
+    disk: Arc<Disk>,
     accepting: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ready: &std::sync::mpsc::SyncSender<io::Result<()>>,
 ) -> io::Result<()> {
-    let disk = Arc::new(Disk {
-        members: owner.members.clone(),
-        stamp: Mutex::new(
-            vcs::fingerprint(
-                owner.manifest_path(),
-                owner.engine.lock().unwrap().snapshot(),
-            )
-            .map_err(io::Error::other)?,
-        ),
-    });
     let name = socket_name(&owner.record.endpoint)?;
     let listener = match ListenerOptions::new().name(name).create_sync() {
         Ok(listener) => {
@@ -246,6 +283,13 @@ fn dispatch(
             revision,
             "SessionUnavailable",
             "Project is opening or closing. Retry after the transition.",
+        );
+    }
+    if matches!(request.operation, Operation::DesktopFiles) {
+        return Response::ok(
+            request.request_id,
+            revision,
+            disk.files(manifest_path, &engine),
         );
     }
     use eda_model::DocumentKind::*;
@@ -820,7 +864,9 @@ fn dispatch_editor(
             "StaleRevision",
             "Review the new documents again",
         ),
-        Operation::Release { .. } | Operation::VersionControl { .. } => unreachable!(),
+        Operation::DesktopFiles | Operation::Release { .. } | Operation::VersionControl { .. } => {
+            unreachable!()
+        }
         Operation::SaveMembership {
             expected_revision,
             change,

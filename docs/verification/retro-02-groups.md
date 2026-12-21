@@ -56,3 +56,37 @@ A1 architect X11 retest. Added a new schematic and PCB to Bare, invoked Close Al
 Recheck db5962ba. Architect X11. A2 reselected Left via Ctrl+Alt+O double click and verified panel Save cleared Left sheet dirty state through its client. A3 single right click on the inactive project's open sheet retained the menu. A4 injected a malformed intent into inactive Left. Tab context Save showed the full Left path and invalid intent while Right stayed active. Removed the injected fault and retried Save All. A5 dropped malformed Cancel.edaproj, Right/Power and Alpha.edasch in one batch. Both valid items opened, Alpha active and the failed path visible. A6 covered in automated tests. Workspace format, locked build, Clippy all targets with warnings denied, 914 tests passed with 20 ignored, both smoke scripts, parity and Windows GNU compile passed.
 
 Independent reviewer approved A db5962ba on af5e1de4 after reproducing A1–6 on Linux X11. In particular A6 saved the connected owner, identified the disconnected view and allowed closing it. Full disconnected exit checked by test only. Independent locked build and 183 UI tests passed, two ignored. Architect accepts A. Retest native multi-file picker, background completion and navigation preference combinations in the integrated group exercise. Windows and macOS remain unverified.
+
+### B · saved groups and recents
+
+Independent design recheck approved af5e1de4 against 923ed3a. Include valid empty group and first project, closing the last project with free tabs and cancellation at final reset. Reopen identical-ID copies after changing the foreground owner. Check owner paths and tab identities across new sessions, deterministic close order and active tab.
+
+B desktop Linux X11 on disposable routed copies. Dropped an empty group and canceled Add Existing Project in its context menu, added Left by drop, saved as Watch from the group menu and checked relative manifest references. Added Right and an independent Alpha, changed Left J1 remotely and opened Watch again. Review listed both membership and sheet. Saving reopened both owners plus Alpha. Watch had both relative paths. Client session ID survived reload with advanced revision, J1 SavedA and clean status.
+
+- Malformed, newer, duplicate via physical alias, missing and non-local group references did not remove the current work. Replaced One.edagroup with identical bytes under a different inode after review opened. Declining to save Right retained its edit. First build misreported cancellation. Retest showed Group changed and Right's remaining work, MCP still returned the pending edit.
+- Dropped eleven saved groups. MRU11 active, ten retained, File → Recent Project Groups showed nine starting with MRU10. In All Recent selected Alpha and Watch with Ctrl. Final group Watch preview, unrelated file ignored, Open Selected Documents retained the dialog.
+- Enabled General → Reopen Last Project Group and View → Restore open documents. Initial OS close overwrote the saved layout with an empty one. Corrected build saved three paths and active index 1. Relaunched with no arguments and verified Left, Right, Alpha in order, Right active. Dirty exit review also preserved the named group. Held Ctrl under Xvfb without a window manager did not suppress document restoration. Returned for correction.
+
+Retest with native Ctrl check under Xvfb. Started with both restore options enabled and the saved three-tab layout. Held left Ctrl before launch until after window creation. Both project paths returned and no editor tabs appeared. Inspected the stored active index on exit, null as expected.
+
+On 928f0985 launched One explicitly, dropped Beta, closed the last project via Project → Close Project. One remained dirty with Beta open. Closing Beta prompted about empty membership. Cancel retained both. Retrying with No preserved One's original disk contents and reset to Project Group 1. File → Open Project Group via native picker loaded Watch. Ctrl+O and GTK Ctrl+A opened Alpha, Beta and Gamma together. After OS exit and restart all five tabs restored, Gamma active.
+
+First B run 928f0985 passed workspace fmt, locked build/test, all-target Clippy with warnings denied, MCP and desktop smoke, parity and Windows GNU check. 918 passed, 20 ignored.
+
+With only Restore open documents enabled, Left and Right reopened as independent inspection tabs alongside Alpha, Beta and Gamma under Project Group 1. No project was implicitly attached.
+
+### B · independent implementation review
+
+Rejected 928f0985. Independent locked build and 195 package tests passed with two ignored. Linux X11 on independent copies.
+
+| ID | Severity | Reproduction |
+| --- | --- | --- |
+| B1 D2/G2/G5 | Blocking | Replace Right sheet on disk under another desktop. Open recent group including Right, discard pending Before. Before retired but Right was stale. |
+| B2 D1/G2/G4 | Major | Replace Left sheet under open tab, exit and restore. Same-ID substitution silently accepted. Also edit membership while closed, silent change of projects on restart. |
+| B3 G5 | Major | Inspection of Save All with only independent tabs and dirty group. Early document failure could be obscured by a later membership save. |
+
+Independent retest edd35bca passed B1–3. A second application with stale Right was rejected before any prompt, and Before's session and dirty sheet survived. A replaced same-ID sheet was skipped with warning. Changed membership required explicit review. Failure saving a changed free wire reported both outstanding items without modifying the group. A read-only group allowed the free save then reported only membership outstanding. Retry saved the empty group.
+
+Architect retested B1 using two X servers sharing the session directory. Opening Right via group drop identified Right's external change before prompting. Left MCP returned KeepLeft under the same session at revision 1 with the sheet dirty. For B2 substituted Left's sheet under an open tab and restarted. Right reopened and the missing or replaced Left path was named. After changing membership offline, restart warned and opened the remaining named sheet for independent inspection.
+
+Accepted B on 923ed3a against af5e1de4. Workspace fmt, locked build, tests (921 passed, 20 ignored), Clippy all targets with warnings denied, both smoke scripts, parity and Windows GNU check passed. Independent package tests 198 passed, two ignored. Native Windows, macOS, Wayland, large group responsiveness, every alternate picker and preference combination and concurrent recent history across all types remain unverified. Group loading is synchronous. Recheck A and B with placement and transfers in C.

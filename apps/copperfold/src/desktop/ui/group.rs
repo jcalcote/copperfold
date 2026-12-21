@@ -6,9 +6,14 @@ use std::mem::{swap, take};
 use std::path::Path;
 
 mod review;
+pub(super) mod saved;
+
 pub(super) use review::Scope;
 #[derive(Default)]
 pub(super) struct Group {
+    pub replacement: Option<saved::Replacement>,
+    pub ready: bool,
+    pub template: bool,
     pub parked: HashMap<Id, Box<DesktopApp>>,
     pub order: Vec<Id>,
     pub focus: Option<Id>,
@@ -69,6 +74,7 @@ impl DesktopApp {
             .map(Self::session)
     }
     pub(super) fn focus_owner(&mut self, id: Id) {
+        self.free.workspace.focused = false;
         self.group.focus = Some(id);
         self.free.focus = None;
         if !self
@@ -126,11 +132,13 @@ impl DesktopApp {
         self.documents
             .nav
             .transfer(&mut next.documents.nav, |v| v.rebase(old, id));
+        swap(&mut self.group.template, &mut next.group.template);
         swap(&mut self.group, &mut next.group);
         swap(self, &mut *next);
         next.group.raise = None;
         next.group.selected = false;
         next.sync_navigation();
+        self.free.workspace.focused = false;
         self.group.focus = Some(id);
         self.group.parked.insert(old, next);
         self.sync_navigation();
@@ -225,7 +233,11 @@ impl DesktopApp {
         }
     }
     pub(super) fn projects(&mut self, ui: &mut egui::Ui) {
-        let row = ui.strong("Project Group 1");
+        let paths = self.ordered_paths();
+        let row = self.free.workspace.row(ui, &paths);
+        if row.clicked() || row.secondary_clicked() {
+            self.free.focus = None;
+        }
         row.context_menu(|ui| {
             if ui.button("Add Existing Project…").clicked() {
                 self.picker = Some(project_picker::Picker::recent(Some(
@@ -233,6 +245,7 @@ impl DesktopApp {
                 )));
                 ui.close();
             }
+            self.free.workspace.menu(ui, &mut self.free.requests);
             self.group_save_button(ui);
         });
         let active = self.session();
@@ -240,21 +253,26 @@ impl DesktopApp {
             self.group.order.push(active);
         }
         let focus = self.group.focus.unwrap_or(active);
-        if self.free.focus.is_some() {
+        if self.free.workspace.focused && self.free.focus.is_none() {
+            if ui.small_button("Save").clicked() {
+                self.free.workspace.save = Some(false)
+            }
+        } else if self.free.focus.is_some() {
             self.free.project_button(ui);
         } else if ui.small_button("Save").clicked() {
             self.save_focused();
         }
         self.search_box(ui);
         let search = self.documents.nav.search.clone();
+        let group_focus = self.free.workspace.focused;
         for id in self.group.order.clone() {
             let Some(a) = self.owner_mut(id) else {
                 continue;
             };
-            a.group.selected = focus == id;
+            a.group.selected = focus == id && !group_focus;
             a.documents.nav.search.clone_from(&search);
             ui.push_id(id, |ui| a.project_rows(ui));
-            if a.group.selected && focus != id {
+            if a.group.selected && (focus != id || self.free.workspace.focused) {
                 self.focus_owner(id);
             }
         }
@@ -352,6 +370,20 @@ impl DesktopApp {
             ui.close();
         }
     }
+    pub(super) fn ordered_paths(&self) -> Vec<std::path::PathBuf> {
+        if self.group.order.is_empty() {
+            return self.open_paths();
+        }
+        self.group
+            .order
+            .iter()
+            .filter_map(|id| {
+                self.editors()
+                    .find(|a| a.session() == *id)
+                    .map(|a| a.client.record.manifest_path.clone())
+            })
+            .collect()
+    }
     pub(super) fn open_paths(&self) -> Vec<std::path::PathBuf> {
         self.editors()
             .map(|a| a.client.record.manifest_path.clone())
@@ -366,8 +398,6 @@ impl DesktopApp {
                 ui.close();
             }
         });
-        if let Some(path) = startup::recent_menu(ui, &self.open_paths(), &mut self.picker) {
-            self.resolve = Some(project_picker::Resolve::new(path));
-        }
+        self.saved_menu(ui);
     }
 }

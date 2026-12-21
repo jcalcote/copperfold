@@ -1916,3 +1916,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Two routed Power IO copies with identical internal IDs retained separate J1 edits. Ctrl+S saved only the active sheet. Save All persisted both through reopen. An intervening client edit invalidated a pending discard. A separate background owner kept its unsaved change after a refused open.
 - **Interaction.** Mixed drop, Projects context commands on inactive owners, Ctrl+Alt+O with Ctrl and Shift selection across projects, Window menu, Ctrl+Tab, selective Close Documents and window exit exercised. Saved group lifecycle, extended recents and inter-project transfers remain open. Native Windows and macOS unverified.
+
+### W01 / PRJ-001 · Saved groups, history and restart · 2026-12-21
+
+[Public inventory G2 and G4](retro-02-groups.md) · [Linux X11 evidence](../verification/retro-02-groups.md).
+
+- **Design result.** Reopening a changed group with Save restored both project paths and the new J1 value. Replacement refused stale owners and preserved the prior session. Five ordered tabs and active selection survived restart. Replaced files and changed membership drew warnings. Partial Save All reported remaining work.
+- **Interaction.** Group context Save As, native File → Open Project Group, multi-file Ctrl+O, mixed drops, Ctrl selection and Open Selected Documents, nine indexed items, last-project close with a free file, Cancel, OS exit, independent restore options and startup Ctrl exercised. Save As needs a fresh name. Group load is synchronous. Native Windows, macOS and Wayland unverified. Integrated transfer, larger groups and alternate routes remain for C.

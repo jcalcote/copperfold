@@ -7,6 +7,8 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub reopen_group: bool,
+    pub restore_documents: bool,
     pub templates: templates::Settings,
     pub manager: bool,
     pub migration: bool,
@@ -33,6 +35,8 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            reopen_group: false,
+            restore_documents: false,
             templates: Default::default(),
             manager: true,
             migration: true,
@@ -338,7 +342,16 @@ impl StartupPreferences {
                             &self.saved.templates,
                         );
                     } else {
-                        ui.collapsing("General", |ui| self.draft.advanced(ui));
+                        ui.collapsing("General", |ui| {
+                            ui.checkbox(&mut self.draft.reopen_group, "Reopen Last Project Group");
+                            self.draft.advanced(ui)
+                        });
+                        ui.collapsing("View", |ui| {
+                            ui.checkbox(
+                                &mut self.draft.restore_documents,
+                                "Restore open documents",
+                            );
+                        });
                         self.draft.locations(ui);
                     }
                 });
@@ -350,6 +363,8 @@ impl StartupPreferences {
                     if self.show_templates {
                         self.draft.templates = Default::default()
                     } else {
+                        self.draft.reopen_group = false;
+                        self.draft.restore_documents = false;
                         self.draft.manager = true;
                         self.draft.migration = true;
                         self.draft.document_path.clear();
@@ -412,6 +427,7 @@ impl Preferences {
         match page {
             PreferencePage::Projects => self.click_mode = defaults.click_mode,
             PreferencePage::View => {
+                self.restore_documents = false;
                 self.last_tab = defaults.last_tab;
                 self.previous_close = defaults.previous_close;
                 self.middle_close = defaults.middle_close;
@@ -430,6 +446,7 @@ impl Preferences {
                 self.optimize_wires = defaults.optimize_wires;
             }
             PreferencePage::General => {
+                self.reopen_group = false;
                 self.manager = defaults.manager;
                 self.migration = defaults.migration;
                 self.directional_selection = defaults.directional_selection;
@@ -514,7 +531,7 @@ impl DesktopApp {
  ui.label("Single click");
  for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}
  }else if dialog.page==PreferencePage::View{
- ui.heading("View");
+ ui.heading("View");ui.checkbox(&mut draft.restore_documents,"Restore open documents");
  ui.checkbox(&mut draft.last_tab,"Ctrl+Tab switches to the last active document");
  ui.checkbox(&mut draft.previous_close,"Close switches to the last active document");
  ui.checkbox(&mut draft.middle_close,"Middle click closes document tab");
@@ -573,7 +590,7 @@ impl DesktopApp {
                                     ),
                                 );
                             } else if dialog.page == PreferencePage::General {draft.advanced(ui);
-                                ui.heading("General");
+                                ui.heading("General");ui.checkbox(&mut draft.reopen_group,"Reopen Last Project Group");
                                 ui.checkbox(
                                     &mut draft.numeric_unit_suffix,
                                     "Numeric part suffix (U1:1)",

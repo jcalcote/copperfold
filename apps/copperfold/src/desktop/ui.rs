@@ -1823,7 +1823,7 @@ impl DesktopApp {
                 }
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
-                if let Some(path) = startup::recent_menu(ui, &self.open_paths(), &mut self.picker) {self.resolve=Some(project_picker::Resolve::new(path));}
+                self.saved_menu(ui);
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
@@ -6556,7 +6556,7 @@ impl eframe::App for DesktopApp {
         if let Some(message) = &self.open_notice {
             let mut dismiss = false;
             egui::Panel::bottom("project_feedback").show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     dismiss = ui.button("Dismiss").clicked();
                     startup::notice(ui, message);
                 });
