@@ -15,6 +15,7 @@ pub(super) struct Registry {
     schematic: Option<Source>,
     pcb: Option<Source>,
     job: Option<Source>,
+    symbol: Option<Source>,
     footprint: Option<Source>,
     drawing: Option<Source>,
 }
@@ -351,6 +352,14 @@ impl Source {
 
 impl Settings {
     pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.symbol
+            && saved.registry.symbol.as_ref() != Some(source)
+        {
+            ensure!(
+                SymbolReview::read(&source.path)?.source == *source,
+                "Symbol default changed. Review it again."
+            );
+        }
         if let Some(source) = &self.registry.footprint
             && saved.registry.footprint.as_ref() != Some(source)
         {
@@ -430,6 +439,7 @@ impl Settings {
 pub(super) struct Editor {
     board: Option<BoardReview>,
     job: Option<JobReview>,
+    symbol: Option<SymbolReview>,
     footprint: Option<FootprintReview>,
     drawing: Option<DrawingReview>,
     preview: Option<Review>,
@@ -442,6 +452,8 @@ enum Action {
     Pick,
     PickBoard,
     PickJob,
+    PickSymbol,
+    RevokeSymbol,
     PickFootprint,
     RevokeFootprint,
     PickDrawing,
@@ -457,6 +469,10 @@ enum Action {
 fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
     ui.menu_button("Add", |ui| {
         ui.menu_button("From File", |ui| {
+            if ui.button("Symbol…").clicked() {
+                *choice = Some(Action::PickSymbol);
+                ui.close();
+            }
             if ui.button("Footprint…").clicked() {
                 *choice = Some(Action::PickFootprint);
                 ui.close();
@@ -483,7 +499,8 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
 
 impl Editor {
     pub(super) fn pending(&self) -> bool {
-        self.footprint.is_some()
+        self.symbol.is_some()
+            || self.footprint.is_some()
             || self.drawing.is_some()
             || self.job.is_some()
             || self.board.is_some()
@@ -493,6 +510,15 @@ impl Editor {
     fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
         self.error.clear();
         match action {
+            Action::PickSymbol => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Symbol", &["edaschlib"])
+                    .pick_file()
+                {
+                    self.symbol = Some(SymbolReview::read(&path)?);
+                }
+            }
+            Action::RevokeSymbol => s.registry.symbol = None,
             Action::PickFootprint => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Footprint", &["edapcblib"])
@@ -559,6 +585,22 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) -> Result<()> {
+        if let Some(review) = &self.symbol {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                let review = self.symbol.take().unwrap();
+                review.snapshot.verify(&review.source.path)?;
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.symbol = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Cancel preview").clicked() {
+                self.symbol = None;
+            }
+            return Ok(());
+        }
         if let Some(review) = &self.footprint {
             if std::mem::take(&mut self.reveal) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -677,7 +719,7 @@ impl Editor {
             let local = &browser.catalog.sheets;
             let mut paths = s.registry.registered.clone();
             paths.extend(local.iter().cloned());
-            let boards = paths.extract_if(.., |p| pcb(p)).collect::<Vec<_>>();
+
             if paths.is_empty() {
                 ui.weak("Use Defaults > Add for files outside the folder or inside projects.");
             }
@@ -761,41 +803,49 @@ impl Editor {
                     });
                 }
             }
-            if !boards.is_empty() {
-                ui.strong("Local · PCB · choose via Defaults > Add > From File");
-            }
-            for path in boards {
-                let registered = s.registry.registered.contains(&path);
-                let active = s.registry.pcb.as_ref().is_some_and(|s| s.path == path);
-                let origin = if local.contains(&path) {
-                    "Folder"
-                } else {
-                    "Registered"
-                };
-                ui.push_id(&path, |ui| {
-                    let row = ui.add(
-                        egui::Label::new(format!(
-                            "{}{} · {}",
-                            if active { "My Default · " } else { "" },
-                            origin,
-                            path.display()
-                        ))
-                        .wrap()
-                        .sense(egui::Sense::click()),
-                    );
-                    if registered && !active {
-                        row.context_menu(|ui| {
-                            if ui
-                                .button("Remove registration")
-                                .on_hover_text("Keep the source file")
-                                .clicked()
-                            {
-                                action = Some(Action::Forget(path.clone()));
-                                ui.close();
-                            }
-                        });
-                    }
-                });
+            for (label, predicate, source) in [
+                ("PCB", pcb as fn(&Path) -> bool, &s.registry.pcb),
+                ("Symbol", symbol, &s.registry.symbol),
+            ] {
+                let boards = paths.extract_if(.., |p| predicate(p)).collect::<Vec<_>>();
+                if !boards.is_empty() {
+                    ui.strong(format!(
+                        "Local · {label} · choose via Defaults > Add > From File"
+                    ));
+                }
+                for path in boards {
+                    let registered = s.registry.registered.contains(&path);
+                    let active = source.as_ref().is_some_and(|s| s.path == path);
+                    let origin = if local.contains(&path) {
+                        "Folder"
+                    } else {
+                        "Registered"
+                    };
+                    ui.push_id(&path, |ui| {
+                        let row = ui.add(
+                            egui::Label::new(format!(
+                                "{}{} · {}",
+                                if active { "My Default · " } else { "" },
+                                origin,
+                                path.display()
+                            ))
+                            .wrap()
+                            .sense(egui::Sense::click()),
+                        );
+                        if registered && !active {
+                            row.context_menu(|ui| {
+                                if ui
+                                    .button("Remove registration")
+                                    .on_hover_text("Keep the source file")
+                                    .clicked()
+                                {
+                                    action = Some(Action::Forget(path.clone()));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+                }
             }
         } else {
             ui.strong("Local · Document defaults");
@@ -822,6 +872,13 @@ impl Editor {
                     Action::PickJob,
                     Action::RevokeJob,
                     "No Output Job default · standard settings",
+                ),
+                (
+                    "Symbol",
+                    s.registry.symbol.as_ref().map(|s| &s.path),
+                    Action::PickSymbol,
+                    Action::RevokeSymbol,
+                    "No Symbol default · imperial 100 mil",
                 ),
                 (
                     "Footprint",
@@ -907,6 +964,42 @@ impl Editor {
 }
 
 use eda_model::footprint_view::{Profile, STANDARD};
+pub(super) fn symbol(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("edaschlib"))
+}
+struct SymbolReview {
+    source: Source,
+    snapshot: storage::Snapshot,
+    profile: SymbolOptions,
+}
+impl SymbolReview {
+    fn read(path: &Path) -> Result<Self> {
+        ensure!(
+            symbol(path) && path.is_absolute() && path.to_str().is_some(),
+            "Choose a local .edaschlib"
+        );
+        let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
+        let doc = eda_format::cfb::read_bytes(&snapshot.bytes)?;
+        let profile = eda_format::model_codec::editable_symbols(&doc)?.view.context("Open this library and apply Tools → Document Options, then Save As before registration")?;
+        Ok(Self {
+            source: Source {
+                path: path.into(),
+                fingerprint: snapshot.fingerprint()?,
+            },
+            snapshot,
+            profile,
+        })
+    }
+    fn summary(&self, ui: &mut egui::Ui) {
+        ui.strong("Symbol · General library options only");
+        ui.label(self.source.path.display().to_string());
+        ui.label("New schematic libraries and project component drafts. No IDs, pins, graphics, models or catalog data copied.");
+        let o = self.profile;
+        ui.label(format!("Snap {} · Visible {} · Border {} {:?} · Paper {:?} · Designator {} · Comment {} · Show Hidden Pins {}",crate::desktop::ui::symbol_library::spacing(o,o.snap_step,o.snap),crate::desktop::ui::symbol_library::spacing(o,o.visible_step,o.visible),o.border,o.border_color,o.paper,o.designator,o.comment,o.hidden));
+    }
+}
+use eda_model::symbol_view::Options as SymbolOptions;
 pub(super) fn footprint(path: &Path) -> bool {
     path.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("edapcblib"))
@@ -975,6 +1068,31 @@ impl FootprintReview {
     }
 }
 impl Settings {
+    pub(in crate::desktop::ui) fn symbol_default(&self) -> Result<Option<SymbolOptions>> {
+        let settings = Self::load()?;
+        ensure!(
+            settings.registry.symbol == self.registry.symbol
+                && settings.visibility == self.visibility,
+            "Preferences changed. Reopen Preferences."
+        );
+        if self.visibility == Visibility::Server {
+            return Ok(None);
+        }
+        let Some(source) = &self.registry.symbol else {
+            return Ok(None);
+        };
+        let review = SymbolReview::read(&source.path)
+            .with_context(|| format!("Cannot use {}", source.path.display()))?;
+        ensure!(
+            source == &review.source,
+            "Symbol default changed · review {} again",
+            source.path.display()
+        );
+        Ok(Some(review.profile))
+    }
+}
+
+impl Settings {
     pub(in crate::desktop::ui) fn footprint_default(&self) -> Result<Option<Profile>> {
         let settings = Self::load()?;
         ensure!(
@@ -1010,6 +1128,47 @@ mod tests {
         schematic::{DrawingKind, SheetGraphic, SymbolText, TextAnchor, ZoneOrigin},
     };
     use std::fs;
+
+    #[test]
+    fn symbol_library_default_registration() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("A.edaschlib");
+        let mut lib = fixture::power_io().symbols;
+        cfb::write(&path, &model_codec::encode_symbols(&lib)?)?;
+        assert!(SymbolReview::read(&path).is_err());
+        let v = SymbolOptions {
+            snap_step: 123456,
+            ..Default::default()
+        };
+        lib.view = Some(v);
+        lib.symbols[0].view = Some(Default::default());
+        cfb::write(&path, &model_codec::encode_symbols(&lib)?)?;
+        let review = SymbolReview::read(&path)?;
+        assert_eq!(review.profile, v);
+        let mut s = Settings::default();
+        s.registry.registered.insert(path.clone());
+        s.registry.symbol = Some(review.source);
+        s.validate_change(&Settings::default())?;
+        let mut restored: Settings = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        lib.view.as_mut().unwrap().cycle(true);
+        cfb::write(&path, &model_codec::encode_symbols(&lib)?)?;
+        assert!(restored.validate_change(&Settings::default()).is_err());
+        Editor::default().act(Action::RevokeSymbol, &mut restored)?;
+        assert!(restored.registry.registered.contains(&path) && path.exists());
+        let mut doc = model_codec::encode_symbols(&lib)?;
+        let header = &mut doc.streams.get_mut("Symbols/Data").unwrap()[0];
+        let mut json = serde_json::to_value(v)?;
+        json["snap_step"] = 0.into();
+        header.fields[0].bytes = serde_json::to_vec(&json)?;
+        cfb::write(&path, &doc)?;
+        assert!(SymbolReview::read(&path).is_err());
+        cfb::write(
+            &path,
+            &model_codec::encode_footprints(&fixture::power_io().footprints)?,
+        )?;
+        assert!(SymbolReview::read(&path).is_err());
+        Ok(())
+    }
 
     #[test]
     fn footprint_registration_uses_persisted_library_default() -> Result<()> {

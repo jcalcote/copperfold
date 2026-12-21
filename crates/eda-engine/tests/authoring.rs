@@ -87,6 +87,38 @@ fn create_place_transfer_roundtrip_and_reuse() {
         },
     )
     .unwrap();
+    // Change the symbol authoring environment on a transferred part.
+    let before = e.snapshot().clone();
+    let rev = part.symbol.import.as_ref().unwrap().revision.clone();
+    let mut edit = part.clone();
+    edit.symbol.import.as_mut().unwrap().revision = Id::new_v4().to_string();
+    edit.symbol.view = Some(eda_model::symbol_view::Options {
+        snap_step: 500000,
+        hidden: true,
+        ..Default::default()
+    });
+    part.symbol.view = edit.symbol.view;
+    let stale = e.revision();
+    e.execute(stale, save(edit.clone(), Some(rev.clone())))
+        .unwrap();
+    assert!(
+        e.execute(stale, save(edit.clone(), Some(rev.clone())))
+            .is_err()
+    );
+    edit.symbol.view.as_mut().unwrap().snap_step = 0;
+    assert!(e.execute(e.revision(), save(edit, Some(rev))).is_err());
+    assert_eq!(before.pcb, e.snapshot().pcb);
+    assert_eq!(before.schematic, e.snapshot().schematic);
+    assert_eq!(before.footprints, e.snapshot().footprints);
+    assert_eq!(
+        e.snapshot()
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == part.symbol.id),
+        Some(&part.symbol)
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("custom.edaproj");
     save_all(&path, e.snapshot()).unwrap();

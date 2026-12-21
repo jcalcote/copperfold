@@ -31,6 +31,7 @@ pub fn blank() -> LibraryPart {
     fp.pads[0].position.x = mm(-1.27);
     fp.pads[1].position.x = mm(1.27);
     let symbol = Symbol {
+        view: None,
         id: Id::new_v4(),
         name: "Custom".into(),
         unit: None,

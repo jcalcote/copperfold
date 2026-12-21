@@ -48,6 +48,11 @@ impl LibraryPart {
     }
 
     pub fn validate(&self) -> Result<()> {
+        for s in std::iter::once(&self.symbol).chain(&self.other_units) {
+            if let Some(v) = s.view {
+                v.validate().map_err(anyhow::Error::msg)?;
+            }
+        }
         for model in self.simulation_models() {
             crate::simulation::spice::definition(model)?;
         }

@@ -26,3 +26,4 @@ pub use schematic::{
 };
 pub use units::{Point, Unit, UnitError};
 pub mod footprint_view;
+pub mod symbol_view;

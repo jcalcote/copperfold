@@ -55,6 +55,7 @@ mod simulation;
 mod source_control;
 mod sourcing;
 mod stack;
+mod symbol_library;
 mod symbol_styles;
 mod variants;
 mod vertices;
@@ -596,8 +597,10 @@ pub struct DesktopApp {
     colors: colors::Colors,
     highlight_net: Option<Id>,
     library: Option<Box<footprint_library::Editor>>,
+    symbol_library: Option<Box<symbol_library::Editor>>,
+    new_symbol: bool,
     new_library: bool,
-    library_error: Option<(Option<footprint_library::Request>, String)>,
+    library_error: Option<footprint_library::Failure>,
     component_editor: Option<component_editor::Editor>,
     library_browser: LibraryBrowser,
     offline: offline::Browser,
@@ -889,6 +892,8 @@ impl DesktopApp {
             colors: Default::default(),
             highlight_net: None,
             library: None,
+            symbol_library: None,
+            new_symbol: false,
             new_library: false,
             library_error: None,
             component_editor: None,
@@ -1630,11 +1635,11 @@ impl DesktopApp {
                 if active && self.tab!=Tab::OutputJob && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
                     self.new_documents(ui);
-                    if ui.button("Library…").clicked(){self.new_library=true;ui.close();}
+                    if ui.button("Library…").clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
                     if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
                     if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
                     if ui.button("Component…").clicked(){
-                        self.footprint_request(footprint_library::Request::Component,false);ui.close();
+                        self.footprint_request(footprint_library::Request::Component);ui.close();
                     }
                     if !self.closing() && ui.button("Project…").clicked() {
                         self.new_project.begin(&mut self.new_project_open,&self.preferences.document_path);
@@ -1983,7 +1988,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
- if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard,false);ui.close();}
+ if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard);ui.close();}
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
  if active&&self.tab==Tab::Pcb{ui.menu_button("Via Stitching / Shielding",|ui|{
 self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
@@ -2462,7 +2467,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.status = e.to_string();
             }
             if ui.button("New Component…").clicked() {
-                self.footprint_request(footprint_library::Request::Component, false);
+                self.footprint_request(footprint_library::Request::Component);
             }
             if ui
                 .button("Open Part…")

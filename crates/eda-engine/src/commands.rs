@@ -3574,31 +3574,53 @@ pub(crate) fn apply_with_options(
                     .resolve_profile(view, previous.as_ref().map(|_| part.footprint.id))
                     .map_err(EngineError::LibraryImport)?;
                 part.footprint.details.view = Some(view);
-                if let Some(rev) = &previous
-                    && let Some(symbol) = state
-                        .symbols
-                        .symbols
-                        .iter()
-                        .find(|s| s.id == part.symbol.id)
-                    && let Some(mut old) = crate::library::authoring::open(state, symbol)
-                    && old
-                        .symbol
-                        .import
-                        .as_ref()
-                        .is_some_and(|o| &o.revision == rev)
-                    && old.footprint.details.view != part.footprint.details.view
-                {
-                    old.footprint
-                        .details
-                        .view
-                        .clone_from(&part.footprint.details.view);
-                    old.symbol.import.as_mut().unwrap().revision = part
-                        .symbol
-                        .import
-                        .as_ref()
-                        .map(|o| o.revision.clone())
-                        .unwrap_or_default();
-                    if old == *part {
+            }
+            if let Some(view) = part.symbol.view {
+                view.validate().map_err(EngineError::LibraryImport)?;
+            }
+            if let Some(rev) = &previous
+                && let Some(symbol) = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == part.symbol.id)
+                && let Some(mut old) = crate::library::authoring::open(state, symbol)
+                && old
+                    .symbol
+                    .import
+                    .as_ref()
+                    .is_some_and(|o| &o.revision == rev)
+                && (old.footprint.details.view != part.footprint.details.view
+                    || old.symbol.view != part.symbol.view)
+            {
+                let symbol_changed = old.symbol.view != part.symbol.view;
+                let footprint_changed = old.footprint.details.view != part.footprint.details.view;
+                old.symbol.view = part.symbol.view;
+                old.footprint
+                    .details
+                    .view
+                    .clone_from(&part.footprint.details.view);
+                old.symbol.import.as_mut().unwrap().revision = part
+                    .symbol
+                    .import
+                    .as_ref()
+                    .map(|o| o.revision.clone())
+                    .unwrap_or_default();
+                if old == *part {
+                    let mut objects = vec![];
+                    let mut documents = vec![];
+                    if symbol_changed {
+                        let s = state
+                            .symbols
+                            .symbols
+                            .iter_mut()
+                            .find(|s| s.id == old.symbol.id)
+                            .unwrap();
+                        s.view = part.symbol.view;
+                        objects.push(s.id);
+                        documents.push(state.symbols.id);
+                    }
+                    if footprint_changed {
                         let f = state
                             .footprints
                             .footprints
@@ -3606,8 +3628,10 @@ pub(crate) fn apply_with_options(
                             .find(|f| f.id == old.footprint.id)
                             .unwrap();
                         f.details.view = part.footprint.details.view;
-                        return Ok((vec![f.id], vec![state.footprints.id], vec![]));
+                        objects.push(f.id);
+                        documents.push(state.footprints.id);
                     }
+                    return Ok((objects, documents, vec![]));
                 }
             }
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())

@@ -800,11 +800,13 @@ pub(super) struct Wizard(
     pub Package,
     pub String,
     pub eda_model::footprint_view::Profile,
+    pub eda_model::symbol_view::Options,
     pub String,
 );
 impl DesktopApp {
     pub(super) fn package_dialog(&mut self, ctx: &egui::Context) {
-        let Some(Wizard(mut g, mut omit, view, mut error)) = self.package_wizard.take() else {
+        let Some(Wizard(mut g, mut omit, view, symbol, mut error)) = self.package_wizard.take()
+        else {
             return;
         };
         let mut cancel = false;
@@ -872,6 +874,7 @@ impl DesktopApp {
             }
             match packages::generate(&g) {
                 Ok(mut part) => {
+                    part.symbol.view = Some(symbol);
                     part.footprint.details.view = Some(view.clone());
                     let f = &part.footprint;
                     let (a, b) = eda_engine::geometry::footprint_bounds(f);
@@ -961,7 +964,7 @@ impl DesktopApp {
             }
         });
         if !cancel && !modal.should_close() {
-            self.package_wizard = Some(Wizard(g, omit, view, error))
+            self.package_wizard = Some(Wizard(g, omit, view, symbol, error))
         }
     }
 }

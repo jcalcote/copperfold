@@ -270,6 +270,7 @@ pub(super) fn discover(root: &Path) -> Catalog {
             || super::defaults::job(p)
             || super::defaults::drawing(p)
             || super::defaults::footprint(p)
+            || super::defaults::symbol(p)
     }) {
         let folder = path.parent().unwrap();
         if !*reserved

@@ -457,6 +457,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             }
         }
         symbols.push(Symbol {
+            view: None,
             unit: None,
             pin_name_offset: None,
             annotations: vec![],
@@ -552,6 +553,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         applied_constraints: vec![],
     };
     let symbols = SymbolLibrary {
+        view: None,
         solutions: vec![],
         swap_groups: Default::default(),
         catalog_parts: vec![],

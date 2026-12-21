@@ -81,6 +81,7 @@ pub fn display_symbol(symbol: &Symbol, iec: bool) -> Cow<'_, Symbol> {
         body.filled = old.filled;
     }
     Cow::Owned(Symbol {
+        view: None,
         artwork: d.lines,
         annotations: d.text,
         pin_name_offset: offset,

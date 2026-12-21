@@ -4,12 +4,14 @@ use super::*;
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
 use eda_format::{cfb, model_codec};
-use eda_model::{Footprint, FootprintLibrary, footprint_view::Profile};
+use eda_model::{
+    Footprint, FootprintLibrary, footprint_view::Profile, symbol_view::Options as SymbolOptions,
+};
 use std::path::{Path, PathBuf};
 
-struct LocalFile {
-    path: PathBuf,
-    snapshot: Snapshot,
+pub(super) struct LocalFile {
+    pub(super) path: PathBuf,
+    pub(super) snapshot: Snapshot,
 }
 impl LocalFile {
     fn read(path: PathBuf) -> Result<Self> {
@@ -21,7 +23,11 @@ impl LocalFile {
         let snapshot = Snapshot::read(&path, &mut (128 * 1024 * 1024))?;
         Ok(Self { path, snapshot })
     }
-    fn save(previous: Option<&Self>, path: &Path, doc: &cfb::NativeDocument) -> Result<Self> {
+    pub(super) fn save(
+        previous: Option<&Self>,
+        path: &Path,
+        doc: &cfb::NativeDocument,
+    ) -> Result<Self> {
         let parent = path.parent().context("Choose a local folder")?;
         eda_engine::export::reject_links(parent)?;
         let staged = tempfile::NamedTempFile::new_in(parent)?;
@@ -63,7 +69,7 @@ pub(super) struct Editor {
     message: String,
     discard: bool,
 }
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
 }
 impl Editor {
@@ -181,10 +187,53 @@ impl Editor {
 }
 #[derive(Clone, Copy)]
 pub(super) enum Request {
+    Symbol,
     Library,
     Blank,
     Wizard,
     Component,
+}
+/// The project keyboard dispatcher is suspended while a library is open.
+/// Leave text history to egui and process redo first since command shortcuts
+/// match additional Shift modifiers.
+pub(super) fn history<T>(
+    ui: &mut egui::Ui,
+    draft: &mut T,
+    undo: &mut Vec<T>,
+    redo: &mut Vec<T>,
+) -> bool {
+    use egui::{Key, Modifiers};
+    let key = if ui.ctx().egui_wants_keyboard_input() || ui.input(|i| i.pointer.primary_down()) {
+        None
+    } else {
+        ui.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                || i.consume_key(Modifiers::COMMAND, Key::Y)
+            {
+                Some(false)
+            } else if i.consume_key(Modifiers::COMMAND, Key::Z) {
+                Some(true)
+            } else {
+                None
+            }
+        })
+    };
+    let back = ui
+        .add_enabled(!undo.is_empty(), egui::Button::new("Undo"))
+        .clicked();
+    let forward = ui
+        .add_enabled(!redo.is_empty(), egui::Button::new("Redo"))
+        .clicked();
+    let (from, to) = if back || key == Some(true) {
+        (undo, redo)
+    } else if forward || key == Some(false) {
+        (redo, undo)
+    } else {
+        return false;
+    };
+    let Some(old) = from.pop() else { return false };
+    to.push(std::mem::replace(draft, old));
+    true
 }
 pub(super) fn tools(ui: &mut egui::Ui, request: &mut Option<Request>) {
     for (name, kind) in [
@@ -197,8 +246,48 @@ pub(super) fn tools(ui: &mut egui::Ui, request: &mut Option<Request>) {
         }
     }
 }
+pub(super) enum Failure {
+    Open(String),
+    Defaults(Request, Unavailable),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Unavailable {
+    symbol: Option<String>,
+    footprint: Option<String>,
+}
+
+/// Re-read both inputs on consent. A fault that appeared or changed after
+/// showing the warning needs a fresh decision before either draft is created.
+fn resolve_defaults(
+    symbol: Result<SymbolOptions>,
+    footprint: Result<Profile>,
+    consent: Option<&Unavailable>,
+) -> Result<(SymbolOptions, Profile), Unavailable> {
+    let failures = Unavailable {
+        symbol: symbol.as_ref().err().map(|e| format!("{e:#}")),
+        footprint: footprint.as_ref().err().map(|e| format!("{e:#}")),
+    };
+    if (symbol.is_err() || footprint.is_err()) && Some(&failures) != consent {
+        return Err(failures);
+    }
+    Ok((symbol.unwrap_or_default(), footprint.unwrap_or_default()))
+}
+
 impl DesktopApp {
     pub(super) fn library_file_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Open Schematic Library…").clicked() {
+            ui.close();
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Schematic Library", &["edaschlib"])
+                .pick_file()
+            {
+                match symbol_library::Editor::open(path) {
+                    Ok(e) => self.symbol_library = Some(Box::new(e)),
+                    Err(e) => self.library_error = Some(Failure::Open(format!("{e:#}"))),
+                }
+            }
+        }
         if ui.button("Open PCB Library…").clicked() {
             ui.close();
             if let Some(p) = rfd::FileDialog::new()
@@ -207,12 +296,25 @@ impl DesktopApp {
             {
                 match Editor::open(p) {
                     Ok(e) => self.library = Some(Box::new(e)),
-                    Err(e) => self.library_error = Some((None, format!("{e:#}"))),
+                    Err(e) => self.library_error = Some(Failure::Open(format!("{e:#}"))),
                 }
             }
         }
     }
-    pub(super) fn footprint_request(&mut self, kind: Request, fallback: bool) {
+    pub(super) fn footprint_request(&mut self, kind: Request) {
+        self.create_library_draft(kind, None)
+    }
+    fn create_library_draft(&mut self, kind: Request, consent: Option<&Unavailable>) {
+        let symbol = if matches!(kind, Request::Symbol | Request::Component)
+            || matches!(kind, Request::Wizard) && self.library.is_none()
+        {
+            self.preferences
+                .templates
+                .symbol_default()
+                .map(Option::unwrap_or_default)
+        } else {
+            Ok(SymbolOptions::default())
+        };
         let empty = FootprintLibrary::default();
         let lib = if let Some(e) = &self.library {
             &e.draft.lib
@@ -220,11 +322,10 @@ impl DesktopApp {
             self.state.as_ref().map_or(&empty, |s| &s.footprints)
         };
         let view = (|| -> Result<_> {
-            let preferred = if fallback {
-                Some(Profile::default())
-            } else {
-                self.preferences.templates.footprint_default()?
-            };
+            if matches!(kind, Request::Symbol) {
+                return Ok(Profile::default());
+            }
+            let preferred = self.preferences.templates.footprint_default()?;
             if matches!(kind, Request::Library) {
                 return Ok(preferred.unwrap_or_default());
             }
@@ -236,17 +337,21 @@ impl DesktopApp {
             )
             .map_err(anyhow::Error::msg)
         })();
-        let view = match view {
-            Ok(v) => v,
-            Err(err) => {
-                self.library_error = Some((Some(kind), format!("{err:#}")));
+        let (symbol, view) = match resolve_defaults(symbol, view, consent) {
+            Ok(pair) => pair,
+            Err(failures) => {
+                self.library_error = Some(Failure::Defaults(kind, failures));
                 return;
             }
         };
         match kind {
+            Request::Symbol => {
+                self.symbol_library = Some(Box::new(symbol_library::Editor::new(symbol)))
+            }
             Request::Library => self.library = Some(Box::new(Editor::new(view))),
             Request::Component => {
                 let mut part = eda_engine::library::authoring::blank();
+                part.symbol.view = Some(symbol);
                 part.footprint.details.view = Some(view);
                 self.component_editor = Some(component_editor::Editor::from_part(part, None));
             }
@@ -264,6 +369,7 @@ impl DesktopApp {
                     eda_engine::library::packages::Family::Bga.preset(),
                     String::new(),
                     view,
+                    symbol,
                     String::new(),
                 ))
             }
@@ -273,13 +379,28 @@ impl DesktopApp {
         if self.preferences_dialog.draft.is_some() || self.package_wizard.is_some() {
             return;
         }
-        if let Some((kind, msg)) = self.library_error.take() {
+        if let Some(failure) = self.library_error.take() {
             surface::dialog(ctx, "library error").show(ctx, |ui| {
                 ui.set_width(460.);
-                ui.label(&msg);
-                if let Some(k) = kind {
-                    if ui.button("Use standard layers").clicked() {
-                        self.footprint_request(k, true);
+                if let Failure::Defaults(k, errors) = &failure {
+                    if let Some(message) = &errors.symbol {
+                        ui.label(format!("Symbol · {message}"));
+                    }
+                    if let Some(message) = &errors.footprint {
+                        ui.label(format!("Footprint · {message}"));
+                    }
+
+                    if ui
+                        .button(
+                            if matches!(k, Request::Symbol | Request::Component | Request::Wizard) {
+                                "Use built-ins for unavailable defaults"
+                            } else {
+                                "Use standard layers"
+                            },
+                        )
+                        .clicked()
+                    {
+                        self.create_library_draft(*k, Some(errors));
                         return;
                     }
                     if ui.button("Preferences…").clicked() {
@@ -287,8 +408,11 @@ impl DesktopApp {
                         return;
                     }
                 }
+                if let Failure::Open(msg) = &failure {
+                    ui.label(msg);
+                }
                 if !ui.button("Cancel").clicked() {
-                    self.library_error = Some((kind, msg))
+                    self.library_error = Some(failure)
                 }
             });
             return;
@@ -297,15 +421,26 @@ impl DesktopApp {
             surface::dialog(ctx, "New Library").show(ctx, |ui| {
                 ui.heading("New Library");
                 ui.label("File · Local library");
-                let _ = ui.selectable_label(true, "PCB Library");
+                ui.selectable_value(&mut self.new_symbol, false, "PCB Library");
+                ui.selectable_value(&mut self.new_symbol, true, "Schematic Library");
                 if ui.button("Create").clicked() {
                     self.new_library = false;
-                    self.footprint_request(Request::Library, false)
+                    self.footprint_request(if self.new_symbol {
+                        Request::Symbol
+                    } else {
+                        Request::Library
+                    })
                 }
                 if ui.button("Cancel").clicked() {
                     self.new_library = false
                 }
             });
+            return;
+        }
+        if let Some(mut e) = self.symbol_library.take() {
+            if !e.show(ctx, self) {
+                self.symbol_library = Some(e);
+            }
             return;
         }
         let Some(mut e) = self.library.take() else {
@@ -319,7 +454,7 @@ impl DesktopApp {
         if !close {
             self.library = Some(e);
             if let Some(kind) = request {
-                self.footprint_request(kind, false)
+                self.footprint_request(kind)
             }
         }
     }
@@ -354,21 +489,9 @@ impl DesktopApp {
                     e.message = format!("{err:#}")
                 }
             }
-            if ui
-                .add_enabled(!e.undo.is_empty(), egui::Button::new("Undo"))
-                .clicked()
-            {
-                e.redo
-                    .push(std::mem::replace(&mut e.draft, e.undo.pop().unwrap()));
-                e.canvas = component_editor::Editor::new()
-            }
-            if ui
-                .add_enabled(!e.redo.is_empty(), egui::Button::new("Redo"))
-                .clicked()
-            {
-                e.undo
-                    .push(std::mem::replace(&mut e.draft, e.redo.pop().unwrap()));
-                e.canvas = component_editor::Editor::new()
+            if history(ui, &mut e.draft, &mut e.undo, &mut e.redo) {
+                e.canvas = component_editor::Editor::new();
+                e.message.clear();
             }
             if ui.button("Preferences…").clicked() {
                 self.open_template_preferences()
@@ -447,10 +570,15 @@ impl DesktopApp {
         }
     }
     pub(super) fn library_busy(&self) -> bool {
-        self.library.is_some() || self.new_library || self.library_error.is_some()
+        self.symbol_library.is_some()
+            || self.library.is_some()
+            || self.new_library
+            || self.library_error.is_some()
     }
     pub(super) fn request_library_discard(&mut self) {
-        if let Some(e) = &mut self.library {
+        if let Some(e) = &mut self.symbol_library {
+            e.discard = true;
+        } else if let Some(e) = &mut self.library {
             e.discard = true
         } else {
             self.new_library = false;
@@ -463,6 +591,82 @@ impl DesktopApp {
 mod tests {
     use super::*;
     use eda_model::footprint_view::{Layer, Mechanical, Style};
+    #[test]
+    fn library_defaults_require_consent_for_each_broken_input() {
+        let missing = || Err(anyhow::anyhow!("Missing settings"));
+        let broken = || Err(anyhow::anyhow!("Layer conflict"));
+        let mut profile = Profile::default();
+        profile.standard[0].visible = false;
+        let options = SymbolOptions {
+            snap_step: 500000,
+            ..Default::default()
+        };
+        let first = resolve_defaults(missing(), Ok(profile.clone()), None).unwrap_err();
+        assert!(first.symbol.is_some() && first.footprint.is_none());
+        let both = resolve_defaults(missing(), broken(), Some(&first)).unwrap_err();
+        assert!(both.symbol.is_some() && both.footprint.is_some());
+        assert_eq!(
+            both,
+            resolve_defaults(missing(), broken(), None).unwrap_err()
+        );
+        assert_eq!(
+            resolve_defaults(missing(), broken(), Some(&both)).unwrap(),
+            Default::default()
+        );
+        assert_eq!(
+            resolve_defaults(missing(), Ok(profile.clone()), Some(&first)).unwrap(),
+            (SymbolOptions::default(), profile)
+        );
+        let second = resolve_defaults(Ok(options), broken(), None).unwrap_err();
+        assert_eq!(
+            resolve_defaults(Ok(options), broken(), Some(&second)).unwrap(),
+            (options, Profile::default())
+        );
+    }
+    #[test]
+    fn library_history_keys_leave_text_focus_alone() {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let (mut draft, mut undo, mut redo) = (2, vec![1], vec![]);
+        for (key, shift, focus, expected) in [
+            (Key::Z, false, false, 1),
+            (Key::Y, false, false, 2),
+            (Key::Z, false, true, 2),
+            (Key::Z, false, false, 1),
+            (Key::Z, true, false, 2),
+        ] {
+            let modifiers = Modifiers {
+                ctrl: true,
+                command: true,
+                shift,
+                ..Default::default()
+            };
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        modifiers,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.text_edit_singleline(&mut String::new());
+                    if focus {
+                        r.request_focus()
+                    } else {
+                        r.surrender_focus()
+                    }
+                    history(ui, &mut draft, &mut undo, &mut redo);
+                },
+            )
+            .textures_delta
+            .clear();
+            assert_eq!(draft, expected);
+        }
+    }
     fn layer(number: u16) -> Layer {
         Layer {
             number,

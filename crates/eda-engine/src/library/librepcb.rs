@@ -724,6 +724,7 @@ impl LibrarySource for LibrePcb {
         let part = LibraryPart {
             other_units: vec![],
             symbol: Symbol {
+                view: None,
                 unit: None,
                 pin_name_offset: None,
                 annotations: vec![],

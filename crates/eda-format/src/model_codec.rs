@@ -244,9 +244,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
-        (3, "Symbols/Data", 23 | 24) => Some(&[1]),
+        (3, "Symbols/Data", 23..=25) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
         ]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
@@ -865,9 +865,52 @@ fn electrical_from_code(value: u16) -> Result<ElectricalType, FormatError> {
     }
 }
 
+use eda_model::symbol_view::Options as SymbolOptions;
+fn symbol_field(id: u16, options: SymbolOptions) -> Result<Field, FormatError> {
+    options.validate().map_err(FormatError::Invalid)?;
+    Ok(text(
+        id,
+        &serde_json::to_string(&options).map_err(|e| FormatError::Invalid(e.to_string()))?,
+    ))
+}
+fn symbol_options(row: &Record, id: u16) -> Result<SymbolOptions, FormatError> {
+    let options: SymbolOptions = serde_json::from_str(&read_text(row, id)?)
+        .map_err(|e| FormatError::Invalid(e.to_string()))?;
+    options.validate().map_err(FormatError::Invalid)?;
+    Ok(options)
+}
+
+/// A local authoring session cannot update opaque data safely (including
+/// unknown properties inside otherwise supported embedded JSON).
+pub fn editable_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError> {
+    let lib = decode_symbols(doc)?;
+    let mut ids = std::collections::HashSet::from([doc.id]);
+    if doc.id.is_nil()
+        || lib.symbols.is_empty()
+        || doc
+            .streams
+            .values()
+            .flatten()
+            .any(|r| r.tag != 25 && (r.id.is_nil() || !ids.insert(r.id)))
+        || encode_symbols(&lib)? != *doc
+    {
+        return Err(FormatError::Invalid(
+            "Empty, invalid or unsupported symbol library. Use an unmodified native library."
+                .into(),
+        ));
+    }
+    Ok(lib)
+}
 pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(3, model.id)?;
     doc.revision = model.revision;
+    if let Some(view) = model.view {
+        stream_mut(&mut doc, "Symbols/Data").push(record(
+            25,
+            model.id,
+            vec![symbol_field(1, view)?],
+        ));
+    }
     for group in &model.solutions {
         let json = serde_json::to_string(group).map_err(|e| FormatError::Invalid(e.to_string()))?;
         stream_mut(&mut doc, "Symbols/Data").push(record(24, group.id, vec![text(1, &json)]));
@@ -878,6 +921,9 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
     }
     for symbol in &model.symbols {
         let mut fields = vec![text(1, &symbol.name)];
+        if let Some(view) = symbol.view {
+            fields.push(symbol_field(22, view)?);
+        }
         if let Some(groups) = model.swap_groups.get(&symbol.id) {
             fields.push(text(
                 19,
@@ -1029,11 +1075,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         .filter(|row| row.tag == 20)
         .map(|row| {
             if let Some(bytes) = optional(row, 19, 5)? {
-                swap_groups.insert(
-                    row.id,
-                    serde_json::from_slice(bytes)
-                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
-                );
+                swap_groups.insert(row.id, library_json(bytes)?);
             }
             let annotations = match (optional(row, 15, 5)?, optional(row, 16, 5)?) {
                 (Some(_), Some(_)) => {
@@ -1044,6 +1086,9 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                 (plain, styled) => plain.or(styled),
             };
             Ok(Symbol {
+                view: optional(row, 22, 5)?
+                    .map(|_| symbol_options(row, 22))
+                    .transpose()?,
                 unit: read_optional_uuid(row, 10)?
                     .map(|family| {
                         Ok::<_, FormatError>(eda_model::schematic::SymbolUnit {
@@ -1057,23 +1102,23 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                 pin_name_offset: read_optional_number(row, 9)?,
                 artwork: vec![],
                 annotations: annotations
-                    .map(serde_json::from_slice)
-                    .transpose()
-                    .map_err(|e| FormatError::Invalid(e.to_string()))?
+                    .map(library_json)
+                    .transpose()?
                     .unwrap_or_default(),
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
-                        parameters: read_appearance(row, 20)?,
+                        parameters: optional(row, 20, 5)?
+                            .map(library_json)
+                            .transpose()?
+                            .unwrap_or_default(),
                         datasheet_pdf: optional(row, 21, 9)?.unwrap_or_default().to_vec(),
                         bodies: optional(row, 18, 5)?
-                            .map(serde_json::from_slice)
-                            .transpose()
-                            .map_err(|e| FormatError::Invalid(e.to_string()))?
+                            .map(library_json)
+                            .transpose()?
                             .unwrap_or_default(),
                         spice_models: optional(row, 17, 5)?
-                            .map(serde_json::from_slice)
-                            .transpose()
-                            .map_err(|e| FormatError::Invalid(e.to_string()))?
+                            .map(library_json)
+                            .transpose()?
                             .unwrap_or_default(),
                         source_notice: row
                             .fields
@@ -1081,10 +1126,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                             .any(|f| f.id == 14)
                             .then(|| read_text(row, 14))
                             .transpose()?,
-                        step_model: optional(row, 8, 5)?
-                            .map(serde_json::from_slice)
-                            .transpose()
-                            .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                        step_model: optional(row, 8, 5)?.map(library_json).transpose()?,
                         alternate_footprint_ids: if row.fields.iter().any(|f| f.id == 7) {
                             read_uuids(row, 7)?
                         } else {
@@ -1123,7 +1165,10 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         symbols[*index]
             .artwork
             .push(eda_model::schematic::SymbolStroke {
-                ink: read_appearance(row, 5)?,
+                ink: optional(row, 5, 5)?
+                    .map(library_json)
+                    .transpose()?
+                    .unwrap_or_default(),
                 id: row.id,
                 vertices: read_points(row, 3)?,
                 width: read_number(row, 4)?,
@@ -1140,18 +1185,14 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             .ok_or_else(|| FormatError::Invalid("orphan symbol pin".into()))?;
         symbols[*index].pins.push(Pin {
             additional_pad_numbers: optional(row, 12, 5)?
-                .map(serde_json::from_slice)
-                .transpose()
-                .map_err(|e| FormatError::Invalid(e.to_string()))?
+                .map(library_json)
+                .transpose()?
                 .unwrap_or_default(),
             shared: optional(row, 11, 1)?.is_some_and(|b| b == [1]),
             hidden_net: optional(row, 10, 5)?
                 .map(|_| read_text(row, 10))
                 .transpose()?,
-            inversion: optional(row, 9, 5)?
-                .map(serde_json::from_slice)
-                .transpose()
-                .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            inversion: optional(row, 9, 5)?.map(library_json).transpose()?,
             hidden: optional(row, 8, 1)?.is_some_and(|b| b == [1]),
             id: row.id,
             number: read_text(row, 2)?,
@@ -1163,8 +1204,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
     }
     let mut catalog_parts = Vec::new();
     for row in stream(doc, "Symbols/Data")?.iter().filter(|r| r.tag == 23) {
-        let part: eda_model::schematic::CatalogPart = serde_json::from_str(&read_text(row, 1)?)
-            .map_err(|e| FormatError::Invalid(e.to_string()))?;
+        let part: eda_model::schematic::CatalogPart = library_json(read_text(row, 1)?.as_bytes())?;
         if part.id != row.id {
             return Err(FormatError::Invalid(
                 "catalog part identity mismatch".into(),
@@ -1175,14 +1215,23 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
     let mut solutions = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for row in stream(doc, "Symbols/Data")?.iter().filter(|r| r.tag == 24) {
-        let group: eda_model::sourcing::Solutions = serde_json::from_str(&read_text(row, 1)?)
-            .map_err(|e| FormatError::Invalid(e.to_string()))?;
+        let group: eda_model::sourcing::Solutions = library_json(read_text(row, 1)?.as_bytes())?;
         if group.id != row.id || !seen.insert(group.id) {
             return Err(FormatError::Invalid("Invalid solution identity".into()));
         }
         solutions.push(group);
     }
+    let mut options = stream(doc, "Symbols/Data")?.iter().filter(|r| r.tag == 25);
+    let view = if let Some(r) = options.next() {
+        if r.id != doc.id || options.next().is_some() {
+            return Err(FormatError::Invalid("Invalid library options owner".into()));
+        }
+        Some(symbol_options(r, 1)?)
+    } else {
+        None
+    };
     Ok(SymbolLibrary {
+        view,
         solutions,
         swap_groups,
         catalog_parts,
@@ -1205,7 +1254,7 @@ fn validate_library(lib: &FootprintLibrary) -> Result<(), FormatError> {
 
 // Nested JSON is rewritten as a unit. Outer optional-field preservation cannot
 // rescue keys ignored by serde. Allow older records to omit newer defaults.
-fn footprint_json<T: serde::de::DeserializeOwned + serde::Serialize>(
+fn library_json<T: serde::de::DeserializeOwned + serde::Serialize>(
     bytes: &[u8],
 ) -> Result<T, FormatError> {
     fn retained(source: &serde_json::Value, encoded: &serde_json::Value) -> bool {
@@ -1230,7 +1279,7 @@ fn footprint_json<T: serde::de::DeserializeOwned + serde::Serialize>(
         )
     {
         return Err(FormatError::Invalid(
-            "Unsupported nested footprint data. Open with a compatible version.".into(),
+            "Unsupported nested library data. Open with a compatible version.".into(),
         ));
     }
     Ok(value)
@@ -1403,7 +1452,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
         .filter(|row| row.tag == 30)
         .map(|row| {
             let process_windows: Vec<eda_model::schematic::ProcessWindow> = optional(row, 2, 5)?
-                .map(footprint_json)
+                .map(library_json)
                 .transpose()?
                 .unwrap_or_default();
             if process_windows.iter().any(|w| !w.valid()) {
@@ -1413,23 +1462,23 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             }
             Ok(Footprint {
                 details: optional(row, 7, 5)?
-                    .map(footprint_json)
+                    .map(library_json)
                     .transpose()?
                     .unwrap_or_default(),
                 mask_artwork: optional(row, 6, 5)?
-                    .map(footprint_json)
+                    .map(library_json)
                     .transpose()?
                     .unwrap_or_default(),
                 paste_artwork: optional(row, 5, 5)?
-                    .map(footprint_json)
+                    .map(library_json)
                     .transpose()?
                     .unwrap_or_default(),
                 keepouts: optional(row, 4, 5)?
-                    .map(footprint_json)
+                    .map(library_json)
                     .transpose()?
                     .unwrap_or_default(),
                 holes: optional(row, 3, 5)?
-                    .map(footprint_json)
+                    .map(library_json)
                     .transpose()?
                     .unwrap_or_default(),
                 process_windows,
@@ -1489,7 +1538,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
                 .transpose()?,
             footprint_only: optional(row, 13, 1)?.is_some_and(|b| b == [1]),
             corner_radius: read_optional_number(row, 11)?,
-            process: optional(row, 12, 5)?.map(footprint_json).transpose()?,
+            process: optional(row, 12, 5)?.map(library_json).transpose()?,
             mask_expansion: read_optional_number(row, 10)?,
             id: row.id,
             number: read_text(row, 2)?,

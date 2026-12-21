@@ -30,6 +30,11 @@ enum ToolMode {
 }
 pub(super) struct Editor {
     pub(super) request: Option<footprint_library::Request>,
+    pub(super) general: Option<symbol_library::General>,
+    all_pins: bool,
+    pending_pin: bool,
+    new_symbol: bool,
+    locked: bool,
     layers: layers::Panel,
     draft: Draft,
     initial: Draft,
@@ -90,6 +95,11 @@ impl Editor {
         };
         Self {
             request: None,
+            general: None,
+            all_pins: false,
+            pending_pin: false,
+            new_symbol: false,
+            locked: false,
             layers: Default::default(),
             initial: draft.clone(),
             draft,
@@ -111,6 +121,10 @@ impl Editor {
     }
     fn build(&self) -> Result<LibraryPart> {
         let mut part = self.draft.part.clone();
+        if self.draft.source == self.initial.source && self.draft.mapping == self.initial.mapping {
+            lib::validate(&part)?;
+            return Ok(part);
+        }
         let o = part.symbol.import.as_mut().unwrap();
         o.spice_models.clear();
         if !self.draft.source.trim().is_empty() {
@@ -126,10 +140,15 @@ impl Editor {
         Ok(part)
     }
     fn reset_tool(&mut self) {
+        self.pending_pin = false;
         self.start = None;
         self.tool = ToolMode::Select;
     }
     fn contents(&mut self, ui: &mut egui::Ui, library: &eda_model::FootprintLibrary) {
+        if self.general.is_some() {
+            self.canvas(ui, false);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.heading("Component Editor");
             ui.label("Name");
@@ -241,8 +260,118 @@ impl Editor {
         }
         self.canvas(ui, standalone)
     }
+
+    pub(super) fn symbol(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut eda_model::Symbol,
+        view: &mut Option<eda_model::symbol_view::Options>,
+        locked: bool,
+    ) -> bool {
+        if self.draft.part.symbol.id != s.id {
+            self.reset_tool();
+            self.all_pins = false;
+            self.selected = usize::MAX;
+        }
+        self.locked = locked;
+        self.draft.part.symbol = s.clone();
+        self.draft.part.symbol.view = *view;
+        self.canvas(ui, true);
+        *view = self.draft.part.symbol.view;
+        if !locked {
+            self.draft.part.symbol.view = s.view;
+            *s = self.draft.part.symbol.clone();
+        }
+        std::mem::take(&mut self.new_symbol)
+    }
+    fn symbol_controls(&mut self, ui: &mut egui::Ui, standalone: bool) {
+        let mut o = self.draft.part.symbol.view.unwrap_or_default();
+        let old = o;
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Tools", |ui| {
+                if standalone && ui.button("New Component…").clicked() {
+                    self.new_symbol = true;
+                    ui.close();
+                }
+                if ui.button("Document Options…").clicked() {
+                    self.general = Some(symbol_library::General::new(o));
+                    self.reset_tool();
+                    ui.close();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                ui.checkbox(&mut o.hidden, "Show Hidden Pins");
+            });
+            if !self.locked {
+                ui.menu_button("Place", |ui| self.pin_menu(ui));
+            }
+            ui.checkbox(&mut self.all_pins, "Show All Pins")
+                .on_hover_text("Also enable View → Show Hidden Pins to inspect hidden pins");
+            if self.locked {
+                ui.label("Linked geometry · inspection only");
+            }
+        });
+        if !ui.ctx().egui_wants_keyboard_input() {
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::SHIFT, egui::Key::G) {
+                    o.cycle(true);
+                    self.pending_pin = false;
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::G) {
+                    o.cycle(false);
+                    self.pending_pin = false;
+                }
+                for _ in 0..i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::P) {
+                    if self.locked {
+                        break;
+                    }
+                    if self.pending_pin {
+                        self.reset_tool();
+                        self.tool = ToolMode::Terminal;
+                    } else {
+                        self.pending_pin = true;
+                    }
+                }
+            });
+        } else {
+            self.pending_pin = false;
+        }
+        if self.pending_pin {
+            ui.label("P · press P again to place a pin");
+        }
+        if old != o {
+            self.draft.part.symbol.view = Some(o)
+        }
+        if !(self.all_pins && o.hidden)
+            && self
+                .draft
+                .part
+                .symbol
+                .pins
+                .get(self.selected)
+                .is_some_and(|p| p.hidden)
+        {
+            self.selected = usize::MAX;
+        }
+    }
+    fn pin_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Pin     P, P").clicked() {
+            self.reset_tool();
+            self.tool = ToolMode::Terminal;
+            ui.close();
+        }
+    }
     fn canvas(&mut self, ui: &mut egui::Ui, standalone: bool) {
         let sch = self.tab == 0;
+        if sch {
+            if let Some(general) = &mut self.general {
+                if general.show(ui, &mut self.draft.part.symbol.view) {
+                    self.general = None;
+                }
+                return;
+            }
+            self.symbol_controls(ui, standalone);
+        }
+        let options = self.draft.part.symbol.view.unwrap_or_default();
         if !sch {
             ui.horizontal(|ui| {
                 ui.label("Footprint name");
@@ -253,6 +382,9 @@ impl Editor {
             });
         }
         ui.horizontal_wrapped(|ui| {
+            if self.locked {
+                return;
+            }
             for (mode, label) in [
                 (ToolMode::Select, "Select"),
                 (
@@ -266,7 +398,7 @@ impl Editor {
                     self.start = None;
                 }
             }
-            if standalone {
+            if standalone && !sch {
                 for (mode, label, empty) in [
                     (
                         ToolMode::Assembly,
@@ -287,13 +419,21 @@ impl Editor {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().slider_width = 80.;
-            ui.label("Grid");
-            ui.add(
-                egui::DragValue::new(&mut self.grid)
-                    .range(0.01..=10.)
-                    .speed(0.01)
-                    .suffix(" mm"),
-            );
+            if sch {
+                ui.label(format!(
+                    "Snap {} · Visible {}",
+                    symbol_library::spacing(options, options.snap_step, options.snap),
+                    symbol_library::spacing(options, options.visible_step, options.visible)
+                ));
+            } else {
+                ui.label("Grid");
+                ui.add(
+                    egui::DragValue::new(&mut self.grid)
+                        .range(0.01..=10.)
+                        .speed(0.01)
+                        .suffix(" mm"),
+                );
+            }
             ui.add(
                 egui::Slider::new(&mut self.zoom, 0.025..=8.)
                     .logarithmic(true)
@@ -305,7 +445,21 @@ impl Editor {
         });
         let (r, painter) =
             ui.allocate_painter(vec2(ui.available_width(), 244.), Sense::click_and_drag());
-        if standalone && self.tool == ToolMode::Select {
+        if sch && self.tool == ToolMode::Select {
+            r.context_menu(|ui| {
+                if standalone {
+                    ui.menu_button("Tools", |ui| {
+                        if ui.button("New Component…").clicked() {
+                            self.new_symbol = true;
+                            ui.close();
+                        }
+                    });
+                }
+                if !self.locked {
+                    ui.menu_button("Place", |ui| self.pin_menu(ui));
+                }
+            });
+        } else if standalone && self.tool == ToolMode::Select {
             r.context_menu(|ui| {
                 ui.menu_button("Tools", |ui| {
                     footprint_library::tools(ui, &mut self.request)
@@ -320,23 +474,58 @@ impl Editor {
             rect,
             3.,
             if sch {
-                rgb(Palette::get(&painter).paper)
+                rgb(options.paper)
             } else {
                 Color32::from_gray(16)
             },
         );
-        let mut spacing = self.grid as f32 * scale;
-        while spacing < 10. {
-            spacing *= 2.;
+        if sch {
+            if options.border {
+                painter.rect_stroke(
+                    rect,
+                    2.,
+                    Stroke::new(2., rgb(options.border_color)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let sym = &self.draft.part.symbol;
+            for (show, y, text) in [
+                (
+                    options.designator,
+                    8.,
+                    format!("{}?", sym.import.as_ref().map_or("U", |o| &o.prefix)),
+                ),
+                (options.comment, 26., sym.name.clone()),
+            ] {
+                if show {
+                    painter.text(
+                        rect.min + vec2(8., y),
+                        egui::Align2::LEFT_TOP,
+                        text,
+                        egui::FontId::proportional(14.),
+                        rgb(Palette::get(&painter).pin),
+                    );
+                }
+            }
         }
-        for i in 0..=(rect.width() / spacing) as i32 {
-            for j in 0..=(rect.height() / spacing) as i32 {
-                let p = center
-                    + vec2(
-                        (i - (rect.width() / spacing) as i32 / 2) as f32,
-                        (j - (rect.height() / spacing) as i32 / 2) as f32,
-                    ) * spacing;
-                painter.circle_filled(p, 1., Color32::GRAY);
+        let mut spacing = if sch {
+            length(options.visible_step.max(1)) as f32
+        } else {
+            self.grid as f32
+        } * scale;
+        if !sch || options.visible {
+            while spacing < 10. {
+                spacing *= 2.;
+            }
+            for i in 0..=(rect.width() / spacing) as i32 {
+                for j in 0..=(rect.height() / spacing) as i32 {
+                    let p = center
+                        + vec2(
+                            (i - (rect.width() / spacing) as i32 / 2) as f32,
+                            (j - (rect.height() / spacing) as i32 / 2) as f32,
+                        ) * spacing;
+                    painter.circle_filled(p, 1., Color32::GRAY);
+                }
             }
         }
         for dir in [vec2(7., 0.), vec2(0., 7.)] {
@@ -364,7 +553,13 @@ impl Editor {
                     highlight: None,
                 },
             );
+            let mut labels = std::collections::BTreeMap::<_, String>::new();
+            let mut selected = None;
             for (i, p) in part.symbol.pins.iter().enumerate() {
+                if p.hidden && !(options.hidden && self.all_pins) {
+                    targets.push(Pos2::new(f32::INFINITY, f32::INFINITY));
+                    continue;
+                }
                 let here = pos(p.position);
                 targets.push(here);
                 let edge = part
@@ -381,26 +576,24 @@ impl Editor {
                     .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
                     .unwrap_or(here);
                 painter.line_segment([here, edge], Stroke::new(1.5, color));
-                painter.circle_filled(
-                    here,
-                    4.,
-                    if i == self.selected {
-                        Color32::ORANGE
-                    } else {
-                        Color32::DARK_GREEN
-                    },
-                );
-                painter.text(
-                    here,
-                    egui::Align2::CENTER_BOTTOM,
-                    if p.name == p.number {
-                        p.number.clone()
-                    } else {
-                        format!("{}  {}", p.number, p.name)
-                    },
-                    egui::FontId::monospace(12.),
-                    color,
-                );
+                painter.circle_filled(here, 4., Color32::DARK_GREEN);
+                if i == self.selected {
+                    selected = Some(here);
+                }
+                append_pin_label(labels.entry((p.position.x, p.position.y)).or_default(), p);
+            }
+            if let Some(here) = selected {
+                painter.circle_filled(here, 4., Color32::ORANGE);
+            }
+            for ((x, y), text) in labels {
+                let here = pos(Point::new(x, y));
+                let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.), color);
+                let size = galley.size();
+                let mut corner = here - vec2(size.x / 2., size.y + 5.);
+                if corner.y < rect.top() {
+                    corner.y = here.y + 5.;
+                }
+                painter.galley(corner, galley, color);
             }
         } else {
             let view = part.footprint.details.view.clone().unwrap_or_default();
@@ -464,7 +657,18 @@ impl Editor {
         if r.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.reset_tool();
         }
-        let snap = |n: f32| mm((n as f64 / scale as f64 / self.grid).round() * self.grid);
+        let snap = |n: f32| {
+            let distance = n as f64 / scale as f64;
+            if !sch {
+                return mm((distance / self.grid).round() * self.grid);
+            }
+            let step = if options.snap {
+                options.snap_step.max(1)
+            } else {
+                1
+            };
+            (distance / length(step)).round() as i64 * step
+        };
         if let Some(mouse) = r.interact_pointer_pos().or_else(|| r.hover_pos()) {
             let at = Point::new(snap(mouse.x - center.x), snap(center.y - mouse.y));
             if let Some(a) = self.start {
@@ -484,14 +688,34 @@ impl Editor {
                 painter.circle_stroke(pos(at), 5., Stroke::new(1.5, Color32::ORANGE));
             }
             if self.tool == ToolMode::Select {
-                if r.clicked() || r.drag_started() {
+                if r.clicked() || r.drag_started_by(egui::PointerButton::Primary) {
                     let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(mouse);
-                    self.selected = targets
-                        .iter()
-                        .position(|p| p.distance(from) < 14.)
-                        .unwrap_or(usize::MAX);
+                    self.selected = if sch {
+                        let part = &self.draft.part;
+                        // Give the closest hotspot priority on fine grids. The
+                        // pin table disambiguates coincident hidden terminals.
+                        targets
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| p.distance(from) < 14.)
+                            .min_by(|(i, a), (j, b)| {
+                                a.distance(from).total_cmp(&b.distance(from)).then_with(|| {
+                                    part.symbol.pins[*i]
+                                        .hidden
+                                        .cmp(&part.symbol.pins[*j].hidden)
+                                })
+                            })
+                            .map(|(i, _)| i)
+                    } else {
+                        targets.iter().position(|p| p.distance(from) < 14.)
+                    }
+                    .unwrap_or(usize::MAX);
                 }
-                if r.dragged() && self.selected < targets.len() {
+                if !self.locked
+                    && r.dragged_by(egui::PointerButton::Primary)
+                    && self.selected < targets.len()
+                    && !(sch && self.draft.part.symbol.pins[self.selected].hidden)
+                {
                     if sch {
                         self.draft.part.symbol.pins[self.selected].position = at;
                     } else {
@@ -561,8 +785,12 @@ impl Editor {
                 }
             }
         }
-        ui.weak("Click to place. Drag a pin or pad with Select. Right-click ends placement. All dimensions in mm.");
-        if standalone {
+        if sch {
+            ui.weak("Click to place at the hotspot. Drag with Select. Right-click or Esc ends placement. Artwork in mm.");
+        } else {
+            ui.weak("Click to place. Drag a pin or pad with Select. Right-click ends placement. All dimensions in mm.");
+        }
+        if standalone && !sch {
             ui.collapsing("Pad and overlay properties", |ui| self.rows(ui));
         } else {
             self.rows(ui);
@@ -570,6 +798,7 @@ impl Editor {
     }
     fn rows(&mut self, ui: &mut egui::Ui) {
         let sch = self.tab == 0;
+        let options = self.draft.part.symbol.view.unwrap_or_default();
         let part = &mut self.draft.part;
         let mut remove = None;
         egui::ScrollArea::both()
@@ -586,7 +815,13 @@ impl Editor {
                             }
                             ui.end_row();
                             for (i, p) in part.symbol.pins.iter_mut().enumerate() {
+                                if p.hidden&&!(self.all_pins&&options.hidden){continue;}
                                 ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
+ if p.hidden||self.locked{
+ ui.label(&p.number);ui.label(&p.name);ui.label(format!("{:?}",p.electrical_type));
+ ui.label(symbol_library::display(p.position.x,options.metric).to_string());ui.label(symbol_library::display(p.position.y,options.metric).to_string());ui.label(p.required.to_string());
+ ui.label(if p.hidden{format!("Hidden · {}",p.hidden_net.as_deref().unwrap_or(""))}else{"Linked".into()});ui.end_row();continue;
+ }
                                 field(ui, &mut p.number, 44.);
                                 field(ui, &mut p.name, 92.);
                                 egui::ComboBox::from_id_salt(("type", i))
@@ -613,7 +848,10 @@ impl Editor {
                                             );
                                         }
                                     });
-                                xy(ui, &mut p.position);
+                                for n in [&mut p.position.x,&mut p.position.y]{
+ let mut x=symbol_library::display(*n,options.metric);
+ if ui.add(egui::DragValue::new(&mut x).speed(if options.metric{0.01}else{1.}).max_decimals(8).suffix(symbol_library::units(options.metric))).changed()&&x.is_finite()&&x.abs()<=symbol_library::display(mm(1000.),options.metric){*n=symbol_library::native(x,options.metric);}
+ }
                                 ui.checkbox(&mut p.required, "");
                                 if ui.button("Remove").clicked() {
                                     remove = Some(i);
@@ -682,6 +920,7 @@ impl Editor {
                         part.footprint.pads.remove(i);
                     }
                 }
+                if self.locked{return}
                 ui.collapsing(if sch { "Symbol artwork" } else { "Top overlay" }, |ui| {
                     if sch {
                         part.symbol.artwork.retain_mut(|s| {
@@ -935,6 +1174,19 @@ impl Editor {
             });
     }
 }
+fn append_pin_label(text: &mut String, p: &eda_model::Pin) {
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(&p.number);
+    if p.name != p.number {
+        text.push_str("  ");
+        text.push_str(&p.name);
+    }
+    if p.hidden {
+        text.push_str(" · hidden");
+    }
+}
 fn field(ui: &mut egui::Ui, text: &mut String, w: f32) {
     ui.add(egui::TextEdit::singleline(text).desired_width(w));
 }
@@ -996,21 +1248,29 @@ impl DesktopApp {
         let mut close = false;
         let empty = eda_model::FootprintLibrary::default();
         let stale = e.previous.is_some()
-            && self
-                .state
-                .as_ref()
-                .map_or(&empty, |s| &s.footprints)
-                .footprints
-                .iter()
-                .find(|f| f.id == e.initial.part.footprint.id)
-                != Some(&e.initial.part.footprint);
+            && (self.state.as_ref().and_then(|s| {
+                s.symbols
+                    .symbols
+                    .iter()
+                    .find(|x| x.id == e.initial.part.symbol.id)
+            }) != Some(&e.initial.part.symbol)
+                || self
+                    .state
+                    .as_ref()
+                    .map_or(&empty, |s| &s.footprints)
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == e.initial.part.footprint.id)
+                    != Some(&e.initial.part.footprint));
         let modal = surface::dialog(ctx, "custom_component");
         modal.show(ctx,|ui|{
             ui.set_width((ctx.content_rect().width()-50.).clamp(300.,900.));
             let before=e.draft.clone();
             let stacks=(e.undo.len(),e.redo.len());
             let height=(ctx.content_rect().height()-165.).clamp(180.,540.);
+            ui.set_max_height(height+100.);
             egui::ScrollArea::vertical().id_salt("part_editor").max_height(height).auto_shrink([false,false]).show(ui,|ui|e.contents(ui,self.state.as_ref().map_or(&empty,|s|&s.footprints)));
+            if e.general.is_some(){return}
             let down=ui.input(|i|i.pointer.primary_down());
             if !down{e.drag_recorded=false;}
             if before!=e.draft {e.message.clear();}
@@ -1033,7 +1293,8 @@ impl DesktopApp {
             }else{
                 ui.horizontal_wrapped(|ui|{
                     let save=ui.button("Save to Project").clicked() || ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::S));
-                    if save && stale{e.message="Footprint changed. Reopen the component or save a copy.".into();}
+                    if save && stale{e.message="Component changed. Reopen the component or save a copy.".into();}
+                    else if save && e.previous.is_some() && e.draft==e.initial{close=true;}
                     else if save {
                         match e.build(){
                             Err(err)=>e.message=err.to_string(),
@@ -1052,7 +1313,7 @@ impl DesktopApp {
                     let tip="Start an independent draft with new identifiers";
                     if ui.button("Save as Copy").on_hover_text(tip).clicked(){
                         lib::duplicate(&mut e.draft.part);
-                        e.previous=None;
+                        e.previous=None;e.all_pins=false;e.selected=usize::MAX;e.reset_tool();
                         e.draft.part.symbol.name.push_str(" Copy");
                         e.draft.part.footprint.name.push_str(" Copy");
                         e.undo.clear();e.redo.clear();
@@ -1079,6 +1340,66 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn symbol_library_hotkeys_and_hidden_selection() {
+        use egui::{Event, Key, Modifiers};
+        let mut editor = Editor::new();
+        let mut symbol = lib::blank().symbol;
+        symbol.pins[1].hidden = true;
+        symbol.pins[1].position = symbol.pins[0].position;
+        symbol.pins[1].hidden_net = Some("VCC".into());
+        let mut labels = String::new();
+        for pin in &symbol.pins {
+            append_pin_label(&mut labels, pin);
+        }
+        assert_eq!(labels, "1\n2 · hidden");
+        let original = symbol.clone();
+        let mut view = Some(eda_model::symbol_view::Options {
+            hidden: true,
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        let mut run = |editor: &mut Editor,
+                       keys: Vec<Key>,
+                       view: &mut Option<eda_model::symbol_view::Options>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1100., 800.))),
+                    events: keys
+                        .into_iter()
+                        .map(|key| Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.symbol(ui, &mut symbol, view, false);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        run(&mut editor, vec![], &mut view);
+        editor.selected = 1;
+        run(&mut editor, vec![Key::G], &mut view);
+        assert_eq!(editor.selected, usize::MAX);
+        assert_eq!(view.unwrap().snap_step, 100000);
+        editor.all_pins = true;
+        editor.selected = 1;
+        run(&mut editor, vec![Key::P, Key::P], &mut view);
+        assert!(editor.tool == ToolMode::Terminal);
+        assert_eq!(editor.selected, 1);
+        view.as_mut().unwrap().hidden = false;
+        run(&mut editor, vec![Key::Escape], &mut view);
+        assert!(editor.tool == ToolMode::Select);
+        assert_eq!(editor.selected, usize::MAX);
+        assert_eq!(symbol, original);
+    }
     #[test]
     fn footprint_panel_fits_library_canvas_with_many_layers() {
         use eda_model::footprint_view::{Layer, Mechanical, Profile, Style};

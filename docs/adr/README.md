@@ -97,3 +97,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0091](0091-local-job-defaults.md) | Preserve plotting intent across projects and reject nonportable Output Job references. |
 | [0092](0092-local-drawing-defaults.md) | Bind fabrication drawings to the destination stack independently of viewing direction. |
 | [0093](0093-footprint-library-views.md) | Separate the reusable footprint authoring profile from part geometry. |
+| [0094](0094-local-symbol-options.md) | Keep local symbol authoring settings independent of electrical definitions. |

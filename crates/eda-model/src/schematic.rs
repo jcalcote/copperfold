@@ -791,6 +791,8 @@ pub enum TextAnchor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::symbol_view::Options>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<SymbolUnit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_name_offset: Option<i64>,
@@ -1399,6 +1401,8 @@ pub struct CatalogPart {
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolLibrary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::symbol_view::Options>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solutions: Vec<crate::sourcing::Solutions>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

@@ -520,6 +520,7 @@ impl LibrarySource for Package {
                     "symbol has no pins or supported single-unit artwork"
                 );
                 symbols.push(Symbol {
+                    view: None,
                     unit: multi.then_some(eda_model::schematic::SymbolUnit {
                         family,
                         locked_by_default: body
@@ -811,6 +812,7 @@ pub(crate) fn mechanical_symbol(def: &Node) -> Result<Symbol> {
     let drawing = geometry::symbol(def, &id.to_string(), 1, 1)?;
     ensure!(!drawing.artwork.is_empty(), "Missing mechanical artwork");
     Ok(Symbol {
+        view: None,
         id,
         unit: None,
         name: def.atom(1)?.into(),
