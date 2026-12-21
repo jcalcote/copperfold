@@ -92,6 +92,14 @@ def main():
 
         move_span = "eda.schematic_move_wire_segment"
         schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+        parameters = schemas["eda.project_set_parameters"]
+        assert set(parameters["required"]) == {"expected_revision", "parameters"}
+        assert not parameters["additionalProperties"]
+        assert not parameters["properties"]["expected_revision"]["additionalProperties"]
+        item = parameters["properties"]["parameters"]["items"]
+        assert not item["additionalProperties"]
+        assert set(item["required"]) == {"name", "value"}
+        assert all(item["properties"][k]["maxLength"] == 255 for k in item["required"])
         stack = schemas["eda.pcb_set_stack"]["properties"]["stack"]
         assert stack["minItems"] == 2 and stack["maxItems"] == 64
         row = stack["items"]["properties"]
@@ -520,6 +528,22 @@ def main():
         label = variant_call("eda.schematic_place_net_label", edited["project_revision"],
                              position=anchor, sheet_id=part["sheet_id"], name="BUS[3..0]")
         assert label["error_code"] is None, label
+        assert project_result["result"]["parameters"] == []
+        params = "eda.project_set_parameters"
+        rev = label["project_revision"]
+        rows = [dict(name="Designer", value='  Å="Alex"  '), dict(name="Expr", value="")]
+        args = dict(expected_revision=rev, parameters=rows)
+        for invalid in (dict(args, extra=1), dict(args, expected_revision=dict(rev, extra=1)),
+                        dict(args, parameters=[dict(rows[0], extra=1)]),
+                        dict(args, parameters=[rows[0], dict(name="designer", value="")]),
+                        dict(args, parameters=[dict(name="Long", value="β"*256)])):
+            assert call(params, invalid)["error_code"]
+        assert call("eda.project_get", {})["project_revision"] == rev
+        update = call(params, args)
+        assert not update["error_code"], update
+        assert update["result"]["changed_document_ids"] == [project_id]
+        assert call(params, args)["error_code"]
+        assert call("eda.project_get", {})["result"]["parameters"] == rows
         saved = request("tools/call", {"name": "eda.project_save_all", "arguments": {}})["structuredContent"]
         assert saved["error_code"] is None, saved
         process.stdin.close()

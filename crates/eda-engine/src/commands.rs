@@ -322,6 +322,9 @@ pub enum Command {
         reason: String,
         enabled: bool,
     },
+    SetProjectParameters {
+        parameters: Vec<eda_model::parameters::Parameter>,
+    },
     SetErcMode {
         rule_id: String,
         mode: crate::reporting::ReportMode,
@@ -810,6 +813,8 @@ pub enum EngineError {
     InvalidCopperSelection,
     #[error("{0}")]
     InvalidVariant(String),
+    #[error("{0}")]
+    InvalidParameters(String),
     #[error("library import: {0}")]
     LibraryImport(String),
     #[error("{0}")]
@@ -863,6 +868,7 @@ impl EngineError {
             Self::Snippet(_) => "Snippet",
             Self::Hierarchy(_) => "Hierarchy",
             Self::InvalidVariant(_) => "InvalidVariant",
+            Self::InvalidParameters(_) => "InvalidParameters",
             Self::RouteEdit(_) => "RouteEdit",
             Self::Output(_) => "OutputJob",
             Self::Signal(_) => "Signal",
@@ -3046,6 +3052,13 @@ pub(crate) fn apply_with_options(
             enabled,
         } => {
             crate::reporting::set_waiver(state, key, reason, enabled)?;
+            Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
+        }
+        Command::SetProjectParameters { parameters } => {
+            state
+                .manifest
+                .set_parameters(&parameters)
+                .map_err(EngineError::InvalidParameters)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::SetErcMode { rule_id, mode } => {

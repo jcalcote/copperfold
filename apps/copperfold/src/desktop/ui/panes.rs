@@ -46,6 +46,7 @@ impl DesktopApp {
     ) -> captions::SheetHits {
         if let Some(sheet) = state.schematic.sheets.first() {
             sheet_page::draw(
+                &state.manifest,
                 painter,
                 view,
                 sheet,

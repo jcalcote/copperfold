@@ -1776,3 +1776,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - Result. Created two native starters, reopened both with clean ERC, DRC and empty ECO. Dirty save and retry, occupied destinations and foreign-file preservation have regression coverage.
 - Interaction. Startup New Project and both File → New → Project entries, folder picker and cancellation, path preview, invalid-name and collision recovery, Create, Projects and Recent Projects exercised. No local-root AD shortcut established. Windows and macOS unverified. Empty projects, parameters, default paths, template selection and constraint mode remain required under PRJ-001.
+
+## W01 · Local options and design parameters · 2026-12-21
+
+[Public sources and contract](retro-01-options.md) · [paired results](../verification/retro-01-options.md). Linux X11.
+
+- Result. Created and edited local parameters, saved and reopened a two-sheet project and checked resolved PDF text, stale rejection and undo/redo. Very long values can require zoom for legibility.
+- Interaction. Checked first-launch Preferences, desktop Default Locations, all three New entries, Project Options via menu, panel button, project context and idle schematic O, direct edits and properties, spreadsheet paste, Refresh, dirty ERC interlock and visible title updates. Windows/macOS, broader preferences, other parameter consumers and hosted sources remain unverified.

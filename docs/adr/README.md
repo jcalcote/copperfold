@@ -89,3 +89,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0083](0083-plot-drill-registration.md) | Couple Gerber and NC registration within a job and retain physical foil intent. |
 | [0084](0084-imported-bore-spacing.md) | Preserve nonplated hole clearance independently from mask and drill size. |
 | [0085](0085-local-starter-publication.md) | Publish the local starter without overwriting an occupied destination. |
+| [0086](0086-local-project-parameters.md) | Resolve project parameters in title fields without replacing stored expressions. |

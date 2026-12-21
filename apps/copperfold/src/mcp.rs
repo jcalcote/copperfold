@@ -33,6 +33,15 @@ fn coordinate_schema(description: &str) -> Value {
 }
 
 fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
+    if tool == "eda.project_set_parameters" {
+        let field = json!({"type":"string","maxLength":255,"pattern":r"^[^\x00-\x1F\x7F-\x9F]*$"});
+        let mut name = field.clone();
+        name["minLength"] = json!(1);
+        return json!({"type":"object","required":required,"additionalProperties":false,"properties":{
+            "expected_revision":{"type":"object","required":["session_id","sequence"],"additionalProperties":false,"properties":{"session_id":{"type":"string","format":"uuid"},"sequence":{"type":"integer","minimum":0}}},
+            "parameters":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","value"],"properties":{"name":name,"value":field}}}
+        }}).as_object().unwrap().clone();
+    }
     let mut properties = Map::new();
     for name in required {
         let kind = match *name {
@@ -727,6 +736,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.outputs_set_assembly","Enable or disable a supported assembly file in the Output Job.",vec!["expected_revision","output","enabled"]),
         ("eda.schematic_move_junction","Move an explicit schematic junction.",vec!["expected_revision","junction_id","position"]),
         ("eda.schematic_delete_junction","Remove an explicit schematic junction.",vec!["expected_revision","junction_id"]),
+        ("eda.project_set_parameters","Replace local project parameters in order. Unique names, case insensitive, no surrounding whitespace. Read current parameters via eda.project_get.",vec!["expected_revision","parameters"]),
         ("eda.project_set_erc_mode","Set ERC rule or pair_Input_Output (alphabetical electrical type names) to no_report, warning, error, fatal or inherit.",vec!["expected_revision","rule_id","mode"]),
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
@@ -1193,7 +1203,24 @@ impl EdaMcp {
  let sheets=s.schematic.sheets.iter().map(|sh|json!({"sheet":sh.id,"pairs":sh.pairs,"choices":signals::drawings(&s,sh.id)})).collect::<Vec<_>>();
  return Ok(CallToolResult::structured(json!({"swap_groups":s.symbols.swap_groups,"timing":s.pcb.board.timing,"paths":signals::timing::reports(&s),"plan":s.pcb.board.signals,"reports":signals::reports(&s),"candidates":signals::discover(&s.pcb,"_P","_N"),"sheets":sheets})));
  }
- "eda.project_get" => self.client.request(Operation::ProjectGet),
+ "eda.project_get" => {
+     let mut reply = self.client.request(Operation::ProjectGet).map_err(|e|e.to_string())?;
+     if let Some(result) = &mut reply.result {
+         let manifest: eda_model::Manifest = serde_json::from_value(result.clone()).map_err(|e|e.to_string())?;
+         result["parameters"] = json!(manifest.parameters()?);
+     }
+     Ok(reply)
+ },
+ "eda.project_set_parameters" => {
+     if args.len()!=2 || args.get("expected_revision").and_then(Value::as_object).is_none_or(|o|o.len()!=2) {
+         return Err("Expected only expected_revision (session_id, sequence) and parameters".into());
+     }
+     let expected = arg_revision(&mut args)?;
+     let rows = args.remove("parameters").ok_or("Missing parameters")?;
+     if rows.as_array().is_none_or(|rows|rows.iter().any(|r|!r.is_object())) { return Err("Expected an array of parameter objects".into()); }
+     let parameters = serde_json::from_value(rows).map_err(|e|e.to_string())?;
+     self.client.execute(expected, Command::SetProjectParameters{parameters})
+ },
             "eda.document_status" => self.client.request(Operation::DocumentStatus),
             "eda.pcb_resolve_rules"=>self.client.request(Operation::ResolveRules{net_id:arg_id(&args,"net_id")?,layer:serde_json::from_value(args.remove("layer").ok_or("missing layer")?).map_err(|e|e.to_string())?}),
             "eda.document_get" => self.client.request(Operation::DocumentGet { document_id: arg_id(&args, "document_id")? }),

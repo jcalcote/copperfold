@@ -24,7 +24,7 @@ Baseline 59bb19c. See parent contract and record. Contract 7ec9969 approved afte
 
 ### R01b · Local project options
 
-C4–5, parameter editing and default location. Required. Next detailed design after R01a.
+Baseline dcb40dc · [contract](../specs/retro-01-options.md) · [record](../verification/retro-01-options.md). C4–5. Contract e4aabd6 approved. Independent implementation review and architect acceptance passed. Continue R01c.
 
 ### R01c · Empty project and first documents
 

@@ -40,7 +40,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         let mut p = Page::new(sheet.name.clone(), size, print.color);
         p.id = Some(sheet.id);
         p.group(origin, z);
-        p.border(sheet, dims, i + 1, sheets.len());
+        p.border(&s.manifest, sheet, dims, i + 1, sheets.len());
         for g in &sheet.graphics {
             let [x, y] = xy(g.start);
             let [a, b] = xy(g.end);
@@ -233,7 +233,55 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     }
     Ok(pages)
 }
+/// Fit a title cell in physical page units. Reduce the type and wrap long
+/// unbroken identifiers, retaining every space on both sides of each break.
+pub fn title_lines(text: &str, width: f64, height: f64, max_size: f64) -> (Vec<&str>, f64) {
+    static FACE: std::sync::LazyLock<ttf_parser::Face<'static>> = std::sync::LazyLock::new(|| {
+        ttf_parser::Face::parse(epaint_default_fonts::UBUNTU_LIGHT, 0).expect("bundled Ubuntu")
+    });
+    let em = f64::from(FACE.units_per_em());
+    let advances: Vec<_> = text
+        .char_indices()
+        .map(|(index, c)| {
+            let advance = FACE
+                .glyph_index(c)
+                .and_then(|id| FACE.glyph_hor_advance(id))
+                .map_or(1., |n| f64::from(n) / em);
+            (index, advance)
+        })
+        .collect();
+    let mut count = 1;
+    loop {
+        let size = max_size.min(height / (1.35 * f64::from(count)));
+        let mut lines = vec![];
+        let mut start = 0;
+        let mut length = 0.;
+        for &(index, advance) in &advances {
+            // Reserve room for side bearings and kerning.
+            if index > start && (length + advance) * size * 1.1 > width {
+                lines.push(&text[start..index]);
+                start = index;
+                length = 0.;
+            }
+            length += advance;
+        }
+        lines.push(&text[start..]);
+        if lines.len() <= count as usize {
+            return (lines, size);
+        }
+        count += 1;
+    }
+}
+
 impl Page {
+    fn title_cell(&mut self, x: f64, center: f64, width: f64, text: &str, max_size: f64) {
+        let (lines, size) = title_lines(text, width, 6., max_size);
+        let first = center + size * 0.33 - (lines.len() - 1) as f64 * size * 0.675;
+        for (index, line) in lines.iter().enumerate() {
+            self.text([x, first + index as f64 * size * 1.35], line, size, INK);
+        }
+    }
+
     fn note(&mut self, n: &SymbolText, [x, y]: XY, rotation: u16) {
         let anchor = match n.horizontal {
             TextAnchor::Start => "start",
@@ -256,8 +304,15 @@ impl Page {
         self.text([0., v], &n.value, h, INK);
         self.end();
     }
-    fn border(&mut self, s: &Sheet, [w, h]: XY, i: usize, total: usize) {
-        let f = &s.page;
+    fn border(
+        &mut self,
+        manifest: &eda_model::Manifest,
+        s: &Sheet,
+        [w, h]: XY,
+        i: usize,
+        total: usize,
+    ) {
+        let f = manifest.resolved_page(&s.page);
         let [l, t, r, b] = f.margins.map(|n| n as f64 * MM);
         let (x, y) = (w - r, h - b);
         self.rect([l, t], [x - l, y - t], INK, "none");
@@ -291,7 +346,7 @@ impl Page {
             }
         }
         if f.title_block {
-            let title = if f.title.is_empty() {
+            let title = if s.page.title.is_empty() {
                 &s.name
             } else {
                 &f.title
@@ -302,15 +357,13 @@ impl Page {
             );
             self.rect([0., 0.], [77., 14.], INK, "white");
             self.line([0., 7.], [77., 7.], INK, 0.15);
-            self.text([1., 4.6], title, 3., INK);
-            self.text([60., 4.6], &format!("Rev {}", f.revision), 2.4, INK);
-            self.text(
-                [1., 11.6],
-                &format!("{}    {}", f.document_number, f.drawn_by),
-                2.4,
-                INK,
-            );
-            self.text([60., 11.6], &format!("{i} / {total}"), 2.4, INK);
+            self.svg.push_str(r#"<g xml:space="preserve">"#);
+            self.title_cell(1., 3.5, 56., title, 3.);
+            self.title_cell(60., 3.5, 16., &format!("Rev {}", f.revision), 2.4);
+            self.title_cell(1., 10.5, 34., &f.document_number, 2.4);
+            self.title_cell(37., 10.5, 20., &f.drawn_by, 2.4);
+            self.title_cell(60., 10.5, 16., &format!("{i} / {total}"), 2.4);
+            self.end();
             self.end();
         }
     }
@@ -481,5 +534,47 @@ impl Page {
             self.line([x, y1], [x1, y], RED, 0.5);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn long_parameter_title_lines_preserve_spaces_and_stay_inside_each_cell() {
+    use svg2pdf::usvg::Node;
+    let value = format!("  {}  ", "WW  W".repeat(50) + "W");
+    assert_eq!(value.len(), 255);
+    for width in [16., 20., 34., 56.] {
+        let mut page = Page::new("Title probe".into(), [77., 14.], Color::Color);
+        page.svg.push_str(r#"<g xml:space="preserve">"#);
+        page.title_cell(1., 3.5, width, &value, 3.);
+        page.end();
+        let tree = pdf::output_tree(&page.finish()).unwrap();
+        fn collect(node: &Node, width: f32, text: &mut String) {
+            match node {
+                Node::Group(group) => {
+                    for child in group.children() {
+                        collect(child, width, text)
+                    }
+                }
+                Node::Text(line) => {
+                    let bounds = line.abs_bounding_box();
+                    assert!(
+                        bounds.left() >= 0.
+                            && bounds.right() <= width + 1.
+                            && bounds.top() >= 0.
+                            && bounds.bottom() <= 7.,
+                        "{bounds:?}"
+                    );
+                    for chunk in line.chunks() {
+                        text.push_str(chunk.text());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut shaped = String::new();
+        for node in tree.root().children() {
+            collect(node, width as f32, &mut shaped);
+        }
+        assert_eq!(shaped, value);
     }
 }

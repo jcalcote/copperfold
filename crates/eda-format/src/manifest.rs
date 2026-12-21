@@ -261,7 +261,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     {
         return Err(FormatError::Invalid("multiple PCB documents".into()));
     }
-    Ok(Manifest {
+    let manifest = Manifest {
         id,
         name,
         format_version: 1,
@@ -270,10 +270,13 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         constraints,
         variants,
         extensions,
-    })
+    };
+    manifest.parameters().map_err(FormatError::Invalid)?;
+    Ok(manifest)
 }
 
 pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
+    manifest.parameters().map_err(FormatError::Invalid)?;
     let mut sections = manifest.extensions.clone();
     let mut project = BTreeMap::new();
     project.insert("format_version".into(), "1".into());

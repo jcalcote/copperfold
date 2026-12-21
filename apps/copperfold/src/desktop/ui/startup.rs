@@ -7,24 +7,31 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(super) struct NewProject {
+    edit_session: egui::Id,
     name: String,
     location: String,
     git: bool,
+    parameters: super::parameters::Grid,
     pub(super) error: String,
 }
 
+pub(super) fn default_parent() -> PathBuf {
+    directories::UserDirs::new()
+        .map(|d| {
+            d.document_dir()
+                .unwrap_or(d.home_dir())
+                .join("Copperfold Projects")
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
+}
 impl Default for NewProject {
     fn default() -> Self {
-        let location = directories::UserDirs::new()
-            .map(|d| {
-                d.document_dir()
-                    .unwrap_or(d.home_dir())
-                    .join("Copperfold Projects")
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
+        let location = default_parent();
         Self {
+            edit_session: egui::Id::unique(eda_model::Id::new_v4()),
             name: "New PCB Project".into(),
             git: false,
+            parameters: Default::default(),
             error: String::new(),
             location: location.display().to_string(),
         }
@@ -175,8 +182,11 @@ fn stage_project(
 impl NewProject {
     // Only explicit New Project actions start a fresh form. Recovery and
     // close review keep the user's request intact.
-    pub(super) fn begin(&mut self, open: &mut bool) {
+    pub(super) fn begin(&mut self, open: &mut bool, parent: &str) {
         *self = Self::default();
+        if !parent.is_empty() {
+            self.location = parent.into();
+        }
         self.choose_available_name();
         *open = true;
     }
@@ -246,6 +256,10 @@ impl NewProject {
     ) -> Result<PathBuf> {
         let path = self.destination()?;
         let mut state = eda_engine::fixture::empty_project(self.name.trim());
+        state
+            .manifest
+            .set_parameters(&self.parameters.rows)
+            .map_err(anyhow::Error::msg)?;
         let sheet = &mut state.schematic.sheets[0];
         sheet.width = format.width;
         sheet.height = format.height;
@@ -265,6 +279,67 @@ impl NewProject {
         Ok(())
     }
 
+    fn fields(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.label("Location  ·  Local Projects");
+            ui.label("Project Type  ·  PCB");
+            ui.strong("Copperfold starter");
+            ui.small("Schematic, PCB, symbol and footprint libraries and Output Job");
+        });
+        ui.label("Project name");
+        if ui
+            .add(egui::TextEdit::singleline(&mut self.name).id(self.edit_session.with("name")))
+            .changed()
+        {
+            self.error.clear();
+        }
+
+        let hint = "Copperfold creates a folder here with the project’s name and saves the project files inside it.";
+        ui.label("Parent folder").on_hover_text(hint);
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.location)
+                        .id(self.edit_session.with("location")),
+                )
+                .on_hover_text(hint)
+                .changed()
+            {
+                self.error.clear();
+            }
+            if ui.button("Browse…").on_hover_text(hint).clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .set_title("Choose parent folder")
+                    .pick_folder()
+            {
+                if let Some(parent) = p.to_str() {
+                    self.location = parent.into();
+                    self.error.clear();
+                } else {
+                    self.error = "Choose a folder with a UTF-8 path".into();
+                }
+            }
+        });
+        ui.checkbox(&mut self.git, "Use Git version control")
+                .on_hover_text("Use an enclosing repository or create a local one. Review and commit from Projects.");
+        ui.collapsing("Parameters", |ui| {
+            if self.parameters.create_ui(ui) {
+                self.error.clear();
+            }
+        });
+        let path = self.destination();
+        match &path {
+            Ok(p) => {
+                ui.label("Project file to create");
+                ui.label(p.display().to_string())
+            }
+            Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
+        };
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        }
+    }
+
     pub(super) fn dialog(&mut self, ctx: &egui::Context, open: &mut bool) -> bool {
         let mut create = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -276,45 +351,21 @@ impl NewProject {
                     cancel |= ui.button("×").on_hover_text("Close").clicked();
                 });
             });
-            ui.label("Local Projects · PCB");
-            ui.label("Project name");
-            if ui.text_edit_singleline(&mut self.name).changed() {
-                self.error.clear();
-            }
-
-            let hint = "Copperfold creates a folder here with the project’s name and saves the project files inside it.";
-            ui.label("Parent folder").on_hover_text(hint);
-            ui.horizontal(|ui| {
-                if ui.text_edit_singleline(&mut self.location).on_hover_text(hint).changed() {
-                    self.error.clear();
-                }
-                if ui.button("Browse…").on_hover_text(hint).clicked()
-                    && let Some(p) = rfd::FileDialog::new().set_title("Choose parent folder").pick_folder()
-                {
-                    if let Some(parent) = p.to_str() {
-                        self.location = parent.into();
-                        self.error.clear();
-                    } else {
-                        self.error = "Choose a folder with a UTF-8 path".into();
-                    }
-                }
-            });
-            ui.checkbox(&mut self.git, "Use Git version control")
-                .on_hover_text("Use an enclosing repository or create a local one. Review and commit from Projects.");
-            let path = self.destination();
-            match &path {
-                Ok(p) => {
-                    ui.label("Project file to create");
-                    ui.label(p.display().to_string())
-                },
-                Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
-            };
-            if !self.error.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 115.).max(100.))
+                .show(ui, |ui| {
+                    self.fields(ui);
+                });
+            let valid = eda_model::parameters::Parameter::validate(&self.parameters.rows);
+            if let Err(e) = &valid {
+                ui.colored_label(ui.visuals().warn_fg_color, e);
             }
             ui.horizontal(|ui| {
                 create = ui
-                    .add_enabled(path.is_ok(), egui::Button::new("Create"))
+                    .add_enabled(
+                        self.destination().is_ok() && valid.is_ok(),
+                        egui::Button::new("Create"),
+                    )
                     .clicked();
                 cancel |= ui.button("Cancel").clicked();
             });
@@ -377,6 +428,7 @@ pub(crate) struct Startup {
     new_project: NewProject,
     import_wizard: super::import_wizard::ImportWizard,
     creating: bool,
+    preferences: Option<super::preferences::StartupPreferences>,
     recent: Option<Vec<PathBuf>>,
     error: String,
 }
@@ -528,7 +580,10 @@ impl eframe::App for Startup {
                     ui.menu_button("New", |ui| {
                         if ui.button("Project…").clicked() {
                             self.error.clear();
-                            self.new_project.begin(&mut self.creating);
+                            self.new_project.begin(
+                                &mut self.creating,
+                                &Preferences::load().unwrap_or_default().document_path,
+                            );
                             ui.close();
                         }
                     });
@@ -540,12 +595,32 @@ impl eframe::App for Startup {
                 });
             });
         });
+        if self
+            .preferences
+            .as_mut()
+            .is_some_and(|p| p.closed(ui.ctx()))
+        {
+            self.preferences = None;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Projects");
+            ui.horizontal(|ui| {
+                ui.heading("Projects");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::preferences::preferences_button(ui).clicked() {
+                        match super::preferences::StartupPreferences::load() {
+                            Ok(p) => self.preferences = Some(p),
+                            Err(e) => self.error = e.to_string(),
+                        }
+                    }
+                });
+            });
             ui.horizontal(|ui| {
                 if ui.button("New Project…").clicked() {
                     self.error.clear();
-                    self.new_project.begin(&mut self.creating);
+                    self.new_project.begin(
+                        &mut self.creating,
+                        &Preferences::load().unwrap_or_default().document_path,
+                    );
                 }
                 open |= ui.button("Open Project…").clicked();
             });
@@ -599,13 +674,43 @@ mod tests {
     }
 
     #[test]
+    fn parameter_creation_uses_preference_once_and_discards_old_rows() {
+        use eda_model::parameters::Parameter;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_str().unwrap();
+        let mut form = NewProject::default();
+        let mut open = false;
+        form.begin(&mut open, path);
+        assert_eq!(form.location, path);
+        form.name = "Multivibrator".into();
+        form.parameters.rows = vec![
+            Parameter {
+                name: "Designer".into(),
+                value: "Me".into(),
+            },
+            Parameter {
+                name: "Revision".into(),
+                value: "B".into(),
+            },
+        ];
+        let saved = form.create(&Default::default()).unwrap();
+        assert_eq!(
+            load_project(&saved).unwrap().manifest.parameters().unwrap(),
+            form.parameters.rows
+        );
+        form.begin(&mut open, "");
+        assert!(form.parameters.rows.is_empty());
+        assert_eq!(form.location, NewProject::default().location);
+    }
+
+    #[test]
     fn fresh_request_resets_input_and_suggests_an_unused_name_without_writing() {
         let root = tempfile::tempdir().unwrap();
         let mut project = form(root.path(), "NUL");
         project.error = "previous failure".into();
         project.git = true;
         let mut open = false;
-        project.begin(&mut open);
+        project.begin(&mut open, "");
         assert!(open && !project.git && project.error.is_empty());
         assert_eq!(project.location, NewProject::default().location);
         assert!(project.name.starts_with("New PCB Project"));

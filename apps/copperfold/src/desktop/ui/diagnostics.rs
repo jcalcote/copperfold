@@ -1,5 +1,6 @@
 use super::*;
 use crate::desktop::surface;
+use eda_engine::reporting::{self, ReportMode};
 use eda_engine::reporting::{finding_key, unavailable, waivers};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -40,7 +41,8 @@ struct Report {
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
-    matrix: bool,
+    page: u8,
+    parameters: Option<parameters::Draft>,
     waiver: Option<(String, String, ProjectRevision)>,
     filter: String,
     hide_waived: bool,
@@ -583,84 +585,92 @@ impl DesktopApp {
 impl DesktopApp {
     pub(super) fn project_options(&mut self, ctx: &egui::Context) {
         if !self.show_project_options {
+            self.diagnostics.parameters = None;
             return;
         }
-        let Some(state) = self.state.as_ref() else {
+        let (Some(state), Some(revision)) = (self.state.as_ref(), self.revision) else {
             return;
         };
-        use eda_engine::reporting::{self, ReportMode};
         let mut change = None;
+        let mut apply = false;
+        let mut cancel = false;
+        let draft = self
+            .diagnostics
+            .parameters
+            .get_or_insert_with(|| parameters::Draft::new(revision, &state.manifest));
         surface::tool("Options for PCB Project")
+            .default_width(490.)
             .vscroll(true)
             .open(&mut self.show_project_options)
             .show(ctx, |ui| {
-                ui.horizontal(|ui|{
-                    ui.selectable_value(&mut self.diagnostics.matrix,false,"Error Reporting");
-                    ui.selectable_value(&mut self.diagnostics.matrix,true,"Connection Matrix");
+                ui.horizontal_wrapped(|ui| {
+                    for (page, label) in ["Error Reporting", "Connection Matrix", "Parameters"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        ui.selectable_value(&mut self.diagnostics.page, page as u8, label);
+                    }
                 });
                 ui.separator();
-                if self.diagnostics.matrix {
-                    ui.label("Pin pairs · Click to cycle severity. Right-click to inherit. A dot marks a custom cell.");
-                    ui.small("No-connect pins use Connected no-connect pins under Error Reporting.");
-                    egui::Grid::new("pin_matrix").striped(true).spacing([4.,3.]).show(ui,|ui|{
-                        ui.strong("Pin type");
-                        for j in 0..reporting::PIN_TYPES.len() {ui.add_sized([28.,20.],egui::Label::new(egui::RichText::new((j+1).to_string()).strong()));}
-                        ui.end_row();
-                        for (i,&a) in reporting::PIN_TYPES.iter().enumerate(){
-                            ui.label(format!("{}  {a:?}",i+1));
-                            for &b in &reporting::PIN_TYPES[..=i] {
-                                let (current,custom)=reporting::pair_mode(&state.manifest,a,b);
-                                let (mark,color,next)=match current{
-                                    ReportMode::NoReport|ReportMode::Inherit=>("–",Color32::GRAY,ReportMode::Warning),
-                                    ReportMode::Warning=>("W",Color32::YELLOW,ReportMode::Error),
-                                    ReportMode::Error=>("E",Color32::LIGHT_RED,ReportMode::Fatal),
-                                    ReportMode::Fatal=>("F",Color32::from_rgb(255,90,130),ReportMode::NoReport),
-                                };
-                                let cell=ui.add_sized([28.,20.],egui::Button::new(egui::RichText::new(format!("{mark}{}",if custom{"·"}else{""})).color(color))).on_hover_text(format!("{a:?} × {b:?} · {}",current.label()));
-                                if cell.clicked()||cell.secondary_clicked(){
-                                    change=Some(Command::SetErcMode{rule_id:reporting::pair_key(a,b),mode:if cell.secondary_clicked(){ReportMode::Inherit}else{next}});
-                                }
-                            }
-                            ui.end_row();
-                        }
+                if self.diagnostics.page == 2 {
+                    if draft.grid.options(ui) {
+                        *draft = parameters::Draft::new(revision, &state.manifest);
+                    }
+                } else {
+                    if draft.pending() {
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            "Apply parameters with OK or Cancel before editing ERC.",
+                        );
+                    }
+                    ui.add_enabled_ui(!draft.pending() && draft.revision == revision, |ui| {
+                        erc_controls(ui, state, self.diagnostics.page == 1, &mut change);
                     });
-                    ui.small("– No Report     W Warning     E Error     F Fatal Error");
-                    return;
                 }
-                egui::Grid::new("report_modes")
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong("Violation");
-                        ui.strong("Report Mode");
-                        ui.end_row();
-                        for &(rule, name) in reporting::ERC_RULES {
-                            let original = reporting::mode(&state.manifest, rule);
-                            let mut edited = original;
-                            ui.label(name);
-                            egui::ComboBox::from_id_salt(rule)
-                                .selected_text(edited.label())
-                                .show_ui(ui, |ui| {
-                                    for mode in [
-                                        ReportMode::NoReport,
-                                        ReportMode::Warning,
-                                        ReportMode::Error,
-                                        ReportMode::Fatal,
-                                    ] {
-                                        ui.selectable_value(&mut edited, mode, mode.label());
-                                    }
-                                });
-                            ui.end_row();
-                            if edited != original {
-                                change = Some(Command::SetErcMode {
-                                    rule_id: rule.into(),
-                                    mode: edited,
-                                });
-                            }
-                        }
-                    });
+                ui.separator();
+                ui.small("ERC changes apply immediately. Cancel discards parameter edits only.");
+                let valid = eda_model::parameters::Parameter::validate(&draft.grid.rows);
+                if let Err(e) = &valid {
+                    ui.colored_label(Color32::LIGHT_RED, e);
+                }
+                if draft.revision != revision {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Project changed. Copy your edits, then use Parameters · Refresh.",
+                    );
+                }
+                if !draft.error.is_empty() {
+                    ui.colored_label(Color32::LIGHT_RED, &draft.error);
+                }
+                ui.horizontal(|ui| {
+                    apply = ui
+                        .add_enabled(
+                            valid.is_ok() && draft.revision == revision,
+                            egui::Button::new("OK"),
+                        )
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
             });
-        if let Some(change) = change {
-            self.execute(change);
+        draft.grid.properties(ctx);
+        let pending = draft.pending();
+        if cancel || !self.show_project_options {
+            self.show_project_options = false;
+            self.diagnostics.parameters = None;
+        } else if apply {
+            let parameters = draft.grid.rows.clone();
+            if !pending || self.execute_result(Command::SetProjectParameters { parameters }) {
+                self.show_project_options = false;
+                self.diagnostics.parameters = None;
+            } else if let Some(d) = &mut self.diagnostics.parameters {
+                d.error = self.status.clone();
+            }
+        } else if let Some(change) = change
+            && !pending
+            && draft.revision == revision
+            && self.execute_result(change)
+        {
+            self.diagnostics.parameters = None;
         }
     }
 }
@@ -961,4 +971,101 @@ impl DesktopApp {
             self.diagnostics.waiver = Some((key, reason, rev));
         }
     }
+}
+
+fn erc_controls(
+    ui: &mut egui::Ui,
+    state: &ProjectState,
+    matrix: bool,
+    change: &mut Option<Command>,
+) {
+    if matrix {
+        ui.label("Pin pairs · Click to cycle severity. Right-click to inherit. A dot marks a custom cell.");
+        ui.small("No-connect pins use Connected no-connect pins under Error Reporting.");
+        egui::Grid::new("pin_matrix")
+            .striped(true)
+            .spacing([4., 3.])
+            .show(ui, |ui| {
+                ui.strong("Pin type");
+                for j in 0..reporting::PIN_TYPES.len() {
+                    ui.add_sized(
+                        [28., 20.],
+                        egui::Label::new(egui::RichText::new((j + 1).to_string()).strong()),
+                    );
+                }
+                ui.end_row();
+                for (i, &a) in reporting::PIN_TYPES.iter().enumerate() {
+                    ui.label(format!("{}  {a:?}", i + 1));
+                    for &b in &reporting::PIN_TYPES[..=i] {
+                        let (current, custom) = reporting::pair_mode(&state.manifest, a, b);
+                        let (mark, color, next) = match current {
+                            ReportMode::NoReport | ReportMode::Inherit => {
+                                ("–", Color32::GRAY, ReportMode::Warning)
+                            }
+                            ReportMode::Warning => ("W", Color32::YELLOW, ReportMode::Error),
+                            ReportMode::Error => ("E", Color32::LIGHT_RED, ReportMode::Fatal),
+                            ReportMode::Fatal => {
+                                ("F", Color32::from_rgb(255, 90, 130), ReportMode::NoReport)
+                            }
+                        };
+                        let cell = ui
+                            .add_sized(
+                                [28., 20.],
+                                egui::Button::new(
+                                    egui::RichText::new(format!(
+                                        "{mark}{}",
+                                        if custom { "·" } else { "" }
+                                    ))
+                                    .color(color),
+                                ),
+                            )
+                            .on_hover_text(format!("{a:?} × {b:?} · {}", current.label()));
+                        if cell.clicked() || cell.secondary_clicked() {
+                            *change = Some(Command::SetErcMode {
+                                rule_id: reporting::pair_key(a, b),
+                                mode: if cell.secondary_clicked() {
+                                    ReportMode::Inherit
+                                } else {
+                                    next
+                                },
+                            });
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.small("– No Report     W Warning     E Error     F Fatal Error");
+        return;
+    }
+    egui::Grid::new("report_modes")
+        .striped(true)
+        .show(ui, |ui| {
+            ui.strong("Violation");
+            ui.strong("Report Mode");
+            ui.end_row();
+            for &(rule, name) in reporting::ERC_RULES {
+                let original = reporting::mode(&state.manifest, rule);
+                let mut edited = original;
+                ui.label(name);
+                egui::ComboBox::from_id_salt(rule)
+                    .selected_text(edited.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            ReportMode::NoReport,
+                            ReportMode::Warning,
+                            ReportMode::Error,
+                            ReportMode::Fatal,
+                        ] {
+                            ui.selectable_value(&mut edited, mode, mode.label());
+                        }
+                    });
+                ui.end_row();
+                if edited != original {
+                    *change = Some(Command::SetErcMode {
+                        rule_id: rule.into(),
+                        mode: edited,
+                    });
+                }
+            }
+        });
 }

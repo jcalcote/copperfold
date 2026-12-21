@@ -214,7 +214,7 @@ impl Page {
     }
 }
 mod schematic;
-pub use schematic::{schematic_page, schematics};
+pub use schematic::{schematic_page, schematics, title_lines};
 fn rgb([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }

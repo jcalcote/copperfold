@@ -33,6 +33,17 @@ format_version = 1
 
 The actual fixture uses generated persistent UUIDs, not the illustration IDs. Required project keys are `format_version`, `id`, `name`, and `document_revision`. Required document keys are `kind`, `path`, and `format_version`. The manifest's `document_revision` is its persisted document revision; it increments when project settings or document references change, not when another document is saved. Allowed first-slice kinds are `schematic`, `pcb`, `symbol_library`, `footprint_library`, and `output_job`; one kind may appear more than once except PCB, which is unique in the first slice. Project-level constraint entries use `[constraint.<uuid>]` with required `rule_id`, `scope_kind`, `scope_id`, `value`, and `unit` keys; supported rules and legal units are defined in [rules.md](rules.md). An unknown section whose name starts `extension.` is preserved as raw key/value text when the manifest is rewritten; any other unknown section is `UnsupportedManifestSection`. A newer `format_version` opens read-only with `UnsupportedVersion`; it is never rewritten by an older application.
 
+### Local design parameters · 2026-12-20
+
+[PRJ-001 R01b](retro-01-options.md) reserves the optional section `[extension.copperfold.parameters]`. Its only key `rows` holds a JSON string containing an ordered JSON array of objects with string fields `name` and `value`. Keeping both fields in the payload allows quotes and equals signs in names. A missing section means no parameters. Removing the last parameter removes this section. Unrelated extension sections survive edits.
+
+```ini
+[extension.copperfold.parameters]
+rows = "[{\"name\":\"Designer\",\"value\":\"Alex\"}]"
+```
+
+Both fields allow at most 255 Unicode scalar values and exclude control characters. Names must be nonempty, without outer whitespace, and unique after Unicode lowercasing. Values may be empty. Reading and writing both validate the complete list. Schematic page fields retain their source text, including whole-field expressions such as `=Designer`. The canvas and published page resolve one level in title, number, revision and drawn-by using the same lowercase comparison. Missing matches display the expression.
+
 ## CFB document container, version 1
 
 Integrity entries identify streams by their full path relative to the CFB root. Copperfold uses `/` between storage names on every platform, including Windows. For example, `Pins/Data` and `Pads/Data` identify distinct streams. An unlisted stream fails validation even when its leaf name matches a listed stream.

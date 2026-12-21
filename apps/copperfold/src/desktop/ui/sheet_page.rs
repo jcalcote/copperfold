@@ -286,6 +286,7 @@ pub(super) fn on_border(view: &View, sheet: &Sheet, pos: Pos2) -> bool {
     page.expand(3.).contains(pos) && !frame.shrink(3.).contains(pos)
 }
 pub(super) fn draw(
+    manifest: &eda_model::Manifest,
     p: &egui::Painter,
     view: &View,
     sheet: &Sheet,
@@ -376,6 +377,7 @@ pub(super) fn draw(
         }
     }
     if sheet.page.title_block {
+        let page = manifest.resolved_page(&sheet.page);
         let size = Vec2::new(
             (77. * scale).min(frame.width()),
             (14. * scale).min(frame.height()),
@@ -385,7 +387,7 @@ pub(super) fn draw(
         let title = if sheet.page.title.is_empty() {
             &sheet.name
         } else {
-            &sheet.page.title
+            &page.title
         };
         let cell = |x0: f32, x1: f32, y0: f32, y1: f32, caption: &str, value: &str| {
             let rect = Rect::from_min_max(
@@ -403,37 +405,45 @@ pub(super) fn draw(
                 egui::FontId::proportional((scale * 1.8).clamp(1., 60.)),
                 ink,
             );
-            cp.text(
-                Pos2::new(x, y0 + scale * 2.45),
-                egui::Align2::LEFT_TOP,
+            // Shape at a legible font size, then scale the mesh. This also
+            // fits values that would require a sub-pixel font at sheet zoom.
+            let (lines, _) = eda_engine::publishing::title_lines(
                 value,
-                egui::FontId::proportional((scale * 3.1).clamp(1., 100.)),
-                ink,
+                f64::from((x1 - x0) * 77. - 2.),
+                4.,
+                3.1,
             );
+            let galley = cp.layout_no_wrap(lines.join("\n"), egui::FontId::proportional(32.), ink);
+            let y = y0 + rect.height() * 0.35;
+            let fit = ((rect.right() - x - scale * 0.9) / galley.size().x)
+                .min((rect.bottom() - y - scale * 0.2) / galley.size().y)
+                .min(scale * 3.1 / 32.);
+            if fit > 0. && !value.is_empty() {
+                let mut shape = egui::epaint::TextShape::new(Pos2::ZERO, galley, ink);
+                shape.transform(egui::emath::TSTransform::new(Vec2::new(x, y), fit));
+                cp.add(shape);
+            }
         };
         cell(0., 0.76, block.top(), row, "TITLE", title);
-        cell(0.76, 1., block.top(), row, "REVISION", &sheet.page.revision);
-        let number = &sheet.page.document_number;
+        cell(0.76, 1., block.top(), row, "REVISION", &page.revision);
+        let number = &page.document_number;
         cell(
             0.,
             0.47,
             row,
             block.bottom(),
-            if number.is_empty() {
+            if sheet.page.document_number.is_empty() {
                 "DOCUMENT"
             } else {
                 "NUMBER"
             },
-            if number.is_empty() { file } else { number },
+            if sheet.page.document_number.is_empty() {
+                file
+            } else {
+                number
+            },
         );
-        cell(
-            0.47,
-            0.76,
-            row,
-            block.bottom(),
-            "DRAWN BY",
-            &sheet.page.drawn_by,
-        );
+        cell(0.47, 0.76, row, block.bottom(), "DRAWN BY", &page.drawn_by);
         cell(
             0.76,
             1.,

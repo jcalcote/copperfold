@@ -1,5 +1,6 @@
 pub mod ids;
 pub mod outputs;
+pub mod parameters;
 pub mod pcb;
 pub mod physical;
 pub mod placement;

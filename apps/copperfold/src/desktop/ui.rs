@@ -81,6 +81,7 @@ mod drill_plots;
 mod exchange;
 mod pad_masks;
 mod panel_groups;
+mod parameters;
 mod pcb_workspace;
 mod plot_setup;
 mod preferences;
@@ -1198,7 +1199,9 @@ impl DesktopApp {
         if self.documents.hierarchy.compiled.is_some()
             && !matches!(
                 command,
-                Command::ApplyEco { .. } | Command::SetDocumentation { .. }
+                Command::ApplyEco { .. }
+                    | Command::SetDocumentation { .. }
+                    | Command::SetProjectParameters { .. }
             )
             && !matches!(&command,Command::SetSchematicAppearance{edits} if edits.iter().all(|e|matches!(e,eda_engine::appearance::Edit::Net{..}|eda_engine::appearance::Edit::ClearNets)))
         {
@@ -1577,7 +1580,7 @@ impl DesktopApp {
                         self.component_editor=Some(component_editor::Editor::new());ui.close();
                     }
                     if !self.closing() && ui.button("Project…").clicked() {
-                        self.new_project.begin(&mut self.new_project_open);
+                        self.new_project.begin(&mut self.new_project_open,&self.preferences.document_path);
                         ui.close();
                     }
                 });
@@ -2086,6 +2089,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if ui.small_button("Validate Project").clicked() {
                 self.check(Operation::ErcRun);
             }
+            if ui
+                .add_enabled(
+                    self.documents.focus.is_none(),
+                    egui::Button::new("Project Options…").small(),
+                )
+                .on_disabled_hover_text("Select the project name below to edit Project Options")
+                .clicked()
+            {
+                self.show_project_options = true;
+            }
             let project = ui.selectable_label(
                 self.documents.focus.is_none(),
                 egui::RichText::new(label).strong(),
@@ -2094,6 +2107,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                if ui.button("Project Options…").clicked() {
+                    self.show_project_options = true;
+                    ui.close();
+                }
                 self.release_button(ui);
                 if ui.button("Variants…").clicked() {
                     self.variants.open_all();
@@ -5552,6 +5569,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.eco = None;
         self.eco_view = Default::default();
         self.diagnostics = Default::default();
+        self.show_project_options = false;
         self.constraint_net = None;
         self.sch_nets = Default::default();
         self.drill_group = None;
@@ -5856,6 +5874,48 @@ impl DesktopApp {
             self.placement_paused = false;
         }
         if self.jump.open || self.zoom_open || self.similar.seed.is_some() {
+            return;
+        }
+        let menu = egui::Id::unique("schematic options menu");
+        if self.tab.is_schematic()
+            && self.tool == Tool::Select
+            && !self.dragging
+            && !self.place_accelerator
+            && !self.jump.open
+            && !self.zoom_open
+            && self.similar.seed.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::O))
+        {
+            let position = ui
+                .ctx()
+                .pointer_latest_pos()
+                .unwrap_or(ui.ctx().content_rect().center());
+            ui.ctx().data_mut(|d| d.insert_temp(menu, position));
+            egui::Popup::open_id(ui.ctx(), menu);
+        }
+        if egui::Popup::is_id_open(ui.ctx(), menu) {
+            egui::Popup::new(
+                menu,
+                ui.ctx().clone(),
+                ui.ctx()
+                    .data(|d| d.get_temp::<Pos2>(menu))
+                    .unwrap_or(ui.ctx().content_rect().center()),
+                ui.layer_id(),
+            )
+            .open_memory(None)
+            .show(|ui| {
+                if ui.button("Preferences…").clicked() {
+                    self.open_preferences();
+                    ui.close();
+                }
+                if ui.button("Project Options…").clicked() {
+                    self.show_project_options = true;
+                    ui.close();
+                }
+            });
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
@@ -6211,6 +6271,7 @@ impl eframe::App for DesktopApp {
             && self.styles.is_none()
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
+            && !self.show_project_options
         {
             if !waiting_for_board
                 && !self.documents.tabs.is_empty()

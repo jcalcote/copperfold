@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub document_path: String,
     pub routing_strategies:
         std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
     pub route_favorites: Vec<[String; 3]>,
@@ -25,6 +26,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            document_path: String::new(),
             routing_strategies: Default::default(),
             route_favorites: vec![],
             palette: Palette::default(),
@@ -169,6 +171,120 @@ impl Preferences {
         Ok(())
     }
 }
+
+fn locations_label(draft: &Preferences, saved: &Preferences) -> &'static str {
+    if draft.document_path == saved.document_path {
+        "Default Locations"
+    } else {
+        "Default Locations *"
+    }
+}
+
+impl Preferences {
+    fn validate_location(&self) -> anyhow::Result<()> {
+        let path = std::path::Path::new(&self.document_path);
+        if self.document_path.is_empty() {
+            return Ok(());
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let writable = {
+            use rustix::fs::{Access, access};
+            access(path, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+        };
+        // Windows directory read-only bits control shell customization.
+        // The staging operation performs the actual create/access check.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let writable = true;
+        anyhow::ensure!(
+            path.is_absolute() && path.is_dir() && path.read_dir().is_ok() && writable,
+            "Document Path · Choose an existing writable folder with an absolute path, or clear for default"
+        );
+        Ok(())
+    }
+    fn locations(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Default Locations");
+        ui.label("Document Path");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.document_path).desired_width(ui.available_width()),
+        );
+        if ui.button("Browse…").clicked()
+            && let Some(folder) = rfd::FileDialog::new()
+                .set_title("Document Path")
+                .pick_folder()
+        {
+            if let Some(path) = folder.to_str() {
+                self.document_path = path.into();
+            } else {
+                rfd::MessageDialog::new()
+                    .set_description("Choose a folder with a UTF-8 path")
+                    .show();
+            }
+        }
+        ui.small(format!(
+            "Leave blank for {}",
+            super::startup::default_parent().display()
+        ));
+        if let Err(e) = self.validate_location() {
+            ui.colored_label(Color32::LIGHT_RED, e.to_string());
+        }
+    }
+}
+
+pub(super) struct StartupPreferences {
+    saved: Preferences,
+    draft: Preferences,
+    error: String,
+}
+
+impl StartupPreferences {
+    pub fn load() -> anyhow::Result<Self> {
+        let saved = Preferences::load()?;
+        Ok(Self {
+            draft: saved.clone(),
+            saved,
+            error: String::new(),
+        })
+    }
+    pub fn closed(&mut self, ctx: &egui::Context) -> bool {
+        let mut close = false;
+        let modal = surface::dialog(ctx, "startup preferences").show(ctx, |ui| {
+            ui.set_width(420_f32.min(ctx.content_rect().width() - 32.));
+            ui.horizontal(|ui| {
+                ui.heading("Preferences");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.button("×").clicked()
+                });
+            });
+            ui.label(format!(
+                "System · {}",
+                locations_label(&self.draft, &self.saved)
+            ));
+            self.draft.locations(ui);
+            if !self.error.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &self.error);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Restore page defaults").clicked() {
+                    self.draft.document_path.clear();
+                    self.error.clear();
+                }
+                if ui.button("OK").clicked() {
+                    match self
+                        .draft
+                        .validate_location()
+                        .and_then(|()| self.draft.save())
+                    {
+                        Ok(()) => close = true,
+                        Err(e) => self.error = e.to_string(),
+                    }
+                }
+                close |= ui.button("Cancel").clicked();
+            });
+        });
+        close || modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PreferencesDialog {
     pub draft: Option<Preferences>,
@@ -182,6 +298,7 @@ pub(super) struct PreferencesDialog {
 enum PreferencePage {
     #[default]
     Wheel,
+    Locations,
     General,
     Wiring,
     Graphical,
@@ -211,12 +328,16 @@ impl DesktopApp {
         let mut cancel = false;
         let response = surface::dialog(ctx,"preferences").show(ctx, |ui| {
             ui.set_width(500_f32.min(ctx.content_rect().width() - 32.).max(250.));
-            ui.heading("Preferences");
+            ui.horizontal(|ui|{
+                ui.heading("Preferences");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|cancel |= ui.button("×").clicked());
+            });
             ui.separator();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(150.);
                     ui.strong("System");
+                    ui.selectable_value(&mut dialog.page,PreferencePage::Locations,locations_label(draft,&self.preferences));
                     ui.selectable_value(&mut dialog.page, PreferencePage::General, "General");
                     ui.selectable_value(
                         &mut dialog.page,
@@ -239,7 +360,7 @@ impl DesktopApp {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
+                            if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
                                 ui.heading("Mouser Electronics");
                                 let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
                                     Ok(true) => "Search API key saved".into(),
@@ -316,7 +437,7 @@ impl DesktopApp {
             }
             ui.horizontal(|ui| {
                 if dialog.page != PreferencePage::Providers && ui.button("Restore page defaults").clicked() {
-                    if dialog.page==PreferencePage::Colors{draft.palette=Default::default();}else if dialog.page == PreferencePage::Sheet {
+                    if dialog.page==PreferencePage::Locations{draft.document_path.clear();dialog.error=None;}else if dialog.page==PreferencePage::Colors{draft.palette=Default::default();}else if dialog.page == PreferencePage::Sheet {
                         draft.new_sheet = Default::default();
                     } else if dialog.page == PreferencePage::Graphical {
                         draft.reset_designators_on_paste = true;
@@ -332,7 +453,7 @@ impl DesktopApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    cancel = ui.button("Cancel").clicked();
+                    cancel |= ui.button("Cancel").clicked();
                     save = ui
                         .add_enabled(
                             draft.new_sheet.valid() && draft.wheel.valid(),
@@ -343,9 +464,18 @@ impl DesktopApp {
             });
         });
         if save || (edit_sheet && *draft != self.preferences) {
-            if *draft != self.preferences
-                && let Err(e) = draft.save()
-            {
+            if let Err(e) = (if draft.document_path != self.preferences.document_path {
+                draft.validate_location()
+            } else {
+                Ok(())
+            })
+            .and_then(|()| {
+                if *draft != self.preferences {
+                    draft.save()
+                } else {
+                    Ok(())
+                }
+            }) {
                 dialog.error = Some(e.to_string());
                 return;
             }
@@ -359,7 +489,12 @@ impl DesktopApp {
                 self.sourcing.mouser_key_changed();
             }
         }
-        if save || cancel || edit_sheet || response.should_close() {
+        if save
+            || cancel
+            || edit_sheet
+            || response.should_close()
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             dialog.draft = None;
             dialog.new_mouser_key.clear();
             dialog.remove_mouser_key = false;
@@ -394,6 +529,23 @@ pub(super) fn preferences_button(ui: &mut egui::Ui) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parameter_project_location_is_optional_and_never_creates_directories() {
+        let mut p: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(p.document_path.is_empty() && p.validate_location().is_ok());
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing");
+        p.document_path = missing.display().to_string();
+        assert!(p.validate_location().is_err() && !missing.exists());
+        std::fs::write(&missing, b"x").unwrap();
+        assert!(p.validate_location().is_err());
+        p.document_path = tmp.path().display().to_string();
+        p.validate_location().unwrap();
+        assert_eq!(
+            serde_json::from_value::<Preferences>(serde_json::to_value(&p).unwrap()).unwrap(),
+            p
+        );
+    }
     #[test]
     fn wheel_bindings_preserve_zoom_anchor_and_separate_pan_from_layer_changes() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.));
