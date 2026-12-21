@@ -202,6 +202,31 @@ pub fn run(arguments: &[String]) -> Result<()> {
             )?
         }
         "save" => client.request(Operation::SaveAll)?,
+        "ipc2581" => {
+            use eda_engine::exchange::Settings;
+            let (destination, settings, rev) = match rest {
+                [dest] => (dest, Settings::default(), None),
+                [dest, units, precision, rev @ ..] if rev.len() <= 1 => (
+                    dest,
+                    Settings {
+                        units: serde_json::from_value(serde_json::json!(units))?,
+                        precision: precision.parse()?,
+                    },
+                    rev.first(),
+                ),
+                _ => bail!("Expected ipc2581 <new.cvg> [mm|inch PRECISION [REVISION_JSON]]"),
+            };
+            let checked_revision = match rev {
+                Some(json) => serde_json::from_str(json)?,
+                None => client.request(Operation::ProjectGet)?.project_revision,
+            };
+            anyhow::ensure!(!destination.trim().is_empty(), "Choose a new output file");
+            client.request(Operation::Ipc2581 {
+                destination: std::path::absolute(destination)?,
+                settings,
+                checked_revision,
+            })?
+        }
         "export" => {
             let [destination] = rest else {
                 bail!("export requires an output directory");
@@ -228,7 +253,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&response)?);
     if matches!(
         action.as_str(),
-        "step-attach" | "library-import" | "testpoints" | "filter"
+        "ipc2581" | "step-attach" | "library-import" | "testpoints" | "filter"
     ) && let Some(error) = response.error_message
     {
         bail!("{error}");

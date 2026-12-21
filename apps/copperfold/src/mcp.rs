@@ -330,6 +330,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.arrange_components" {
         properties.insert("arrangement".into(),json!({"type":"object","required":["document_id","component_ids","reference","horizontal","vertical","grid","drag_copper"],"properties":{"document_id":{"type":"string"},"component_ids":{"type":"array","items":{"type":"string"}},"reference":{"type":["string","null"]},"horizontal":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"vertical":{"enum":["unchanged","minimum","center","maximum","space","grid"]},"grid":{"type":"integer","minimum":1},"drag_copper":{"type":"boolean"}}}));
     }
+    if tool == "eda.ipc2581" {
+        properties.insert(
+            "units".into(),
+            json!({"type":"string","enum":["mm","inch"]}),
+        );
+        properties.insert(
+            "precision".into(),
+            json!({"type":"integer","minimum":3,"maximum":6}),
+        );
+    }
     if tool == "eda.outputs_edit" {
         let generator = json!({"enum":eda_model::outputs::Generator::ALL});
         properties.insert("edit".into(),json!({"type":"object","oneOf":[
@@ -841,6 +851,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.outputs_get","Read active profile, ordered folder links, job settings and inactive jobs.",vec![]),
         ("eda.outputs_edit","Edit the selected job or folder. Add rows before setting ordered links. Delete requires the selected ID.",vec!["expected_revision","edit"]),
         ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
+        ("eda.ipc2581", "Write a new IPC-2581 A base-board electrical review file to an absolute path at expected_revision. Two layers only. Omits mask, paste, legend, mechanical, BOM and AVL. No release validation.", vec!["expected_revision", "destination","units","precision"]),
         ("eda.outputs_generate", "Generate Gerber, drill, DRC, and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
     ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
 }
@@ -1229,6 +1240,13 @@ impl EdaMcp {
  let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"registration":s.output_job.registration.unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
  }
+            "eda.ipc2581" => {
+                let checked_revision=arg_revision(&mut args)?;
+                let destination:std::path::PathBuf=serde_json::from_value(args.remove("destination").ok_or("missing destination")?).map_err(|e|e.to_string())?;
+                if !destination.is_absolute(){return Err("Choose an absolute IPC-2581 destination path".into());}
+                let settings=serde_json::from_value(Value::Object(args)).map_err(|e|e.to_string())?;
+                self.client.request(Operation::Ipc2581{checked_revision,destination,settings})
+            }
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;
                 let path = args.get("destination").and_then(Value::as_str).ok_or("missing destination")?;

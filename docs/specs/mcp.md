@@ -206,3 +206,14 @@ Use `select_job` and `select_folder` with `id` to change defaults. Deletion requ
 ```
 
 Supported formats are `mm42`, `mm43`, `mm44`, `inch23`, `inch24` and `inch25`. NC zero modes are `keep`, `suppress_leading` (TZ) and `suppress_trailing` (LZ). Supply the relative X/Y origin in whole nanometres up to ±1,000,000 mm. Absolute requires [0, 0]. Both outputs subtract that origin before rounding to the same grid. X2 writes six fractional digits with that effective resolution. To inspect results compare `fabrication` in the returned manifest with the intended layer keys, registration and physical drill spans, then check file hashes. Direct PCB inspection settings remain separate.
+
+## IPC-2581 A direct review
+
+Call `eda.ipc2581` with `expected_revision` from `eda.project_get`, a new `destination` filename, `units` of `mm` or `inch` and integer `precision` from 3 through 6. Use an absolute path in an existing writable folder. The equivalent CLI is `copperfold cli PROJECT ipc2581 NEW.cvg [mm|inch PRECISION [REVISION_JSON]]`. CLI defaults to six metric places and checks the current session revision. Existing destinations are protected. The response reports source revision, grid resolution, coverage and additional coincident drill hits.
+
+This [two-layer review profile](intelligent-exchange.md) requires the base design and omits mask, paste, legend, mechanical and auxiliary documentation, BOM and AVL. Inspect results before sharing. The routed Power IO fixture requires six metric places to preserve a one-native-unit segment. To exercise both systems of units with the pinned schema and a revised disposable copy, run the following from the repository root after building the debug binary. Supply the absolute path to the archived revision A v2 schema.
+
+```sh
+python3 scripts/smoke_ipc2581.py
+IPC2581_XSD=/path/to/A.xsd cargo test --locked -p eda-engine --test exchange -- --include-ignored
+```

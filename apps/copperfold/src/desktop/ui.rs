@@ -76,6 +76,7 @@ use documents::{CloseTarget, Documents};
 mod alignment;
 mod drawing;
 mod drill_plots;
+mod exchange;
 mod pad_masks;
 mod panel_groups;
 mod pcb_workspace;
@@ -597,6 +598,7 @@ pub struct DesktopApp {
     inspected_output: Option<(String, Result<eda_engine::export::OutputInspection, String>)>,
     output_result: Option<eda_engine::export::OutputManifest>,
     output_ui: outputs::Editor,
+    exchange: Option<exchange::Draft>,
     plot_setup: Option<plot_setup::Draft>,
     output_generated_dir: Option<std::path::PathBuf>,
     import_wizard: import_wizard::ImportWizard,
@@ -883,6 +885,7 @@ impl DesktopApp {
             inspected_output: None,
             output_result: None,
             output_ui: Default::default(),
+            exchange: None,
             plot_setup: None,
             output_generated_dir: None,
             import_wizard: Default::default(),
@@ -6313,6 +6316,7 @@ impl eframe::App for DesktopApp {
         }
         self.eco_dialog(ui);
         self.plot_dialog(ui.ctx());
+        self.exchange_dialog(ui.ctx());
         self.new_project_dialog(ui);
         if let Some(path) = self.import_wizard.show(ui.ctx()) {
             self.request_open_path(ui.ctx(), path);

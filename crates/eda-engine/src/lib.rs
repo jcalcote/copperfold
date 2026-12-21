@@ -54,6 +54,7 @@ pub mod alignment;
 pub mod appearance;
 pub mod assembly_drawing;
 pub mod drill_drawing;
+pub mod exchange;
 pub mod filter;
 pub mod ipc_netlist;
 pub mod probe_rules;

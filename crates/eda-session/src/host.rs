@@ -665,7 +665,10 @@ fn dispatch_editor(
                 ),
             }
         }
-        Operation::DirectFabrication {
+        Operation::Ipc2581 {
+            checked_revision, ..
+        }
+        | Operation::DirectFabrication {
             checked_revision, ..
         }
         | Operation::OutputsGenerate {
@@ -676,6 +679,22 @@ fn dispatch_editor(
             "StaleRevision",
             "checked revision differs from current project revision",
         ),
+        Operation::Ipc2581 {
+            destination,
+            settings,
+            ..
+        } => {
+            match eda_engine::exchange::export(engine.snapshot(), revision, &destination, settings)
+            {
+                Ok(result) => Response::ok(request.request_id, revision, result),
+                Err(error) => Response::error(
+                    request.request_id,
+                    revision,
+                    "OutputFailed",
+                    error.to_string(),
+                ),
+            }
+        }
         Operation::DirectFabrication {
             destination,
             registration,

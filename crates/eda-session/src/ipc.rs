@@ -90,6 +90,11 @@ pub enum Operation {
     SaveDocument {
         document_id: Id,
     },
+    Ipc2581 {
+        destination: PathBuf,
+        checked_revision: ProjectRevision,
+        settings: eda_engine::exchange::Settings,
+    },
     DirectFabrication {
         destination: PathBuf,
         checked_revision: ProjectRevision,

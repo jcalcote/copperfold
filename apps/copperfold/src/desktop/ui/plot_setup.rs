@@ -263,6 +263,10 @@ impl Draft {
 }
 impl DesktopApp {
     pub(super) fn direct_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("IPC-2581…").clicked() {
+            self.open_exchange();
+            ui.close();
+        }
         for (name, drill, x2) in [
             ("Gerber Files…", false, false),
             ("Gerber X2 Files…", false, true),
