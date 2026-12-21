@@ -43,7 +43,7 @@ Baseline 0d8453e · [contract](../specs/retro-01-defaults.md) · [record](../ver
 - R01d2a · Defaults controls and schematic. Contract 0224b81 approved after recheck. Implementation a5201684 approved after three corrections and independent retest. Linux integration passed.
 - R01d2b · PCB from file. Baseline 47f673f · [contract](../specs/retro-01-pcb-default.md) · [record](../verification/retro-01-pcb-default.md). Design 8cfc098 approved on recheck. Implementation e19f5ce approved after corrections. Linux integration passed.
 - R01d2c · Output Job. Baseline 6c65823 · [contract](../specs/retro-01-job-default.md) · [record](../verification/retro-01-job-default.md). Design 9538aba approved after recheck. Implementation 05413d84 approved after corrections. Linux integration passed.
-- R01d2d · Draftsman document.
+- R01d2d · Draftsman document. Baseline d9584ab · [contract](../specs/retro-01-drawing-default.md) · [record](../verification/retro-01-drawing-default.md). Design 34924281 approved on recheck. Implementation a828969a approved after corrections. Linux integration passed.
 - R01d2e · Footprint library settings.
 - R01d2f · Symbol.
 - R01d2g · ActiveBOM and simultaneous default regression.

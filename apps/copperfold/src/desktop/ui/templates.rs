@@ -1,6 +1,6 @@
 //! Shared local template browser for startup and editor.
 mod defaults;
-pub(super) use defaults::JobReview;
+pub(super) use defaults::{DrawingReview, JobReview};
 mod storage;
 use super::{parameters::Grid, preferences::Preferences};
 use anyhow::{Context, Result, ensure};

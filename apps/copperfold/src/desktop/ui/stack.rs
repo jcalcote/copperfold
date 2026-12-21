@@ -6,11 +6,44 @@ use eda_model::stack::{StackLayer, ViaType, estimate, preset};
 pub(super) struct Editor {
     pub(super) hidden: u64,
     draft: Option<Vec<StackLayer>>,
+    protected: DrawingFoils,
     revision: Option<ProjectRevision>,
     tab: usize,
     width: u32,
     length: u32,
 }
+// Removing and adding a row in one draft can recycle an inner slot without
+// changing the final layer mask. Guard destructive controls at the point of edit.
+#[derive(Default)]
+struct DrawingFoils(u64);
+impl DrawingFoils {
+    fn from_book(book: &eda_engine::publishing::Book) -> Self {
+        let mut bits = 0;
+        for o in book
+            .documents
+            .iter()
+            .flat_map(|d| &d.sheets)
+            .flat_map(|sh| &sh.items)
+        {
+            if let eda_engine::publishing::Film::Copper(l @ Layer::Inner(_)) = o.film {
+                bits |= l.bit();
+            }
+        }
+        Self(bits)
+    }
+    fn replaceable(&self) -> bool {
+        self.0 == 0
+    }
+    fn free(&self, layer: Layer) -> bool {
+        self.0 & layer.bit() == 0
+    }
+    fn next(&self, rows: &[StackLayer]) -> Option<StackLayer> {
+        preset(64)
+            .into_iter()
+            .find(|r| self.free(r.layer) && !rows.iter().any(|l| l.layer == r.layer))
+    }
+}
+const BOUND: &str = "Change Layer on the referencing Draftsman views before removing an inner foil or replacing the stack.";
 pub(super) fn paint_order(s: &ProjectState, o: PcbViewOptions) -> Vec<Layer> {
     let mut layers = s.pcb.board.layers();
     layers.retain(|l| l.bit() & o.visible() != 0);
@@ -46,6 +79,13 @@ impl DesktopApp {
     }
     pub(super) fn open_stack(&mut self) {
         if let Some(s) = &self.state {
+            match eda_engine::publishing::Book::read(s) {
+                Ok(book) => self.stack_ui.protected = DrawingFoils::from_book(&book),
+                Err(e) => {
+                    self.status = e.to_string();
+                    return;
+                }
+            }
             self.stack_ui.draft = Some(s.pcb.board.stackup());
             self.stack_ui.revision = self.revision;
             self.stack_ui.tab = 0;
@@ -66,6 +106,7 @@ impl DesktopApp {
         let mut apply = false;
         let mut cancel = false;
         let stale = self.stack_ui.revision != self.revision;
+        let protected = &self.stack_ui.protected;
         surface::tool("Layer Stack Manager")
             .default_width(860.)
             .open(&mut open)
@@ -79,22 +120,24 @@ impl DesktopApp {
                             .sum::<f64>()
                     ));
                     ui.separator();
-                    ui.menu_button("Presets", |ui| {
-                        for n in [2, 4, 6, 8, 10, 12, 16] {
-                            if ui.button(format!("{n} Layers")).clicked() {
-                                rows = preset(n);
-                                ui.close();
+                    ui.add_enabled_ui(protected.replaceable(), |ui| {
+                        ui.menu_button("Presets", |ui| {
+                            for n in [2, 4, 6, 8, 10, 12, 16] {
+                                if ui.button(format!("{n} Layers")).clicked() {
+                                    rows = preset(n);
+                                    ui.close();
+                                }
                             }
-                        }
+                        })
                     })
                     .response
+                    .on_disabled_hover_text(BOUND)
                     .on_hover_text("Replace this draft, including plane assignments and via types");
+                    let next = protected.next(&rows);
                     if ui
-                        .add_enabled(rows.len() < 64, egui::Button::new("Add Layer"))
+                        .add_enabled(next.is_some(), egui::Button::new("Add Layer"))
                         .clicked()
-                        && let Some(r) = preset(64)
-                            .into_iter()
-                            .find(|r| !rows.iter().any(|l| l.layer == r.layer))
+                        && let Some(r) = next
                     {
                         rows.insert(
                             rows.len() - 1,
@@ -109,7 +152,7 @@ impl DesktopApp {
                 egui::ScrollArea::both()
                     .max_height(420.)
                     .show(ui, |ui| match self.stack_ui.tab {
-                        0 => stackup(ui, &mut rows, s),
+                        0 => stackup(ui, &mut rows, s, protected),
                         1 => {
                             lamination(ui, s, &rows);
                             types(ui, &mut rows)
@@ -152,7 +195,15 @@ impl DesktopApp {
         }
     }
 }
-fn stackup(ui: &mut egui::Ui, rows: &mut Vec<StackLayer>, s: &ProjectState) {
+fn stackup(
+    ui: &mut egui::Ui,
+    rows: &mut Vec<StackLayer>,
+    s: &ProjectState,
+    protected: &DrawingFoils,
+) {
+    if !protected.replaceable() {
+        ui.label(BOUND);
+    }
     ui.label("Thickness in µm. Each dielectric sits below its copper foil.");
     let last = rows.len() - 1;
     let mut change = None;
@@ -223,7 +274,11 @@ fn stackup(ui: &mut egui::Ui, rows: &mut Vec<StackLayer>, s: &ProjectState) {
                     {
                         change = Some((i, i + 1))
                     }
-                    if ui.button("Remove").clicked() {
+                    if ui
+                        .add_enabled(protected.free(r.layer), egui::Button::new("Remove"))
+                        .on_disabled_hover_text(BOUND)
+                        .clicked()
+                    {
                         change = Some((i, i))
                     }
                 });
@@ -411,6 +466,31 @@ fn lamination(ui: &mut egui::Ui, s: &ProjectState, rows: &[StackLayer]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drawing_reference_survives_draft_removal_add_and_presets() {
+        use eda_engine::publishing::{Book, Drawing, Film, Kind, Object};
+        let s = eda_engine::fixture::power_io();
+        let mut d = Drawing::new(&s, "Reference");
+        let mut view = Object::new(Kind::Fabrication, [10., 20.]);
+        view.film = Film::Copper(Layer::Inner(1));
+        d.sheets[0].items.push(view);
+        let book = Book {
+            documents: vec![d],
+            ..Default::default()
+        };
+        let protected = DrawingFoils::from_book(&book);
+        let mut rows = preset(4);
+        assert!(!protected.replaceable());
+        assert!(!protected.free(rows[1].layer));
+        assert!(protected.free(rows[2].layer));
+        // Even a preexisting missing reference must not be reused by Add.
+        rows.remove(1);
+        assert_eq!(protected.next(&rows).unwrap().layer, Layer::Inner(3));
+        assert_eq!(
+            DrawingFoils::default().next(&rows).unwrap().layer,
+            Layer::Inner(1)
+        );
+    }
     #[test]
     fn inactive_inner_pad_remains_visible_until_hidden() {
         assert_eq!(visible_land(8, 15, Layer::TopCopper), Some(Layer::Inner(2)));

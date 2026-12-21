@@ -338,21 +338,6 @@ impl Editor {
         })
     }
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) {
-        if let Some(j) = &self.creating
-            && let Some(result) = j.poll(ctx)
-        {
-            self.creating = None;
-            match result {
-                Ok(d) => {
-                    self.reset();
-                    self.doc = self.book.documents.len();
-                    self.book.documents.push(d);
-                }
-                Err(e) => {
-                    self.error = e.to_string();
-                }
-            }
-        }
         if let Some(j) = &self.refreshing
             && let Some(result) = j.poll(ctx)
         {

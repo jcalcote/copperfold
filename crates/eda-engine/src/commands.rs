@@ -3257,6 +3257,25 @@ pub(crate) fn apply_with_options(
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::SetStack { stack } => {
+            let mask = stack.iter().fold(0, |bits, r| bits | r.layer.bit());
+            let changed_foils = state.pcb.board.mask() ^ mask;
+            if changed_foils != 0 {
+                let book = crate::publishing::Book::read(state)
+                    .map_err(|e| EngineError::Signal(e.to_string()))?;
+                for d in book.documents {
+                    for o in d.sheets.iter().flat_map(|sh| &sh.items) {
+                        if let crate::publishing::Film::Copper(l) = o.film
+                            && l.bit() & changed_foils != 0
+                        {
+                            return Err(EngineError::Signal(format!(
+                                "Change Layer in drawing {} before removing or reusing {}",
+                                d.title,
+                                l.key()
+                            )));
+                        }
+                    }
+                }
+            }
             let b = &mut state.pcb.board;
             let before = b.layers();
             let old_stack = b.stack.clone();

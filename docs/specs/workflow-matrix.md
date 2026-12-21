@@ -1818,3 +1818,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design.** Two logical jobs with contrasting all-copper and explicit choices. Fresh identities, correct links/order, save before PCB and multilayer adoption, direct unchecked vs assigned release validation, selected DRC folder, Gerber/NC, BOM and placement checked. Desktop/CLI/MCP agreement and independent CAM on the original release fixture. Changed resistor value and position verified in separate destination outputs.
 - **Interaction.** Startup Preferences Set as Default, project context, File and Project creation, identity substitution, mapping confirmation, Settings Save As cancel and retry, root and entry Save, tab Close and discard, reopen without template, Add Job, Duplicate, F9 and Tools → Run. Second physical file remains a logical job. Workspace, native Windows/macOS and live Altium interactions unverified.
+
+### W01 / PRJ-001 / DOC-003 / DOC-004 / DOC-009 · Draftsman defaults · 2026-12-21
+
+[Public sources and acceptance](retro-01-drawing-default.md) · [T1–5 evidence](../verification/retro-01-drawing-default.md). Linux X11 disposable Power IO.
+
+- **Result.** Printed both copper faces from Top at 2:1. Independently checked ten layer-specific pages with bounds dimensions after save, missing template, reopen and stack rename. Unexpanded All, clipped scale and stale drawing blocked publication. Guarded referenced foil identity and preserved literal names.
+- **Interaction.** File, Project and project context, Templates… and Set as Default, review, explicit blank override, empty categories, Enter, picker cancellation, Escape, drawing Save As, view placement and Layer vs View Side, Save as Template, Import Changes from Tools and context, Undo and save. Local ANSI B and numeric scale substitute for Workspace and ratio selector. Other Defaults permutations and native non-Linux dialogs unverified. Full styling and template lifecycle remain for the 0.9.0 review.

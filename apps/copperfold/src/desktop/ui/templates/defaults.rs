@@ -2,6 +2,10 @@
 //! snapshot reference, never a link from the destination project.
 use super::super::sheet_page::PageFormat;
 use super::*;
+#[path = "drawing.rs"]
+mod drawing;
+pub(in crate::desktop::ui) use drawing::DrawingReview;
+pub(super) use drawing::drawing;
 use eda_model::schematic::SheetDefaults;
 use std::collections::BTreeSet;
 
@@ -11,6 +15,7 @@ pub(super) struct Registry {
     schematic: Option<Source>,
     pcb: Option<Source>,
     job: Option<Source>,
+    drawing: Option<Source>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Source {
@@ -345,6 +350,14 @@ impl Source {
 
 impl Settings {
     pub(in super::super) fn validate_change(&self, saved: &Self) -> Result<()> {
+        if let Some(source) = &self.registry.drawing
+            && saved.registry.drawing.as_ref() != Some(source)
+        {
+            ensure!(
+                DrawingReview::read(&source.path)?.source == *source,
+                "Draftsman default changed. Review it again."
+            );
+        }
         if let Some(source) = &self.registry.job
             && saved.registry.job.as_ref() != Some(source)
         {
@@ -408,6 +421,7 @@ impl Settings {
 pub(super) struct Editor {
     board: Option<BoardReview>,
     job: Option<JobReview>,
+    drawing: Option<DrawingReview>,
     preview: Option<Review>,
     reveal: bool,
     delete: Option<Review>,
@@ -418,6 +432,8 @@ enum Action {
     Pick,
     PickBoard,
     PickJob,
+    PickDrawing,
+    RevokeDrawing,
     RevokeJob,
     RevokeBoard,
     Set(PathBuf),
@@ -429,6 +445,10 @@ enum Action {
 fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
     ui.menu_button("Add", |ui| {
         ui.menu_button("From File", |ui| {
+            if ui.button("Draftsman Document…").clicked() {
+                *choice = Some(Action::PickDrawing);
+                ui.close();
+            }
             if ui.button("PCB…").clicked() {
                 *choice = Some(Action::PickBoard);
                 ui.close();
@@ -447,7 +467,8 @@ fn add(ui: &mut egui::Ui, choice: &mut Option<Action>) {
 
 impl Editor {
     pub(super) fn pending(&self) -> bool {
-        self.job.is_some()
+        self.drawing.is_some()
+            || self.job.is_some()
             || self.board.is_some()
             || self.preview.is_some()
             || self.delete.is_some()
@@ -455,6 +476,16 @@ impl Editor {
     fn act(&mut self, action: Action, s: &mut Settings) -> Result<()> {
         self.error.clear();
         match action {
+            Action::PickDrawing => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Draftsman Document", &["edadtemplate"])
+                    .pick_file()
+                {
+                    self.drawing = Some(DrawingReview::read(&path)?);
+                }
+            }
+            Action::RevokeDrawing => s.registry.drawing = None,
+            Action::Set(path) if drawing(&path) => self.drawing = Some(DrawingReview::read(&path)?),
             Action::PickJob => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Output Job File", &["edaoutjob"])
@@ -499,6 +530,22 @@ impl Editor {
         saved: &Settings,
         browser: Option<&mut Browser>,
     ) -> Result<()> {
+        if let Some(review) = &self.drawing {
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            review.summary(ui);
+            if ui.button("Confirm default").clicked() {
+                let review = self.drawing.take().unwrap();
+                review.snapshot.verify(&review.source.path)?;
+                s.registry.registered.insert(review.source.path.clone());
+                s.registry.drawing = Some(review.source);
+                self.error.clear();
+            } else if ui.button("Cancel preview").clicked() {
+                self.drawing = None;
+            }
+            return Ok(());
+        }
         if let Some(review) = &self.job {
             if std::mem::take(&mut self.reveal) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -589,16 +636,21 @@ impl Editor {
             if paths.is_empty() {
                 ui.weak("Use Defaults > Add for files outside the folder or inside projects.");
             }
-            for (label, default, is_job) in [
-                ("Schematic", default, false),
+            for (label, default, matches_type) in [
+                ("Schematic", default, schematic as fn(&Path) -> bool),
                 (
                     "Output Job File",
                     s.registry.job.as_ref().map(|s| &s.path),
-                    true,
+                    job,
+                ),
+                (
+                    "Draftsman Document",
+                    s.registry.drawing.as_ref().map(|s| &s.path),
+                    drawing,
                 ),
             ] {
                 ui.strong(format!("Local · {label}"));
-                for path in paths.iter().filter(|path| job(path) == is_job) {
+                for path in paths.iter().filter(|path| matches_type(path)) {
                     ui.push_id(path, |ui| {
                         let active = default == Some(path);
                         let registered = s.registry.registered.contains(path);
@@ -721,6 +773,13 @@ impl Editor {
                     Action::RevokeJob,
                     "No Output Job default · standard settings",
                 ),
+                (
+                    "Draftsman Document",
+                    s.registry.drawing.as_ref().map(|s| &s.path),
+                    Action::PickDrawing,
+                    Action::RevokeDrawing,
+                    "No Draftsman default · blank A4",
+                ),
             ] {
                 let mut replace = false;
                 let mut remove = false;
@@ -802,6 +861,39 @@ mod tests {
     };
     use std::fs;
 
+    #[test]
+    fn draft_registration_checks_type_identity_review_and_registry() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let a = tmp.path().join("Assembly.edadtemplate");
+        let b = tmp.path().join("second/Assembly.edadtemplate");
+        fs::create_dir(b.parent().unwrap())?;
+        let sheet = a.with_extension("edastemplate");
+        let src = fixture::power_io();
+        let bytes = publishing::Drawing::standard(&src).template()?;
+        for path in [&a, &b, &sheet] {
+            fs::write(path, &bytes)?;
+        }
+        assert_eq!(storage::discover(tmp.path()).sheets, [a.clone(), b.clone()]);
+        assert!(DrawingReview::read(&sheet).is_err());
+        let mut settings = Settings::default();
+        let r = DrawingReview::read(&a)?;
+        settings.registry.registered.insert(a.clone());
+        settings.registry.drawing = Some(r.source.clone());
+        let mut saved: Settings = serde_json::from_str(&serde_json::to_string(&settings)?)?;
+        saved.validate_change(&Settings::default())?;
+        fs::rename(&a, a.with_extension("previous"))?;
+        fs::write(&a, &bytes)?;
+        assert!(r.snapshot.verify(&a).is_err());
+        assert!(saved.review_drawing(&a).is_err());
+        assert!(saved.validate_change(&Settings::default()).is_err());
+        assert!(saved.review_drawing(&b).is_ok());
+        Editor::default().act(Action::RevokeDrawing, &mut saved)?;
+        assert!(saved.registry.registered.contains(&a));
+        assert_eq!(fs::read(&a)?, bytes);
+        fs::write(&a, b"broken")?;
+        assert!(saved.review_drawing(&a).is_err());
+        Ok(())
+    }
     #[test]
     fn job_registration_survives_revoke_but_not_source_substitution() -> Result<()> {
         let tmp = tempfile::tempdir()?;

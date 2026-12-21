@@ -659,6 +659,10 @@ impl DesktopApp {
                 }
             }
         }
+        if self.state.is_some() && ui.button("Draftsman Document…").clicked() {
+            self.begin_draftsman();
+            ui.close();
+        }
     }
 
     pub(super) fn create_sheet(&mut self, child: Option<(Id, String, Point)>) {

@@ -110,6 +110,9 @@ At small preview sizes, some thin lines may disappear. Zoom in or open the expor
 
 Choose **File → New → Draftsman Document**. Select **[Default]** for blank A4 or **Board documentation** for fabrication, assembly and parts sheets. Double-click a drawing under **Source Documents** to reopen its tab. Use **Place → Board Assembly View**, then click on paper. Edit the view in **Properties**. Choose **Place → Linear Dimension**, pick two features and click to position the line. Press **Esc** to finish. Check **Tools → Import Changes From PCB** after edits. Replace broken references before publishing.
 
+For one sheet per layer, select a fabrication view and set **Layer → All (for document template)**. Use **Tools → Save as Template** to save a local copy. In **New Document → Templates…**, set the document as default. Choose the layer groups when creating a drawing. The resulting pages follow the destination board. **View Side** controls the direction you look from. The All preview itself cannot be published.
+
+
 **Ctrl+S** saves the active drawing in its own .edadwf file. Use **Save All** to include the project manifest and other edited documents. **File → Export to PDF** writes the active drawing. For a manufacturing package, enable Draftsman PDF in the Output Job, select the drawings and choose combined or separate files. Check crowded labels, drill keys and continued table ranges manually.
 
 ### Publish an assembly book

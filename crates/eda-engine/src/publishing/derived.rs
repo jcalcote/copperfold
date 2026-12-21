@@ -55,6 +55,7 @@ impl Object {
         self.view = Some(v.id);
         self.projection.source = Some(v.kind);
         self.bottom = v.bottom;
+        self.film = v.film;
         Ok(())
     }
     pub(super) fn offset(&self, b: Board) -> XY {
@@ -87,13 +88,14 @@ impl DrawingSheet {
             .items
             .iter()
             .filter(|o| o.kind.planar())
-            .map(|o| (o.id, (o.kind, o.bottom)))
+            .map(|o| (o.id, (o.kind, o.bottom, o.film)))
             .collect();
         for o in &mut self.items {
-            if let Some(&(kind, bottom)) = o.view.and_then(|id| parents.get(&id))
+            if let Some(&(kind, bottom, film)) = o.view.and_then(|id| parents.get(&id))
                 && o.accepts_parent(kind)
             {
                 o.bottom = bottom;
+                o.film = film;
                 o.projection.source = Some(kind);
             }
         }

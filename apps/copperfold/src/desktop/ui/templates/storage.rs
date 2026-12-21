@@ -265,7 +265,10 @@ pub(super) fn discover(root: &Path) -> Catalog {
     // malformed projects. Explicit From File is still available there.
     let mut reserved = BTreeMap::new();
     for path in tree.files.iter().filter(|p| {
-        super::defaults::schematic(p) || super::defaults::pcb(p) || super::defaults::job(p)
+        super::defaults::schematic(p)
+            || super::defaults::pcb(p)
+            || super::defaults::job(p)
+            || super::defaults::drawing(p)
     }) {
         let folder = path.parent().unwrap();
         if !*reserved

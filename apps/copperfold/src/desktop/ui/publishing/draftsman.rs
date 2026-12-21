@@ -52,12 +52,9 @@ impl DesktopApp {
         let Tab::Drawing(i) = self.tab else {
             return None;
         };
-        self.draftsman.as_mut().filter(|e| {
-            e.doc == i
-                && i < e.book.documents.len()
-                && e.creating.is_none()
-                && e.refreshing.is_none()
-        })
+        self.draftsman
+            .as_mut()
+            .filter(|e| e.doc == i && i < e.book.documents.len() && e.refreshing.is_none())
     }
     pub(in crate::desktop::ui) fn ensure_drawing(&mut self) {
         let Tab::Drawing(i) = self.tab else { return };
@@ -128,87 +125,11 @@ impl DesktopApp {
         self.draftsman = Some(e);
         ok
     }
-    fn new_document(&mut self, ctx: &egui::Context, mut choice: usize) {
-        let mut create = false;
-        let mut cancel = false;
-        let dialog = surface::dialog(ctx, "new_draftsman").show(ctx, |ui| {
-            ui.heading("New Document");
-            if let Some(s) = &self.state {
-                ui.label(format!("Project   {}", s.manifest.name));
-            }
-            ui.label(format!("Source   {}", self.document_name(Tab::Pcb)));
-            ui.separator();
-            ui.strong("Document template");
-            ui.radio_value(&mut choice, 0, "[Default]   Blank A4");
-            ui.radio_value(
-                &mut choice,
-                1,
-                "Board documentation   ·   Fabrication and assembly",
-            );
-            ui.radio_value(&mut choice, 2, "Local template…");
-            ui.separator();
-            ui.horizontal(|ui| {
-                create = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if cancel || dialog.should_close() {
-            self.new_drawing = None;
-            return;
-        }
-        self.new_drawing = Some(choice);
-        if !create || !self.flush_drawing() {
-            return;
-        }
-        let Some(mut e) = self.publication(Mode::Drawing) else {
-            return;
-        };
-        let s = e.source.clone();
-        let number = e.book.documents.len() + 1;
-        e.creating = Some(match choice {
-            1 => rendering::standard(s),
-            2 => {
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Drawing template", &["edadtemplate"])
-                    .pick_file()
-                else {
-                    return;
-                };
-                Job::start(move || Drawing::from_template(&s, &std::fs::read(path)?))
-            }
-            _ => Job::start(move || Ok(Drawing::new(&s, &format!("Drawing{number}")))),
-        });
-        e.editable = true;
-        self.draftsman = Some(e);
-        self.new_drawing = None;
-    }
     pub(in crate::desktop::ui) fn drawing_frame(&mut self, ctx: &egui::Context) {
-        if self.new_drawing.is_some() && self.state.as_ref().is_some_and(|s| s.pcb.id.is_nil()) {
-            self.new_drawing = None;
-            self.status = "Add a PCB before creating a Draftsman document.".into();
-        }
-        if let Some(choice) = self.new_drawing {
-            self.new_document(ctx, choice);
-        }
+        self.new_document(ctx);
         if let Some(e) = &mut self.draftsman {
-            let creating = e.creating.is_some();
             e.poll_jobs(ctx);
-            if creating {
-                if e.creating.is_some() {
-                    surface::dialog(ctx, "draft_wait")
-                        .show(ctx, |ui| rendering::loading(ui, "Preparing drawing…"));
-                    return;
-                }
-                if e.book == e.original || !self.flush_drawing() {
-                    if let Some(failed) = self.draftsman.take() {
-                        self.status = failed.error;
-                    }
-                    return;
-                }
-                let i = self.draftsman.as_ref().unwrap().doc;
-                self.select_tab(Tab::Drawing(i));
-                ctx.request_repaint();
-            } else if !e.busy()
+            if !e.busy()
                 && e.drag.is_none()
                 && e.book != e.original
                 && !ctx.text_edit_focused()
@@ -383,7 +304,7 @@ impl DesktopApp {
 }
 impl Editor {
     fn busy(&self) -> bool {
-        self.creating.is_some() || self.refreshing.is_some() || self.output.is_some()
+        self.refreshing.is_some() || self.output.is_some()
     }
     pub(in crate::desktop::ui) fn export(&mut self) {
         if !self.busy() {
@@ -569,7 +490,10 @@ impl Editor {
     fn place(&mut self, k: Kind, at: [f64; 2]) {
         let sh = &mut self.book.documents[self.doc].sheets[self.index];
         debug_assert_eq!(k.targets(), 0);
-        let o = Object::new(k, at);
+        let mut o = Object::new(k, at);
+        if k == Kind::Fabrication {
+            o.film = pubdoc::Film::Copper(eda_model::Layer::TopCopper);
+        }
         self.selected = Some(sh.items.len());
         sh.items.push(o);
         if k.planar() || matches!(k, Kind::Stack | Kind::Isometric | Kind::Section) {

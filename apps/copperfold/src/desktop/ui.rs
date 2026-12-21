@@ -410,7 +410,7 @@ pub struct DesktopApp {
     preferences: preferences::Preferences,
     preferences_dialog: preferences::PreferencesDialog,
     draftsman: Option<publishing::Editor>,
-    new_drawing: Option<usize>,
+    new_drawing: Option<publishing::NewDocument>,
     publisher: Option<publishing::Editor>,
     drawing: drawing::Editor,
     page_draft: Option<sheet_page::PageDraft>,
@@ -1623,7 +1623,6 @@ impl DesktopApp {
                 ui.menu_button("New", |ui| {
                     self.new_documents(ui);
                     if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
-                    if active && ui.button("Draftsman Document…").clicked(){self.new_drawing=Some(0);ui.close();}
                     if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
                     if ui.button("Component…").clicked(){
                         self.component_editor=Some(component_editor::Editor::new());ui.close();
@@ -2201,10 +2200,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 ui.menu_button("Add New to Project", |ui| {
                     self.new_documents(ui);
-                    if ui.button("Draftsman Document…").clicked() {
-                        self.new_drawing = Some(0);
-                        ui.close();
-                    }
                 });
                 ui.menu_button("History & Version Control", |ui| self.git.menu(ui));
                 if ui.button("Validate Project").clicked() {

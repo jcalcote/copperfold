@@ -11,7 +11,7 @@ enum Source {
         outline: Vec<[XY; 2]>,
     },
     Hole,
-    Rim(u64),
+    Rim(u64, Vec<(u64, f64)>),
     Land {
         layers: u64,
         side: Option<bool>,
@@ -162,7 +162,19 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         s.pcb.pads.iter().map(|pad| (pad.id, pad)).collect();
     let mut seen = std::collections::HashSet::new();
     // stack_land emits extra per-layer discs before the shared land owning the bore.
-    for land in crate::geometry::lands(s).into_iter().rev() {
+    let lands = crate::geometry::lands(s);
+    let mut larger = std::collections::HashMap::<Id, Vec<(u64, f64)>>::new();
+    for land in &lands {
+        if land.drill.is_none()
+            && let crate::geometry::Shape::Circle(_, r) = land.shape
+        {
+            larger
+                .entry(land.object_id)
+                .or_default()
+                .push((land.layers, 2. * r * MM));
+        }
+    }
+    for land in lands.into_iter().rev() {
         if !seen.insert(land.object_id) {
             continue;
         }
@@ -183,7 +195,10 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
                 format!("{name} copper"),
                 land.shape.center(),
                 Some(2. * r * MM),
-                Source::Rim(land.layers),
+                Source::Rim(
+                    land.layers,
+                    larger.remove(&land.object_id).unwrap_or_default(),
+                ),
             );
         }
         push(
@@ -211,12 +226,20 @@ impl Feature {
     pub fn pickable(&self) -> bool {
         !matches!(self.source, Source::Bounds(false))
     }
-    pub fn rim(&self, view: &Object) -> Option<f64> {
+    fn diameter_on(&self, view: &Object) -> Option<f64> {
+        if let Source::Rim(_, overrides) = &self.source
+            && let Some((_, d)) = overrides.iter().find(|(bits, _)| bits & view.foil() != 0)
+        {
+            return Some(*d);
+        }
         self.diameter
+    }
+    pub fn rim(&self, view: &Object) -> Option<f64> {
+        self.diameter_on(view)
             .map(|d| d * views::placement(self.board, view).1 / 2.)
     }
     pub fn copper_rim(&self) -> bool {
-        matches!(self.source, Source::Rim(_))
+        matches!(self.source, Source::Rim(..))
     }
     pub fn ends(&self, features: &[Self]) -> Option<[String; 2]> {
         let Source::Edge([a, b]) = self.source else {
@@ -280,21 +303,23 @@ impl Feature {
         let visible = match self.source {
             Source::Bounds(_) | Source::Vertex | Source::Edge(_) => kind.planar(),
             Source::Component { bottom, .. } => kind == Kind::Assembly && bottom == view.bottom,
-            Source::Rim(layers) => {
-                matches!(kind, Kind::Fabrication | Kind::Detail)
-                    && layers & if view.bottom { 2 } else { 1 } != 0
+            Source::Rim(layers, _) => {
+                matches!(kind, Kind::Fabrication | Kind::Detail) && layers & view.foil() != 0
             }
-            Source::Hole => matches!(
-                kind,
-                Kind::Assembly | Kind::Drill | Kind::Detail | Kind::Fabrication
-            ),
+            Source::Hole => {
+                (!matches!(kind, Kind::Detail | Kind::Fabrication) || view.foil() != 0)
+                    && matches!(
+                        kind,
+                        Kind::Assembly | Kind::Drill | Kind::Detail | Kind::Fabrication
+                    )
+            }
             Source::Land {
                 layers,
                 side,
                 drilled,
             } => match kind {
                 Kind::Assembly => side == Some(view.bottom),
-                Kind::Fabrication | Kind::Detail => layers & if view.bottom { 2 } else { 1 } != 0,
+                Kind::Fabrication | Kind::Detail => layers & view.foil() != 0,
                 Kind::Drill => drilled,
                 _ => false,
             },
@@ -496,11 +521,17 @@ pub(super) fn draw(
             match o.kind {
                 Diameter => format!(
                     "Ø{}",
-                    style.label(f.diameter.context("Choose a round feature")?, false)
+                    style.label(
+                        f.diameter_on(view).context("Choose a round feature")?,
+                        false
+                    )
                 ),
                 Radius => format!(
                     "R{}",
-                    style.label(f.diameter.context("Choose a round feature")? / 2., false)
+                    style.label(
+                        f.diameter_on(view).context("Choose a round feature")? / 2.,
+                        false
+                    )
                 ),
                 Balloon => {
                     let rows = crate::assembly::bom_for(s, crate::assembly::job_variant(s), true);

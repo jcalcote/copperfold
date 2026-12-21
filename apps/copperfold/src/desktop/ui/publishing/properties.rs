@@ -203,7 +203,7 @@ impl Editor {
         ui.separator();
         for (i, sh) in d.sheets.iter().enumerate() {
             if ui
-                .selectable_label(self.index == i, format!("{}   {}", i + 1, sh.name))
+                .selectable_label(self.index == i, sheet_label(sh, i, &self.source))
                 .clicked()
             {
                 self.group.clear();
@@ -283,6 +283,7 @@ impl Editor {
                     self.features.as_deref().unwrap_or_default(),
                     &mut self.pick,
                     d.title_font,
+                    &self.source,
                 );
                 if self.pick.is_some() {
                     self.placing = None;
@@ -333,7 +334,10 @@ fn view_title(ui: &mut Ui, o: &mut Object, font: pubdoc::TitleFont) {
                 if ui.small_button("Default").clicked() {
                     *t = Default::default();
                 }
-                for token in ["=ViewSide", "=ViewScale", "=ViewType"] {
+                for token in ["=ViewSide", "=ViewScale", "=ViewType", "=ViewLayerName"] {
+                    if token == "=ViewLayerName" && o.kind != Kind::Fabrication {
+                        continue;
+                    }
                     if ui.small_button(token).clicked() {
                         t.template = Some(format!("{} {token}", t.pattern(o.kind)));
                     }
@@ -366,6 +370,7 @@ fn properties(
     features: &[Feature],
     pick: &mut Option<(eda_model::Id, usize)>,
     document_font: pubdoc::TitleFont,
+    s: &ProjectState,
 ) {
     let views: Vec<_> = sh
         .items
@@ -474,7 +479,25 @@ fn properties(
         if o.kind.planar() {
             scale(ui, &mut o.scale);
         }
-        if (o.kind.planar() || o.kind == Kind::Isometric) && o.view.is_none() {
+        if o.kind == Kind::Fabrication {
+            use pubdoc::Film;
+            egui::ComboBox::from_label("Layer")
+                .selected_text(o.film.label(s))
+                .show_ui(ui, |ui| {
+                    for f in [Film::Face, Film::All]
+                        .into_iter()
+                        .chain(Film::choices(s, [true; 4]))
+                    {
+                        ui.selectable_value(&mut o.film, f, f.label(s));
+                    }
+                });
+            ui.label(o.film_name(s));
+            ui.horizontal(|ui| {
+                ui.label("View Side");
+                ui.selectable_value(&mut o.bottom, false, "Top");
+                ui.selectable_value(&mut o.bottom, true, "Bottom");
+            });
+        } else if (o.kind.planar() || o.kind == Kind::Isometric) && o.view.is_none() {
             ui.checkbox(&mut o.bottom, "Bottom view");
         }
         if matches!(o.kind, Kind::Detail | Kind::Section) {
@@ -594,6 +617,11 @@ pub(super) fn template_save(d: &Drawing) -> Result<String> {
     };
 
     write_template(&path, d)?;
+    if let Err(e) = Drawing::read_template(&d.template()?) {
+        return Ok(format!(
+            "Saved layout. Before reuse, revise the drawing and save a new template. {e}"
+        ));
+    }
     Ok("Saved layout including notes, manual tables and leaders. Cleared title metadata, revisions and field values.".into())
 }
 

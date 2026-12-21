@@ -428,13 +428,9 @@ impl Editor {
                 .max_height(210.)
                 .show(ui, |ui| {
                     for (p, sh) in d.sheets.iter().enumerate() {
-                        if sh.name.to_lowercase().contains(&q)
-                            && ui
-                                .selectable_label(
-                                    p == self.index,
-                                    format!("{}  {}", p + 1, sh.name),
-                                )
-                                .clicked()
+                        let sheet = sheet_label(sh, p, &self.source);
+                        if sheet.to_lowercase().contains(&q)
+                            && ui.selectable_label(p == self.index, sheet).clicked()
                         {
                             jump = Some((p, None));
                         }

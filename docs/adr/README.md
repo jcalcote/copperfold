@@ -95,3 +95,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0089](0089-local-document-defaults.md) | Apply a reviewed schematic default without importing a circuit or linking the destination to the source. |
 | [0090](0090-local-board-defaults.md) | Reuse physical PCB configuration with destination rules and existing job layer migration. |
 | [0091](0091-local-job-defaults.md) | Preserve plotting intent across projects and reject nonportable Output Job references. |
+| [0092](0092-local-drawing-defaults.md) | Bind fabrication drawings to the destination stack independently of viewing direction. |

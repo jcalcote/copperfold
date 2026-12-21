@@ -201,6 +201,8 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "Film::legacy")]
+    pub film: Film,
     #[serde(default, skip_serializing_if = "Control::is_default")]
     pub control: Control,
     #[serde(default, skip_serializing_if = "Projection::is_default")]
@@ -243,6 +245,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            film: Film::Face,
             control: Default::default(),
             projection: Default::default(),
             dimension: Default::default(),
@@ -437,6 +440,11 @@ impl Drawing {
     }
     pub fn stale(&self, s: &ProjectState) -> bool {
         self.source != self.stamp(s)
+            || self
+                .sheets
+                .iter()
+                .flat_map(|sh| &sh.items)
+                .any(|o| matches!(o.film,Film::Copper(l) if l.bit() & s.pcb.board.mask()==0))
     }
     pub fn expand(&self, s: &ProjectState, text: &str, page: usize) -> String {
         let mut v = text
@@ -497,7 +505,7 @@ impl Drawing {
             sh.size,
             Color::Color,
         );
-        if self.stale(s) {
+        if self.source != self.stamp(s) {
             page.warnings
                 .push("Source changed — Import Changes before publishing".into());
         }
@@ -669,7 +677,12 @@ impl Drawing {
             );
             for o in &sh.items {
                 ensure!(
-                    (!o.projection.circle || (o.kind == Kind::Detail && o.size[0] == o.size[1]))
+                    (o.film == Film::Face
+                        || o.kind == Kind::Fabrication
+                        || (o.kind == Kind::Detail && o.view.is_some()))
+                        && !matches!(o.film,Film::Copper(l) if l.bit()==0)
+                        && (!o.projection.circle
+                            || (o.kind == Kind::Detail && o.size[0] == o.size[1]))
                         && (matches!(o.kind, Kind::Section | Kind::Detail)
                             || o.projection.is_default())
                         && o.projection
@@ -890,6 +903,7 @@ impl Drawing {
             v.clear();
         }
         for o in d.sheets.iter_mut().flat_map(|s| &mut s.items) {
+            o.projection.reference = None;
             o.captions.overrides.clear();
             if o.kind == Kind::Revisions {
                 o.text.clear();
@@ -906,15 +920,6 @@ impl Drawing {
         Ok(serde_json::to_vec_pretty(&d)?)
     }
     pub fn from_template(s: &ProjectState, bytes: &[u8]) -> Result<Self> {
-        let mut d: Self = serde_json::from_slice(bytes)?;
-        d.check()?;
-        // Apply the same cleanup to templates written by older versions.
-        d = serde_json::from_slice(&d.template()?)?;
-        d.id = Id::new_v4();
-        for sh in &mut d.sheets {
-            sh.id = Id::new_v4();
-        }
-        d.refresh(s);
-        Ok(d)
+        Self::from_template_layers(s, bytes, [true; 4])
     }
 }

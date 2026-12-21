@@ -63,6 +63,7 @@ impl ViewTitle {
     }
     pub fn pattern(&self, k: Kind) -> String {
         self.template.clone().unwrap_or_else(|| match k {
+            Kind::Fabrication => "=ViewLayerName · =ViewSide view · =ViewScale".into(),
             Kind::Drill => "Drill · all spans · =ViewScale".into(),
             _ if k.planar() => format!("=ViewSide {k:?} · =ViewScale"),
             _ => format!("{k:?} · schematic view"),
@@ -96,15 +97,21 @@ pub(super) fn draw(
     } else {
         "NTS".into()
     };
-    let pattern = title.pattern(o.kind);
-    let text = drawing.expand(
-        s,
-        &pattern
-            .replace("=ViewSide", side)
-            .replace("=ViewScale", &scale)
-            .replace("=ViewType", &format!("{:?}", o.kind)),
-        index,
-    );
+    let pattern = title
+        .pattern(o.kind)
+        .replace("=ViewSide", side)
+        .replace("=ViewScale", &scale)
+        .replace("=ViewType", &format!("{:?}", o.kind));
+    // A foil name is literal PCB data, even if it contains a drawing token.
+    let text = if o.kind == Kind::Fabrication && pattern.contains("=ViewLayerName") {
+        pattern
+            .split("=ViewLayerName")
+            .map(|part| drawing.expand(s, part, index))
+            .collect::<Vec<_>>()
+            .join(&o.film_name(s))
+    } else {
+        drawing.expand(s, &pattern, index)
+    };
     if text.trim().is_empty() {
         page.warnings.push(format!(
             "{:?} view title is empty. Enter a title or hide it.",

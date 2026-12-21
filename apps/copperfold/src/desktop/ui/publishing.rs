@@ -10,6 +10,8 @@ mod annotation;
 mod captions;
 mod derived;
 mod draftsman;
+mod new_document;
+pub(super) use new_document::NewDocument;
 mod edit;
 mod exchange;
 mod graphics;
@@ -47,6 +49,20 @@ fn paper_scroll(
     }
 }
 
+fn sheet_label(sh: &DrawingSheet, index: usize, s: &ProjectState) -> String {
+    let mut label = format!("{}   {}", index + 1, sh.name);
+    let mut seen = Vec::new();
+    for view in sh.items.iter().filter(|o| o.kind == Kind::Fabrication) {
+        let film = view.film_name(s);
+        if !seen.contains(&film) {
+            label.push_str(" · ");
+            label.push_str(&film);
+            seen.push(film);
+        }
+    }
+    label
+}
+
 pub(super) struct Editor {
     source: Arc<ProjectState>,
     focus: bool,
@@ -62,7 +78,7 @@ pub(super) struct Editor {
     derived: derived::Placement,
     renderer: Renderer,
     sheets: sheets::Sheets,
-    creating: Option<Job<Drawing>>,
+
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
     grid_dialog: Option<f64>,
@@ -116,7 +132,7 @@ impl DesktopApp {
         Some(Editor {
             sheets: sheets::Sheets::new(&source, &book.schematic),
             features: None,
-            creating: None,
+
             refreshing: None,
             output: None,
             source: source.into(),
@@ -265,7 +281,7 @@ impl DesktopApp {
                     .clicked()
                 {
                     if mode == Mode::Drawing && b.documents.is_empty() {
-                        self.new_drawing = Some(0);
+                        self.begin_draftsman();
                     } else {
                         self.open_publication(mode, true);
                     }
@@ -277,7 +293,6 @@ impl DesktopApp {
         if let Some(editor) = &mut self.publisher
             && (editor.job && editor.book != editor.original
                 || editor.output.is_some()
-                || editor.creating.is_some()
                 || editor.refreshing.is_some())
         {
             editor.focus = true;
@@ -393,7 +408,7 @@ impl DesktopApp {
                                                 ui.selectable_value(
                                                     &mut e.index,
                                                     i,
-                                                    format!("{}   {}", i + 1, sh.name),
+                                                    sheet_label(sh, i, &e.source),
                                                 );
                                             }
                                         } else {
@@ -525,16 +540,6 @@ impl Editor {
         self.placing = None;
     }
 
-    fn reset(&mut self) {
-        self.renderer.forget_display();
-        self.clear_selection();
-        self.index = 0;
-        self.selected = None;
-        self.drag = None;
-
-        self.zoom = 1.;
-        self.error.clear();
-    }
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
         let (view, preview_index) = self.sheets.preview(&self.book.schematic);
         let index = if self.mode == Mode::Schematic {

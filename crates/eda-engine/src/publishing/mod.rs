@@ -18,6 +18,8 @@ pub use graphics::Graphic;
 mod derived;
 pub use derived::Projection;
 mod drawings;
+mod fabrication;
+pub use fabrication::Film;
 mod pdf;
 pub use drawings::*;
 mod dimensions;

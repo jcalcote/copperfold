@@ -45,6 +45,9 @@ impl Graphic {
             && self.quarter < 4
             && self.png.len() <= 6_000_000
     }
+    pub(super) fn check_picture(&self) -> Result<()> {
+        check_image(&STANDARD.decode(&self.png)?)
+    }
     pub fn embed(&mut self, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= 4_000_000, "Compressed picture exceeds 4 MB");
         check_image(bytes)?;

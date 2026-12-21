@@ -74,21 +74,27 @@ pub(super) fn draw(
             p.end();
             vec![]
         }
-        Kind::Fabrication | Kind::Detail => vec![
-            if o.bottom {
-                "bottom_copper".into()
+        Kind::Fabrication | Kind::Detail => {
+            if o.film == Film::All {
+                p.warnings.push(
+                    "All is a template preview. Choose a concrete Layer before publishing.".into(),
+                );
+            }
+            if matches!(o.resolved_film(), Film::Copper(_)) && o.foil() & s.pcb.board.mask() == 0 {
+                p.warnings.push(o.film_name(s));
+                p.text([1., 4.], "Missing layer", 3., RED);
+                vec![]
             } else {
-                "top_copper".into()
-            },
-            "board_outline".into(),
-        ],
+                vec![o.resolved_film().plot(), "board_outline".into()]
+            }
+        }
         _ => vec!["board_outline".into()],
     };
     if !layers.is_empty() {
         let mask = match o.kind {
             Kind::Profile => None,
             Kind::Drill => Some(u64::MAX),
-            _ => Some(if o.bottom { 2 } else { 1 }),
+            _ => (o.foil() != 0).then_some(o.foil()),
         };
         b.draw(p, s, &layers, mask)?;
     }
