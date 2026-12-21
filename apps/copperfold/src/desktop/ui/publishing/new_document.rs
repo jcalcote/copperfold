@@ -148,10 +148,11 @@ impl DesktopApp {
                         let index = e.book.documents.len();
                         e.doc = index;
                         e.editable = true;
+                        let id = d.id;
                         e.book.documents.push(d);
                         self.draftsman = Some(e);
                         if self.flush_drawing() {
-                            self.select_tab(Tab::Drawing(index));
+                            self.select_tab(Tab::Drawing(id));
                             ctx.request_repaint();
                             return;
                         }

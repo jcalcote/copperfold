@@ -28,17 +28,7 @@ impl DesktopApp {
             return;
         }
         self.draftsman = None;
-        // Book v1 identifies documents by ordinal. Invalidate shifted slots
-        // instead of silently showing a different drawing under a live tab.
-        self.documents
-            .tabs
-            .retain(|t| !matches!(t,Tab::Drawing(n) if *n>=i));
-        self.documents
-            .selections
-            .retain(|t, _| !matches!(t,Tab::Drawing(n) if *n>=i));
-        if matches!(self.tab,Tab::Drawing(n) if n>=i) {
-            self.select_tab(Tab::OutputJob);
-        }
+        self.ensure_drawing();
         self.documents.focus = Some(self.tab);
     }
     pub(in crate::desktop::ui) fn drawing_title(&self, i: usize) -> String {
@@ -49,15 +39,21 @@ impl DesktopApp {
             .unwrap_or_else(|| "Removed drawing".into())
     }
     pub(in crate::desktop::ui) fn active_drawing(&mut self) -> Option<&mut Editor> {
-        let Tab::Drawing(i) = self.tab else {
+        let Tab::Drawing(id) = self.tab else {
             return None;
         };
-        self.draftsman
-            .as_mut()
-            .filter(|e| e.doc == i && i < e.book.documents.len() && e.refreshing.is_none())
+        let i = self.drawing_index(id)?;
+        self.draftsman.as_mut().filter(|e| {
+            e.doc == i
+                && e.book.documents.get(i).is_some_and(|d| d.id == id)
+                && e.refreshing.is_none()
+        })
     }
     pub(in crate::desktop::ui) fn ensure_drawing(&mut self) {
-        let Tab::Drawing(i) = self.tab else { return };
+        let Tab::Drawing(id) = self.tab else { return };
+        let Some(i) = self.drawing_index(id) else {
+            return;
+        };
         if let Some(e) = &self.draftsman
             && (e.busy() || e.original != e.book || (e.doc == i && e.revision == self.revision))
         {
@@ -69,8 +65,16 @@ impl DesktopApp {
         if let Some(d) = e.book.documents.get(i) {
             e.doc = i;
             e.editable = true;
+            if let Some((page, zoom, selected)) = self.documents.nav.drawing_views.get(&id)
+                && let Some(index) = d.sheets.iter().position(|s| s.id == *page)
+            {
+                e.index = index;
+                e.zoom = *zoom;
+                e.selected = selected.filter(|n| *n < d.sheets[index].items.len());
+            }
             if let Some(old) = &mut self.draftsman
                 && old.doc == i
+                && old.book.documents.get(i).is_some_and(|d| d.id == id)
             {
                 e.index = old.index.min(d.sheets.len() - 1);
                 e.zoom = old.zoom;
@@ -87,7 +91,7 @@ impl DesktopApp {
             self.draftsman = Some(e);
         } else {
             self.draftsman = None;
-            self.documents.tabs.retain(|tab| *tab != Tab::Drawing(i));
+            self.documents.tabs.retain(|tab| *tab != Tab::Drawing(id));
             self.select_tab(Tab::OutputJob);
         }
     }
@@ -119,6 +123,15 @@ impl DesktopApp {
         } else {
             false
         };
+        if ok
+            && let Some(d) = e.book.documents.get(e.doc)
+            && let Some(page) = d.sheets.get(e.index)
+        {
+            self.documents
+                .nav
+                .drawing_views
+                .insert(d.id, (page.id, e.zoom, e.selected));
+        }
         if !ok {
             e.error = self.status.clone();
         }
@@ -572,8 +585,30 @@ mod tests {
         assert!(app.execute_result(Command::SetDocumentation {
             book: serde_json::json!(book)
         }));
-        app.select_tab(Tab::Drawing(1));
+        app.select_tab(Tab::Drawing(book.documents[1].id));
         (dir, app)
+    }
+    #[test]
+    fn replacement_at_same_index_does_not_reuse_open_document() {
+        let (_dir, mut app) = project();
+        let old = app.tab;
+        let mut book = Book::read(app.state.as_ref().unwrap()).unwrap();
+        let new = Drawing::new(app.state.as_ref().unwrap(), "Replacement");
+        let tab = Tab::Drawing(new.id);
+        book.documents[1] = new;
+        app.active_drawing().unwrap().zoom = 2.5;
+        app.select_tab(Tab::Pcb);
+        app.documents.selections.insert(old, vec![Id::new_v4()]);
+        assert!(app.execute_result(Command::SetDocumentation {
+            book: serde_json::json!(book)
+        }));
+        assert!(!app.documents.nav.order.contains(&EditorView::Document(old)));
+        assert!(!app.documents.selections.contains_key(&old));
+        assert!(app.document_id(old).is_none());
+        app.select_tab(old);
+        assert_eq!(app.tab, Tab::Pcb);
+        app.select_tab(tab);
+        assert_eq!(app.active_drawing().unwrap().zoom, 1.);
     }
     #[test]
     fn projects_lists_native_drawings_without_a_job_extension() {
@@ -602,18 +637,13 @@ mod tests {
         eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
         let host = Host::start(&path, SessionMode::Visible).unwrap();
         let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
-        let ctx = egui::Context::default();
-        ctx.run_ui(Default::default(), |ui| {
-            let start = ui.cursor().top();
-            app.document_drawings(ui);
-            assert!(
-                ui.cursor().top() > start,
-                "Projects must list the saved drawing"
-            );
-        })
-        .textures_delta
-        .clear();
-        app.select_tab(Tab::Drawing(0));
+        let tab = Tab::Drawing(book.documents[0].id);
+        assert!(
+            app.members()
+                .iter()
+                .any(|m| m.view == EditorView::Document(tab))
+        );
+        app.select_tab(tab);
         assert_eq!(app.drawing_title(0), "Native");
     }
     #[test]
@@ -696,7 +726,7 @@ mod tests {
         preview.index = 0;
         preview.range = Some((1, 1));
         assert_eq!(app.active_drawing().unwrap().index, 1);
-        app.save_tab(Tab::Drawing(1));
+        app.save_tab(app.tab);
         let reopened =
             eda_format::project_io::load_project(&dir.path().join("drawing.edaproj")).unwrap();
         let book = Book::read(&reopened).unwrap();
@@ -727,7 +757,8 @@ mod tests {
         assert_eq!(doc.sheets[2].name, "Last");
         doc.title.clear();
         app.select_tab(Tab::Pcb);
-        assert_eq!(app.tab, Tab::Drawing(1));
+        let second = app.tab;
+        assert!(matches!(second, Tab::Drawing(_)));
         app.active_drawing().unwrap().book.documents[1].title = "Revised".into();
         assert!(app.flush_drawing());
         app.change_history(false);
@@ -737,8 +768,8 @@ mod tests {
         app.ensure_drawing();
         assert_eq!(app.drawing_title(1), "Revised");
         app.remove_drawing(0);
-        assert_eq!(app.tab, Tab::OutputJob);
+        assert_eq!(app.tab, second);
         assert_eq!(app.drawing_title(0), "Revised");
-        assert!(!app.documents.tabs.contains(&Tab::Drawing(1)));
+        assert!(app.documents.tabs.contains(&second));
     }
 }

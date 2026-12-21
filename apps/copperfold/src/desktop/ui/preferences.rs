@@ -10,6 +10,10 @@ pub(super) struct Preferences {
     pub templates: templates::Settings,
     pub manager: bool,
     pub migration: bool,
+    pub click_mode: u8,
+    pub previous_close: bool,
+    pub last_tab: bool,
+    pub middle_close: bool,
     pub document_path: String,
     pub routing_strategies:
         std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
@@ -32,6 +36,10 @@ impl Default for Preferences {
             templates: Default::default(),
             manager: true,
             migration: true,
+            click_mode: 1,
+            previous_close: true,
+            last_tab: false,
+            middle_close: true,
             document_path: String::new(),
             routing_strategies: Default::default(),
             route_favorites: vec![],
@@ -387,6 +395,8 @@ pub(super) struct PreferencesDialog {
 enum PreferencePage {
     #[default]
     Wheel,
+    Projects,
+    View,
     Locations,
     Templates,
     General,
@@ -396,6 +406,41 @@ enum PreferencePage {
     Sheet,
     Providers,
 }
+impl Preferences {
+    fn restore_page(&mut self, page: PreferencePage) {
+        let defaults = Self::default();
+        match page {
+            PreferencePage::Projects => self.click_mode = defaults.click_mode,
+            PreferencePage::View => {
+                self.last_tab = defaults.last_tab;
+                self.previous_close = defaults.previous_close;
+                self.middle_close = defaults.middle_close;
+            }
+            PreferencePage::Templates => self.templates = defaults.templates,
+            PreferencePage::Locations => self.document_path = defaults.document_path,
+            PreferencePage::Colors => self.palette = defaults.palette,
+            PreferencePage::Sheet => self.new_sheet = defaults.new_sheet,
+            PreferencePage::Graphical => {
+                self.reset_designators_on_paste = defaults.reset_designators_on_paste;
+                self.always_drag = defaults.always_drag;
+                self.iec_symbols = defaults.iec_symbols;
+            }
+            PreferencePage::Wiring => {
+                self.components_cut_wires = defaults.components_cut_wires;
+                self.optimize_wires = defaults.optimize_wires;
+            }
+            PreferencePage::General => {
+                self.manager = defaults.manager;
+                self.migration = defaults.migration;
+                self.directional_selection = defaults.directional_selection;
+                self.numeric_unit_suffix = defaults.numeric_unit_suffix;
+            }
+            PreferencePage::Wheel => self.wheel = defaults.wheel,
+            PreferencePage::Providers => {}
+        }
+    }
+}
+
 impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
         // Another desktop may have applied a template location meanwhile.
@@ -437,6 +482,8 @@ impl DesktopApp {
                 ui.vertical(|ui| {
                     ui.set_width(150.);
                     ui.strong("System");
+ ui.selectable_value(&mut dialog.page,PreferencePage::Projects,"Projects Panel");
+ ui.selectable_value(&mut dialog.page,PreferencePage::View,"View");
                     ui.selectable_value(&mut dialog.page,PreferencePage::Locations,locations_label(draft,&self.preferences));
                     ui.selectable_value(&mut dialog.page, PreferencePage::General, "General");
                     ui.selectable_value(
@@ -462,7 +509,16 @@ impl DesktopApp {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.page==PreferencePage::Templates{dialog.templates.controls(ui,&mut draft.templates,&self.preferences.templates);}else if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
+                            if dialog.page==PreferencePage::Projects{
+ ui.heading("Projects Panel");
+ ui.label("Single click");
+ for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}
+ }else if dialog.page==PreferencePage::View{
+ ui.heading("View");
+ ui.checkbox(&mut draft.last_tab,"Ctrl+Tab switches to the last active document");
+ ui.checkbox(&mut draft.previous_close,"Close switches to the last active document");
+ ui.checkbox(&mut draft.middle_close,"Middle click closes document tab");
+ }else if dialog.page==PreferencePage::Templates{dialog.templates.controls(ui,&mut draft.templates,&self.preferences.templates);}else if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
                                 ui.heading("Mouser Electronics");
                                 let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
                                     Ok(true) => "Search API key saved".into(),
@@ -539,20 +595,8 @@ impl DesktopApp {
             }
             ui.horizontal(|ui| {
                 if dialog.page != PreferencePage::Providers && ui.button("Restore page defaults").clicked() {
-                    if dialog.page==PreferencePage::Templates{draft.templates=Default::default();}else if dialog.page==PreferencePage::Locations{draft.document_path.clear();dialog.error=None;}else if dialog.page==PreferencePage::Colors{draft.palette=Default::default();}else if dialog.page == PreferencePage::Sheet {
-                        draft.new_sheet = Default::default();
-                    } else if dialog.page == PreferencePage::Graphical {
-                        draft.reset_designators_on_paste = true;
-                        draft.always_drag = true;draft.iec_symbols=false;
-                    } else if dialog.page == PreferencePage::Wiring {
-                        draft.components_cut_wires = true;
-                        draft.optimize_wires = true;
-                    } else if dialog.page == PreferencePage::General {
-                        draft.manager=true;draft.migration=true;draft.directional_selection = true;
-                        draft.numeric_unit_suffix = false;
-                    } else {
-                        draft.wheel = Default::default();
-                    }
+                    draft.restore_page(dialog.page);
+                    if dialog.page==PreferencePage::Locations {dialog.error=None;}
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel |= ui.button("Cancel").clicked();
@@ -727,4 +771,56 @@ mod tests {
             &[wheel(egui::Modifiers::CTRL | egui::Modifiers::SHIFT)]
         ));
     }
+}
+
+#[test]
+fn navigation_preferences_survive_restart_and_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("preferences.json");
+    std::fs::write(&path, b"{}").unwrap();
+    let mut saved = Preferences::load_at(&path).unwrap();
+    assert!(saved.click_mode == 1 && saved.previous_close && saved.middle_close && !saved.last_tab);
+    for mode in [0, 2, 1] {
+        let mut applied = saved.clone();
+        applied.click_mode = mode;
+        applied.previous_close = !saved.previous_close;
+        applied.middle_close = !saved.middle_close;
+        applied.last_tab = !saved.last_tab;
+        applied.save_at(&path, &saved).unwrap();
+        assert_eq!(Preferences::load_at(&path).unwrap(), applied);
+        saved = applied;
+    }
+}
+
+#[test]
+fn restore_navigation_defaults_is_scoped_to_the_current_page() {
+    let changed = Preferences {
+        click_mode: 2,
+        last_tab: true,
+        previous_close: false,
+        middle_close: false,
+        manager: false,
+        document_path: "My Projects".into(),
+        ..Default::default()
+    };
+    let mut projects = changed.clone();
+    projects.restore_page(PreferencePage::Projects);
+    assert_eq!(
+        projects,
+        Preferences {
+            click_mode: 1,
+            ..changed.clone()
+        }
+    );
+    let mut view = changed.clone();
+    view.restore_page(PreferencePage::View);
+    assert_eq!(
+        view,
+        Preferences {
+            last_tab: false,
+            previous_close: true,
+            middle_close: true,
+            ..changed
+        }
+    );
 }

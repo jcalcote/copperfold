@@ -59,6 +59,10 @@ Baseline e47673a · [contract](../specs/retro-01-constraint-mode.md) · [record]
 
 Baseline baee93a · [contract](../specs/retro-02-open.md) · [record](../verification/retro-02-open.md). Design eca408c4 and implementation bd46ec70 approved after recheck. Linux integration passed. Continue R02b.
 
+### R02b1 · Open and activate project documents
+
+Baseline ebae891 · [contract](../specs/retro-02-documents.md) · [record](../verification/retro-02-documents.md). Design 9973b88b and implementation f2e3ad40 approved after recheck. Linux integration passed. Continue R02b2.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.

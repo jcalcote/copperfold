@@ -101,3 +101,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0095](0095-active-bom-ownership.md) | Separate purchasing layouts and production quantity from approvals and per-board manufacturing. |
 | [0096](0096-constraint-workflows.md) | Keep the constraint workflow with the project and transfer source requirements through review. |
 | [0097](0097-project-handoff.md) | Preserve unsaved work until a new project session is ready. |
+| [0098](0098-document-activation.md) | Keep member, view and activation history independent of tab position. |

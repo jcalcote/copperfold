@@ -37,6 +37,7 @@ struct DefaultRecovery {
 }
 
 pub(super) struct Documents {
+    pub nav: navigation::Navigation,
     recovery: Option<DefaultRecovery>,
     job_review: Option<(ProjectRevision, templates::JobReview, bool)>,
     naming: Option<Naming>,
@@ -58,6 +59,7 @@ pub(super) struct Documents {
 impl Default for Documents {
     fn default() -> Self {
         Self {
+            nav: Default::default(),
             full_schematic: None,
             hierarchy: Default::default(),
             tabs: vec![Tab::Schematic],
@@ -88,17 +90,29 @@ impl DesktopApp {
                     .full_schematic
                     .as_ref()
                     .map_or(s.schematic.id, |sch| sch.id),
-                Tab::Child(id) => id,
+                Tab::Child(id) => {
+                    if s.manifest
+                        .documents
+                        .iter()
+                        .any(|d| d.id == id && d.kind == DocumentKind::Schematic)
+                    {
+                        id
+                    } else {
+                        Id::nil()
+                    }
+                }
                 Tab::Pcb => s.pcb.id,
                 Tab::Bom => s.active_bom.as_ref().map_or(Id::nil(), |d| d.id),
                 Tab::OutputJob => s.output_job.id,
-                Tab::Drawing(i) => s
-                    .manifest
-                    .documents
-                    .iter()
-                    .filter(|r| r.kind == DocumentKind::Drawing)
-                    .nth(i)
-                    .map_or(s.output_job.id, |r| r.id),
+                Tab::Drawing(id) => {
+                    if s.drawings.contains_key(&id) {
+                        id
+                    } else if s.drawings.is_empty() && self.drawing_index(id).is_some() {
+                        s.output_job.id
+                    } else {
+                        Id::nil()
+                    }
+                }
             })
             .filter(|id| !id.is_nil())
     }
@@ -125,14 +139,11 @@ impl DesktopApp {
         {
             label.push_str(&format!("  [{badge}]"));
         }
-        let row = ui.selectable_label(self.documents.focus == Some(tab), label);
-        if row.clicked() || row.secondary_clicked() {
-            self.documents.focus = Some(tab);
-        }
-        if row.double_clicked() {
-            self.select_tab(tab);
-        }
+        let row = self.member_row(ui, EditorView::Document(tab), label);
         row.context_menu(|ui| {
+            if !self.member_actions(ui, EditorView::Document(tab)) {
+                return;
+            }
             if tab == Tab::Bom
                 && ui
                     .button("Remove from Project")
@@ -142,7 +153,8 @@ impl DesktopApp {
                 self.remove_bom();
                 ui.close();
             }
-            if let Tab::Drawing(i) = tab
+            if let Tab::Drawing(id) = tab
+                && let Some(i) = self.drawing_index(id)
                 && ui.button("Remove from Project").clicked()
             {
                 self.remove_drawing(i);
@@ -167,10 +179,11 @@ impl DesktopApp {
                     && let Some(revision) = self.revision
                 {
                     let name = self.document_name(tab);
+                    let name = file_name(&name);
                     let (stem, suffix) = if save_as && tab != Tab::Bom {
                         (
                             self.drawing_title(match tab {
-                                Tab::Drawing(i) => i,
+                                Tab::Drawing(id) => self.drawing_index(id).unwrap_or_default(),
                                 _ => unreachable!(),
                             }),
                             ".edadwf".into(),
@@ -190,21 +203,6 @@ impl DesktopApp {
                         error: String::new(),
                     });
                 }
-            }
-
-            if ui.button("Open").clicked() {
-                self.select_tab(tab);
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    self.documents.tabs.contains(&tab),
-                    egui::Button::new("Save"),
-                )
-                .clicked()
-            {
-                self.save_tab(tab);
-                ui.close();
             }
         });
     }
@@ -266,12 +264,13 @@ impl DesktopApp {
             "Project changed. Reopen Rename."
         );
         let name = format!("{}{}", edit.stem, edit.suffix);
-        if !edit.save_as && self.document_name(edit.tab) == name {
+        if !edit.save_as && file_name(&self.document_name(edit.tab)) == name {
             return Ok(());
         }
         anyhow::ensure!(!edit.stem.trim().is_empty(), "Enter a name");
         {
-            if let Tab::Drawing(i) = edit.tab
+            if let Tab::Drawing(id) = edit.tab
+                && let Some(i) = self.drawing_index(id)
                 && let Some(s) = &self.state
                 && s.drawings.is_empty()
             {
@@ -390,6 +389,10 @@ impl DesktopApp {
             CloseTarget::Tab(tab) => self.document_id(tab),
             _ => None,
         };
+        if matches!(target, CloseTarget::Tab(_)) && scope.is_none() {
+            self.status = "Document no longer present".into();
+            return;
+        }
         let mut choices: Vec<_> = self
             .documents
             .dirty
@@ -456,25 +459,13 @@ impl DesktopApp {
                 if tab == Tab::Bom {
                     self.bom_editor = Default::default();
                 }
-                let index = self
-                    .documents
-                    .tabs
-                    .iter()
-                    .position(|&t| t == tab)
-                    .unwrap_or_default();
                 self.documents.selections.remove(&tab);
-                self.documents.tabs.retain(|&t| t != tab);
-                if tab == self.tab {
-                    if let Some(&tab) = self
-                        .documents
-                        .tabs
-                        .get(index.min(self.documents.tabs.len().saturating_sub(1)))
-                    {
-                        self.select_tab(tab);
-                    } else {
-                        self.reset_editor_interaction();
-                    }
+                self.documents.nav.cameras.remove(&tab);
+                if let Tab::Drawing(id) = tab {
+                    self.documents.nav.drawing_views.remove(&id);
                 }
+                self.documents.tabs.retain(|&t| t != tab);
+                self.closed_view(EditorView::Document(tab));
             }
             CloseTarget::Project => self.documents.project_closed = true,
             CloseTarget::Window => {
@@ -501,9 +492,6 @@ impl DesktopApp {
                 return;
             }
             self.save_tab(self.tab);
-        }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F4)) {
-            self.start_close(ui.ctx(), CloseTarget::Tab(self.tab));
         }
     }
 

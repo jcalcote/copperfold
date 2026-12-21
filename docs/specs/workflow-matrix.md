@@ -1860,3 +1860,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Original Power IO retained one unsaved PCB edit through a failed switch while saving a schematic edit. Confirmed intentional discard only on success. Reopened three projects with clean ERC, DRC and available empty ECO. Checked two histories across paired windows, stale owner guard, changed target path, missing member retry and grouped first save.
 - **Interaction.** Startup and File open, sort, filter, Enter, double-click, Alt+Up navigation, native Browse cancellation, ×, project drag-and-drop, Recent and older choices, close from Project and context, window exit, stale confirmation and Save As cancel. Failure remains visible with status hidden. Local single-project switch, drop and history limits are described in the contract. Pending generic Open and free documents R02b, groups and mixed history R02c, bulk save/close R02d, missing member repair R02e. Native Windows/macOS and exhaustive alternate menu paths unverified.
+
+### W01 / W11 · Project document activation · 2026-12-21
+
+[Public inventory N1–5](retro-02-documents.md) · [Linux X11 results](../verification/retro-02-documents.md) · PRJ-001 PRJ-005.
+
+- **Design result.** Twelve sheets with duplicate basenames navigated without revision or file changes. Verified independent sheet and PCB saves, constraint owner drafts, externally replaced drawing and restored split camera. Reopened tagged Power IO with clean ERC, DRC and ECO.
+- **Interaction.** Projects search, context Open All and Open All Schematic Documents, Project → Project Documents and Ctrl+Alt+O, keyboard selection modifiers, Window, tab order, history, middle close, Ctrl+F4 and cancel, Preferences restart and page resets. Subgroup and gesture permutations and other operating systems unverified. R02b2 owns library rows, R02b3 free documents, R02c cross-project navigation and R03 preview and general pane assignment.

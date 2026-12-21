@@ -216,7 +216,8 @@ impl DesktopApp {
                 e.sheets.open(sh.id);
             }
         }
-        if let Tab::Drawing(i) = self.tab
+        if let Tab::Drawing(id) = self.tab
+            && let Some(i) = self.drawing_index(id)
             && mode == Mode::Drawing
         {
             let Some(d) = e.book.documents.get(i) else {
@@ -231,18 +232,10 @@ impl DesktopApp {
         }
         self.publisher = Some(e);
     }
-    pub(super) fn document_drawings(&mut self, ui: &mut Ui) {
-        let Some(s) = &self.state else { return };
-        // Native drawings belong to the project, even with no legacy
-        // documentation profile in the selected job.
-        let count = if s.drawings.is_empty() {
-            Book::read(s).map_or(0, |b| b.documents.len())
-        } else {
-            s.drawings.len()
-        };
-        for i in 0..count {
-            self.document_entry(ui, Tab::Drawing(i));
-        }
+    pub(super) fn drawing_index(&self, id: Id) -> Option<usize> {
+        navigation::drawings(self.state.as_ref()?)
+            .iter()
+            .position(|d| *d == id)
     }
     pub(super) fn documentation_job(&mut self, ui: &mut Ui, state: &ProjectState) {
         ui.heading("Documentation Outputs");

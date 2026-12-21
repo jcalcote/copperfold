@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Flow {
     pub active: Option<usize>,
-    open: [bool; 2],
+    pub open: [bool; 2],
     source: Draft<Vec<Constraint>>,
     board: Draft<Policy>,
-    dialog: bool,
+    pub dialog: bool,
     guarded: [bool; 2],
     confirm: Option<(usize, bool)>,
     migration: Option<(usize, ProjectRevision)>,
@@ -668,6 +668,9 @@ impl DesktopApp {
             return;
         }
         let rules = s.manifest.managed() == Some(false);
+        if !self.can_activate() {
+            return;
+        }
         if !self.flow.open[i] {
             self.load_requirement(i);
             if i == 1 {
@@ -675,8 +678,13 @@ impl DesktopApp {
                 self.physical_ui.mm = (!rules).then_some(false);
             }
         }
+        let selection = self.selection.ids.clone();
         self.reset_editor_interaction();
+        self.selection.ids = selection;
         self.flow.active = Some(i);
+        self.documents.nav.constraint_focus = i == 0;
+        self.documents.focus = None;
+        self.sync_navigation();
     }
     pub(super) fn requirement_menu(&mut self, ui: &mut egui::Ui, active: bool) {
         let mode = self.state.as_ref().and_then(|s| s.manifest.managed());
@@ -719,7 +727,7 @@ impl DesktopApp {
             self.flow.board.revision != s.pcb.revision
         }
     }
-    fn save_requirement(&mut self, i: usize) -> bool {
+    pub(super) fn save_requirement(&mut self, i: usize) -> bool {
         self.refresh();
         let s = self.requirement_state();
         if self.stale_requirement(i, &s) {
@@ -780,9 +788,7 @@ impl DesktopApp {
     fn end_requirement(&mut self, i: usize, close: bool) {
         if close {
             self.flow.open[i] = false;
-            if self.flow.active == Some(i) {
-                self.flow.active = None;
-            }
+            self.closed_view(EditorView::Constraint(i));
         } else {
             self.load_requirement(i);
         }
@@ -912,9 +918,6 @@ impl DesktopApp {
         {
             self.draft_history(i, true);
         }
-        if key(egui::Key::F4) {
-            self.review_requirement(i, true);
-        }
     }
     pub(super) fn requirement_toolbar(&mut self, ui: &mut egui::Ui, i: usize) {
         let rules = i == 1 && self.state.as_ref().unwrap().manifest.managed() == Some(false);
@@ -952,6 +955,8 @@ impl DesktopApp {
                     }
                 }
             });
+            ui.menu_button("Project", |ui| self.project_documents_button(ui));
+            self.window_documents(ui);
             for menu in ["Tools", "Properties"] {
                 ui.menu_button(menu, |ui| {
                     if i == 0 {
@@ -964,6 +969,7 @@ impl DesktopApp {
                     }
                     if rules && ui.button("Switch to Dialog View").clicked() {
                         self.flow.dialog = true;
+                        self.sync_navigation();
                         ui.close();
                     }
                     if ui.button("Refresh").clicked() {
@@ -980,35 +986,6 @@ impl DesktopApp {
             }
             if ui.button("Refresh").clicked() {
                 self.review_requirement(i, false);
-            }
-        });
-    }
-    pub(super) fn requirement_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for i in [0, 1] {
-                if self.flow.open[i] {
-                    let label = if i == 0 {
-                        "Project [Constraints]"
-                    } else {
-                        "PCB [Constraints]"
-                    };
-                    let r = ui.selectable_label(
-                        self.flow.active == Some(i),
-                        format!("{label}{}", if self.flow.dirty(i) { " *" } else { "" }),
-                    );
-                    if r.clicked() {
-                        self.open_requirement(i);
-                    }
-                    r.context_menu(|ui| {
-                        if ui.button("Close").clicked() {
-                            self.review_requirement(i, true);
-                            ui.close();
-                        }
-                    });
-                    if ui.small_button("×").clicked() {
-                        self.review_requirement(i, true);
-                    }
-                }
             }
         });
     }
@@ -1045,7 +1022,8 @@ impl DesktopApp {
                         .document(ui, s.clone(), &mut d.value, dialog);
                 d.edit(before);
                 if switch {
-                    self.flow.dialog = false
+                    self.flow.dialog = false;
+                    self.sync_navigation();
                 }
                 if cancel {
                     self.end_requirement(1, true);

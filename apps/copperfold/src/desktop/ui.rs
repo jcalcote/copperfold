@@ -67,6 +67,8 @@ mod batch;
 mod copper;
 mod designators;
 mod documents;
+mod navigation;
+use navigation::EditorView;
 mod footprint_batch;
 mod guided;
 mod layer_sets;
@@ -228,7 +230,7 @@ enum Tab {
     Pcb,
     OutputJob,
     Bom,
-    Drawing(usize),
+    Drawing(Id),
 }
 impl Tab {
     fn is_design(self) -> bool {
@@ -1013,20 +1015,58 @@ impl DesktopApp {
                                 }
                             }
                             self.variants.refresh(&state);
+                            // A replacement may arrive between two refreshes. A
+                            // single-instance tab must not adopt a new owner.
+                            let changed = [
+                                (Tab::Schematic, state.schematic.id),
+                                (Tab::Pcb, state.pcb.id),
+                                (Tab::OutputJob, state.output_job.id),
+                                (
+                                    Tab::Bom,
+                                    state.active_bom.as_ref().map_or(Id::nil(), |b| b.id),
+                                ),
+                            ]
+                            .into_iter()
+                            .filter_map(|(t, id)| {
+                                self.document_id(t)
+                                    .is_some_and(|old| old != id)
+                                    .then_some(t)
+                            })
+                            .collect::<Vec<_>>();
+                            if changed.contains(&Tab::Bom) {
+                                self.bom_editor = Default::default();
+                            }
+                            if changed.contains(&Tab::Pcb) {
+                                self.pcb_camera = None;
+                                self.zoom_history[1] = Default::default();
+                            }
+
                             self.documents.full_schematic = state
                                 .schematic
                                 .sheets
                                 .iter()
                                 .any(|s| s.file.is_some())
                                 .then(|| state.schematic.clone());
-                            let present = |tab: &Tab| match tab {
-                                Tab::Schematic => state.manifest.has(DocumentKind::Schematic),
-                                Tab::Pcb => state.manifest.has(DocumentKind::Pcb),
-                                Tab::Bom => state.active_bom.is_some(),
-                                Tab::OutputJob => state.manifest.has(DocumentKind::OutputJob),
-                                _ => true,
+                            let drawings = navigation::drawings(&state);
+                            let present = |tab: &Tab| {
+                                !changed.contains(tab)
+                                    && match tab {
+                                        Tab::Drawing(id) => drawings.contains(id),
+                                        Tab::Child(id) => {
+                                            state.manifest.documents.iter().any(|d| d.id == *id)
+                                        }
+                                        Tab::Schematic => {
+                                            state.manifest.has(DocumentKind::Schematic)
+                                        }
+                                        Tab::Pcb => state.manifest.has(DocumentKind::Pcb),
+                                        Tab::Bom => state.active_bom.is_some(),
+                                        Tab::OutputJob => {
+                                            state.manifest.has(DocumentKind::OutputJob)
+                                        }
+                                    }
                             };
                             self.documents.tabs.retain(present);
+                            self.reconcile_sheet_pane();
                             if !present(&self.tab) {
                                 if self.state.is_none() && self.documents.tabs.is_empty() {
                                     if present(&Tab::Pcb) {
@@ -1042,22 +1082,25 @@ impl DesktopApp {
                                     .copied()
                                     .unwrap_or(Tab::Schematic);
                                 self.reset_editor_interaction();
+                                self.selection.ids = self
+                                    .documents
+                                    .selections
+                                    .remove(&self.tab)
+                                    .unwrap_or_default();
+                                self.restore_sheet_camera(self.tab);
                                 self.documents.focus = self.documents.tabs.first().copied();
                             }
                             if self.documents.focus.as_ref().is_some_and(|t| !present(t)) {
                                 self.documents.focus = None;
                             }
-                            self.documents.tabs.retain(|t| !matches!(t,Tab::Child(id) if !state.manifest.documents.iter().any(|d|d.id==*id)));
-                            if matches!(self.tab,Tab::Child(id) if !state.manifest.documents.iter().any(|d|d.id==id))
-                            {
-                                self.tab = Tab::Schematic;
-                                self.documents.focus = Some(self.tab);
-                                if !self.documents.tabs.contains(&self.tab) {
-                                    self.documents.tabs.push(self.tab);
-                                }
-                                self.reset_editor_interaction();
-                            }
+                            self.documents.selections.retain(|t, _| present(t));
+                            self.documents.nav.cameras.retain(|t, _| present(t));
+                            self.documents
+                                .nav
+                                .drawing_views
+                                .retain(|id, _| drawings.contains(id));
                             self.state = Some(state);
+                            self.sync_navigation();
                             self.project_active_sheet();
                             if let Some(state) = &self.state {
                                 selection::retain_present(&mut self.selection.ids, state, self.tab);
@@ -1152,15 +1195,59 @@ impl DesktopApp {
         }
     }
 
+    // An inactive schematic pane still owns the live camera while the PCB
+    // has focus. Reconcile the peer immediately after a close or removal.
+    fn reconcile_sheet_pane(&mut self) {
+        if self
+            .documents
+            .hierarchy
+            .last_sheet
+            .is_some_and(|t| !self.documents.tabs.contains(&t))
+        {
+            let replacement = self
+                .documents
+                .tabs
+                .iter()
+                .copied()
+                .filter(|t| t.is_schematic())
+                .min_by_key(|t| *t != Tab::Schematic);
+            if let Some(tab) = replacement {
+                self.restore_sheet_camera(tab);
+            } else {
+                self.schematic_camera = None;
+                self.zoom_history[0] = Default::default();
+            }
+            self.documents.hierarchy.last_sheet = replacement;
+        }
+    }
+
+    fn restore_sheet_camera(&mut self, tab: Tab) {
+        if tab.is_schematic() && self.documents.hierarchy.last_sheet != Some(tab) {
+            if let Some(old) = self.documents.hierarchy.last_sheet
+                && self.documents.tabs.contains(&old)
+            {
+                self.documents.nav.cameras.insert(
+                    old,
+                    (
+                        self.schematic_camera,
+                        std::mem::take(&mut self.zoom_history[0]),
+                    ),
+                );
+            }
+            (self.schematic_camera, self.zoom_history[0]) =
+                self.documents.nav.cameras.remove(&tab).unwrap_or_default();
+            self.focused = None;
+        }
+    }
     fn select_tab(&mut self, tab: Tab) {
-        self.flow.active = None;
-        if !matches!(tab, Tab::Drawing(_)) && self.document_id(tab).is_none() {
+        if self.document_id(tab).is_none() {
             self.status = "Add the requested document to this project first.".into();
             return;
         }
-        if self.tab != tab && !self.flush_drawing() {
+        if (self.tab != tab || self.flow.editing()) && !self.can_activate() {
             return;
         }
+        self.flow.active = None;
         if self.tab != tab {
             self.documents.hierarchy.compiled = None;
         }
@@ -1187,13 +1274,11 @@ impl DesktopApp {
         if !self.documents.tabs.contains(&tab) {
             self.documents.tabs.push(tab);
         }
-        if self.tab != tab && tab.is_schematic() {
-            self.schematic_camera = None;
-            self.focused = None;
-            self.zoom_history[0] = Default::default();
-        }
+        self.restore_sheet_camera(tab);
+        self.documents.nav.constraint_focus = false;
         self.documents.focus = Some(tab);
         self.tab = tab;
+        self.sync_navigation();
         if tab == Tab::Bom {
             self.reveal(PanelTab::Properties);
         }
@@ -1815,7 +1900,7 @@ impl DesktopApp {
                     });
                 });
             }
-            if self.tab.is_schematic() && self.documents.focus.is_some() {
+            if active && self.tab.is_schematic() {
                 ui.menu_button("Place", |ui| {
                     ui.menu_button("Directives", |ui|self.signal_button(ui,signal_tools::Page::Sheet,"Differential Pair…"));
                     if ui.button("Wire    Ctrl+W").clicked() {
@@ -1835,7 +1920,7 @@ impl DesktopApp {
 if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui));}
             let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
-            ui.menu_button("Project", |ui| {
+            ui.menu_button("Project", |ui| { self.project_documents_button(ui);
                 ui.menu_button("Add New to Project",|ui|self.new_documents(ui));
                 if active && self.tab.is_design(){ self.release_button(ui); }
                 self.add_child_button(ui);
@@ -2119,7 +2204,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     ui.close();
                 }
                 ui.checkbox(&mut self.show_status, "Status Bar");
-            });
+            }); self.window_documents(ui);
         });
     }
 
@@ -2131,14 +2216,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn projects(&mut self, ui: &mut egui::Ui) {
         if let Some(state) = &self.state {
-            let has_constraints =
-                state.manifest.managed() == Some(true) && state.manifest.constraints_saved();
             let project_name = state.manifest.name.clone();
-            let root_id = self
-                .documents
-                .full_schematic
-                .as_ref()
-                .map_or(state.schematic.id, |s| s.id);
             let documents = state.manifest.documents.clone();
             let schematic_count = self
                 .documents
@@ -2191,7 +2269,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if ui
                 .add_enabled(
-                    self.documents.focus.is_none(),
+                    self.documents.focus.is_none() && !self.documents.nav.constraint_focus,
                     egui::Button::new("Project Options…").small(),
                 )
                 .on_disabled_hover_text("Select the project name below to edit Project Options")
@@ -2200,10 +2278,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.show_project_options = true;
             }
             let project = ui.selectable_label(
-                self.documents.focus.is_none(),
+                self.documents.focus.is_none() && !self.documents.nav.constraint_focus,
                 egui::RichText::new(label).strong(),
             );
             if project.clicked() || project.secondary_clicked() {
+                self.documents.nav.constraint_focus = false;
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
@@ -2261,84 +2340,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             });
 
             ui.separator();
-            egui::CollapsingHeader::new("Source Documents")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for document in &documents {
-                        let tab = match document.kind {
-                            DocumentKind::Schematic => Some(if document.id == root_id {
-                                Tab::Schematic
-                            } else {
-                                Tab::Child(document.id)
-                            }),
-                            DocumentKind::ActiveBom => Some(Tab::Bom),
-                            DocumentKind::Pcb => Some(Tab::Pcb),
-                            _ => None,
-                        };
-                        if let Some(tab) = tab {
-                            self.document_entry(ui, tab);
-                        }
-                    }
-                    if self.state.as_ref().is_some_and(|s| {
-                        s.active_bom.is_none()
-                            && !self
-                                .documents
-                                .full_schematic
-                                .as_ref()
-                                .unwrap_or(&s.schematic)
-                                .components
-                                .is_empty()
-                    }) {
-                        ui.horizontal(|ui| {
-                            ui.label("ActiveBOM");
-                            if ui.button("+ Create").clicked() {
-                                self.new_bom();
-                            }
-                        });
-                    }
-                    self.document_drawings(ui);
-                });
-            egui::CollapsingHeader::new("Settings")
-                .default_open(true)
-                .show(ui, |ui| {
-                    if has_constraints
-                        && ui
-                            .selectable_label(self.flow.active == Some(0), "Constraints")
-                            .double_clicked()
-                    {
-                        self.open_requirement(0);
-                    }
-                    for document in &documents {
-                        if document.kind == DocumentKind::OutputJob {
-                            egui::CollapsingHeader::new("Output Job Files")
-                                .default_open(true)
-                                .show(ui, |ui| self.document_entry(ui, Tab::OutputJob));
-                        }
-                    }
-                });
-            egui::CollapsingHeader::new("Libraries")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for document in &documents {
-                        if matches!(
-                            document.kind,
-                            DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary
-                        ) {
-                            let marker = if self.documents.dirty.contains(&document.id) {
-                                " *"
-                            } else {
-                                ""
-                            };
-                            let badge = self
-                                .git
-                                .badge(&document.path)
-                                .map(|b| format!("  [{b}]"))
-                                .unwrap_or_default();
-                            ui.label(format!("{}{marker}{badge}", file_name(&document.path)));
-                        }
-                    }
-                });
-            ui.separator();
+            self.member_tree(ui);
             self.variant_project_tree(ui);
             if !documents.iter().any(|d| d.kind == DocumentKind::Schematic) {
                 ui.small("No schematic");
@@ -2361,19 +2363,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let (kind, fallback) = match tab {
             Tab::Schematic | Tab::Child(_) => (DocumentKind::Schematic, "Schematic"),
             Tab::Pcb => (DocumentKind::Pcb, "PCB"),
-            Tab::Drawing(i) => {
+            Tab::Drawing(id) => {
                 return self
                     .state
                     .as_ref()
-                    .and_then(|s| {
-                        s.manifest
-                            .documents
-                            .iter()
-                            .filter(|d| d.kind == DocumentKind::Drawing)
-                            .nth(i)
-                    })
-                    .map(|d| file_name(&d.path).to_owned())
-                    .unwrap_or_else(|| self.drawing_title(i));
+                    .and_then(|s| s.manifest.documents.iter().find(|d| d.id == id))
+                    .map(|d| d.path.clone())
+                    .unwrap_or_else(|| {
+                        self.drawing_index(id)
+                            .map(|i| self.drawing_title(i))
+                            .unwrap_or_else(|| "Removed drawing".into())
+                    });
             }
             Tab::Bom => (DocumentKind::ActiveBom, "ActiveBOM"),
             Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
@@ -2385,7 +2385,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     document.kind == kind && Some(document.id) == self.document_id(tab)
                 })
             })
-            .map(|document| file_name(&document.path).to_owned())
+            .map(|document| document.path.clone())
             .unwrap_or_else(|| fallback.to_owned())
     }
 
@@ -6330,6 +6330,10 @@ impl eframe::App for DesktopApp {
         }
         self.poll_board();
         self.ensure_drawing();
+        if self.navigation_dialog(ui.ctx()) {
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+            ui.disable();
+        }
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         // Give the modal first access to text and keys. Editor shortcuts also
         // inspect raw key events independently of widget focus.
@@ -6366,6 +6370,9 @@ impl eframe::App for DesktopApp {
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
             && !self.show_project_options
+            && ui.is_enabled()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && !self.navigation_keys(ui)
         {
             if let Some(i) = self.flow.active {
                 self.requirement_keys(ui, i);
@@ -6453,7 +6460,6 @@ impl eframe::App for DesktopApp {
         self.side_group(ui, 0);
         self.side_group(ui, 1);
         egui::CentralPanel::default().show(ui, |ui| {
-            self.requirement_tabs(ui);
             if self.flow.editing() {
                 self.document_strip(ui, None);
                 if let Some(i) = self.flow.active {

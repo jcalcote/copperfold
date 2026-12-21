@@ -408,27 +408,64 @@ impl DesktopApp {
         }
     }
     pub(super) fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
+        self.sync_navigation();
+        let zoom = !self.flow.editing()
+            && self.tab.is_design()
+            && pane.is_none_or(|p| p == self.tab)
+            && ui.available_width() > 185.;
         ui.horizontal(|ui| {
-            for tab in self.documents.tabs.clone().into_iter().filter(|t| {
-                pane.is_none_or(|p| {
-                    *t == p || (p.is_schematic() && (!t.is_design() || t.is_schematic()))
-                })
-            }) {
-                let name = self.document_label(tab);
-                let response = ui.selectable_label(!self.flow.editing() && self.tab == tab, name);
-                if response.clicked() {
-                    self.select_tab(tab);
+            let width = (ui.available_width() - if zoom { 105. } else { 0. }).max(50.);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(egui::vec2(width, 22.), layout.with_main_wrap(true), |ui| {
+                ui.set_width(width);
+                for v in self.documents.nav.order.clone() {
+                    if let Some(p) = pane
+                        && !(v == EditorView::Document(p)
+                            || p.is_schematic() && v != EditorView::Document(Tab::Pcb))
+                    {
+                        continue;
+                    }
+                    let label = self.view_label(v);
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let text =
+                        ui.painter()
+                            .layout_no_wrap(label.clone(), font, ui.visuals().text_color());
+                    let size = egui::vec2((text.size().x + 42.).min(width), 20.);
+                    ui.allocate_ui_with_layout(size, layout, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        let response = ui
+                            .push_id(v, |ui| {
+                                ui.add(
+                                    egui::Button::selectable(self.active_view() == Some(v), &label)
+                                        .truncate(),
+                                )
+                            })
+                            .inner
+                            .on_hover_text(label);
+                        if response.clicked() {
+                            self.activate(v);
+                        }
+                        response.context_menu(|ui| match v {
+                            EditorView::Document(t) => self.split_menu(ui, t),
+                            EditorView::Constraint(i) => {
+                                if ui.button("Close").clicked() {
+                                    self.review_requirement(i, true);
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Close document")
+                            .clicked()
+                            || self.preferences.middle_close && response.middle_clicked()
+                        {
+                            self.close_view(ui.ctx(), v);
+                        }
+                    });
                 }
-                response.context_menu(|ui| self.split_menu(ui, tab));
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Close document")
-                    .clicked()
-                {
-                    self.start_close(ui.ctx(), CloseTarget::Tab(tab));
-                }
-            }
-            if self.tab.is_design() && pane.is_none_or(|p| p == self.tab) {
+            });
+            if zoom {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Fit").on_hover_text("Fit Document").clicked() {
                         self.fit_view = Some(FitTarget::Document);
