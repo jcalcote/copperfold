@@ -7,6 +7,7 @@ mod mcp;
 const USAGE: &str = "\
 Usage: copperfold [project.edaproj]
        copperfold --background <project.edaproj>
+       copperfold cam <folder>
        copperfold desktop [project.edaproj]
        copperfold background <project.edaproj>
        copperfold mcp <project.edaproj> [attach|background|visible]
@@ -46,7 +47,13 @@ fn save_import(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|arg| anyhow::anyhow!("Unsupported non-UTF-8 argument {arg:?}"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let desktop_result = match arguments.as_slice() {
         [] => Some(desktop::choose_and_open()),
         [mode] if mode == "desktop" => Some(desktop::choose_and_open()),
@@ -80,6 +87,25 @@ async fn main() -> anyhow::Result<()> {
     let _ = winsafe::AttachConsole(winsafe::PidParent::Parent);
 
     match arguments.as_slice() {
+        [command, folder] if command == "cam" => {
+            use eda_engine::cam::*;
+            let snapshot = Snapshot::load(
+                &plan(folder.as_ref())?,
+                Input::Folder {
+                    gerber: true,
+                    drill: true,
+                },
+                None,
+            )?;
+            let assignments = snapshot.assignments();
+            let issues = snapshot.issues(&assignments);
+            println!(
+                "{}",
+                serde_json::to_string(
+                    &serde_json::json!({"units":"pm","layers":snapshot.layers,"skipped":snapshot.skipped,"assignments":assignments,"issues":issues})
+                )?
+            );
+        }
         [recover, action, project, folder] if recover == "recover" && action == "prior-copy" => {
             let source = std::path::Path::new(project).canonicalize()?;
             let _lock = eda_session::owner::lock_project(&source)?;

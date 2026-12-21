@@ -7,6 +7,7 @@ mod board_nets;
 mod board_reports;
 mod board_shape;
 mod buses;
+mod cam;
 mod captions;
 mod colors;
 mod component_editor;
@@ -465,6 +466,7 @@ pub struct DesktopApp {
     part_change: Option<(Id, Id, ProjectRevision)>,
     placement_package: Option<Id>,
     placement_footprint: Option<Id>,
+    cam: Option<cam::Editor>,
     bom: Option<active_bom::Dialog>,
     library_updates: Option<library_updates::Dialog>,
     sourcing: sourcing::Browser,
@@ -752,6 +754,7 @@ impl DesktopApp {
             placement_package: None,
             placement_footprint: None,
             placement_catalog: None,
+            cam: None,
             bom: None,
             library_updates: None,
             sourcing: Default::default(),
@@ -1560,6 +1563,7 @@ impl DesktopApp {
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 if active && self.tab!=Tab::OutputJob && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {
+                    if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
                     if active && ui.button("Draftsman Document…").clicked(){self.new_drawing=Some(0);ui.close();}
                     if active && ui.button("ActiveBOM Document…").clicked(){self.bom=Some(Default::default());ui.close();}
                     if ui.button("Component…").clicked(){
@@ -5554,6 +5558,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.component_editor = None;
         self.git = Default::default();
         self.publisher = None;
+        self.cam = None;
         self.draftsman = None;
         self.new_drawing = None;
         self.client = client;
@@ -6306,6 +6311,11 @@ impl eframe::App for DesktopApp {
         self.back_annotation_dialog(ui.ctx());
         self.supplier_dialog(ui.ctx());
         self.bom_dialog(ui.ctx());
+        if let Some(editor) = &mut self.cam
+            && editor.show(ui.ctx(), &self.preferences.wheel)
+        {
+            self.cam = None;
+        }
         self.library_update_dialog(ui.ctx());
         self.generic_dialog(ui.ctx());
         if self.library_browser.open

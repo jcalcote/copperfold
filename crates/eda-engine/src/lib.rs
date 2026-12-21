@@ -4,6 +4,7 @@ pub mod assembly;
 pub mod board_report;
 pub mod board_shape;
 pub mod bus;
+pub mod cam;
 pub mod channels;
 pub mod checks;
 pub mod commands;
