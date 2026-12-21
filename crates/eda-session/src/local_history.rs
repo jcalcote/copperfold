@@ -35,7 +35,9 @@ fn document(
     Ok((doc.kind, manifest_path.with_file_name(&doc.path)))
 }
 pub fn versions(path: &Path, manifest: &Manifest, id: Id) -> Result<Vec<Version>, FormatError> {
-    document(path, manifest, id)?;
+    if !manifest.documents.iter().any(|d| d.id == id) {
+        return Err(FormatError::Invalid("Expected a project member".into()));
+    }
     let dir = history::member_dir(path.parent().unwrap(), manifest, id)?;
     let mut entries = Vec::new();
     for backup in history::retained_in(&dir)? {
@@ -55,6 +57,8 @@ pub fn versions(path: &Path, manifest: &Manifest, id: Id) -> Result<Vec<Version>
         };
         let meta = backup.symlink_metadata()?;
         if meta.is_file() {
+            let reference = manifest.documents.iter().find(|d| d.id == id).unwrap();
+            check_version(&path.with_file_name(&reference.path), id, &backup)?;
             entries.push(Version {
                 key: key.into(),
                 revision,
@@ -64,6 +68,25 @@ pub fn versions(path: &Path, manifest: &Manifest, id: Id) -> Result<Vec<Version>
         }
     }
     Ok(entries)
+}
+fn check_version(doc: &Path, id: Id, archive: &Path) -> Result<(), FormatError> {
+    let check = || -> anyhow::Result<()> {
+        eda_format::recovery::safe(archive)?;
+        let bytes = std::fs::read(archive)?;
+        eda_format::recovery::timeline::native_revision(doc, id, archive, &bytes, false)?;
+        validate_payload(doc, &bytes)
+    };
+    check()
+        .map_err(|e| FormatError::Invalid(format!("Invalid archive {} · {e:#}", archive.display())))
+}
+pub fn validate_payload(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if eda_engine::commands::attachments::kind(path) == Some(DocumentKind::Drawing) {
+        let file: eda_model::project::DrawingFile = serde_json::from_slice(bytes)?;
+        let drawing: eda_engine::publishing::Drawing = serde_json::from_value(file.content)?;
+        anyhow::ensure!(drawing.id == file.id, "Incompatible drawing");
+        drawing.check()?;
+    }
+    Ok(())
 }
 pub fn restore(
     path: &Path,
@@ -80,6 +103,7 @@ pub fn restore(
     if !archive.symlink_metadata()?.is_file() {
         return Err(FormatError::Invalid("Invalid archive".into()));
     }
+    check_version(&doc, id, &archive)?;
     if kind == DocumentKind::ActiveBom {
         let doc = eda_format::project_io::parse_bom(&std::fs::read(archive)?)?;
         if doc.id != id {

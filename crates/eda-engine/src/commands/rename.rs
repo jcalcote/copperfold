@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
-pub(super) fn valid_stem(s: &str) -> bool {
+pub fn valid_stem(s: &str) -> bool {
     let base = s
         .split('.')
         .next()
@@ -52,8 +52,11 @@ impl Engine {
                 );
                 ensure!(
                     !profile.folders.iter().any(|f| !f.child.is_empty()
-                        && attachments::key(new)
-                            .starts_with(&format!("{}/", attachments::key(&f.child)))),
+                        && [old, new]
+                            .iter()
+                            .any(|path| attachments::key(path) == attachments::key(&f.child)
+                                || attachments::key(path)
+                                    .starts_with(&format!("{}/", attachments::key(&f.child))))),
                     "Planned output folder in {title}"
                 );
             }

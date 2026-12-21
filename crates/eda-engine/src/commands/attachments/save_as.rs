@@ -15,7 +15,9 @@ fn planned(job: &eda_model::OutputJob, name: &str) -> Result<()> {
             );
             for f in &p.folders {
                 ensure!(
-                    f.child.is_empty() || !key(name).starts_with(&format!("{}/", key(&f.child))),
+                    f.child.is_empty()
+                        || (key(name) != key(&f.child)
+                            && !key(name).starts_with(&format!("{}/", key(&f.child)))),
                     "Planned output folder for {title}"
                 );
             }
@@ -24,12 +26,69 @@ fn planned(job: &eda_model::OutputJob, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Storage Manager retires local files, including arbitrary nonmembers.
+/// A retained output job may still need a Copy Files input after revert.
+pub fn check_storage_dependencies(path: &Path) -> Result<()> {
+    for dir in path.ancestors().skip(1) {
+        let name = path
+            .strip_prefix(dir)?
+            .to_str()
+            .context("Invalid path")?
+            .replace('\\', "/");
+        for entry in fs::read_dir(dir)? {
+            let project = entry?.path();
+            if !project
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("edaproj"))
+            {
+                continue;
+            }
+            eda_format::recovery::safe(&project)?;
+            let m = manifest::parse_project(&fs::read_to_string(&project)?)?;
+            for d in m
+                .documents
+                .iter()
+                .filter(|d| d.kind == DocumentKind::OutputJob)
+            {
+                use eda_format::recovery::{Source, safe, timeline::Review};
+                let file = dir.join(&d.path);
+                safe(&file)?;
+                let job = manifest::parse_output_job(&fs::read_to_string(&file)?)?;
+                ensure!(job.id == d.id, "Output job changed");
+                planned(&job, &name)
+                    .with_context(|| format!("{} used by {}", path.display(), file.display()))?;
+                let review = Review::read(
+                    Source {
+                        project: Some(project.clone()),
+                        path: file.clone(),
+                        id: d.id,
+                        revision: job.revision,
+                    },
+                    Some(&m),
+                )?;
+                for event in review.events {
+                    let retained =
+                        manifest::parse_output_job(std::str::from_utf8(&event.bytes()?)?)?;
+                    planned(&retained, &name).with_context(|| {
+                        format!(
+                            "{} used by {} · {}",
+                            path.display(),
+                            file.display(),
+                            event.name()
+                        )
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 /// Common no-clobber policy for standalone snapshots and member replacement.
 /// Check ancestor project claims even if a member is temporarily missing.
 pub fn fresh_destination(path: &Path) -> Result<()> {
     check_destination(path, false)
 }
-pub(in crate::commands) fn check_destination(path: &Path, rename: bool) -> Result<()> {
+pub fn check_destination(path: &Path, rename: bool) -> Result<()> {
     ensure!(
         path.is_absolute()
             && !path
@@ -64,7 +123,7 @@ pub(in crate::commands) fn check_destination(path: &Path, rename: bool) -> Resul
 
 /// Before unlinking a member, only its own manifest may refer to the
 /// retiring name. Sibling projects can share both IDs and physical files.
-pub(in crate::commands) fn check_claims(path: &Path, member_owner: Option<&Path>) -> Result<()> {
+pub fn check_claims(path: &Path, member_owner: Option<&Path>) -> Result<()> {
     let parent = path.parent().context("Missing folder")?;
     for dir in parent.ancestors() {
         ensure!(

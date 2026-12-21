@@ -87,6 +87,7 @@ pub(super) use edit::{Action, save_menu};
 
 #[derive(Default)]
 pub(super) struct Files {
+    pub storage: history::Manager,
     pub workspace: group::saved::Workspace,
     pub review: Option<Box<group::Review>>,
     pub exit_layout: Option<startup::Layout>,
@@ -785,6 +786,7 @@ impl Files {
         project: Option<&str>,
     ) -> Tree {
         let mut action = Tree::None;
+        let mut request = None;
         let mut focus = self.focus;
         if self.tabs.is_empty() {
             return action;
@@ -846,6 +848,11 @@ impl Files {
                             r.dnd_set_drag_payload(Transfer(s.key));
                         }
                         r.context_menu(|ui| {
+                            ui.menu_button("History & Version Control", |ui| {
+                                if let Some(legacy) = history::entries(ui) {
+                                    request = Some((s.lease.path.clone(), legacy));
+                                }
+                            });
                             if let Some(name) = project {
                                 ui.menu_button("Add to Project", |ui| {
                                     if ui.button(name).clicked() {
@@ -875,6 +882,9 @@ impl Files {
         });
         root.header_response
             .context_menu(|ui| action = category(ui, self.tabs.iter().map(|s| s.key).collect()));
+        if request.is_some() {
+            self.storage.request = request;
+        }
         self.focus = focus;
         action
     }
@@ -1153,9 +1163,11 @@ impl DesktopApp {
                     }
                 });
                 self.free.edit_menu(ui);
+                self.free.storage_menus(ui, true);
                 ui.menu_button("Project", |ui| {
                     self.project_documents_button(ui);
                     self.membership_buttons(ui);
+                    self.free.storage_project(ui);
                     self.project_close_menu(ui);
                 });
                 self.window_documents(ui);
@@ -1377,6 +1389,7 @@ impl Files {
         open: &mut bool,
         error: &str,
     ) {
+        self.standalone_storage(ui.ctx(), prefs.navigation_dim);
         nav.sync(self.views().collect(), self.active.map(Free));
         self.shortcuts(ui);
         if ui.is_enabled()
@@ -1454,6 +1467,7 @@ impl Files {
                     }
                 });
                 self.edit_menu(ui);
+                self.storage_menus(ui, false);
                 ui.menu_button("Window", |ui| {
                     for name in ["Close Documents", "Close All"] {
                         if ui.button(name).clicked() {

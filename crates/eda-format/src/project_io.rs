@@ -66,6 +66,13 @@ fn read_drawing(path: &Path) -> Result<eda_model::project::DrawingFile, FormatEr
     serde_json::from_slice(&fs::read(path)?).map_err(|e| FormatError::Invalid(e.to_string()))
 }
 pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
+    preview_member(manifest_path, None)
+}
+/// Validate a historical member in the complete current project before publication.
+pub fn preview_member(
+    manifest_path: &Path,
+    replacement: Option<(Id, &[u8])>,
+) -> Result<ProjectState, FormatError> {
     ensure_recovery_clear(manifest_path)?;
     let manifest = parse_project(&fs::read_to_string(manifest_path)?)?;
     let root = manifest_path
@@ -87,9 +94,16 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 "two documents resolve to the same file".into(),
             ));
         }
+        let alternate = replacement
+            .filter(|(id, _)| *id == reference.id)
+            .map(|(_, bytes)| bytes);
+        let native = || match alternate {
+            Some(bytes) => cfb::read_bytes(bytes),
+            None => cfb::read(&path),
+        };
         match reference.kind {
             DocumentKind::Schematic => {
-                let doc = cfb::read(&path)?;
+                let doc = native()?;
                 if doc.id != reference.id {
                     return Err(FormatError::Invalid("schematic ID mismatch".into()));
                 }
@@ -114,7 +128,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 }
             }
             DocumentKind::Pcb => {
-                let doc = cfb::read(&path)?;
+                let doc = native()?;
                 if doc.id != reference.id {
                     return Err(FormatError::Invalid("PCB ID mismatch".into()));
                 }
@@ -123,7 +137,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 }
             }
             DocumentKind::SymbolLibrary => {
-                let doc = cfb::read(&path)?;
+                let doc = native()?;
                 if doc.id != reference.id {
                     return Err(FormatError::Invalid("symbol library ID mismatch".into()));
                 }
@@ -134,7 +148,7 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 }
             }
             DocumentKind::FootprintLibrary => {
-                let doc = cfb::read(&path)?;
+                let doc = native()?;
                 if doc.id != reference.id {
                     return Err(FormatError::Invalid("footprint library ID mismatch".into()));
                 }
@@ -145,16 +159,29 @@ pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
                 }
             }
             DocumentKind::ActiveBom => {
-                active_bom = Some(parse_bom(&fs::read(path)?)?);
+                active_bom = Some(match alternate {
+                    Some(bytes) => parse_bom(bytes)?,
+                    None => parse_bom(&fs::read(path)?)?,
+                });
             }
             DocumentKind::Drawing => {
-                let doc = read_drawing(&path)?;
+                let doc = match alternate {
+                    Some(bytes) => serde_json::from_slice(bytes)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                    None => read_drawing(&path)?,
+                };
                 if doc.id != reference.id || drawings.insert(reference.id, doc).is_some() {
                     return Err(FormatError::Invalid("drawing ID mismatch".into()));
                 }
             }
             DocumentKind::OutputJob => {
-                let job = parse_output_job(&fs::read_to_string(&path)?)?;
+                let job = match alternate {
+                    Some(bytes) => parse_output_job(
+                        std::str::from_utf8(bytes)
+                            .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                    )?,
+                    None => parse_output_job(&fs::read_to_string(&path)?)?,
+                };
                 if job.id != reference.id {
                     return Err(FormatError::Invalid("output job ID mismatch".into()));
                 }
@@ -1273,7 +1300,7 @@ pub fn render_starter(
     Ok(files)
 }
 
-fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<u64>, FormatError> {
+pub fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<u64>, FormatError> {
     if !path.exists() {
         return Ok(None);
     }

@@ -89,7 +89,7 @@ fn digest(dir: &Path, names: BTreeSet<String>) -> Result<String> {
 }
 /// Predict the post-publication stamp using staged bytes for changed files.
 /// Unchanged peers use the same paths and byte order as the live disk guard.
-pub(crate) fn reviewed_digest(
+pub fn reviewed_digest(
     dir: &Path,
     names: BTreeSet<String>,
     replacements: &BTreeMap<&str, &[u8]>,
@@ -578,5 +578,82 @@ impl Repo<'_> {
             ensure!(*data == bytes, "Commit or restore {name} before preparing");
         }
         Ok(Some((head, branch)))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FileRevision {
+    pub hash: String,
+    pub time: u64,
+    pub author: String,
+    pub subject: String,
+    pub path: String,
+}
+impl Repo<'_> {
+    pub fn timeline(&self, path: &Path) -> Result<Vec<FileRevision>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let name = path
+            .strip_prefix(self.dir)?
+            .to_str()
+            .context("Invalid filename")?;
+        let prefix = self.git(&["rev-parse", "--show-prefix"])?;
+        let mut current = format!("{prefix}{}", name.replace('\\', "/"));
+        let log = self.git(&[
+            "log",
+            "--follow",
+            "--format=%H%x00%at%x00%an%x00%s",
+            "--",
+            name,
+        ])?;
+        let mut versions = vec![];
+        for line in log.lines() {
+            let fields: Vec<_> = line.splitn(4, '\0').collect();
+            ensure!(fields.len() == 4, "Invalid Git history");
+            let hash = fields[0];
+            let changes = self.raw(&[
+                "diff-tree",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "--name-status",
+                "-z",
+                hash,
+            ])?;
+            let mut parts = std::str::from_utf8(&changes)?.split_terminator('\0');
+            let mut previous = None;
+            let mut deleted = false;
+            while let Some(status) = parts.next() {
+                let old = parts.next().context("Missing Git path")?;
+                if status.starts_with(['R', 'C']) {
+                    if parts.next() == Some(current.as_str()) {
+                        previous = Some(old.to_owned());
+                    }
+                } else if status == "D" && old == current {
+                    deleted = true;
+                }
+            }
+            if !deleted {
+                versions.push(FileRevision {
+                    hash: hash.into(),
+                    time: fields[1].parse()?,
+                    author: fields[2].into(),
+                    subject: fields[3].into(),
+                    path: current.clone(),
+                });
+            }
+            if let Some(old) = previous {
+                current = old;
+            }
+        }
+        Ok(versions)
+    }
+    pub fn file_revision(&self, rev: &FileRevision) -> Result<Vec<u8>> {
+        ensure!(
+            rev.hash.len() >= 40 && rev.hash.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid commit"
+        );
+        self.raw(&["cat-file", "blob", &format!("{}:{}", rev.hash, rev.path)])
     }
 }

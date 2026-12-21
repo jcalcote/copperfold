@@ -1357,7 +1357,7 @@ fn snapshot_reserves_and_replaces_one_member_at_a_time() -> anyhow::Result<()> {
 #[test]
 fn nested_snapshot_keeps_owner_history_without_source_folder_or_neighbor_archives()
 -> anyhow::Result<()> {
-    use eda_format::{history, project_io};
+    use eda_format::{cfb, history, project_io};
     use eda_session::local_history::{restore, versions};
     let root = std::env::temp_dir().join(format!("history-{}", Id::new_v4()));
     let path = root.join("A.edaproj");
@@ -1378,9 +1378,16 @@ fn nested_snapshot_keeps_owner_history_without_source_folder_or_neighbor_archive
     fs::create_dir(target.parent().unwrap())?;
     let peer = target.with_file_name("Previous.edapcb");
     fs::copy(&source, &peer)?;
-    for (name, n) in [(&source, 42), (&peer, 314)] {
-        history::save_document(name, pcb, n, &fs::read(name)?, |_| Ok(()))?;
-    }
+    let archive = |name: &std::path::Path, revision| -> anyhow::Result<()> {
+        let current = fs::read(name)?;
+        let mut previous = cfb::read_bytes(&current)?;
+        previous.revision = revision;
+        cfb::write(name, &previous)?;
+        history::save_document(name, pcb, revision, &current, |_| Ok(()))?;
+        Ok(())
+    };
+    archive(&source, 42)?;
+    archive(&peer, 314)?;
     let prior = versions(&path, &e.snapshot().manifest, pcb)?;
     assert_eq!(prior[0].revision, 42);
     let foreign = history::retained_versions(&peer, pcb)?[0]
@@ -1388,7 +1395,7 @@ fn nested_snapshot_keeps_owner_history_without_source_folder_or_neighbor_archive
         .unwrap()
         .to_owned();
     e.publish_snapshot(&path, pcb, &target, false, |_, _| Ok(()), || Ok(()))?;
-    history::save_document(&source, pcb, 77, &fs::read(&source)?, |_| Ok(()))?;
+    archive(&source, 77)?;
     fs::remove_dir_all(root.join("old"))?;
     let mut reopened = load_project(&path)?;
     let retained = versions(&path, &reopened.manifest, pcb)?;

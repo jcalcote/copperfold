@@ -229,12 +229,7 @@ pub fn fixed_terminals(state: &ProjectState) -> impl Iterator<Item = Copper> + '
             clearance: 0,
         })
 }
-pub(crate) fn land_shape(
-    pad: &eda_model::FootprintPad,
-    center: P,
-    width: i64,
-    height: i64,
-) -> Shape {
+pub fn land_shape(pad: &eda_model::FootprintPad, center: P, width: i64, height: i64) -> Shape {
     match pad.shape {
         PadShape::Circle => Shape::Circle(center, width as f64 / 2.0),
         PadShape::Rectangle | PadShape::RoundedRectangle | PadShape::Obround => {

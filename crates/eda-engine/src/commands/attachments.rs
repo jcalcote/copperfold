@@ -15,8 +15,8 @@ use unicode_normalization::UnicodeNormalization;
 
 mod journal;
 mod save_as;
-pub use save_as::{Publication, fresh_destination};
-pub(super) use save_as::{check_claims, check_destination};
+pub use save_as::{Publication, check_storage_dependencies, fresh_destination};
+pub use save_as::{check_claims, check_destination};
 mod native;
 pub use journal::{pending, recover};
 pub use native::kind;
@@ -41,7 +41,7 @@ pub enum Change {
     Remove { items: Vec<Removal>, delete: bool },
     Move { from: Id, to: Id, after: bool },
 }
-pub(super) fn key(s: &str) -> String {
+pub fn key(s: &str) -> String {
     s.nfc().collect::<String>().to_lowercase()
 }
 fn native(path: &Path) -> bool {
@@ -49,7 +49,7 @@ fn native(path: &Path) -> bool {
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.to_ascii_lowercase().starts_with("eda"))
 }
-fn reserved(part: &str) -> bool {
+pub fn reserved(part: &str) -> bool {
     let s = key(part);
     s.starts_with('.')
         || s.starts_with("project outputs")
@@ -67,7 +67,7 @@ fn reserved(part: &str) -> bool {
                 | "node_modules"
         )
 }
-pub(super) fn ordinary(path: &Path) -> Result<fs::Metadata> {
+pub fn ordinary(path: &Path) -> Result<fs::Metadata> {
     let parent = path.parent().context("Missing parent")?;
     crate::export::reject_links(parent)?;
     let m = path.symlink_metadata()?;

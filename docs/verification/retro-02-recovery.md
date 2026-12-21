@@ -35,3 +35,30 @@ Architect repeated fourteen native and ZIP comparisons successfully. Startup Pre
 After restart another MCP edit on the inactive B owner added a fresh session slot without changing the original 19 source files. B's autosaved sheet used sequence 3 and the subsequent close with Save used sequence 4. Independent A-I3 recheck approved 61c3f25f with tests for reversed clock, rename, and nested rename plus reversal and follow-on save. All seven ZIPs matched predecessor hashes with no duplicates or outstanding retries. Pre-review retry records without the required information are preserved with a warning. Native power loss and every individual document kind through the live timer remain unverified.
 
 One combined acceptance run at 61c3f25f. Pinned fmt, locked build, workspace tests (969 passed, 20 ignored), all-target Clippy with warnings denied, MCP smoke and final fourteen-save byte exercise passed. The disposable X server expired before desktop smoke. Restarted Xvfb and ran only that check and the remaining parity and Windows GNU compilation checks, all passed. Logs under target/retro/recoveryA. No native Windows or macOS run.
+
+## B · Storage Manager and comparison
+
+Baseline 72e1295. Independent review of 911493d8 against Storage Manager and comparison documentation required six amendments. Recheck approved befa95d2. B-D1–3 blocking covered local deletion and clipboard scope, unique archive event and retry ownership, and safe Revert with current dependencies. B-D4–6 major covered status, selection, Basic versus Advanced comparison, linked highlighting and text navigation. Final clarifications for H6 and Kind column in c38f8341. H6 retests both folder and member deletion before parent acceptance.
+
+Linux X11 architect exercise on fbd372ce. Prepared Primary and Peer with duplicate document IDs, four previous schematic values, four PCB stroke versions, Git text changes and staged unrelated.txt. Opened View → Panels → Storage Manager. Ctrl-selected Document and #1, Compare identified changed J1 value. Selected J1. Two highlighted dots lacked old/new values and symbol context. Folder and path glyphs also missing. Git comparison of Details 1 and 2 showed exactly two added, two changed and one removed. Next Difference scrolled the panes together. Labeled #1 BeforeJ1 then Revert to with confirmation. Returned to 12V INPUT on disk and attached MCP with advanced session revision. New version #5 identified the source reverted to. Copied Primary/Sub into Peer via context menu with path preview and renamed it via F2 then confirmation. Extra.txt compared byte-identical. Unrelated staging, original folder and both project manifests unchanged.
+
+Independent review rejected fbd372ce. Correction batch before full gates.
+
+| ID | Impact | Counterexample |
+| --- | --- | --- |
+| B-I1 | Blocking | Ancestor project shared native PCB history. Delete removed its predecessor. |
+| B-I2 | Blocking | Revert published an incomplete drawing containing only identity. |
+| B-I3 | Major | Native file claiming revision 999 contained revision 1 and generated false provenance. |
+| B-I4 | Major | Replaced nonmember with preserved timestamp opened as previously reviewed bytes. |
+| B-I5 | Major | Job inputs lacked nonmember protection. Recursive partial results missed children. |
+| B-I6 | Major | Schematic captured F5 before focused Storage Manager could refresh. |
+| B-I7 | Major | Point-only comparison omitted symbol bodies, pin and library binding locations, effective pad geometry and changed values. |
+| B-I8 | Major | Folder history omitted Git nonmembers and multiple folders. |
+| B-I9 | Major | Folder rename failed after first normal nested member save. |
+
+Linux architect retest on bb082a40. Reopened Storage/Pair. Compared current sheet with #5 via Ctrl-selection. Choosing the component difference showed J1 in both panes with 12V INPUT and Supply3 respectively, body, numbered pins and surrounding dimmed wires. With Details.txt selected created AAA.txt externally. F5 now showed it and preserved Details selection. Confirmed folder expand/collapse glyphs. Git staging still contained only unrelated.txt.
+
+Independent retest approved bb082a40. B-I1–9 fixed. Shared PCB backup survived Delete, malformed drawing left current bytes intact, false revision and same-time replacement refused. Reviewer confirmed F5 and graphical Open. Nine focused tests passed with isolated fixtures, including dependencies, folder lists and history through a nested rename and save. Previews depend on current libraries or embedded free symbols. A malformed entry suppresses its document's list with an error. Carry valid candidate access into required C recovery. All seven native kinds through interactive Revert, every alternate menu and native macOS and Windows remain unverified.
+
+Full locked acceptance run bb082a40 passed build, formatting, Clippy with warnings denied and 977 workspace tests with 20 ignored. One existing fixture incorrectly advertised r42, r314 and r77 without encoding them in the PCB files. The new metadata check refused it. Corrected only that fixture at 620ce93d. All 14 tests in the affected partial target passed with original assertions, plus fmt and targeted Clippy. MCP passed. Desktop smoke passed after restarting expired Xvfb. Parity and Windows GNU compile check passed. Evidence in target/retro/storageB and target/retro/storage-build/partial.
+Independent recheck approved the fixture-only adjustment on 620ce93d.

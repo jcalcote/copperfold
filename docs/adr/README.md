@@ -116,3 +116,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0110](0110-save-project-as.md) | Open an independent project copy while retaining other live owners and group edits. |
 | [0111](0111-rename-ownership.md) | Preserve the open design through project, document and group renames. |
 | [0112](0112-recovery-history.md) | Separate periodic recovery copies from previous saved versions. |
+| [0113](0113-storage-history.md) | Bind history operations and comparisons to the reviewed owner and event. |

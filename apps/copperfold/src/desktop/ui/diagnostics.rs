@@ -609,15 +609,24 @@ impl DesktopApp {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(state.manifest.workflow());
-                    for (page, label) in ["Error Reporting", "Connection Matrix", "Parameters"]
-                        .into_iter()
-                        .enumerate()
+                    for (page, label) in [
+                        "Error Reporting",
+                        "Connection Matrix",
+                        "Parameters",
+                        "Comparator",
+                    ]
+                    .into_iter()
+                    .enumerate()
                     {
                         ui.selectable_value(&mut self.diagnostics.page, page as u8, label);
                     }
                 });
                 ui.separator();
-                if self.diagnostics.page == 2 {
+                if self.diagnostics.page == 3 {
+                    if let Err(e) = self.comparator.ui(ui, &self.client.record.manifest_path) {
+                        draft.error = format!("Cannot save comparator · {e:#}");
+                    }
+                } else if self.diagnostics.page == 2 {
                     if draft.grid.options(ui) {
                         *draft = parameters::Draft::new(revision, &state.manifest);
                     }

@@ -153,6 +153,14 @@ impl DesktopApp {
         let mut activate = false;
         ui.menu_button("History & Version Control", |ui| {
             selected |= button(ui);
+            if let Some(doc) = doc
+                && let Some(legacy) = history::entries(ui)
+            {
+                self.free.storage.request = Some((
+                    self.client.record.manifest_path.with_file_name(&doc.path),
+                    legacy,
+                ));
+            }
             self.git.menu(ui);
             activate = tab.is_none() && !selected && ui.should_close();
         });

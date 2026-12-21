@@ -589,7 +589,7 @@ pub struct DesktopApp {
     annotate: Option<bool>,
     git: source_control::Panel,
     releaser: Option<releaser::Panel>,
-    local_versions: Option<history::Versions>,
+    comparator: history::compare::Options,
     review_duplicate_vias: bool,
     show_project_options: bool,
     show_messages: bool,
@@ -713,6 +713,7 @@ impl DesktopApp {
             .as_ref()
             .err()
             .map(|e| format!("Could not load Preferences: {e}"));
+        let comparator = history::compare::Options::load(&client.record.manifest_path);
         let mut app = Self {
             simulation: Default::default(),
             preferences: loaded_preferences.unwrap_or_default(),
@@ -895,7 +896,7 @@ impl DesktopApp {
             annotate: None,
             git: Default::default(),
             releaser: None,
-            local_versions: None,
+            comparator,
             review_duplicate_vias: false,
             show_project_options: false,
             show_messages: false,
@@ -2021,12 +2022,13 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     ui.close();
                 }
                 self.component_variant_menu(ui);
+                self.free.storage.physical(ui);
 
                 if !self.documents.project_closed {
                     ui.menu_button("History & Version Control", |ui| {
                         self.git.menu(ui);
-                        if active && (self.tab.is_design() || matches!(self.tab,Tab::Bom|Tab::Drawing(_))) && ui.button("Local History…").clicked() {
-                            self.open_local_history();
+                        if let Some(legacy)=history::entries(ui) {
+                            self.open_local_history(legacy);
                             ui.close();
                         }
                     });
@@ -2301,6 +2303,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn panel_menu(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.simulation.open, "Simulation Dashboard");
+        self.free.storage.panels(ui);
         self.library_panel_menu(ui);
         self.panel_entries(ui);
         ui.checkbox(&mut self.show_messages, "Messages");
@@ -6127,6 +6130,7 @@ impl DesktopApp {
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
         if editor_shortcuts
+            && !self.free.storage.owns_refresh()
             && (self.tab.is_schematic() || self.tab == Tab::Pcb)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
         {
@@ -6516,6 +6520,7 @@ impl eframe::App for DesktopApp {
         self.panel_keys(ui);
         if self.free.active.is_some() {
             self.free_ui(ui);
+            self.history_dialog(ui.ctx());
             return;
         }
         let waiting_for_board =

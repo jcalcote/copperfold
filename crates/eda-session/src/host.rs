@@ -19,6 +19,7 @@ pub enum HostError {
 }
 
 mod rename;
+mod storage;
 pub use rename::Reviewed;
 pub struct Host {
     owner: Arc<Mutex<ProjectOwner>>,

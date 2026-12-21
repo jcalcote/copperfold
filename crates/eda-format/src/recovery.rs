@@ -246,6 +246,8 @@ impl Source {
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
     #[serde(default)]
+    labels: std::collections::BTreeMap<PathBuf, String>,
+    #[serde(default)]
     retired: Vec<Version>,
     sequence: u64,
     versions: Vec<Version>,
@@ -433,7 +435,11 @@ fn record(source: &Source, native: &Path, event: Option<Id>, p: &Policy, time: u
             size: bytes.len() as u64,
             native: native.to_owned(),
             auto,
-            label: None,
+            label: if auto {
+                None
+            } else {
+                timeline::provenance(native)?
+            },
             pending: true,
         });
         save(&index)?;
@@ -1347,3 +1353,5 @@ mod tests {
         Ok(())
     }
 }
+
+pub mod timeline;

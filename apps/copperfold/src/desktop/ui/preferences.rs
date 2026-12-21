@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub navigation_dim: u8,
     pub recovery: eda_format::recovery::Policy,
     pub reopen_group: bool,
     pub restore_documents: bool,
@@ -36,6 +37,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            navigation_dim: 65,
             reopen_group: false,
             restore_documents: false,
             templates: Default::default(),
@@ -437,6 +439,7 @@ pub(super) struct PreferencesDialog {
 enum PreferencePage {
     #[default]
     Wheel,
+    Navigation,
     Backup,
     LocalHistory,
     Projects,
@@ -454,6 +457,7 @@ impl Preferences {
     fn restore_page(&mut self, page: PreferencePage) {
         let defaults = Self::default();
         match page {
+            PreferencePage::Navigation => self.navigation_dim = defaults.navigation_dim,
             PreferencePage::Backup => self.recovery.backup = Default::default(),
             PreferencePage::LocalHistory => self.recovery.history = Default::default(),
             PreferencePage::Projects => self.click_mode = defaults.click_mode,
@@ -530,6 +534,7 @@ impl DesktopApp {
                 ui.vertical(|ui| {
                     ui.set_width(150.);
                     ui.strong("System");
+ ui.selectable_value(&mut dialog.page,PreferencePage::Navigation,"Navigation");
  ui.selectable_value(&mut dialog.page,PreferencePage::Projects,"Projects Panel");
  ui.selectable_value(&mut dialog.page,PreferencePage::View,"View");
                     ui.selectable_value(&mut dialog.page,PreferencePage::Locations,locations_label(draft,&self.preferences));
@@ -559,7 +564,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.tools.controls(ui,dialog.page,&mut draft.recovery,Some(&self.client.record.manifest_path)){}else if dialog.page==PreferencePage::Projects{
+                            if dialog.tools.controls(ui,dialog.page,&mut draft.recovery,Some(&self.client.record.manifest_path)){}else if dialog.page==PreferencePage::Navigation{ui.heading("Navigation");ui.add(egui::Slider::new(&mut draft.navigation_dim,0..=100).text("Differences dimming %"));}else if dialog.page==PreferencePage::Projects{
  ui.heading("Projects Panel");
  ui.label("Single click");
  for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}

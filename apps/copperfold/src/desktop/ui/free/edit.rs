@@ -1204,3 +1204,96 @@ impl Files {
 
 #[cfg(test)]
 mod tests;
+
+impl Files {
+    pub(in crate::desktop::ui) fn storage_paths(&self) -> Vec<(Id, PathBuf, bool, usize)> {
+        self.tabs
+            .iter()
+            .filter(|s| s.lease.identity.is_some())
+            .map(|s| {
+                (
+                    s.key,
+                    s.lease.path.clone(),
+                    s.dirty(),
+                    s.draft
+                        .as_ref()
+                        .map_or(0, |d| Arc::as_ptr(&d.history[d.cursor]) as usize),
+                )
+            })
+            .collect()
+    }
+    pub(in crate::desktop::ui) fn storage_bytes(&self, key: Id) -> Result<Vec<u8>> {
+        let s = self
+            .tabs
+            .iter()
+            .find(|s| s.key == key)
+            .context("Closed file")?;
+        if let Some(d) = &s.draft {
+            d.check_source(&s.lease)?;
+            if d.dirty() {
+                return Ok(eda_format::project_io::cfb_bytes(
+                    &d.encoded()?,
+                    tempfile::tempdir()?.path(),
+                )?);
+            }
+        }
+        Ok(fs::read(&s.lease.path)?)
+    }
+    pub(in crate::desktop::ui) fn storage_revert(
+        &mut self,
+        key: Id,
+        r: &eda_format::recovery::timeline::Review,
+        i: usize,
+    ) -> Result<()> {
+        let tab = self
+            .tabs
+            .iter_mut()
+            .find(|s| s.key == key)
+            .context("Closed file")?;
+        let path = tab.lease.path.clone();
+        ensure!(
+            !tab.dirty() && r.source.path == path,
+            "Save or discard changes first"
+        );
+        independent(&path, true)?;
+        eda_engine::commands::attachments::check_claims(&path, None)?;
+        let bytes = r.events[i].bytes()?;
+        eda_session::local_history::validate_payload(&path, &bytes)?;
+        let temp = tempfile::tempdir()?;
+        let test = temp.path().join(path.file_name().unwrap());
+        fs::write(&test, &bytes)?;
+        let validated = Snapshot::read(&test)?;
+        if let Some(reason) = validated.draft.as_ref().and_then(|d| d.reason.as_ref()) {
+            anyhow::bail!("Cannot restore · {reason}");
+        }
+        ensure!(
+            super::super::history::identity(&test)? == r.source.id,
+            "Incompatible version"
+        );
+        if let Some(d) = &mut tab.draft {
+            d.authorize(&mut tab.lease)?;
+        } else {
+            ensure!(
+                Some(Sha256::digest(fs::read(&path)?).into()) == tab.settings_digest,
+                "External change. Reopen first."
+            );
+            tab.lease.promote()?;
+        }
+        r.revert(i, || {
+            independent(&path, true)?;
+            ensure!(
+                tab.lease.identity.as_deref() == Some(&Handle::from_path(&path)?),
+                "Working file changed"
+            );
+            Ok(())
+        })?;
+        let lease = tab.lease.saved(&path)?;
+        let mut next = Snapshot::read_reserved(&path, Some(lease))?;
+        if let Some(d) = &mut next.draft {
+            d.writer = true;
+        }
+        next.key = key;
+        *tab = next;
+        Ok(())
+    }
+}
