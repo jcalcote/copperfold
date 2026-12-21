@@ -40,6 +40,7 @@ mod physical;
 mod placement;
 mod polygons;
 mod primitive;
+mod releaser;
 mod render3d;
 mod route_pick;
 mod route_rounding;
@@ -552,6 +553,7 @@ pub struct DesktopApp {
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<bool>,
     git: source_control::Panel,
+    releaser: Option<releaser::Panel>,
     local_versions: Option<history::Versions>,
     review_duplicate_vias: bool,
     show_project_options: bool,
@@ -840,6 +842,7 @@ impl DesktopApp {
             wire_vertices: None,
             annotate: None,
             git: Default::default(),
+            releaser: None,
             local_versions: None,
             review_duplicate_vias: false,
             show_project_options: false,
@@ -1741,6 +1744,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
+                if active && self.tab.is_design(){ self.release_button(ui); }
                 self.add_child_button(ui);
                 if active && ui.button("ActiveBOM…").clicked(){self.bom=Some(Default::default());ui.close();}
                 if ui.button("Variants…").clicked(){
@@ -2089,6 +2093,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                self.release_button(ui);
                 if ui.button("Variants…").clicked() {
                     self.variants.open_all();
                     ui.close();
@@ -5530,6 +5535,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.styles = None;
         self.component_editor = None;
         self.git = Default::default();
+        self.releaser = None;
         self.publisher = None;
         self.cam = None;
         self.draftsman = None;
@@ -6340,6 +6346,7 @@ impl eframe::App for DesktopApp {
         self.component_editor_dialog(ui.ctx());
         self.history_dialog(ui.ctx());
         self.git_dialog(ui.ctx());
+        self.release_panel(ui.ctx());
         self.duplicate_via_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());

@@ -227,6 +227,30 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 checked_revision,
             })?
         }
+        "local-release" => {
+            use eda_session::ipc::Release;
+            let [config] = rest else {
+                bail!("Expected local-release CONFIG_JSON")
+            };
+            let expected_revision = client.request(Operation::ProjectGet)?.project_revision;
+            let token = eda_model::Id::new_v4();
+            let run = |action| {
+                client.request(Operation::Release {
+                    expected_revision,
+                    token,
+                    action,
+                })
+            };
+            let prepared = run(Release::Prepare {
+                config: serde_json::from_str(config)?,
+                bypass: true,
+            })?;
+            if prepared.error_code.is_some() {
+                prepared
+            } else {
+                run(Release::Publish)?
+            }
+        }
         "export" => {
             let [destination] = rest else {
                 bail!("export requires an output directory");
@@ -253,7 +277,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&response)?);
     if matches!(
         action.as_str(),
-        "ipc2581" | "step-attach" | "library-import" | "testpoints" | "filter"
+        "ipc2581" | "local-release" | "step-attach" | "library-import" | "testpoints" | "filter"
     ) && let Some(error) = response.error_message
     {
         bail!("{error}");

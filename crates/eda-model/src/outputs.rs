@@ -9,6 +9,8 @@ pub enum Generator {
     Gerber,
     Drill,
     Drc,
+    Erc,
+    CopyFiles,
     PickPlace,
     Bom,
     Fabrication,
@@ -37,7 +39,7 @@ impl Generator {
         })
     }
 
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Gerber,
         Self::Drill,
         Self::Fabrication,
@@ -49,6 +51,8 @@ impl Generator {
         Self::Consolidated,
         Self::Variants,
         Self::Drc,
+        Self::Erc,
+        Self::CopyFiles,
         Self::Pdf,
         Self::SchematicPrints,
         Self::PcbPrints,
@@ -74,6 +78,8 @@ impl Default for PdfSettings {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Folder {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf: Option<PdfSettings>,
     pub id: Id,
@@ -84,6 +90,8 @@ pub struct Folder {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub prints: std::collections::BTreeMap<Generator, serde_json::Value>,
     #[serde(default)]
@@ -98,10 +106,12 @@ impl Profile {
         Self {
             id,
             selected,
+            copies: vec![],
             prints: Default::default(),
             publication: Publication::default(),
             rows: vec![],
             folders: vec![Folder {
+                manual: false,
                 pdf: None,
                 id: selected,
                 name: "Folder Structure".into(),
@@ -399,5 +409,13 @@ impl OutputJob {
             .publication
             .reports
             .get(&generator)
+    }
+}
+
+impl Folder {
+    pub fn managed(&self) -> bool {
+        self.pdf
+            .as_ref()
+            .map_or(!self.manual, |p| p.release_managed)
     }
 }

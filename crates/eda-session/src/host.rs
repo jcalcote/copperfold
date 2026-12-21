@@ -1,4 +1,4 @@
-use crate::ipc::{Operation, Request, Response, read_line_bounded, socket_name};
+use crate::ipc::{Operation, Release, Request, Response, read_line_bounded, socket_name};
 use crate::owner::{OwnerError, OwnerRecord, ProjectOwner, SessionMode};
 use eda_engine::{checks, eco, export, queries, vcs};
 use eda_format::project_io::{save_documents, save_one};
@@ -113,6 +113,7 @@ fn serve(
             return Err(error);
         }
     };
+    let release = Arc::new(Mutex::new(Review::default()));
     for connection in listener.incoming() {
         if stop.load(Ordering::Acquire) {
             break;
@@ -121,6 +122,7 @@ fn serve(
             continue;
         };
         let disk = disk.clone();
+        let release = release.clone();
         let owner_engine = owner.engine.clone();
         let owner_record = owner.record.clone();
         let manifest_path = owner.manifest_path().to_path_buf();
@@ -142,7 +144,14 @@ fn serve(
             let Ok(request) = serde_json::from_slice::<Request>(&bytes) else {
                 return;
             };
-            let response = dispatch(&owner_record, &owner_engine, &manifest_path, &disk, request);
+            let response = dispatch(
+                &owner_record,
+                &owner_engine,
+                &manifest_path,
+                &disk,
+                &release,
+                request,
+            );
             if let Ok(mut bytes) = serde_json::to_vec(&response) {
                 bytes.push(b'\n');
                 let _ = connection.write_all(&bytes);
@@ -157,8 +166,10 @@ fn dispatch(
     engine: &Mutex<eda_engine::Engine>,
     manifest_path: &Path,
     disk: &Mutex<String>,
+    review: &Mutex<Review>,
     request: Request,
 ) -> Response {
+    let owner = engine;
     let mut engine = engine.lock().expect("engine mutex poisoned");
     let revision = engine.revision();
     if request.project_id != record.project_id
@@ -183,6 +194,114 @@ fn dispatch(
         vcs::fingerprint(manifest_path, engine.saved_snapshot())
             .map_or(true, |h| h != *disk.lock().unwrap())
     };
+    if let Operation::Release {
+        expected_revision,
+        token,
+        action,
+    } = request.operation
+    {
+        let id = request.request_id;
+        let fail = |m: String| Response::error(id, revision, "ReleaseFailed", m);
+        let mut run = review.lock().unwrap();
+        if matches!(action, Release::Cancel) {
+            if run.token == token {
+                *run = Review::default()
+            }
+            return Response::ok(id, revision, true);
+        }
+        if expected_revision != revision {
+            return Response::error(
+                id,
+                revision,
+                "StaleRevision",
+                "Project changed · prepare again",
+            );
+        }
+        if matches!(action, Release::Progress) {
+            return Response::ok(
+                id,
+                revision,
+                if run.token == token {
+                    &run.progress
+                } else {
+                    "Waiting"
+                },
+            );
+        }
+        if !engine.dirty_documents().is_empty() || changed() {
+            if run.token == token {
+                *run = Review::default()
+            }
+            return fail(
+                "Save all changes or reload changed project files before preparing".into(),
+            );
+        }
+        if let Release::Prepare { config, bypass } = action {
+            *run = Review {
+                token,
+                ..Default::default()
+            };
+            drop(run);
+            let state = engine.snapshot().clone();
+            drop(engine);
+            let prepared = eda_engine::release::prepare(
+                &state,
+                manifest_path,
+                revision,
+                config,
+                bypass,
+                |message| {
+                    let mut run = review.lock().unwrap();
+                    if run.token != token {
+                        return Err(io::Error::other("Release stopped").into());
+                    }
+                    run.progress = message.into();
+                    Ok(())
+                },
+            );
+            let engine = owner.lock().unwrap();
+            let mut run = review.lock().unwrap();
+            if run.token != token || engine.revision() != revision {
+                return fail("Release stopped or project changed · prepare again".into());
+            }
+            return match prepared {
+                Ok(p) => {
+                    let answer = Response::ok(
+                        id,
+                        revision,
+                        serde_json::json!({"token":token,"report":p.report()}),
+                    );
+                    run.prepared = Some(p);
+                    answer
+                }
+                Err(e) => fail(format!("{e:#}")),
+            };
+        }
+        if run.token != token {
+            return fail("Review expired · prepare again".into());
+        }
+        let Some(p) = run.prepared.take() else {
+            return fail("Prepare before review or publication".into());
+        };
+        if let Release::Inspect { path } = action {
+            if let Err(e) = p.verify(engine.snapshot(), manifest_path, revision) {
+                return fail(format!("{e:#}"));
+            }
+            let answer = match path {
+                None => Response::ok(id, revision, p.report()),
+                Some(path) => match p.view(&path) {
+                    Ok(text) => Response::ok(id, revision, text),
+                    Err(e) => fail(e.to_string()),
+                },
+            };
+            run.prepared = Some(p);
+            return answer;
+        }
+        return match p.publish(engine.snapshot(), manifest_path, revision) {
+            Ok(report) => Response::ok(id, revision, report),
+            Err(e) => fail(format!("{e:#}")),
+        };
+    }
     if let Operation::VersionControl {
         action,
         stamp,
@@ -289,7 +408,7 @@ fn dispatch_editor(
 ) -> Response {
     let revision = engine.revision();
     match request.operation {
-        Operation::VersionControl { .. } => unreachable!(),
+        Operation::Release { .. } | Operation::VersionControl { .. } => unreachable!(),
         Operation::ProjectGet => {
             Response::ok(request.request_id, revision, &engine.snapshot().manifest)
         }
@@ -734,7 +853,12 @@ fn dispatch_editor(
             ),
         },
         Operation::OutputsGenerate { destination, .. } => {
-            match export::generate(engine.snapshot(), revision, &destination) {
+            match eda_engine::release::direct(
+                engine.snapshot(),
+                manifest_path,
+                revision,
+                &destination,
+            ) {
                 Ok(result) => Response::ok(request.request_id, revision, result),
                 Err(error) => Response::error(
                     request.request_id,
@@ -745,4 +869,11 @@ fn dispatch_editor(
             }
         }
     }
+}
+
+#[derive(Default)]
+struct Review {
+    token: eda_model::Id,
+    progress: String,
+    prepared: Option<eda_engine::release::Prepared>,
 }

@@ -46,6 +46,8 @@ fn row(g: G) -> (&'static str, &'static str, &'static str) {
         G::Bom => ("Report", "Bill of Materials", "bill-of-materials.csv"),
         G::Consolidated => ("Report", "Consolidated BOM", "consolidated-bom.csv"),
         G::Variants => ("Report", "Detailed Variant Report", "variant-report.html"),
+        G::Erc => ("Validation", "Electrical Rules Check", "erc.json"),
+        G::CopyFiles => ("PostProcess", "Copy Files", ""),
         G::Drc => ("Validation", "Design Rules Check", "drc.json"),
         G::SchematicPrints | G::PcbPrints | G::Draftsman => {
             ("Documentation", doc::output_name(g), "")
@@ -61,7 +63,15 @@ fn options(g: G) -> bool {
     g.print()
         || matches!(
             g,
-            G::Gerber | G::Drill | G::PickPlace | G::Bom | G::Pdf | G::Fabrication
+            G::Gerber
+                | G::Drill
+                | G::PickPlace
+                | G::Bom
+                | G::Pdf
+                | G::Fabrication
+                | G::CopyFiles
+                | G::Erc
+                | G::Drc
         )
 }
 fn planned(s: &ProjectState, g: G) -> String {
@@ -75,6 +85,7 @@ fn planned(s: &ProjectState, g: G) -> String {
             }
             .into();
         }
+        G::CopyFiles => return profile(s).copies.join(", "),
         G::Pdf => {
             if let Ok(b) = eda_engine::publishing::Book::read(s) {
                 if b.schematic_pdf {
@@ -374,6 +385,14 @@ impl DesktopApp {
                 });
             }
         });
+        if !pdf {
+            let mut managed = f.managed();
+            if ui.checkbox(&mut managed, "Release Managed").changed() {
+                self.apply_output(ManageFolder {
+                    release_managed: managed,
+                });
+            }
+        }
         let root = Path::new(&self.output_dir);
         if let Some(rev) = self.revision {
             let mut expanded = f.clone();
@@ -413,6 +432,7 @@ impl DesktopApp {
             "Assembly",
             "Report",
             "Validation",
+            "PostProcess",
             "Documentation",
         ] {
             let all = G::ALL
@@ -509,6 +529,11 @@ impl DesktopApp {
                             }
                         });
                     }
+                    if matches!(g, G::CopyFiles | G::Erc | G::Drc)
+                        && ui.small_button("Remove").clicked()
+                    {
+                        self.apply_output(Remove { generator: g });
+                    }
                     if pdf && g == G::Bom && ui.small_button("Preview PDF").clicked() {
                         self.open_print(&p, g);
                     }
@@ -516,7 +541,13 @@ impl DesktopApp {
                         "[Draftsman Documents]"
                     } else if matches!(
                         g,
-                        G::Bom | G::Consolidated | G::Variants | G::Pdf | G::SchematicPrints
+                        G::Bom
+                            | G::Consolidated
+                            | G::Variants
+                            | G::Pdf
+                            | G::SchematicPrints
+                            | G::Erc
+                            | G::CopyFiles
                     ) {
                         "[Project]"
                     } else {
@@ -546,7 +577,12 @@ impl DesktopApp {
                         }
                     }
                 }
-                if self.output_ui.configure == Some(g) && g.print() {
+                if self.output_ui.configure == Some(g) && g == G::CopyFiles {
+                    self.output_ui.configure = None;
+                    self.prompt_output(ConfigureCopies {
+                        files: p.copies.clone(),
+                    });
+                } else if self.output_ui.configure == Some(g) && g.print() {
                     self.output_ui.configure = None;
                     self.open_print(&p, g);
                 } else if self.output_ui.configure == Some(g) && matches!(g, G::PickPlace | G::Bom)
@@ -562,6 +598,7 @@ impl DesktopApp {
                             self.output_ui.configure = None;
                         }
                         match g {
+                            G::Erc|G::Drc=>{ui.label(if g==G::Drc{"Whole board · saved design rules"}else{"Whole project · saved electrical rules"});ui.label("Release always runs this check. Enable to also write a JSON report.");}
                             G::Fabrication => self.fabrication_controls(ui, s),
                             G::Pdf => self.documentation_job(ui, s),
                             _ => (),
@@ -667,6 +704,44 @@ impl DesktopApp {
                 AddJob { name } | DuplicateJob { name } | RenameJob { name } => {
                     ui.heading("Output Job name");
                     ui.text_edit_singleline(name);
+                }
+                ConfigureCopies { files } => {
+                    ui.heading("Copy Files");
+                    ui.label("Literal project-relative paths · preserve directories");
+                    let mut remove = None;
+                    egui::ScrollArea::vertical()
+                        .max_height(290.)
+                        .show(ui, |ui| {
+                            for (i, n) in files.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(n);
+                                    if ui.button("Remove").clicked() {
+                                        remove = Some(i)
+                                    }
+                                });
+                            }
+                        });
+                    if let Some(i) = remove {
+                        files.remove(i);
+                    }
+                    if ui.button("Add file").clicked() {
+                        files.push(String::new())
+                    }
+                    if ui.button("Browse…").clicked() {
+                        let root = self.client.record.manifest_path.parent().unwrap();
+                        if let Some(paths) = rfd::FileDialog::new().set_directory(root).pick_files()
+                        {
+                            for path in paths {
+                                if let Some(n) = path.strip_prefix(root).ok().and_then(Path::to_str)
+                                {
+                                    files.push(n.replace(std::path::MAIN_SEPARATOR, "/"))
+                                } else {
+                                    self.output_ui.error =
+                                        "Copy external resources into the project first".into()
+                                }
+                            }
+                        }
+                    }
                 }
                 DeleteJob { .. } => {
                     ui.heading(format!("Delete job {job}?"));

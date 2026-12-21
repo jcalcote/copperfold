@@ -89,10 +89,11 @@ pub struct OutputInspection {
 impl GeneratedFile {
     pub fn inspect(&self, directory: &Path) -> std::io::Result<OutputInspection> {
         let name = Path::new(&self.path);
-        if name.file_name().is_none_or(|n| n != name.as_os_str()) {
+        if crate::release::check_names(std::slice::from_ref(&self.path)).is_err() {
             return Err(std::io::Error::other("Invalid output file name"));
         }
         let path = directory.join(name);
+        reject_links(path.parent().unwrap()).map_err(std::io::Error::other)?;
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(std::io::Error::other("Expected a regular output file"));
         }
@@ -884,7 +885,7 @@ fn plot_for(
     Ok(items)
 }
 
-fn reject_links(path: &Path) -> Result<(), ExportError> {
+pub(crate) fn reject_links(path: &Path) -> Result<(), ExportError> {
     let normalized: PathBuf = path.components().collect();
     for p in normalized.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match fs::symlink_metadata(p) {
@@ -944,7 +945,7 @@ pub fn generate(
     revision: ProjectRevision,
     destination: &Path,
 ) -> Result<OutputManifest, ExportError> {
-    generate_set(state, revision, destination, None)
+    generate_set(state, revision, destination, None, None)
 }
 /// Copies and worktrees may share a manifest UUID but not destinations.
 pub fn direct_settings_name(project: Id, manifest: &Path) -> String {
@@ -973,6 +974,7 @@ pub fn direct(
         revision,
         destination,
         Some(if drill { G::Drill } else { G::Gerber }),
+        None,
     )
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1015,14 +1017,15 @@ impl DirectReport {
         destination: &Path,
     ) -> Result<OutputManifest, ExportError> {
         let s = self.snapshot(state).map_err(ExportError::Variant)?;
-        generate_set(&s, revision, destination, Some(self.generator))
+        generate_set(&s, revision, destination, Some(self.generator), None)
     }
 }
-fn generate_set(
+pub(crate) fn generate_set(
     state: &ProjectState,
     revision: ProjectRevision,
     destination: &Path,
     direct: Option<G>,
+    copies: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<OutputManifest, ExportError> {
     use eda_model::project::AssemblyOutput;
     let job = &state.output_job;
@@ -1096,8 +1099,13 @@ fn generate_set(
     fs::create_dir(&temp)?;
     let operation = (|| {
         let mut files = Vec::new();
+        let mut names = Vec::new();
         let mut add = |name: &str, bytes: &[u8]| -> Result<(), ExportError> {
+            names.push(name.to_owned());
+            crate::release::check_names(&names)
+                .map_err(|e| ExportError::Documentation(e.to_string()))?;
             let path = temp.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
             let mut file = fs::File::create_new(&path)?;
             file.write_all(bytes)?;
             file.sync_all()?;
@@ -1377,11 +1385,36 @@ fn generate_set(
                 G::SchematicPrints | G::PcbPrints | G::Draftsman => {
                     return Err(ExportError::Layout("Choose a PDF container"));
                 }
-                G::Drc => {
-                    let findings = drc(state);
-                    passed = findings.is_empty();
-                    let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings });
-                    add("drc.json", &serde_json::to_vec_pretty(&report)?)?;
+                G::CopyFiles => {
+                    if profile.copies.is_empty() {
+                        return Err(ExportError::Layout("Configure Copy Files"));
+                    }
+                    for n in &profile.copies {
+                        add(
+                            n,
+                            copies.and_then(|m| m.get(n)).ok_or(ExportError::Layout(
+                                "Missing project file for Copy Files",
+                            ))?,
+                        )?;
+                    }
+                }
+                G::Drc | G::Erc => {
+                    let findings = if generator == G::Drc {
+                        drc(state)
+                    } else {
+                        crate::checks::erc(state)
+                    };
+                    let status = crate::release::status(&findings);
+                    passed &= findings.is_empty();
+                    let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings,"status":status });
+                    add(
+                        if generator == G::Drc {
+                            "drc.json"
+                        } else {
+                            "erc.json"
+                        },
+                        &serde_json::to_vec_pretty(&report)?,
+                    )?;
                 }
             }
         }
@@ -1391,7 +1424,7 @@ fn generate_set(
             ));
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        let validation_status = if !order.contains(&G::Drc) {
+        let validation_status = if !order.contains(&G::Drc) && !order.contains(&G::Erc) {
             "not_checked"
         } else if passed {
             "passed"
@@ -1462,7 +1495,7 @@ fn generate_set(
 
 fn add_manifest(directory: &Path, manifest: &OutputManifest) -> Result<(), ExportError> {
     let bytes = serde_json::to_vec_pretty(manifest)?;
-    let mut file = fs::File::create(directory.join("output_manifest.json"))?;
+    let mut file = fs::File::create_new(directory.join("output_manifest.json"))?;
     file.write_all(&bytes)?;
     file.sync_all()?;
     Ok(())

@@ -10,7 +10,7 @@ fn oid(s: &str) -> Result<()> {
     Ok(())
 }
 impl Repo<'_> {
-    fn blob(&self, commit: &str, name: &str) -> Result<Vec<u8>> {
+    pub(super) fn blob(&self, commit: &str, name: &str) -> Result<Vec<u8>> {
         safe(name)?;
         let entry = self.git(&["ls-tree", "-z", commit, "--", name])?;
         ensure!(

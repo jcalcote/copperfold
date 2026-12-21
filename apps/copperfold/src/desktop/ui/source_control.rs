@@ -23,7 +23,7 @@ pub(super) struct Panel {
 }
 const TABS: [&str; 4] = ["Commit", "Show History", "Branches & Remotes", "Release"];
 impl Panel {
-    fn show(&mut self, index: usize) {
+    pub(super) fn show(&mut self, index: usize) {
         self.tab = index;
         self.open = true;
         self.refresh = true;

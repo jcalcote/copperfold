@@ -406,3 +406,68 @@ impl<'a> Repo<'a> {
 pub fn conflict(code: &str) -> bool {
     matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
 }
+
+impl Repo<'_> {
+    /// Check the selected working bytes against HEAD as well as the index.
+    pub(crate) fn release_identity(
+        &self,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Option<(String, String)>> {
+        if !self.exists() {
+            return Ok(None);
+        }
+        let head = self
+            .git(&["rev-parse", "--verify", "HEAD"])
+            .context("Commit the project before preparing")?;
+        let branch = self
+            .git(&["symbolic-ref", "--quiet", "HEAD"])
+            .unwrap_or_default();
+        // Simulation setups live beside the manifest without a manifest entry.
+        // A directory scan alone cannot see a staged or unstaged deletion.
+        for listing in [
+            self.raw(&["ls-tree", "-z", "--name-only", &head, "--", "."])?,
+            self.raw(&["ls-files", "-z", "--", "."])?,
+        ] {
+            for name in listing
+                .split(|b| *b == 0)
+                .filter(|n| !n.contains(&b'/') && n.ends_with(b".edasim"))
+            {
+                let name =
+                    std::str::from_utf8(name).context("Invalid simulation setup filename")?;
+                ensure!(
+                    files.contains_key(name),
+                    "Restore or commit missing simulation setup {name}"
+                );
+            }
+        }
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--name-only",
+            "-z",
+            &head,
+            "--",
+        ];
+        args.extend(files.keys().map(String::as_str));
+        ensure!(
+            self.raw(&args)?.is_empty(),
+            "Commit staged changes to selected project files"
+        );
+        // Git compares executable bits where supported and enabled. Keep the
+        // raw comparison below for ignored stat changes and content filters.
+        let mut worktree = vec!["diff", "--no-ext-diff", "--name-only", "-z", "--"];
+        worktree.extend(files.keys().map(String::as_str));
+        ensure!(
+            self.raw(&worktree)?.is_empty(),
+            "Commit or restore project file changes before preparing"
+        );
+        for (name, data) in files {
+            let bytes = self
+                .blob(&head, name)
+                .with_context(|| format!("Track and commit {name} before preparing"))?;
+            ensure!(*data == bytes, "Commit or restore {name} before preparing");
+        }
+        Ok(Some((head, branch)))
+    }
+}

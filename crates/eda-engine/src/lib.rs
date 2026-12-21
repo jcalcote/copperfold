@@ -74,6 +74,7 @@ pub mod generic;
 pub mod outputs;
 pub mod pours;
 pub mod primitive;
+pub mod release;
 pub mod simulation;
 pub mod vcs;
 mod wire_cleanup;

@@ -15,6 +15,11 @@ const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Operation {
+    Release {
+        expected_revision: ProjectRevision,
+        token: Id,
+        action: Release,
+    },
     VersionControl {
         action: eda_engine::vcs::Action,
         stamp: String,
@@ -306,4 +311,18 @@ impl Client {
         serde_json::from_value(response.result.ok_or(ClientError::WrongResponse)?)
             .map_err(ClientError::from)
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Release {
+    Prepare {
+        config: eda_engine::release::Config,
+        bypass: bool,
+    },
+    Inspect {
+        path: Option<String>,
+    },
+    Progress,
+    Cancel,
+    Publish,
 }

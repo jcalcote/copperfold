@@ -9,6 +9,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
+    ManageFolder {
+        release_managed: bool,
+    },
+    ConfigureCopies {
+        files: Vec<String>,
+    },
+    Remove {
+        generator: G,
+    },
     AddJob {
         name: String,
     },
@@ -110,7 +119,10 @@ pub fn profile(s: &ProjectState) -> Profile {
             G::Fabrication => FAB.iter().any(|k| j.fabrication_enabled(*k)),
             _ => g.assembly().is_some_and(|a| j.assembly_enabled(a)),
         };
-        if g.assembly().is_none_or(|a| j.has_job_output(a)) {
+        if !matches!(g, G::Erc | G::CopyFiles)
+            && (g != G::Drc || enabled)
+            && g.assembly().is_none_or(|a| j.has_job_output(a))
+        {
             p.rows.push(g);
         }
         if enabled {
@@ -203,6 +215,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             next.name = name;
             let mut next_profile = Profile::new(Id::new_v4(), Id::new_v4());
             if duplicate {
+                next_profile.copies = p.copies.clone();
                 next_profile.prints = p.prints.clone();
                 next_profile.publication = p.publication.clone();
                 next_profile.rows = p.rows.clone();
@@ -215,6 +228,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                 }
             } else {
                 next_profile.folders.push(Folder {
+                    manual: false,
                     id: Id::new_v4(),
                     name: "PDF".into(),
                     child: String::new(),
@@ -283,6 +297,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             }
             p.selected = Id::new_v4();
             p.folders.push(Folder {
+                manual: false,
                 id: p.selected,
                 name,
                 child,
@@ -313,6 +328,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             }
             p.selected = Id::new_v4();
             p.folders.push(Folder {
+                manual: duplicate && p.folders[index].manual,
                 pdf: None,
                 id: p.selected,
                 name,
@@ -338,6 +354,32 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             }
             p.folders.remove(index);
             p.selected = p.folders[0].id;
+        }
+        ManageFolder { release_managed } => {
+            if p.folders[index].pdf.is_some() {
+                return Err("Use PDF Settings".into());
+            }
+            p.folders[index].manual = !release_managed;
+        }
+        ConfigureCopies { files } => {
+            if !p.rows.contains(&G::CopyFiles) {
+                return Err("Add Copy Files first".into());
+            }
+            crate::release::check_copies(&files).map_err(|e| e.to_string())?;
+            p.copies = files;
+        }
+        Remove { generator } => {
+            if !matches!(generator, G::Drc | G::Erc | G::CopyFiles) || !p.rows.contains(&generator)
+            {
+                return Err("Select a validation or copy output".into());
+            }
+            if generator == G::CopyFiles {
+                p.copies.clear()
+            }
+            p.rows.retain(|g| *g != generator);
+            for f in &mut p.folders {
+                f.links.retain(|g| *g != generator);
+            }
         }
         Add { generator } => {
             p.rows.push(generator);

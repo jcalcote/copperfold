@@ -340,9 +340,18 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"integer","minimum":3,"maximum":6}),
         );
     }
+    if tool == "eda.release_prepare" {
+        properties.insert("config".into(),json!({"type":"object","required":["destination","zip","sources","sets"],"properties":{"destination":{"type":"string"},"zip":{"type":"boolean"},"sources":{"type":"string"},"sets":{"type":"array","items":{"type":"object","required":["kind","child","jobs"],"properties":{"kind":{"enum":["fabrication","assembly","custom"]},"child":{"type":"string"},"variant":{"type":["string","null"]},"jobs":{"type":"array","items":{"type":"string","format":"uuid"}}}}}}}));
+    }
+    if tool == "eda.release_inspect" {
+        properties.insert("path".into(), json!({"type":"string"}));
+    }
     if tool == "eda.outputs_edit" {
         let generator = json!({"enum":eda_model::outputs::Generator::ALL});
         properties.insert("edit".into(),json!({"type":"object","oneOf":[
+ {"required":["action","release_managed"],"properties":{"action":{"const":"manage_folder"},"release_managed":{"type":"boolean"}}},
+ {"required":["action","files"],"properties":{"action":{"const":"configure_copies"},"files":{"type":"array","items":{"type":"string"}}}},
+ {"required":["action","generator"],"properties":{"action":{"const":"remove"},"generator":{"enum":["drc","erc","copy_files"]}}},
  {"required":["action","name"],"properties":{"action":{"enum":["add_job","duplicate_job","rename_job"]},"name":{"type":"string"}}},
  {"required":["action","id"],"properties":{"action":{"enum":["select_job","delete_job","select_folder","delete_folder"]},"id":{"type":"string","format":"uuid"}}},
  {"required":["action","name","child","settings"],"properties":{"action":{"enum":["add_pdf","duplicate_pdf","change_pdf"]},"name":{"type":"string"},"child":{"type":"string","description":"One portable directory or empty. {ProjectName}, {ContainerName}, and for separate uniform output {VariantName}."},"settings":{"type":"object","required":["filename","separate","release_managed"],"properties":{"filename":{"type":"string","description":"Collated file, e.g. {ContainerName}.pdf"},"separate":{"type":"boolean"},"release_managed":{"type":"boolean"}}}}},
@@ -858,6 +867,10 @@ fn definitions() -> Vec<Tool> {
         ("eda.outputs_edit","Edit the selected job or container. select_folder and delete_folder also handle PDF containers. Add rows before setting ordered links. Delete requires the selected ID.",vec!["expected_revision","edit"]),
         ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
         ("eda.ipc2581", "Write a new IPC-2581 A base-board electrical review file to an absolute path at expected_revision. Two layers only. Omits mask, paste, legend, mechanical, BOM and AVL. No release validation.", vec!["expected_revision", "destination","units","precision"]),
+        ("eda.release_prepare","Validate and stage a local release for review. Returns token and report.",vec!["expected_revision","config"]),
+        ("eda.release_inspect","Recheck staged release and inspect report or preview a relative path.",vec!["expected_revision","token"]),
+        ("eda.release_publish","Publish reviewed files to the new local destination.",vec!["expected_revision","token"]),
+        ("eda.release_cancel","Discard staged release.",vec!["expected_revision","token"]),
         ("eda.outputs_generate", "Generate selected container files and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
     ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
 }
@@ -1253,6 +1266,18 @@ impl EdaMcp {
                 if !destination.is_absolute(){return Err("Choose an absolute IPC-2581 destination path".into());}
                 let settings=serde_json::from_value(Value::Object(args)).map_err(|e|e.to_string())?;
                 self.client.request(Operation::Ipc2581{checked_revision,destination,settings})
+            }
+            "eda.release_prepare"|"eda.release_inspect"|"eda.release_publish"|"eda.release_cancel"=>{
+                use eda_session::ipc::Release;
+                let expected_revision=arg_revision(&mut args)?;
+                let token=if name=="eda.release_prepare"{Id::new_v4()}else{arg_id(&args,"token")?};
+                let action=match name{
+                    "eda.release_prepare"=>Release::Prepare{config:serde_json::from_value(args.remove("config").ok_or("missing config")?).map_err(|e|e.to_string())?,bypass:false},
+                    "eda.release_inspect"=>Release::Inspect{path:args.remove("path").map(serde_json::from_value).transpose().map_err(|e|e.to_string())?},
+                    "eda.release_cancel"=>Release::Cancel,
+                    _=>Release::Publish,
+                };
+                self.client.request(Operation::Release{expected_revision,token,action})
             }
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;

@@ -114,6 +114,25 @@ Choose **File → New → Draftsman Document**. Select **[Default]** for blank A
 
 The PDF BOM uses the report's columns, groups and filters. It wraps long values, repeats headings and chooses landscape A4 or A3. Select fewer columns for a narrower print. Empty reports, blank pages and unsupported characters in printed text block export. The bundled fonts are Ubuntu and Hack. For direct prints, **Ctrl+P** uses separate session settings. The older Folder Structure documentation group retains its own selection and splitting controls.
 
+## Release locally
+
+**Requires Copperfold 0.10.0 or later.** Open an Output Job. Select a Folder Structure or PDF container and set **Release Managed** for each container to include. Direct generation also works for manually managed containers.
+
+1. Under **Validation Outputs**, add Electrical Rules Check or Design Rules Check. Each assigned job runs every check it defines, even if the report is disabled. Enable the row to write a JSON report. Remove the row to remove that check from the job. An unchecked result means that coverage is missing.
+2. For additional material, choose **Add New PostProcess Output → Copy Files → Configure**. Add literal project-relative paths such as `notes/assembly.txt`. Enable the row in a managed folder. The release preserves those paths in both the output and source snapshot. Save All. In a Git project, commit the selected project files including the additional material.
+3. With a schematic or PCB active choose **Project → Project Releaser**, or right-click the project and choose **Project Releaser**. Choose Folder or Zip and a new destination. Check the required Sources list, enable the desired data sets and assign their jobs. Assembly uses the population shown on the data set. Fabrication and Custom use the base design. Use `[ProjectName]` in destination names and `[VariantName]` in child names. Match each Draftsman document to the assigned population.
+4. Choose **Prepare**. Review checks, warnings and pending ECOs. Use **Details** for hashes, and **View** or double-click for a text or hex preview. **Cancel → Discard** returns to configuration. After repairs save and prepare again. Finish with **Publish Folder** or **Pack Data**. **Prepare & Explore** and **Prepare & Pack** skip interactive review and publish after checks. **Explore** on the execution report opens the destination folder or the archive’s parent. This workflow stays local and places no orders.
+
+For a disposable example outside Git, run these commands from the repository root.
+
+```sh
+work=$(mktemp -d)
+cargo run --locked -p eda-engine --example release_reference -- fixtures/power_io_routed/power_io.edaproj "$work/tutorial" > "$work/config.json"
+cargo run --locked -p copperfold -- cli "$work/tutorial/power_io.edaproj" local-release "$(cat "$work/config.json")"
+```
+
+The CLI publishes without interactive review. For staged MCP use `eda.release_prepare` with that JSON as `config`, then `eda.release_inspect` with the returned `token` and optional relative `path`. Use the same token for `eda.release_publish` or `eda.release_cancel`. Supply `expected_revision` on each request. The session retains one preparation at a time. Starting a new preparation replaces the previous one.
+
 ## Work with others
 
 **Project → History & Version Control** uses your installed Git and local working tree. Save All before committing. Use **Show History** to compare revisions. A hosted Workspace is unnecessary. Object-linked review comments and simultaneous managed editing are unavailable.
