@@ -284,6 +284,7 @@ impl DesktopApp {
     }
 
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
+        self.jump_messages(ui);
         // Keep the clicked row stationary when its details appear.
         ui.set_min_height(120.0);
         ui.horizontal(|ui| {

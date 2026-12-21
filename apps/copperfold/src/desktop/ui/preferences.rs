@@ -128,15 +128,15 @@ impl WheelBindings {
         }
     }
 
-    /// Return whether a PCB layer step was requested. Zoom and pan affect only the view.
+    /// Return signed PCB layer steps. Zoom and pan affect only the view.
     pub(super) fn navigate(
         &self,
         camera: &mut Camera,
         rect: Rect,
         pos: Pos2,
         events: &[egui::Event],
-    ) -> bool {
-        let mut layer = false;
+    ) -> i32 {
+        let mut layer = 0;
         for event in events {
             match event {
                 egui::Event::Zoom(factor) => camera.zoom_at(rect, pos, *factor),
@@ -157,13 +157,13 @@ impl WheelBindings {
                     };
                     let travel = if delta.y != 0. { delta.y } else { delta.x } * distance;
                     if bits == self.vertical {
-                        camera.pan(*delta * distance);
+                        camera.pan(Vec2::new(0., travel));
                     } else if bits == self.horizontal {
                         camera.pan(Vec2::new(travel, 0.));
                     } else if bits == self.zoom {
                         camera.zoom_at(rect, pos, (travel / 175.).clamp(-4., 4.).exp());
                     } else if bits == self.layer && travel != 0. {
-                        layer = true;
+                        layer += if travel > 0. { 1 } else { -1 };
                     }
                 }
                 _ => {}
@@ -565,7 +565,7 @@ impl DesktopApp {
         let response = surface::dialog(ctx,"preferences").show(ctx, |ui| {
             ui.set_width(500_f32.min(ctx.content_rect().width() - 32.).max(250.));
             ui.horizontal(|ui|{
-                ui.heading("Preferences");
+                ui.heading(if *draft==self.preferences {"Preferences"}else{"Preferences *"});
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|cancel |= ui.button("×").clicked());
             });
             ui.separator();
@@ -1070,7 +1070,10 @@ mod tests {
         };
         let bindings = WheelBindings::default();
         let mut camera = start;
-        assert!(!bindings.navigate(&mut camera, rect, pos, &[wheel(egui::Modifiers::NONE)]));
+        assert_eq!(
+            bindings.navigate(&mut camera, rect, pos, &[wheel(egui::Modifiers::NONE)]),
+            0
+        );
         assert_eq!(camera.scale, start.scale);
         assert_eq!(camera.center.x, start.center.x);
         assert_ne!(camera.center.y, start.center.y);
@@ -1091,12 +1094,20 @@ mod tests {
             .length()
                 < 0.001
         );
-        assert!(bindings.navigate(
-            &mut camera,
-            rect,
-            pos,
-            &[wheel(egui::Modifiers::CTRL | egui::Modifiers::SHIFT)]
-        ));
+        let mut reverse = wheel(egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+        if let egui::Event::MouseWheel { delta, .. } = &mut reverse {
+            delta.y = -1.;
+        }
+        assert_eq!(bindings.navigate(&mut camera, rect, pos, &[reverse]), -1);
+        assert_eq!(
+            bindings.navigate(
+                &mut camera,
+                rect,
+                pos,
+                &[wheel(egui::Modifiers::CTRL | egui::Modifiers::SHIFT)]
+            ),
+            1
+        );
     }
 }
 

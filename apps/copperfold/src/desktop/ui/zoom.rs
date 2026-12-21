@@ -1,24 +1,27 @@
 use super::*;
 use crate::desktop::surface;
+use egui::{Key, PointerButton};
 
 #[derive(Default)]
 pub(super) struct ZoomHistory {
     views: Vec<Camera>,
     last_motion: Option<Instant>,
+    anchor: Option<Vec2>,
+    fine_steps: i32,
 }
+
 impl ZoomHistory {
     pub(super) fn remember(&mut self, camera: Camera, continuous: bool) {
-        if !continuous
+        if (!continuous
             || self
                 .last_motion
-                .is_none_or(|t| t.elapsed() > Duration::from_millis(350))
+                .is_none_or(|t| t.elapsed() > Duration::from_millis(350)))
+            && self.views.last() != Some(&camera)
         {
             if self.views.len() == 32 {
                 self.views.remove(0);
             }
-            if self.views.last() != Some(&camera) {
-                self.views.push(camera);
-            }
+            self.views.push(camera);
         }
         self.last_motion = continuous.then(Instant::now);
     }
@@ -26,18 +29,211 @@ impl ZoomHistory {
         self.last_motion = None;
         self.views.pop()
     }
+    pub(super) fn pointer(&mut self, rect: Rect, p: Pos2) {
+        self.anchor = Some((p - rect.center()) / rect.size().max(Vec2::splat(1.)));
+    }
+    fn fine(&mut self, up: bool) -> f32 {
+        if !up {
+            self.fine_steps = (self.fine_steps - 1).max(-50);
+        }
+        let ratio = 1. + 0.05 * 0.96_f32.powi(self.fine_steps);
+        if up {
+            self.fine_steps = (self.fine_steps + 1).min(50);
+            ratio
+        } else {
+            ratio.recip()
+        }
+    }
 }
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    home: bool,
+    absolute: Option<f32>,
+    value: Option<String>,
+    region: Option<Region>,
+    drag: Option<Drag>,
+}
+struct Drag {
+    anchor: Pos2,
+    last: Pos2,
+    zoom: bool,
+    chord: bool,
+    moved: bool,
+    released: bool,
+}
+struct Region {
+    centered: bool,
+    start: Option<Pos2>,
+}
+impl Region {
+    fn area(&self, p: Pos2) -> Option<Rect> {
+        let a = self.start?;
+        Some(Rect::from_two_pos(
+            if self.centered { a + (a - p) } else { a },
+            p,
+        ))
+    }
+}
+
+impl Navigation {
+    pub(super) fn preview(&self, painter: &egui::Painter, response: &egui::Response) {
+        if let Some(r) = &self.region {
+            response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            let text = match (r.centered, r.start.is_some()) {
+                (true, false) => "Choose center",
+                (true, true) => "Choose extent",
+                (false, false) => "Choose first corner",
+                (false, true) => "Choose opposite corner",
+            };
+            painter.text(
+                response.rect.left_bottom() + Vec2::new(10., -10.),
+                egui::Align2::LEFT_BOTTOM,
+                text,
+                egui::FontId::proportional(16.),
+                Color32::from_rgb(225, 113, 30),
+            );
+            if let Some(rect) = response.hover_pos().and_then(|p| r.area(p)) {
+                painter.rect_stroke(
+                    rect,
+                    0.,
+                    Stroke::new(2., Color32::from_rgb(225, 113, 30)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+
+    // Own the whole gesture including the releases in either order. In
+    // particular a left press after a right press must never start a move.
+    fn drag(
+        &mut self,
+        response: &egui::Response,
+        camera: &mut Camera,
+        history: &mut ZoomHistory,
+    ) -> bool {
+        use PointerButton::*;
+        let mut blocked = false;
+        let rect = response.rect;
+        let eligible = response.contains_pointer() || response.is_pointer_button_down_on();
+        response.ctx.input(|i| {
+            if !i.focused {
+                self.drag = None;
+                return;
+            }
+            for event in &i.events {
+                match *event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: button @ (Secondary | Middle),
+                        pressed: true,
+                        modifiers,
+                    } if eligible && rect.contains(pos) && self.drag.is_none() => {
+                        self.drag = Some(Drag {
+                            anchor: pos,
+                            last: pos,
+                            zoom: modifiers.ctrl || button == Middle,
+                            chord: false,
+                            moved: false,
+                            released: false,
+                        });
+                    }
+                    egui::Event::PointerButton {
+                        button: Primary,
+                        pressed: true,
+                        ..
+                    } if self.drag.is_some() => {
+                        let d = self.drag.as_mut().unwrap();
+                        d.zoom = true;
+                        d.chord = true;
+                        blocked = true;
+                    }
+                    egui::Event::PointerMoved(pos) if self.drag.is_some() => {
+                        let d = self.drag.as_mut().unwrap();
+                        if !d.released && (d.moved || pos.distance(d.anchor) > 3.) {
+                            if !d.moved {
+                                history.remember(*camera, false);
+                                d.moved = true;
+                            }
+                            let delta = pos - d.last;
+                            if d.zoom {
+                                camera.zoom_at(rect, d.anchor, drag_zoom_factor(delta.y));
+                            } else {
+                                camera.pan(delta);
+                            }
+                            d.last = pos;
+                        }
+                    }
+                    egui::Event::PointerButton { pressed: false, .. } => {
+                        if let Some(d) = &mut self.drag {
+                            d.released = true;
+                            blocked |= d.moved || d.chord;
+                        }
+                        if !i.pointer.any_down() {
+                            self.drag = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !i.pointer.any_down() {
+                self.drag = None;
+            }
+        });
+        if let Some(d) = &self.drag {
+            response.ctx.set_cursor_icon(if d.zoom {
+                egui::CursorIcon::ResizeVertical
+            } else {
+                egui::CursorIcon::Grabbing
+            });
+            return true;
+        }
+        blocked
+    }
+}
+
 impl DesktopApp {
     pub(super) fn zoom_menu(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .add_enabled(
-                !self.selection.ids.is_empty(),
-                egui::Button::new("Selected Objects"),
-            )
-            .clicked()
-        {
-            self.fit_view = Some(FitTarget::Selected);
-            self.zoom_open = false;
+        for (label, centered) in [("Area", false), ("Around Point", true)] {
+            if ui.button(label).clicked() {
+                self.navigation.region = Some(Region {
+                    centered,
+                    start: None,
+                });
+                ui.close();
+            }
+        }
+        for (label, key, factor) in [("Zoom In", "PgUp", 1.5), ("Zoom Out", "PgDn", 1. / 1.5)] {
+            if ui
+                .add(egui::Button::new(label).shortcut_text(key))
+                .clicked()
+            {
+                self.zoom_request = Some(factor);
+                ui.close();
+            }
+        }
+        for (name, target, enabled) in [
+            ("Fit Document", FitTarget::Document, true),
+            ("Fit All Objects", FitTarget::Objects, true),
+            (
+                "Selected Objects",
+                FitTarget::Selected,
+                self.selection
+                    .visible_bounds(self.tab, self.revision)
+                    .is_some(),
+            ),
+        ] {
+            let mut button = egui::Button::new(name);
+            if matches!(target, FitTarget::Objects) {
+                button = button.shortcut_text("Ctrl+PgDn");
+            }
+            if ui.add_enabled(enabled, button).clicked() {
+                self.fit_view = Some(target);
+                ui.close();
+            }
+        }
+        if self.tab == Tab::Pcb && ui.button("Fit Board").clicked() {
+            self.fit_view = Some(FitTarget::Board);
             ui.close();
         }
         if ui
@@ -50,36 +246,85 @@ impl DesktopApp {
             .clicked()
         {
             self.restore_view = true;
-            self.zoom_open = false;
             ui.close();
         }
     }
     pub(super) fn zoom_dialog(&mut self, ctx: &egui::Context) {
-        if !self.zoom_open {
-            return;
-        }
-        let modal = surface::dialog(ctx, "zoom_choices").show(ctx, |ui| {
-            surface::title(ui, "Zoom", surface::Size::Form);
-            self.zoom_menu(ui);
-            if ui.button("Fit Document").clicked() {
-                self.fit_view = Some(FitTarget::Document);
-                ui.close();
+        if self.zoom_open {
+            let modal = surface::dialog(ctx, "zoom_choices").show(ctx, |ui| {
+                surface::title(ui, "Zoom", surface::Size::Form);
+                self.zoom_menu(ui);
+                if self.tab == Tab::Pcb && ui.button("Select…").clicked() {
+                    self.navigation.value = Some(String::new());
+                    ui.close();
+                }
+            });
+            if modal.should_close() {
+                self.zoom_open = false;
             }
-        });
-        if modal.should_close() {
-            self.zoom_open = false;
+        } else if let Some(text) = &mut self.navigation.value {
+            let modal = surface::dialog(ctx, "zoom_value").show(ctx, |ui| {
+                surface::title(ui, "Zoom Value (0.001x..4x)", surface::Size::Form);
+                ui.text_edit_singleline(text).request_focus();
+                let factor = text
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| (0.001..=4.).contains(v));
+                if factor.is_none() {
+                    ui.colored_label(Color32::LIGHT_RED, "Enter a value between 0.001 and 4.");
+                }
+                if (ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)))
+                    && let Some(value) = factor
+                {
+                    self.navigation.absolute = Some(value);
+                    ui.close();
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+            if modal.should_close() {
+                self.navigation.value = None;
+            }
         }
     }
-}
+    pub(super) fn navigation_keys_active(&mut self, ui: &egui::Ui) -> bool {
+        if self.jump.open || self.zoom_open || self.navigation.value.is_some() {
+            return true;
+        }
+        if self.navigation.region.is_some() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                self.navigation.region = None;
+            }
+            return true;
+        }
+        if egui::Popup::is_any_open(ui.ctx())
+            || !ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        {
+            return true;
+        }
+        if self.command_help || self.similar.seed.is_some() || ui.ctx().egui_wants_keyboard_input()
+        {
+            return false;
+        }
+        if free::exact_key(ui, Key::Z, |m| m.is_none()) {
+            self.zoom_open = true;
+        } else if free::exact_key(ui, Key::J, |m| m.is_none()) {
+            self.open_jump();
+        } else if free::exact_key(ui, Key::Home, |m| m.is_none()) {
+            self.navigation.home = true;
+        } else {
+            return false;
+        }
+        true
+    }
 
-impl DesktopApp {
     pub(super) fn page_zoom_keys(&mut self, ui: &egui::Ui) {
-        // A complete key chord can arrive within one frame. The frame's final
-        // modifiers need not match the modifiers at the instant of keydown.
         ui.input_mut(|input| {
             input.events.retain(|event| {
                 let egui::Event::Key {
-                    key: key @ (egui::Key::PageUp | egui::Key::PageDown),
+                    key: key @ (Key::PageUp | Key::PageDown),
                     pressed: true,
                     modifiers,
                     ..
@@ -90,15 +335,20 @@ impl DesktopApp {
                 if modifiers.alt || modifiers.mac_cmd {
                     return true;
                 }
-                if modifiers.ctrl && *key == egui::Key::PageDown && !modifiers.shift {
-                    self.fit_view = Some(FitTarget::Document);
+                let up = *key == Key::PageUp;
+                if modifiers.ctrl && !modifiers.shift && (!up || self.tab == Tab::Pcb) {
+                    if up {
+                        self.navigation.absolute = Some(4.);
+                    } else {
+                        self.fit_view = Some(FitTarget::Objects);
+                    }
                     self.zoom_request = None;
                 } else if !modifiers.ctrl && !modifiers.command {
-                    let step = if modifiers.shift { 1.05 } else { 1.5 };
-                    let ratio = if *key == egui::Key::PageUp {
-                        step
+                    let ratio = if modifiers.shift && self.tab == Tab::Pcb {
+                        self.zoom_history[1].fine(up)
                     } else {
-                        1. / step
+                        let step = if modifiers.shift { 1.05 } else { 1.5 };
+                        if up { step } else { 1. / step }
                     };
                     self.zoom_request = Some(self.zoom_request.unwrap_or(1.) * ratio);
                 } else {
@@ -110,11 +360,372 @@ impl DesktopApp {
     }
 }
 
+fn outline_bounds(points: &[Point]) -> Option<(Point, Point)> {
+    let mut lo = *points.first()?;
+    let mut hi = lo;
+    for p in points {
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    }
+    Some((lo, hi))
+}
+
+impl DesktopApp {
+    pub(super) fn navigate_canvas(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        state: &ProjectState,
+    ) -> (View, i32, bool) {
+        let rect = r.rect;
+        let pcb = self.tab == Tab::Pcb;
+        let slot = if pcb {
+            &mut self.pcb_camera
+        } else {
+            &mut self.schematic_camera
+        };
+        let camera = slot.get_or_insert_with(|| Camera::fit(rect, bounds(state, self.tab)));
+        camera.vertical = if pcb { -1. } else { 1. };
+        let old = *camera;
+        let history = &mut self.zoom_history[usize::from(pcb)];
+        let restoring = std::mem::take(&mut self.restore_view);
+        if restoring && let Some(v) = history.pop() {
+            *camera = v;
+        }
+        let nav = &mut self.navigation;
+        let continuous = self.fit_view.is_none()
+            && self.focused.is_none()
+            && self.zoom_request.is_none()
+            && !nav.home
+            && nav.absolute.is_none()
+            && nav.region.is_none();
+        if let Some(target) = self.fit_view.take() {
+            let extents = match target {
+                FitTarget::Selected => self.selection.visible_bounds(self.tab, self.revision),
+                FitTarget::Board => outline_bounds(&state.pcb.board.outline),
+                FitTarget::Objects if !pcb => {
+                    schematic_object_bounds(state).or_else(|| Some(bounds(state, self.tab)))
+                }
+                _ => Some(bounds(state, self.tab)),
+            };
+            if let Some(extents) = extents {
+                *camera = Camera::fit(rect, extents);
+                camera.vertical = old.vertical;
+            }
+        }
+        if let Some((tab, p)) = self.focused
+            && tab == self.tab
+        {
+            if self.diagnostics.marker.is_some_and(|(drawing, pos, rev)| {
+                drawing == tab && p == pos && Some(rev) == self.revision
+            }) {
+                camera.scale = camera.scale.max(if pcb { 55. } else { 12. });
+            }
+            let jump = self.jump_marker == Some((tab, p));
+            if jump && !pcb && self.selection.single().is_some() {
+                camera.scale = camera.scale.max(10.);
+            }
+            if !jump
+                || !pcb
+                || !rect.contains(
+                    View {
+                        rect,
+                        camera: *camera,
+                    }
+                    .screen(p),
+                )
+            {
+                camera.center_on(p);
+            }
+            self.focused = None;
+        }
+        let pointer = r.hover_pos().filter(|p| rect.contains(*p));
+        let mut layers = 0;
+        let active = !self.jump.open
+            && !self.zoom_open
+            && nav.value.is_none()
+            && !self.command_help
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()));
+        let region = nav.region.is_some();
+        if region && active {
+            if r.secondary_clicked() {
+                nav.region = None;
+            } else if let Some(pos) = r.interact_pointer_pos()
+                && r.clicked()
+                && let Some(region) = &mut nav.region
+            {
+                if let Some(area) = region.area(pos) {
+                    if area.width() > 2. && area.height() > 2. {
+                        camera.center = View {
+                            rect,
+                            camera: *camera,
+                        }
+                        .world_mm(area.center());
+                        camera.scale = (camera.scale * (rect.size() / area.size()).min_elem())
+                            .clamp(0.00005, 4000.);
+                        nav.region = None;
+                    }
+                } else {
+                    region.start = Some(pos);
+                }
+            }
+        }
+        let dragging = !region && active && nav.drag(r, camera, history);
+        if !active {
+            nav.drag = None;
+        }
+        if let Some(p) = pointer
+            && active
+            && !region
+            && !dragging
+        {
+            history.pointer(rect, p);
+            layers = ui.input(|i| self.preferences.wheel.navigate(camera, rect, p, &i.events));
+            if !self.placement_paused
+                && self.jump_marker.is_none()
+                && !ui.ctx().text_edit_focused()
+                && ui.input(|i| i.focused)
+                && (matches!(
+                    self.tool,
+                    Tool::Component
+                        | Tool::Wire
+                        | Tool::Label
+                        | Tool::Route
+                        | Tool::Junction
+                        | Tool::Measure
+                ) || self.dragging)
+            {
+                let edge = rect.shrink(14.);
+                if edge.is_positive() && !edge.contains(p) {
+                    camera.pan((edge.clamp(p) - p) * ui.input(|i| i.stable_dt.min(0.05)) * 24.);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        let anchor = rect.center() + history.anchor.unwrap_or_default() * rect.size();
+        if std::mem::take(&mut nav.home) {
+            camera.center = View {
+                rect,
+                camera: *camera,
+            }
+            .world_mm(anchor);
+        }
+        if let Some(value) = nav.absolute.take() {
+            let factor = value * Camera::fit(rect, bounds(state, self.tab)).scale / camera.scale;
+            camera.zoom_at(rect, anchor, factor);
+        }
+        if let Some(factor) = self.zoom_request.take() {
+            camera.zoom_at(rect, anchor, factor);
+        }
+        if !restoring && !dragging && old != *camera {
+            history.remember(old, continuous);
+        }
+        (
+            View {
+                rect,
+                camera: *camera,
+            },
+            layers,
+            region || dragging || self.jump.open || self.zoom_open || nav.value.is_some(),
+        )
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
 
+    fn routed() -> (tempfile::TempDir, DesktopApp) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.edaproj");
+        let state = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap();
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        (
+            dir,
+            DesktopApp::new(Client::attach(&path).unwrap(), Some(host)),
+        )
+    }
+    fn canvas_frame(ctx: &egui::Context, app: &mut DesktopApp, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.editor_keys(ui);
+                app.editor(ui);
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    fn key(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    #[test]
+    fn wire_enter_uses_jump_preview_with_or_without_physical_hover() {
+        for pointer in [Pos2::new(70., 90.), Pos2::new(1200., 900.)] {
+            let (_dir, mut app) = routed();
+            let ctx = egui::Context::default();
+            app.bar_tool(Tool::Wire);
+            canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pointer)]);
+            let target = app
+                .state
+                .as_ref()
+                .unwrap()
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.designator == "C2")
+                .unwrap()
+                .position;
+            app.jump_marker = Some((Tab::Schematic, target));
+            app.focused = app.jump_marker;
+            canvas_frame(&ctx, &mut app, vec![]);
+            canvas_frame(&ctx, &mut app, vec![key(Key::Enter)]);
+            let view = View {
+                rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.)),
+                camera: app.schematic_camera.unwrap(),
+            };
+            let expected = app
+                .wire_hotspot(app.state.as_ref().unwrap(), &view, view.screen(target))
+                .unwrap_or_else(|| view.native(view.screen(target), app.grid));
+            assert_eq!(app.path, vec![expected]);
+        }
+    }
+    #[test]
+    fn zoom_during_held_footprint_requires_a_new_click() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Pcb);
+        let ctx = egui::Context::default();
+        canvas_frame(&ctx, &mut app, vec![]);
+        let old = app.client.snapshot().unwrap().pcb;
+        let part = old
+            .components
+            .iter()
+            .find(|c| c.designator == "U1")
+            .unwrap();
+        let pos = Pos2::new(575., 440.);
+        canvas_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(pos), button(pos, true)],
+        );
+        app.dragging = true;
+        app.selection.replace(Some(part.id));
+        canvas_frame(&ctx, &mut app, vec![key(Key::Z)]);
+        assert!(app.zoom_open);
+        canvas_frame(&ctx, &mut app, vec![button(pos, false)]);
+        app.zoom_open = false;
+        let next = pos + Vec2::new(0., 40.);
+        canvas_frame(&ctx, &mut app, vec![button(pos, true)]);
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(next)]);
+        canvas_frame(&ctx, &mut app, vec![button(next, false)]);
+        assert!(app.dragging && app.pcb_ui.click_to_place);
+        assert_eq!(app.client.snapshot().unwrap().pcb, old);
+        canvas_frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert!(!app.dragging && !app.pcb_ui.click_to_place);
+    }
+    #[test]
+    fn region_fine_and_history_limits() {
+        let mut history = ZoomHistory::default();
+        let a = history.fine(true);
+        let b = history.fine(true);
+        assert!(a > b && b > 1.);
+        assert!(history.fine(false) > history.fine(false));
+        let r = Region {
+            centered: true,
+            start: Some(Pos2::new(100., 80.)),
+        };
+        let area = r.area(Pos2::new(90., 100.)).unwrap();
+        assert_eq!(area.center(), r.start.unwrap());
+        assert_eq!(area.size(), Vec2::new(20., 40.));
+        for n in 1..=40 {
+            history.remember(
+                Camera {
+                    center: Vec2::ZERO,
+                    scale: n as f32,
+                    vertical: 1.,
+                },
+                false,
+            );
+        }
+        assert_eq!(history.views.len(), 32);
+        assert_eq!(history.views[0].scale, 9.);
+    }
+    #[test]
+    fn chord_owns_both_releases_and_one_history_item_per_drag() {
+        use egui::{Event, PointerButton::*};
+        let ctx = egui::Context::default();
+        let mut camera = Camera {
+            center: Vec2::ZERO,
+            scale: 5.,
+            vertical: -1.,
+        };
+        let mut nav = Navigation::default();
+        let mut history = ZoomHistory::default();
+        let p = Pos2::new(100., 120.);
+        let q = Pos2::new(100., 90.);
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut frame = |events| {
+            let mut blocked = false;
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let response =
+                        ui.allocate_rect(ui.available_rect_before_wrap(), Sense::click_and_drag());
+                    blocked = nav.drag(&response, &mut camera, &mut history);
+                },
+            )
+            .textures_delta
+            .clear();
+            (blocked, camera.scale, history.views.len())
+        };
+        frame(vec![Event::PointerMoved(p)]);
+        frame(vec![button(p, Secondary, true)]);
+        assert!(frame(vec![button(p, Primary, true)]).0);
+        assert!(frame(vec![Event::PointerMoved(q)]).1 > 5.);
+        let release = frame(vec![button(q, Secondary, false)]);
+        assert!(release.0);
+        assert_eq!(frame(vec![Event::PointerMoved(p)]).1, release.1);
+        assert!(frame(vec![button(q, Primary, false)]).0);
+        assert!(!frame(vec![]).0);
+        frame(vec![button(q, Middle, true)]);
+        assert_eq!(frame(vec![Event::PointerMoved(p)]).2, 2);
+        assert_eq!(frame(vec![Event::PointerMoved(q)]).2, 2);
+    }
     #[test]
     fn page_keys_zoom_both_editors_using_each_press_modifiers() {
         let dir = tempfile::tempdir().unwrap();

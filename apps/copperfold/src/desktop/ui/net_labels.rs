@@ -22,6 +22,14 @@ impl From<&NetLabel> for LabelDraft {
     }
 }
 
+impl LabelDraft {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.name != self.source.name
+            || self.x != selection::width_mm(self.source.position.x)
+            || self.y != selection::width_mm(self.source.position.y)
+    }
+}
+
 impl DesktopApp {
     pub(super) fn start_label(&mut self) {
         if self.power_port.take().is_some() {

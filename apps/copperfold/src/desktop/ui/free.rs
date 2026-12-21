@@ -1748,6 +1748,34 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io_hierarchical")
     }
     #[test]
+    fn delivered_drop_reports_missing_middle_path_then_accepts_retry() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let [first, middle, last] =
+            ["first.edasch", "missing.edasch", "last.edasch"].map(|name| temp.path().join(name));
+        for file in [&first, &last] {
+            fs::copy(fixture().join("IO.edasch"), file)?;
+        }
+        let mut files = Files::default();
+        let mut nav = Navigation::default();
+        let errors = Batch::start(vec![first.clone(), middle.clone(), last.clone()])
+            .finish(None, &mut files, &mut nav);
+        assert!(errors.contains("missing.edasch"));
+        assert_eq!(files.tabs.len(), 2);
+        assert_eq!(files.tabs[0].lease.path, first);
+        assert_eq!(files.tabs[1].lease.path, last);
+        assert_ne!(files.existing(&first), files.existing(&last));
+        assert_eq!(files.active, files.existing(&last));
+        fs::copy(&first, &middle)?;
+        assert!(
+            Batch::start(vec![middle.clone()])
+                .finish(None, &mut files, &mut nav)
+                .is_empty()
+        );
+        assert_eq!(files.tabs.len(), 3);
+        assert_eq!(files.active, files.existing(&middle));
+        Ok(())
+    }
+    #[test]
     fn open_batch_keeps_order_identity_and_failures() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let a = temp.path().join("IO.edasch");

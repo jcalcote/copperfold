@@ -57,7 +57,18 @@ impl DesktopApp {
             .map_or_else(|| l.key(), |s| s.pcb.board.title(l))
     }
     pub(super) fn next_layer(&self) -> Layer {
-        let layers = self.board_layers();
+        self.layer_in_direction(false)
+    }
+    pub(super) fn step_layers(&mut self, steps: i32) {
+        for _ in 0..steps.unsigned_abs() {
+            self.activate_layer(self.layer_in_direction(steps < 0));
+        }
+    }
+    fn layer_in_direction(&self, reverse: bool) -> Layer {
+        let mut layers = self.board_layers();
+        if reverse {
+            layers.reverse();
+        }
         let i = layers.iter().position(|l| *l == self.layer).unwrap_or(0);
         layers
             .iter()

@@ -330,7 +330,7 @@ impl DesktopApp {
                         _ => &[
                             ("Ctrl+W", "Start wiring or routing"),
                             ("F11", "Properties"),
-                            ("Ctrl+PgDn", "Fit Document"),
+                            ("Ctrl+PgDn", "Fit All Objects"),
                         ],
                     }
                 };

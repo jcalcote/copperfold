@@ -461,7 +461,7 @@ pub struct DesktopApp {
     restore_view: bool,
     zoom_history: [zoom::ZoomHistory; 2],
     zoom_request: Option<f32>,
-    last_canvas_pointer: Option<(Tab, Pos2)>,
+    navigation: zoom::Navigation,
     similar: similar::Similar,
     designator_editor: Option<designators::Editor>,
     plotted_legend: bool,
@@ -759,7 +759,7 @@ impl DesktopApp {
             zoom_history: Default::default(),
             fit_view: None,
             zoom_request: None,
-            last_canvas_pointer: None,
+            navigation: Default::default(),
             similar: Default::default(),
             designator_editor: None,
             plotted_legend: false,
@@ -1360,6 +1360,11 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.navigation = Default::default();
+        self.zoom_open = false;
+        self.zoom_request = None;
+        self.restore_view = false;
+        self.fit_view = None;
         self.cancel_foreign();
         self.drawing = Default::default();
         self.bus = None;
@@ -1937,6 +1942,7 @@ impl DesktopApp {
             if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
             if active && self.tab.is_design() {
                 ui.menu_button("Edit", |ui| {
+                    self.jump_menu(ui);
                     self.align_menu(ui);
                     if ui.button("Find Similar Objects…").clicked() {
                         self.begin_similar();
@@ -2275,25 +2281,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 if active && self.tab.is_design() && ui.button("Jump…    J").clicked() {
                     self.open_jump();
-                    ui.close();
-                }
-                if active && self.tab.is_design() && ui.add(egui::Button::new("Zoom In").shortcut_text("PgUp")).on_hover_text("Shift+PgUp for a smaller step").clicked() {
-                    self.zoom_request = Some(1.5);
-                    ui.close();
-                }
-                if active && self.tab.is_design() && ui.add(egui::Button::new("Zoom Out").shortcut_text("PgDn")).on_hover_text("Shift+PgDn for a smaller step").clicked() {
-                    self.zoom_request = Some(1.0 / 1.5);
-                    ui.close();
-                }
-                if active
-                    && self.tab.is_design()
-                    && ui.button("Fit Document  (Ctrl+PgDn)").clicked()
-                {
-                    self.fit_view = Some(FitTarget::Document);
-                    ui.close();
-                }
-                if active && self.tab.is_schematic() && ui.button("Fit All Objects").clicked() {
-                    self.fit_view = Some(FitTarget::Objects);
                     ui.close();
                 }
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
@@ -4115,89 +4102,33 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         {
             state.symbols.symbols.push(symbol.clone());
         }
-        let mut step_layer = false;
-        let camera_slot = match self.tab {
-            Tab::Schematic | Tab::Child(_) => &mut self.schematic_camera,
-            Tab::Pcb => &mut self.pcb_camera,
-            Tab::Symbols
-            | Tab::Footprints
-            | Tab::Stackup
-            | Tab::Bom
-            | Tab::OutputJob
-            | Tab::Drawing(_) => {
-                unreachable!()
+        let mut response = response;
+        let (view, step_layer, navigating) = self.navigate_canvas(ui, &response, &state);
+        if navigating {
+            // A dialog or zoom gesture may consume the pickup release. Never
+            // let a later drag finish the original move.
+            if self.dragging && !self.pcb_ui.click_to_place {
+                self.pcb_ui.click_to_place = true;
+                self.status = "Click to place · Esc cancels".into();
             }
-        };
-        let index = usize::from(self.tab == Tab::Pcb);
-        let previous = *camera_slot;
-        let restoring = std::mem::take(&mut self.restore_view);
-        if restoring && let Some(old) = self.zoom_history[index].pop() {
-            *camera_slot = Some(old);
-        }
-        let continuous =
-            self.fit_view.is_none() && self.focused.is_none() && self.zoom_request.is_none();
-        if let Some(target) = self.fit_view.take() {
-            let (min, max) = match target {
-                FitTarget::Selected => self
-                    .selection
-                    .visible_bounds(self.tab, self.revision)
-                    .unwrap_or_else(|| bounds(&state, self.tab)),
-                FitTarget::Objects if self.tab.is_schematic() => {
-                    schematic_object_bounds(&state).unwrap_or_else(|| bounds(&state, self.tab))
-                }
-                _ => bounds(&state, self.tab),
-            };
-            *camera_slot = Some(Camera::fit(rect, (min, max)));
-        }
-        let camera = camera_slot.get_or_insert_with(|| Camera::fit(rect, bounds(&state, self.tab)));
-        camera.vertical = if self.tab == Tab::Pcb { -1. } else { 1. };
-        if let Some((tab, position)) = self.focused
-            && tab == self.tab
-        {
-            if self.diagnostics.marker.is_some_and(|(drawing, p, rev)| {
-                drawing == tab && p == position && Some(rev) == self.revision
-            }) {
-                camera.scale = camera.scale.max(if tab == Tab::Pcb { 55. } else { 12. });
+            let painter = ui.painter_at(rect);
+            if self.tab == Tab::Pcb {
+                painter.rect_filled(rect, 0., self.workspace_color);
+                self.paint_board(&painter, &state, &view, &self.selection, self.grid, false);
+                draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
+            } else {
+                painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
+                self.paint_sheet(&painter, &state, &view, &self.selection);
             }
-            if self.jump_marker == Some((tab, position)) {
-                camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
-            }
-            camera.center_on(position);
-            self.focused = None;
+            self.navigation.preview(&painter, &response);
+            return;
         }
-        if response.dragged_by(egui::PointerButton::Secondary) {
-            camera.pan(response.drag_delta());
-        }
-        if let Some(pointer) = response.hover_pos().filter(|point| rect.contains(*point)) {
-            self.last_canvas_pointer = Some((self.tab, pointer));
-            step_layer = ui.input(|i| {
-                self.preferences
-                    .wheel
-                    .navigate(camera, rect, pointer, &i.events)
-            });
-        }
-        if response.dragged_by(egui::PointerButton::Middle)
-            && let Some(anchor) = ui.input(|i| i.pointer.press_origin())
+        let virtual_cursor = self.virtual_cursor(ui, &view);
+        if let Some(p) = virtual_cursor
+            && response.interact_pointer_pos().is_some()
         {
-            camera.zoom_at(rect, anchor, drag_zoom_factor(response.drag_delta().y));
+            response.interact_pointer_pos_or_nan = p;
         }
-        if let Some(factor) = self.zoom_request.take() {
-            let anchor = self
-                .last_canvas_pointer
-                .and_then(|(tab, point)| (tab == self.tab && rect.contains(point)).then_some(point))
-                .unwrap_or_else(|| rect.center());
-            camera.zoom_at(rect, anchor, factor);
-        }
-        if !restoring
-            && let Some(old) = previous
-            && old != *camera
-        {
-            self.zoom_history[index].remember(old, continuous);
-        }
-        let view = View {
-            rect,
-            camera: *camera,
-        };
         if self.tab == Tab::Pcb && self.batch_canvas(ui, &response, &state, &view) {
             return;
         }
@@ -4321,13 +4252,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             return;
         }
-        if step_layer
-            && !self.placement_paused
-            && !self.command_help
-            && self.tab == Tab::Pcb
-            && self.layer_shown(self.next_layer())
-        {
-            self.activate_layer(self.next_layer());
+        if self.tab == Tab::Pcb && !self.placement_paused && !self.command_help {
+            self.step_layers(step_layer);
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
@@ -4351,18 +4277,22 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let library_drag = response.dnd_hover_payload::<ComponentDrop>().is_some();
         if !self.placement_paused
             && !self.command_help
-            && let Some(pointer) = response.hover_pos()
+            && let Some(pointer) = virtual_cursor.or_else(|| response.hover_pos())
         {
             self.pause_position = view.native(pointer, 0.);
         }
         let frozen =
             (self.placement_paused || self.command_help).then(|| view.screen(self.pause_position));
-        let preview_pointer = frozen.or_else(|| response.hover_pos()).or_else(|| {
-            library_drag
-                .then(|| ui.input(|i| i.pointer.latest_pos()))
-                .flatten()
-        });
+        let preview_pointer = frozen
+            .or(virtual_cursor)
+            .or_else(|| response.hover_pos())
+            .or_else(|| {
+                library_drag
+                    .then(|| ui.input(|i| i.pointer.latest_pos()))
+                    .flatten()
+            });
         let slide_pointer = frozen
+            .or(virtual_cursor)
             .or_else(|| response.interact_pointer_pos())
             .or_else(|| {
                 self.pcb_ui
@@ -5381,13 +5311,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && !self.closing()
             && self.tool == Tool::Wire
             && self.tab.is_schematic()
-            && response.hovered()
+            && preview_pointer.is_some()
             && !ui.ctx().egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         if let Some(pointer) = response
             .interact_pointer_pos()
-            .or_else(|| wire_enter.then(|| response.hover_pos()).flatten())
+            .or_else(|| wire_enter.then_some(preview_pointer).flatten())
         {
             let point = if self.tab.is_schematic()
                 && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
@@ -6089,6 +6019,52 @@ impl DesktopApp {
         if self.drc_dialog || self.net_status_open {
             return;
         }
+        let menu = egui::Id::unique("schematic options menu");
+        if !self.command_help
+            && self.tab.is_schematic()
+            && self.tool == Tool::Select
+            && !self.dragging
+            && !self.place_accelerator
+            && !self.jump.open
+            && !self.zoom_open
+            && self.similar.seed.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::O))
+        {
+            let position = ui
+                .ctx()
+                .pointer_latest_pos()
+                .unwrap_or(ui.ctx().content_rect().center());
+            ui.ctx().data_mut(|d| d.insert_temp(menu, position));
+            egui::Popup::open_id(ui.ctx(), menu);
+        }
+        if egui::Popup::is_id_open(ui.ctx(), menu) {
+            egui::Popup::new(
+                menu,
+                ui.ctx().clone(),
+                ui.ctx()
+                    .data(|d| d.get_temp::<Pos2>(menu))
+                    .unwrap_or(ui.ctx().content_rect().center()),
+                ui.layer_id(),
+            )
+            .open_memory(None)
+            .show(|ui| {
+                if ui.button("Preferences…").clicked() {
+                    self.open_preferences();
+                    ui.close();
+                }
+                if ui.button("Project Options…").clicked() {
+                    self.show_project_options = true;
+                    ui.close();
+                }
+            });
+            return;
+        }
+        if self.tab.is_design() && self.navigation_keys_active(ui) {
+            return;
+        }
         if self.tab.is_design()
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F1))
@@ -6174,48 +6150,6 @@ impl DesktopApp {
         if self.jump.open || self.zoom_open || self.similar.seed.is_some() {
             return;
         }
-        let menu = egui::Id::unique("schematic options menu");
-        if self.tab.is_schematic()
-            && self.tool == Tool::Select
-            && !self.dragging
-            && !self.place_accelerator
-            && !self.jump.open
-            && !self.zoom_open
-            && self.similar.seed.is_none()
-            && !ui.ctx().egui_wants_keyboard_input()
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::O))
-        {
-            let position = ui
-                .ctx()
-                .pointer_latest_pos()
-                .unwrap_or(ui.ctx().content_rect().center());
-            ui.ctx().data_mut(|d| d.insert_temp(menu, position));
-            egui::Popup::open_id(ui.ctx(), menu);
-        }
-        if egui::Popup::is_id_open(ui.ctx(), menu) {
-            egui::Popup::new(
-                menu,
-                ui.ctx().clone(),
-                ui.ctx()
-                    .data(|d| d.get_temp::<Pos2>(menu))
-                    .unwrap_or(ui.ctx().content_rect().center()),
-                ui.layer_id(),
-            )
-            .open_memory(None)
-            .show(|ui| {
-                if ui.button("Preferences…").clicked() {
-                    self.open_preferences();
-                    ui.close();
-                }
-                if ui.button("Project Options…").clicked() {
-                    self.show_project_options = true;
-                    ui.close();
-                }
-            });
-            return;
-        }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
         if editor_shortcuts
             && !self.free.docks.owns_refresh(ui.ctx().viewport_id())
@@ -6265,20 +6199,6 @@ impl DesktopApp {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::H))
         {
             self.begin_copper_selection(Tool::ConnectedCopper);
-            return;
-        }
-        if editor_shortcuts
-            && self.tool == Tool::Select
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Z))
-        {
-            self.zoom_open = true;
-            return;
-        }
-        if editor_shortcuts
-            && self.tool == Tool::Select
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::J))
-        {
-            self.open_jump();
             return;
         }
         if editor_shortcuts
@@ -6940,7 +6860,7 @@ impl Camera {
     fn zoom_at(&mut self, rect: Rect, pointer: Pos2, factor: f32) {
         let before =
             self.center + (pointer - rect.center()) * Vec2::new(1., self.vertical) / self.scale;
-        self.scale = (self.scale * factor).clamp(0.05, 1000.0);
+        self.scale = (self.scale * factor).clamp(0.00005, 4000.0);
         self.center =
             before - (pointer - rect.center()) * Vec2::new(1., self.vertical) / self.scale;
     }
@@ -6993,6 +6913,7 @@ enum FitTarget {
     Selected,
     Document,
     Objects,
+    Board,
 }
 
 fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {

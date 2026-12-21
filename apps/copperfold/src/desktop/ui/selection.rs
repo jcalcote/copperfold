@@ -212,8 +212,7 @@ struct GeometryKey {
     pixels_per_point: f32,
     schematic: SchematicFilter,
     board: SelectionFilter,
-    top: bool,
-    bottom: bool,
+    layers: u64,
 }
 impl PickGeometry {
     fn add(&mut self, id: Id, part: Shape) {
@@ -387,8 +386,7 @@ impl DesktopApp {
             pixels_per_point: ui.ctx().pixels_per_point(),
             schematic: self.sch_filter,
             board: self.pcb_ui.filter,
-            top: self.pick_layer(Layer::TopCopper),
-            bottom: self.pick_layer(Layer::BottomCopper),
+            layers: self.pick_mask(),
         };
         if self
             .selection

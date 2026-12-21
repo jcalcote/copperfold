@@ -200,19 +200,23 @@ impl DesktopApp {
         };
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::hover());
-        let slot = if tab == Tab::Pcb {
-            &mut self.pcb_camera
+        let (slot, history) = if tab == Tab::Pcb {
+            (&mut self.pcb_camera, &mut self.zoom_history[1])
+        } else if self.documents.hierarchy.last_sheet == Some(tab) {
+            (&mut self.schematic_camera, &mut self.zoom_history[0])
         } else {
-            if self.documents.hierarchy.last_sheet == Some(tab) {
-                &mut self.schematic_camera
-            } else {
-                &mut self.documents.nav.cameras.entry(tab).or_default().0
-            }
+            let (slot, history) = self.documents.nav.cameras.entry(tab).or_default();
+            (slot, history)
         };
         let camera = slot.get_or_insert_with(|| Camera::fit(rect, bounds(s, tab)));
         camera.vertical = if tab == Tab::Pcb { -1. } else { 1. };
-        if let Some(p) = response.hover_pos() {
-            ui.input(|i| self.preferences.wheel.navigate(camera, rect, p, &i.events));
+        let old = *camera;
+        let mut layers = 0;
+        if let Some(p) = response.hover_pos()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            history.pointer(rect, p);
+            layers = ui.input(|i| self.preferences.wheel.navigate(camera, rect, p, &i.events));
         }
         if let Some((t, p)) = self.focused
             && t == tab
@@ -220,6 +224,9 @@ impl DesktopApp {
             camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
             camera.center_on(p);
             self.focused = None;
+        }
+        if old != *camera {
+            history.remember(old, true);
         }
         let view = View {
             rect,
@@ -255,6 +262,9 @@ impl DesktopApp {
             let c = view.screen(at);
             painter.circle_stroke(c, 10., Stroke::new(2., Color32::from_rgb(40, 205, 200)));
             painter.circle_stroke(c, 14., Stroke::new(1., Color32::from_rgb(40, 205, 200)));
+        }
+        if tab == Tab::Pcb && !self.placement_paused && !self.command_help && self.path.is_empty() {
+            self.step_layers(layers);
         }
     }
 }

@@ -2026,3 +2026,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - **Design result.** Linux KWin/X11. Save to PCB left disk unchanged. Save All persisted independent mask, foil and dielectric labels and symmetry with the original implicit 2.3 mm mechanical setting. Tutorial labels are local examples. A four-layer disposable KiCad import retained both 12 µm masks, gap properties and 1.6 mm excluding masks. Independent native reload checked the data. Focused tests covered partial output-job failure and retry.
 - **Interaction.** Exercised Design and layer-tab context, grid, F11 Properties, Material, Thru 1:2, unit cycling, dirty Cancel, Save to PCB, split, detach, context Close, keyboard close, main and detached modal shortcuts. Unverified routes include loose and read-only boards, grouped middle-click, physical display changes, restart placement, Windows and macOS. [DC-010–014](../plans/deferred-capabilities.md) track deeper stack construction.
+
+### 2026-12-21 · W11 W14 ENV-003 · Navigate during an edit
+
+[Navigation](https://www.altium.com/documentation/altium-designer/navigating-document), [interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive), [contract and shortcut references](retro-03-navigation.md) and [Linux evidence](../verification/retro-03-navigation.md).
+
+- **Design.** Disposable tagged Power IO files matched after a paused route, navigation, help and cancellation. Zoom Last restored matching canvas crops after one middle drag with a pause and after Area. Applied wheel bindings survived cancellation of a later draft and restart in a different project.
+- **Interaction.** X11/KWin. Tested Z, Zoom Last, Area, numeric factor rejection, Ctrl+PgUp/PgDn, J3 and J3-3 Jump, Ctrl+W, Tab, Shift+F1, Resume and Esc. Synthetic wheel press and release deliver two events. Physical wheel cadence and Windows/macOS interaction remain unverified. X11 drops with missing paths before delivery can disappear. Retry via File → Open after restoring the path.
