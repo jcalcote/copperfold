@@ -235,11 +235,16 @@ impl DesktopApp {
                     let (swatch, response) =
                         ui.allocate_exact_size(Vec2::splat(9.), Sense::click());
                     ui.painter().rect_filled(swatch, 1., color);
-                    if ui
+                    let row = ui
                         .selectable_label(active, if active { text.strong() } else { text })
-                        .union(response)
-                        .clicked()
-                    {
+                        .union(response);
+                    row.context_menu(|ui| {
+                        if ui.button("Layer Stack Manager").clicked() {
+                            self.open_stack();
+                            ui.close();
+                        }
+                    });
+                    if row.clicked() {
                         self.activate_layer(layer);
                     }
                 });

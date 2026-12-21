@@ -679,6 +679,7 @@ impl Command {
             | Self::ApplyRouteTrial { .. }
             | Self::SetRoutingPlan { .. }
             | Self::SetRoutingPolicy { .. }
+            | Self::PublishStack { .. }
             | Self::SetStack { .. }
             | Self::SetPolygons { .. }
             | Self::SetBoardOutline { .. }

@@ -26,6 +26,12 @@ For a Copperfold-specific function with **no public Altium counterpart**, record
 
 Every workflow requires fresh independent implementation review, including unchanged code. Require reproducible counterexamples and adversarial tests against the contract. Route fixes through the implementer and independently retest. Preserve previous findings and their disposition. Record inspected versus exercised behavior and platform limitations. Follow the integration, quality, evidence and local commit gates before advancing. No retrospective certification of historical binaries.
 
+## Scope of retrospective fixes
+
+Author decision 2026-12-21, effective after finishing R03b-S. Applies across 0.1.0–0.9.0 and supersedes earlier automatic expansion of required children. Preserve completed work. Keep the broad independent design inventory. Before handoff, map each finding to an original user task and ask what step fails, becomes unfamiliar, loses work or gives an incorrect result without the fix. Repair those steps fully, including ordinary alternate paths and recovery. Do not require new adjacent workflows to close the original task. Recheck scope at implementation review if new evidence changes the answer.
+
+Keep separate capabilities in the release audit inventory with public or historical evidence, user impact, named owner and a reproducible future check. Link from parity or matrix. A later release owns review of what it actually delivered. If no tag included the capability, assign a named future milestone. These items remain visible, receive no parity credit and do not block the current release audit. Use the [deferred capabilities register](deferred-capabilities.md) for every release. Check for an existing ID before adding one. Reconcile both discoveries and incoming assignments at each release exit.
+
 ## Verification batches
 
 Group related fixes under one reviewed workflow. Collect findings before returning the set to the implementer. During iteration run the smallest relevant crate tests and build a desktop binary only when exercising changed behavior. Share the same verified binary for independent exercises against the same revision. Avoid concurrent Cargo jobs waiting on the same target directory.

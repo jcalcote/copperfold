@@ -523,6 +523,9 @@ impl Session<'_> {
                 &format!("Copperfold — {} · {}", item.label, item.path),
                 *w.launched.entry(id).or_insert(bounds),
                 |ui, close| {
+                    if let Self::Project(a) = self {
+                        a.stack_decision(ui, w.destination());
+                    }
                     if blocked || bar.action.is_some() {
                         ui.disable();
                         ui.input_mut(|i| i.events.clear())
@@ -626,6 +629,7 @@ impl Session<'_> {
         }
         if let Some(action) = bar.action
             && !blocked
+            && !matches!(self,Self::Project(a) if a.stack_ui.deciding())
         {
             if matches!(
                 action,

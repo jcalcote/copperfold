@@ -54,6 +54,8 @@ pub struct Board {
     pub outline: Vec<Point>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stack: Vec<crate::stack::StackLayer>,
+    #[serde(default, skip_serializing_if = "crate::stack::StackDetails::empty")]
+    pub stack_details: crate::stack::StackDetails,
     pub copper_layers: u8,
     #[serde(default)]
     pub pours: PourPlan,

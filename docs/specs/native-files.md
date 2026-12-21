@@ -401,3 +401,7 @@ path back to the source directory.
 ### Addition order · 2026-12-21
 
 [R03b-I](retro-03-insight.md) adds an optional `added` string to `[panel]`, also a JSON array of member UUIDs. The one-based index includes native and attached documents. Duplicate and unknown IDs are invalid. Complete a missing or partial sequence with unlisted members in explicit display order, then by increasing UUID. The first membership edit or reorder freezes this fallback. Append additions in operation order, remove departed identities and retain positions on rename. Neither presentation sorts nor manual row moves change the sequence. Reading old files leaves bytes untouched. Older readers that reject unknown panel keys require an upgrade to read the new metadata.
+
+### Stack construction metadata · 2026-12-21
+
+[Stackup](layer-stack.md) extends Board/Data record 40. Field 10 holds the explicit ordered construction. Field 17 (wire 5, UTF-8 JSON) stores nondefault `stack_details`. The fields are `symmetry` (boolean), `masks` (top and bottom, each with a material label and optional positive `thickness_um`), `foils` (label by copper key), and `implicit_gap` (optional dielectric label only when field 10 is absent). Without field 17, symmetry is off and there are no additional labels or measurements. The implicit dielectric defaults to FR-4. No metadata defines new layers, process constraints or output apertures.

@@ -87,7 +87,7 @@ impl Command {
             Self::ApplyRouteTrial { .. } => "Apply reviewed route",
             Self::SetRoutingPlan { .. } => "Edit routing plan",
             Self::SetRoutingPolicy { .. } => "Edit physical constraints",
-            Self::SetStack { .. } => "Edit layer stack",
+            Self::PublishStack { .. } | Self::SetStack { .. } => "Edit layer stack",
             Self::SetPolygons { .. } => "Edit polygons",
             Self::SetBoardOutline { .. } => "Edit board shape",
             Self::MoveBoard { .. } => "Move board",

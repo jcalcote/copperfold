@@ -115,6 +115,50 @@ pub fn preset(count: u8) -> Vec<StackLayer> {
         })
         .collect()
 }
+/// Physical labels are independent of electrical definitions and of explicit Z.
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackDetails {
+    pub symmetry: bool,
+    pub masks: [Mask; 2],
+    pub foils: std::collections::BTreeMap<String, String>,
+    pub implicit_gap: Option<String>,
+}
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mask {
+    pub material: String,
+    pub thickness_um: Option<u32>,
+}
+impl StackDetails {
+    pub fn empty(&self) -> bool {
+        self == &Self::default()
+    }
+    pub fn mismatch(&self, rows: &[StackLayer]) -> Vec<String> {
+        let mut pairs = vec![];
+        if !rows.len().is_multiple_of(2) {
+            return vec!["An even copper count is required".into()];
+        }
+        if self.masks[0] != self.masks[1] {
+            pairs.push("Top / Bottom solder mask".into())
+        }
+        for i in 0..rows.len() / 2 {
+            let j = rows.len() - 1 - i;
+            let a = &rows[i];
+            let b = &rows[j];
+            if a.copper_um != b.copper_um
+                || self.foils.get(&a.layer.key()) != self.foils.get(&b.layer.key())
+            {
+                pairs.push(format!("L{} / L{} copper", i + 1, j + 1))
+            }
+            let b = &rows[j - 1];
+            if (a.dielectric_um, &a.material, a.dk_milli)
+                != (b.dielectric_um, &b.material, b.dk_milli)
+            {
+                pairs.push(format!("Gap below L{} / L{}", i + 1, j))
+            }
+        }
+        pairs
+    }
+}
 impl Board {
     pub fn layers(&self) -> Vec<Layer> {
         if self.stack.is_empty() {
@@ -125,7 +169,11 @@ impl Board {
     }
     pub fn stackup(&self) -> Vec<StackLayer> {
         if self.stack.is_empty() {
-            preset(2)
+            let mut rows = preset(2);
+            if let Some(name) = &self.stack_details.implicit_gap {
+                rows[0].material = name.clone()
+            }
+            rows
         } else {
             self.stack.clone()
         }
@@ -185,6 +233,21 @@ impl Pcb {
     pub fn valid_stack(&self) -> bool {
         let b = &self.board;
         let s = &b.stack;
+        let d = &b.stack_details;
+        let valid = |x: &str| !x.trim().is_empty() && !x.contains(['\n', '\r']);
+        if d.implicit_gap
+            .as_ref()
+            .is_some_and(|x| !s.is_empty() || !valid(x))
+            || d.masks.iter().any(|m| {
+                (!m.material.is_empty() && !valid(&m.material)) || m.thickness_um == Some(0)
+            })
+            || d.foils
+                .iter()
+                .any(|(k, x)| !valid(x) || !b.layers().iter().any(|l| l.key() == *k))
+            || d.symmetry && !d.mismatch(&b.stackup()).is_empty()
+        {
+            return false;
+        }
         if !s.is_empty() {
             if !(2..=64).contains(&s.len())
                 || s.len() != b.copper_layers as usize

@@ -66,7 +66,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         .filter(|s| s.ends_with(".Cu"))
         .count();
     ensure!(count <= 64, "Too many copper layers");
-    if count > 2 {
+    if count > 2 || (count == 2 && doc.one("setup").and_then(|s| s.one("stackup")).is_ok()) {
         let mut rows = eda_model::stack::preset(count as u8);
         for n in doc
             .one("layers")?
@@ -89,11 +89,41 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                         rows.get(i).is_some_and(|r| r.layer == layer),
                         "Unexpected copper stack order"
                     );
+                    if let Ok(m) = l.value("material")
+                        && !m.trim().is_empty()
+                    {
+                        state
+                            .pcb
+                            .board
+                            .stack_details
+                            .foils
+                            .insert(layer.key(), m.into());
+                    }
                     rows[i].copper_um = microns(l, "thickness")?;
                     rows[i].dielectric_um = 0;
                     i += 1;
-                } else if i > 0 && i < count {
+                } else if matches!(name, "F.Mask" | "B.Mask") {
+                    let mask =
+                        &mut state.pcb.board.stack_details.masks[usize::from(name == "B.Mask")];
+                    if let Ok(m) = l.value("material") {
+                        mask.material = m.into()
+                    }
+                    if l.value("thickness").is_ok() {
+                        mask.thickness_um = Some(microns(l, "thickness")?)
+                    }
+                } else if name.ends_with(".Paste")
+                    || name.ends_with(".SilkS")
+                    || i == 0
+                    || i >= count
+                {
+                    report.notices.insert(format!(
+                        "Unsupported stack surface {name}. Material and thickness omitted."
+                    ));
+                } else {
                     let row = &mut rows[i - 1];
+                    if row.dielectric_um > 0 {
+                        report.notices.insert("Multiple dielectrics combined into one gap. Review effective material and permittivity.".into());
+                    }
                     row.dielectric_um = row
                         .dielectric_um
                         .checked_add(microns(l, "thickness")?)

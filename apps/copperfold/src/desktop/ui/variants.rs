@@ -139,9 +139,12 @@ impl DesktopApp {
                         .map(|c| c.id)
                 })
                 .collect(),
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
-                HashSet::new()
-            }
+            Tab::Symbols
+            | Tab::Footprints
+            | Tab::Stackup
+            | Tab::Bom
+            | Tab::OutputJob
+            | Tab::Drawing(_) => HashSet::new(),
         };
         if ui
             .add_enabled(

@@ -249,6 +249,7 @@ enum Tab {
     Schematic,
     Child(Id),
     Pcb,
+    Stackup,
     OutputJob,
     Bom,
     Drawing(Id),
@@ -1080,6 +1081,7 @@ impl DesktopApp {
                                 .any(|s| s.file.is_some())
                                 .then(|| state.schematic.clone());
                             let drawings = navigation::drawings(&state);
+                            let dirty_stack = self.stack_ui.editing();
                             let present = |tab: &Tab| {
                                 !changed.contains(tab)
                                     && match tab {
@@ -1089,6 +1091,11 @@ impl DesktopApp {
                                         }
                                         Tab::Schematic => {
                                             state.manifest.has(DocumentKind::Schematic)
+                                        }
+                                        Tab::Stackup => {
+                                            dirty_stack
+                                                || (!changed.contains(&Tab::Pcb)
+                                                    && state.manifest.has(DocumentKind::Pcb))
                                         }
                                         Tab::Pcb => state.manifest.has(DocumentKind::Pcb),
                                         Tab::Symbols => {
@@ -1139,6 +1146,7 @@ impl DesktopApp {
                                 .retain(|id, _| drawings.contains(id));
                             self.documents.nav.insight = insight::Index::new(&state);
                             self.state = Some(state);
+                            self.sync_stack();
                             self.sync_navigation();
                             self.project_active_sheet();
                             if let Some(state) = &self.state {
@@ -1279,7 +1287,9 @@ impl DesktopApp {
         }
     }
     fn select_tab(&mut self, tab: Tab) {
-        if self.document_id(tab).is_none() {
+        if tab == Tab::Stackup {
+            self.sync_stack();
+        } else if self.document_id(tab).is_none() {
             self.status = "Add the requested document to this project first.".into();
             return;
         }
@@ -1340,7 +1350,12 @@ impl DesktopApp {
         match tab {
             Tab::Schematic | Tab::Child(_) => self.load_schematic_grid(),
             Tab::Pcb => self.grid = self.pcb_grid,
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
+            Tab::Symbols
+            | Tab::Footprints
+            | Tab::Stackup
+            | Tab::Bom
+            | Tab::OutputJob
+            | Tab::Drawing(_) => {}
         }
     }
 
@@ -1672,7 +1687,12 @@ impl DesktopApp {
                     }
                 }),
             Tab::Pcb => self.route_command(&self.path),
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
+            Tab::Symbols
+            | Tab::Footprints
+            | Tab::Stackup
+            | Tab::Bom
+            | Tab::OutputJob
+            | Tab::Drawing(_) => None,
         };
         if let Some(command) = command
             && !self.execute_result(command)
@@ -1840,7 +1860,7 @@ impl DesktopApp {
                     ui.close();
                 }
                 if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
-                if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
+                if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && self.tab!=Tab::Stackup && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 ui.menu_button("New", |ui| {self.new_group_button(ui);
                     self.new_documents(ui);
                     if ui.button("Library…").clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
@@ -1864,14 +1884,14 @@ impl DesktopApp {
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
-                        egui::Button::new("Save    Ctrl+S"),
+                        egui::Button::new(if self.tab==Tab::Stackup{"Save to PCB    Ctrl+S"}else{"Save    Ctrl+S"}),
                     )
                     .clicked()
                 {
                     self.save_tab(self.tab);
                     ui.close();
                 }
-                if active { self.snapshot_menu(ui,self.tab); }
+                if active && self.tab!=Tab::Stackup { self.snapshot_menu(ui,self.tab); }
                 self.copy_button(ui,false);
                 if ui
                     .add_enabled(
@@ -1912,6 +1932,7 @@ impl DesktopApp {
                     ui.close();
                 }
             });
+            if active && self.tab==Tab::Stackup {ui.menu_button("Edit",|ui| {ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.controls(ui,true));});}
             if active && self.tab==Tab::OutputJob{ui.menu_button("Edit",|ui|self.output_edit_menu(ui));}
             if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
             if active && self.tab.is_design() {
@@ -2184,7 +2205,7 @@ self.requirement_menu(ui,active);
                 });
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
-            ui.menu_button("Tools", |ui| {
+            ui.menu_button("Tools", |ui| {if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui));return;}
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
@@ -2503,6 +2524,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     fn document_name(&self, tab: Tab) -> String {
         let (kind, fallback) = match tab {
             Tab::Schematic | Tab::Child(_) => (DocumentKind::Schematic, "Schematic"),
+            Tab::Stackup => return format!("{} [Stackup]", self.document_name(Tab::Pcb)),
             Tab::Pcb => (DocumentKind::Pcb, "PCB"),
             Tab::Drawing(id) => {
                 return self
@@ -2889,6 +2911,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Stackup {
+            return self.stack_editor(ui, true);
+        }
         if self.tab.library().is_some() {
             self.library_summary(ui);
             return;
@@ -3622,7 +3647,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                 }
             }
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
+            Tab::Symbols
+            | Tab::Footprints
+            | Tab::Stackup
+            | Tab::Bom
+            | Tab::OutputJob
+            | Tab::Drawing(_) => {
                 ui.label(&state.output_job.name);
                 ui.label("Output settings are in the active Output Job document.");
             }
@@ -3906,7 +3936,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         if matches!(
             self.tab,
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob
+            Tab::Symbols | Tab::Footprints | Tab::Stackup | Tab::Bom | Tab::OutputJob
         ) {
             return;
         }
@@ -4005,6 +4035,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Stackup {
+            return self.stack_editor(ui, false);
+        }
         if let Some(i) = self.tab.library() {
             self.project_library(ui, i);
             return;
@@ -4086,7 +4119,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let camera_slot = match self.tab {
             Tab::Schematic | Tab::Child(_) => &mut self.schematic_camera,
             Tab::Pcb => &mut self.pcb_camera,
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
+            Tab::Symbols
+            | Tab::Footprints
+            | Tab::Stackup
+            | Tab::Bom
+            | Tab::OutputJob
+            | Tab::Drawing(_) => {
                 unreachable!()
             }
         };
@@ -5463,6 +5501,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .map(|item| (item.position, item.rotation)),
                     Tab::Symbols
                     | Tab::Footprints
+                    | Tab::Stackup
                     | Tab::Bom
                     | Tab::OutputJob
                     | Tab::Drawing(_) => None,
@@ -5973,6 +6012,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Stackup {
+            return self.stack_keys(ui);
+        }
         if self.size_picker.is_some()
             || self.copper_edit.is_some()
             || self.preflight.is_some()
@@ -6527,6 +6569,7 @@ impl eframe::App for DesktopApp {
         if self.refreshed.elapsed() > Duration::from_millis(500) {
             self.refresh();
         }
+        let stack_decision = self.stack_decision(ui, self.free.windows.destination());
         self.poll_board();
         self.ensure_drawing();
         if self.membership_dialog(ui.ctx()) || self.navigation_dialog(ui.ctx()) {
@@ -6541,10 +6584,15 @@ impl eframe::App for DesktopApp {
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
             ui.disable();
         }
-        self.stack_window(ui.ctx());
+        self.sync_stack();
         self.polygon_window(ui.ctx());
         self.finish_label_name_on_click(ui.ctx());
-        if self.new_project_open {
+        if stack_decision {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        } else if self.new_project_open {
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -6599,6 +6647,7 @@ impl eframe::App for DesktopApp {
                 if !waiting_for_board
                     && !self.documents.tabs.is_empty()
                     && self.tab != Tab::Bom
+                    && self.tab != Tab::Stackup
                     && self.tab.library().is_none()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P))
                 {
@@ -6652,6 +6701,10 @@ impl eframe::App for DesktopApp {
                         self.request(Operation::SaveAll);
                     }
                     for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
+                        if self.tab == Tab::Stackup {
+                            self.stack_ui.history_button(ui, index == 1);
+                            continue;
+                        }
                         let action = self.history_actions[index].as_ref();
                         let label = action.map_or_else(
                             || verb.to_string(),
@@ -7027,7 +7080,12 @@ fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
                     .flat_map(|item| item.vertices.iter().copied()),
             );
         }
-        Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {}
+        Tab::Symbols
+        | Tab::Footprints
+        | Tab::Stackup
+        | Tab::Bom
+        | Tab::OutputJob
+        | Tab::Drawing(_) => {}
     }
     let margin = (5.0 * NATIVE_PER_MM) as i64;
     let x0 = points.iter().map(|p| p.x).min().unwrap_or(0) - margin;
@@ -7121,7 +7179,12 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
                     .find(|shape| shape.object_id == id)
                     .map(|item| item.shape.center())
             }),
-        Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => None,
+        Tab::Symbols
+        | Tab::Footprints
+        | Tab::Stackup
+        | Tab::Bom
+        | Tab::OutputJob
+        | Tab::Drawing(_) => None,
     }
 }
 

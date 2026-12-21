@@ -14,7 +14,11 @@ Require paired interaction and result checks, fault recovery and independent ret
 
 For each workflow derive an independent list of user tasks from public Altium documentation **before** using existing code or the starter contract to bound expectations. Include tutorial steps, dialog images for each relevant mode, context menus, shortcuts, preferences, alternate paths, subsequent edits and recovery. Record what could not be located. Compare source → requirements → implementation as well as implementation → requirements → source. Classify documented, inferred, Copperfold-only and genuinely separate workflows. Include counterexamples. A matching menu name cannot establish coverage.
 
-If a local task is missing, expand the contract or create a required reviewed child. An exclusion from a child does not remove it from the parent. Reopen earlier approvals if contradictory evidence emerges. A parent remains open until every required child passes and the complete documented workflow is exercised. Keep the entire discovery list visible, including differences without a corresponding historical release note.
+Apply the [scope decision](retrospective.md#scope-of-retrospective-fixes) after R03b-S. Require full coverage for missing steps of the original task. Keep independent discovery broad and record separate user goals below. Reopen earlier approvals for contradictory evidence. A required child still blocks its parent until it passes.
+
+## Adjacent capabilities
+
+Use the [deferred capabilities register](deferred-capabilities.md) for this and every later audit. DC-001 through DC-020 record the initial dispositions. These supersede earlier assignments for separate tasks, including the R03 and R07a extensions. Reconcile at R15. Keep all required regression checks.
 
 ## R01 · Local PCB project creation
 
@@ -104,9 +108,9 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 - R03a · W11, ENV-001. [Panel layout](../specs/retro-03-panels.md) and [review](../verification/retro-03-panels.md). Baseline a743ef2. Independent design approval at 8589ba15 after D1–7 on e69e2d56 and Navigator correction on 9573591f. Accepted locally on Linux after independent retest of b35110cd and combined gates. Document tabs follow in R03b.
 - R03b · W11 W14 ENV-002. [Document regions and windows](../specs/retro-03-windows.md) and [review](../verification/retro-03-windows.md). Baseline f2e5312. Design approved at 7231e73a after D1–6 on 5a05bd94. Linux checks accepted at 167d9d84 after IR1–3 and combined gates. Includes R02d C overflow hit targets.
 - R03b-I · W11 W14 ENV-002. [Insight and Projects](../specs/retro-03-insight.md) and [review](../verification/retro-03-insight.md). Baseline fac6142. Design approved at a139b29e after D1–6 on 26e3e344 and D1 correction on 918fdf8e. Accepted locally after independent retest of ee318d0a and combined gates.
-- R03b-S · Required independent review of [Stackup] tab, PCB save and dirty close, including tutorial steps 1–6. Preserve unrelated PCB edits.
-- R03c · Navigation, command interruption, keyboard, mouse and preferences. Include R02e D5 branch and global defaults, import and export and R02b3 stale X11 delivery. Include shared System Navigation preferences (IN5).
-- R03d · Selection, filter, Properties, find and cross-probe. Include original object tools and selection portions of the tagged document exercise. R10 separately verifies dense layer inspection. Include IN2 auxiliary preview review, Connectivity and Hyperlink Insight, Connectivity Graph and Include Power Parts with IN5 retest.
+- R03b-S · W11 W14 LAY-002 LAY-009. [Stackup](../specs/retro-03-stackup.md) and [review](../verification/retro-03-stackup.md). Baseline 27302e6. Design approved at 5dc70017 after D1–6 on e6e41ce1. Accepted locally on Linux after independent retest of 152946f6 and combined gates.
+- R03c · Navigation, command interruption, keyboard, mouse and preferences for tagged tasks. Check R02b3 stale X11 delivery, active settings persistence and existing navigation behavior.
+- R03d · Selection, filter, Properties, find and cross-probe. Include original object tools and selection portions of the tagged document exercise. R10 separately verifies dense layer inspection. Retest IN5 highlights for regressions.
 
 ## Queue
 
@@ -114,12 +118,12 @@ Each subsequent slot is unstarted and inherits the last accepted commit as basel
 
 | Slot | Tagged scope | Matrix |
 | --- | --- | --- |
-| R03 | Workspace panels, layout, navigation, document pairing, filters and selection. Include shared Preferences defaults for branches and all pages, import and export per R02e D5. Reproduce scrollbar stealing clicks on overflowing project tabs per R02d C. | W11, W14 |
+| R03 | Workspace panels, layout, navigation, document pairing, filters and selection. Verify tagged Preferences controls. R03b covers R02d C overflow. | W11, W14 |
 | R04 | Components, providers, passive sourcing, local library imports, pin and footprint fidelity | W02 |
 | R05 | Placement, editing, annotations, selection sets, multipart units and swaps | W02 |
 | R06 | Sheet format, grid, wiring, junctions and net labels, movement and repair | W03 |
-| R07 | IN4 automatic sheet numbering and position comparison, hierarchy, terminal sync, sheet extraction and transfer | W03 |
-| R07a | [Rename Child Sheet](../specs/retro-02-save.md) actions and retargeting a single instance, required D2 follow-up to S5 | PRJ-007 |
+| R07 | Hierarchy, terminal sync, sheet extraction and transfer | W03 |
+| R07a | Check [child references](../specs/retro-02-save.md) through existing rename and hierarchy actions within R07. Repeated instances assigned above. | PRJ-007 |
 | R08 | Validation, ERC modes, constraints, findings and repair | W04, W05 |
 | R09 | ECO review and execution, split/merge, identity and gate swap reconciliation | W06 |
 | R10 | Board outline, holes, placement, layer inspection, designators and pad overrides | W07, W14 |

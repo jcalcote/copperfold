@@ -899,6 +899,7 @@ impl DesktopApp {
     fn passive_view(&mut self, ui: &mut egui::Ui, v: ViewKey) {
         match v {
             Constraint(i) => self.requirements_view(ui, i),
+            Document(Tab::Stackup) => self.stack_editor(ui, false),
             Document(Tab::Bom) => self.bom_editor(ui),
             Document(Tab::OutputJob) => {
                 if let Some(s) = self.state.clone() {

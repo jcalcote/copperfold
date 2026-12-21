@@ -1113,7 +1113,8 @@ impl DesktopApp {
         self.sync_navigation();
     }
     pub(super) fn can_open_files(&self, ui: &egui::Ui) -> bool {
-        !self.new_project_open
+        !self.stack_ui.deciding()
+            && !self.new_project_open
             && !self.closing()
             && self.resolve.is_none()
             && self.picker.is_none()

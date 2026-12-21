@@ -340,9 +340,12 @@ impl ObjectList {
         self.rows = match tab {
             Tab::Pcb => pcb_rows(s),
             Tab::Schematic | Tab::Child(_) => schematic_rows(s),
-            Tab::Symbols | Tab::Footprints | Tab::Bom | Tab::OutputJob | Tab::Drawing(_) => {
-                Vec::new()
-            }
+            Tab::Symbols
+            | Tab::Footprints
+            | Tab::Stackup
+            | Tab::Bom
+            | Tab::OutputJob
+            | Tab::Drawing(_) => Vec::new(),
         };
         self.rows.sort_unstable_by(|a, b| {
             (a.kind, &a.name, a.at.x, a.at.y, a.id).cmp(&(b.kind, &b.name, b.at.x, b.at.y, b.id))

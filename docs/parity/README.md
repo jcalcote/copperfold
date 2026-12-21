@@ -4,6 +4,8 @@ Permanent inventory · 2026-12-18 · [Permanent 1.0 release criterion](../adr/00
 
 The inventory answers which Altium tasks Copperfold must support and what remains. The [first baseline](../verification/parity-baseline/README.md) reviews selected tasks across every topic. It identifies further areas to inventory. Earlier informal percentages are not comparable with these counts.
 
+See [Deferred capabilities](../plans/deferred-capabilities.md) for work found during release audits, its user impact and the check required to close each item.
+
 ## Topic register
 
 The [M11 audit](../verification/0.10.0-audit.md) revisits all 13 topics on 2026-12-20. The table preserves the earlier review windows. See the audit for current owners and dates.

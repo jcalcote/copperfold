@@ -254,3 +254,101 @@ fn lamination_distinguishes_core_builds_nesting_and_laser_drills() {
     rows.swap(3, 4);
     assert!(review(&pcb, &rows, true).invalid);
 }
+
+#[test]
+fn stack_labels_preserve_implicit_z_roundtrip_and_symmetry() -> anyhow::Result<()> {
+    let mut s = eda_engine::fixture::power_io();
+    s.manifest
+        .extensions
+        .entry("extension.mechanical".into())
+        .or_default()
+        .insert("ThicknessUm".into(), "2300".into());
+    let mut e = Engine::new(s);
+    let mut stack = preset(2);
+    stack[0].material = "Core-043".into();
+    let mut details = eda_model::stack::StackDetails {
+        symmetry: true,
+        ..Default::default()
+    };
+    for mask in &mut details.masks {
+        mask.material = "SM-001".into();
+    }
+    for r in &stack {
+        details.foils.insert(r.layer.key(), "CF-004".into());
+    }
+    e.execute(
+        e.revision(),
+        Command::PublishStack {
+            stack: stack.clone(),
+            details,
+        },
+    )?;
+    let check = |e: &Engine| {
+        assert_eq!(eda_engine::mechanical::rules(e.snapshot())[0], 2.3);
+        assert!(e.snapshot().pcb.board.stack.is_empty());
+    };
+    check(&e);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )?;
+    check(&e);
+    assert!(e.snapshot().pcb.board.stack_details.empty());
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: e.redo_tip().unwrap(),
+        },
+    )?;
+    check(&e);
+    e.execute(
+        e.revision(),
+        Command::SetStack {
+            stack: stack.clone(),
+        },
+    )?;
+    check(&e);
+    let dir = tempfile::tempdir()?;
+    let p = dir.path().join("Stack.edaproj");
+    eda_format::project_io::save_all(&p, e.snapshot())?;
+    let reopened = Engine::new(eda_format::project_io::load_project(&p)?);
+    check(&reopened);
+    assert_eq!(reopened.snapshot().pcb.board.stackup(), stack);
+    assert_eq!(
+        reopened.snapshot().pcb.board.stack_details,
+        e.snapshot().pcb.board.stack_details
+    );
+    stack[0].copper_um += 1;
+    assert!(
+        e.execute(e.revision(), Command::SetStack { stack })
+            .is_err()
+    );
+    Ok(())
+}
+#[test]
+fn stack_details_retire_removed_identities() -> anyhow::Result<()> {
+    let mut e = board();
+    let mut details = eda_model::stack::StackDetails::default();
+    details.foils.insert(Inner(1).key(), "Inner foil".into());
+    let mut stack = preset(4);
+    e.execute(
+        e.revision(),
+        Command::PublishStack {
+            stack: stack.clone(),
+            details,
+        },
+    )?;
+    stack.swap(1, 2);
+    e.execute(e.revision(), Command::SetStack { stack })?;
+    assert_eq!(
+        e.snapshot().pcb.board.stack_details.foils[&Inner(1).key()],
+        "Inner foil"
+    );
+    for n in [2, 4] {
+        e.execute(e.revision(), Command::SetStack { stack: preset(n) })?;
+    }
+    assert!(e.snapshot().pcb.board.stack_details.foils.is_empty());
+    Ok(())
+}

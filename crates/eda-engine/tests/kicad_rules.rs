@@ -1816,3 +1816,39 @@ fn unlinked_hole_artwork_and_ambiguous_routes_cannot_disappear() {
     .unwrap();
     assert!(convert_project(&project).is_err());
 }
+
+#[test]
+fn stack_import_preserves_distinct_mask_and_foil_assignments() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let pro = copy(tmp.path());
+    let p = pro.with_extension("kicad_pcb");
+    let src = fs::read_to_string(&p)?.replace(
+        "(setup(tenting",
+        r#"(setup(stackup
+ (layer F.SilkS (type "Top Silk Screen"))
+ (layer F.Mask (thickness 0.012)(material "Top coat"))
+ (layer F.Cu (thickness 0.035)(material "Foil"))
+ (layer "dielectric 1" (thickness 0.200)(material "Gap"))
+ (layer In1.Cu (thickness 0.018))
+ (layer "dielectric 2" (thickness 1.094))
+ (layer In2.Cu (thickness 0.018))
+ (layer "dielectric 3" (thickness 0.200))
+ (layer B.Cu (thickness 0.035))
+ (layer B.Mask (thickness 0.015)(material "Bottom coat")))(tenting"#,
+    );
+    fs::write(p, src)?;
+    let (s, r) = convert_project(&pro)?;
+    assert!(r.notices.iter().any(|n| n.contains("F.SilkS")));
+    let p = tmp.path().join("Native/Stack.edaproj");
+    save_all(&p, &s)?;
+    let b = load_project(&p)?.pcb.board;
+    assert_eq!(b.stack[0].material, "Gap");
+    assert_eq!(b.stack_details.foils["top_copper"], "Foil");
+    assert_eq!(b.stack_details.masks[0].material, "Top coat");
+    assert_eq!(b.stack_details.masks[1].material, "Bottom coat");
+    assert_eq!(
+        b.stack_details.masks.map(|m| m.thickness_um),
+        [Some(12), Some(15)]
+    );
+    Ok(())
+}

@@ -542,6 +542,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             placement: Default::default(),
             routing: Default::default(),
             stack: vec![],
+            stack_details: Default::default(),
             copper_layers: 2,
             mounting_holes: vec![],
         },

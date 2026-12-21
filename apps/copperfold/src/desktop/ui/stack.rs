@@ -2,25 +2,11 @@ use super::*;
 use crate::desktop::surface;
 use eda_model::stack::{StackLayer, ViaType, estimate, preset};
 
-#[derive(Default)]
-pub(super) struct Editor {
-    pub(super) hidden: u64,
-    draft: Option<Vec<StackLayer>>,
-    protected: DrawingFoils,
-    revision: Option<ProjectRevision>,
-    tab: usize,
-    width: u32,
-    length: u32,
-}
-impl Editor {
-    #[cfg(test)]
-    pub(super) fn change_thickness(&mut self) {
-        self.draft.as_mut().unwrap()[0].copper_um += 10;
-    }
-    pub(super) fn editing(&self) -> bool {
-        self.draft.is_some()
-    }
-}
+mod draft;
+use anyhow::{Context, ensure};
+pub(super) use draft::Editor;
+use draft::*;
+use eda_model::stack::StackDetails;
 // Removing and adding a row in one draft can recycle an inner slot without
 // changing the final layer mask. Guard destructive controls at the point of edit.
 #[derive(Default)]
@@ -52,7 +38,7 @@ impl DrawingFoils {
             .find(|r| self.free(r.layer) && !rows.iter().any(|l| l.layer == r.layer))
     }
 }
-const BOUND: &str = "Change Layer on the referencing Draftsman views before removing an inner foil or replacing the stack.";
+const BOUND: &str = "Move referencing drawings, copper and drill spans before removing or replacing protected layers.";
 pub(super) fn paint_order(s: &ProjectState, o: PcbViewOptions) -> Vec<Layer> {
     let mut layers = s.pcb.board.layers();
     layers.retain(|l| l.bit() & o.visible() != 0);
@@ -87,222 +73,279 @@ impl DesktopApp {
             .unwrap_or(self.layer)
     }
     pub(super) fn open_stack(&mut self) {
-        if let Some(s) = &self.state {
-            match eda_engine::publishing::Book::read(s) {
-                Ok(book) => self.stack_ui.protected = DrawingFoils::from_book(&book),
-                Err(e) => {
-                    self.status = e.to_string();
-                    return;
-                }
-            }
-            self.stack_ui.draft = Some(s.pcb.board.stackup());
-            self.stack_ui.revision = self.revision;
-            self.stack_ui.tab = 0;
-            self.stack_ui.width = 200;
-            self.stack_ui.length = 100;
+        if self.document_id(Tab::Pcb).is_some() {
+            self.select_tab(Tab::Stackup);
+            self.sync_stack();
         }
     }
-    pub(super) fn stack_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn stack_writable(&self) -> bool {
+        let path = &self.client.record.manifest_path;
+        !self.group.template
+            && !path.metadata().is_ok_and(|m| m.permissions().readonly())
+            && self.state.as_ref().is_some_and(|s| {
+                s.manifest
+                    .documents
+                    .iter()
+                    .find(|d| d.id == s.pcb.id)
+                    .is_some_and(|d| {
+                        !path
+                            .with_file_name(&d.path)
+                            .metadata()
+                            .is_ok_and(|m| m.permissions().readonly())
+                    })
+            })
+    }
+    pub(super) fn sync_stack(&mut self) {
         if self.layer.bit() > 2 && !self.board_layers().contains(&self.layer) {
             self.layer = Layer::TopCopper;
             self.view_top_copper = true;
         }
-        let Some(mut rows) = self.stack_ui.draft.take() else {
+        if !self.documents.tabs.contains(&Tab::Stackup) {
+            if self.stack_ui.owner.is_some() && !self.stack_ui.editing() {
+                self.stack_ui.reset()
+            }
+            return;
+        }
+        let Some(s) = &self.state else { return };
+        let e = &mut self.stack_ui;
+        if e.revision == self.revision || e.editing() {
+            return;
+        }
+        let Ok(book) = eda_engine::publishing::Book::read(s) else {
+            e.error = "Cannot check drawing references".into();
             return;
         };
-        let Some(s) = self.state.as_ref() else { return };
-        let mut open = true;
-        let mut apply = false;
-        let mut cancel = false;
-        let stale = self.stack_ui.revision != self.revision;
-        let protected = &self.stack_ui.protected;
-        surface::tool("Layer Stack Manager")
-            .default_width(860.)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong(format!(
-                        "{} copper layers    {:.3} mm",
-                        rows.len(),
-                        rows.iter()
-                            .map(|r| (f64::from(r.copper_um) + f64::from(r.dielectric_um)) / 1000.)
-                            .sum::<f64>()
-                    ));
-                    ui.separator();
-                    ui.add_enabled_ui(protected.replaceable(), |ui| {
-                        ui.menu_button("Presets", |ui| {
-                            for n in [2, 4, 6, 8, 10, 12, 16] {
-                                if ui.button(format!("{n} Layers")).clicked() {
-                                    rows = preset(n);
-                                    ui.close();
-                                }
-                            }
-                        })
-                    })
-                    .response
-                    .on_disabled_hover_text(BOUND)
-                    .on_hover_text("Replace this draft, including plane assignments and via types");
-                    let next = protected.next(&rows);
-                    if ui
-                        .add_enabled(next.is_some(), egui::Button::new("Add Layer"))
-                        .clicked()
-                        && let Some(r) = next
-                    {
-                        rows.insert(
-                            rows.len() - 1,
-                            StackLayer {
-                                dielectric_um: 200,
-                                ..r
-                            },
-                        );
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::both()
-                    .max_height(420.)
-                    .show(ui, |ui| match self.stack_ui.tab {
-                        0 => stackup(ui, &mut rows, s, protected),
-                        1 => {
-                            lamination(ui, s, &rows);
-                            types(ui, &mut rows)
-                        }
-                        _ => electrical(
-                            ui,
-                            &rows,
-                            &mut self.stack_ui.width,
-                            &mut self.stack_ui.length,
-                        ),
-                    });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    for (i, t) in ["Stackup", "Via Types", "Impedance"].iter().enumerate() {
-                        ui.selectable_value(&mut self.stack_ui.tab, i, *t);
-                    }
-                    ui.separator();
-                    apply = ui.add_enabled(!stale, egui::Button::new("Apply")).clicked();
-                    cancel = ui.button("Cancel").clicked();
-                });
-                if stale {
-                    ui.colored_label(
-                        Color32::YELLOW,
-                        "Project changed. Reopen the manager before applying.",
-                    );
-                }
-            });
-        if apply
-            && self.execute_result(Command::SetStack {
-                stack: rows.clone(),
-            })
-        {
-            self.stack_ui.hidden = 0;
-            self.status =
-                "Applied layer stack · Save All to keep PCB and output job together".into();
+        let mut protected = DrawingFoils::from_book(&book);
+        for v in &s.pcb.vias {
+            protected.0 |= v.layer_mask & !3;
+        }
+        for t in &s.pcb.tracks {
+            protected.0 |= t.layer.bit() & !3;
+        }
+        let b = &s.pcb.board;
+        for p in &b.primitives {
+            protected.0 |= p.layers() & !3;
+            for (l, _) in &p.lands_um {
+                protected.0 |= l.bit() & !3
+            }
+        }
+        for p in &b.pours.polygons {
+            protected.0 |= p.bit() & !3
+        }
+        for f in &b.fixed_copper {
+            protected.0 |= f.layer.bit() & !3;
+        }
+        let next = Draft {
+            rows: b.stackup(),
+            details: b.stack_details.clone(),
+            ..Default::default()
+        };
+        if e.draft != next {
+            e.clear_selection();
+            e.undo.clear();
+            e.redo.clear();
+        }
+        e.protected = protected;
+        e.revision = self.revision;
+        e.owner = Some(s.pcb.id);
+        e.implicit = b.stack.is_empty();
+        e.effective = eda_engine::mechanical::rules(s)[0];
+        e.base = next.clone();
+        e.draft = next;
+        e.width = e.width.max(200);
+        e.length = e.length.max(100);
+    }
+    pub(super) fn stack_changes_job(&self) -> bool {
+        let Some(s) = &self.state else { return false };
+        if !s.manifest.has(DocumentKind::OutputJob) {
+            return false;
+        }
+        let mut b = s.pcb.board.clone();
+        b.stack = self.stack_ui.draft.rows.clone();
+        eda_engine::commands::migrate_layers(&mut s.output_job.clone(), &s.pcb.board.layers(), &b)
+            .unwrap_or(true)
+    }
+    // egui tracks modal layers per viewport. A pending Stackup decision
+    // must own input in every host, including the shell and floating panels.
+    pub(super) fn stack_decision(
+        &mut self,
+        ui: &mut egui::Ui,
+        destination: egui::ViewportId,
+    ) -> bool {
+        if !self.stack_ui.deciding() {
+            return false;
+        }
+        if ui.ctx().viewport_id() == destination && self.stack_ui.modal(ui.ctx()) {
+            self.stack_ui.reset_history();
+            self.sync_stack();
+        }
+        ui.input_mut(|i| i.events.clear());
+        ui.disable();
+        true
+    }
+    pub(super) fn publish_stack(&mut self) -> anyhow::Result<ProjectRevision> {
+        ensure!(
+            !self.stack_ui.deciding(),
+            "Finish the Stackup dialog before transferring."
+        );
+        let rev = self.revision.context("Owner unavailable")?;
+        let e = &self.stack_ui;
+        ensure!(
+            self.stack_writable(),
+            "Attach this board to a writable project first"
+        );
+        ensure!(
+            self.state
+                .as_ref()
+                .is_some_and(|s| Some(s.pcb.id) == e.owner)
+                && e.revision == Some(rev),
+            "Project changed. Review and reload Stackup first."
+        );
+        if !e.editing() {
+            return Ok(rev);
+        }
+        ensure!(
+            e.draft.invalid.is_empty(),
+            "Correct invalid thickness or Dk before transfer."
+        );
+        ensure!(
+            !e.review_z() || e.reviewed,
+            "Review and confirm the explicit board thickness in Stackup."
+        );
+        let response = self.client.execute_with_options(
+            rev,
+            Command::PublishStack {
+                stack: e.draft.rows.clone(),
+                details: e.draft.details.clone(),
+            },
+            self.preferences.optimize_wires,
+        )?;
+        ensure!(
+            response.error_code.is_none(),
+            "{}",
+            response.error_message.unwrap_or_default()
+        );
+        self.stack_ui.reset_history();
+        self.stack_ui.hidden &= self
+            .stack_ui
+            .draft
+            .rows
+            .iter()
+            .fold(0, |mask, r| mask | r.layer.bit());
+        self.refresh();
+        self.status = "Transferred stack · Save All to persist PCB and affected output job".into();
+        Ok(response.project_revision)
+    }
+    pub(super) fn stack_editor(&mut self, ui: &mut egui::Ui, properties: bool) {
+        self.sync_stack();
+        let writable = self.stack_writable();
+        let Some(s) = &self.state else { return };
+        let e = &mut self.stack_ui;
+        if e.draft.rows.is_empty() {
+            ui.label(&e.error);
             return;
         }
-        if open && !cancel && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.stack_ui.draft = Some(rows)
+        let mut save = false;
+        let before = e.draft.clone();
+        let history = (e.undo.len(), e.redo.len());
+        if !writable {
+            ui.label("Read only · attach to a writable project to edit");
         }
-    }
-}
-fn stackup(
-    ui: &mut egui::Ui,
-    rows: &mut Vec<StackLayer>,
-    s: &ProjectState,
-    protected: &DrawingFoils,
-) {
-    if !protected.replaceable() {
-        ui.label(BOUND);
-    }
-    ui.label("Thickness in µm. Each dielectric sits below its copper foil.");
-    let last = rows.len() - 1;
-    let mut change = None;
-    egui::Grid::new("stack-grid").striped(true).show(ui, |ui| {
-        for t in [
-            "ID",
-            "Name",
-            "Copper",
-            "Dielectric",
-            "Material",
-            "Dk",
-            "Signal / plane",
-            "Order",
-        ] {
-            ui.strong(t);
-        }
-        ui.end_row();
-        for (i, r) in rows.iter_mut().enumerate() {
-            ui.colored_label(
-                pcb_copper_color(r.layer),
-                match r.layer {
-                    Layer::Inner(n) => format!("Mid {n}"),
-                    Layer::TopCopper => "Top".into(),
-                    _ => "Bottom".into(),
-                },
-            );
-            ui.add_sized([130., 20.], egui::TextEdit::singleline(&mut r.name));
-            ui.add(egui::DragValue::new(&mut r.copper_um).range(1..=5000));
-            if i < last {
-                ui.add(egui::DragValue::new(&mut r.dielectric_um).range(1..=50000));
-                ui.add_sized([84., 20.], egui::TextEdit::singleline(&mut r.material));
-                let mut dk = r.dk_milli as f64 / 1000.;
-                if ui
-                    .add(egui::DragValue::new(&mut dk).range(1.0..=100.).speed(0.01))
-                    .changed()
-                {
-                    r.dk_milli = (dk * 1000.).round() as u32;
-                }
-            } else {
-                for _ in 0..3 {
-                    ui.label("–");
-                }
-            }
-            if i != 0 && i < last {
-                egui::ComboBox::from_id_salt(("plane", i))
-                    .selected_text(if r.plane.is_some() {
-                        fixed::label(s, r.plane)
-                    } else {
-                        "Signal"
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.plane, None, "Signal");
-                        for n in &s.pcb.nets {
-                            ui.selectable_value(
-                                &mut r.plane,
-                                Some(n.id),
-                                format!("Plane · {}", n.name),
-                            );
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(i > 1, egui::Button::new("Up")).clicked() {
-                        change = Some((i, i - 1))
-                    }
-                    if ui
-                        .add_enabled(i + 1 < last, egui::Button::new("Down"))
-                        .clicked()
-                    {
-                        change = Some((i, i + 1))
-                    }
-                    if ui
-                        .add_enabled(protected.free(r.layer), egui::Button::new("Remove"))
-                        .on_disabled_hover_text(BOUND)
-                        .clicked()
-                    {
-                        change = Some((i, i))
+        if !properties {
+            if e.revision != self.revision {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(Color32::YELLOW, "Project changed · transfer blocked");
+                    if Some(s.pcb.id) == e.owner && ui.button("Reload…").clicked() {
+                        e.ask(Dialog::Reload)
                     }
                 });
-            } else {
-                ui.label("Signal");
-                ui.label("");
             }
-            ui.end_row();
-        }
-    });
-    if let Some((i, j)) = change {
-        if i == j {
-            rows.remove(i);
+            if !e.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &e.error);
+            }
+            if !e.draft.invalid.is_empty() {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Invalid thickness or Dk · correct the red field before transfer",
+                );
+            }
+            if e.review_z() {
+                let total = e.total();
+                ui.checkbox(
+                    &mut e.reviewed,
+                    format!(
+                        "Replace mechanical {:.3} mm with explicit {:.3} mm",
+                        e.effective, total
+                    ),
+                );
+            }
+            let mut bottom = ui.available_rect_before_wrap();
+            bottom.min.y = (bottom.max.y - 28.).max(bottom.min.y);
+            let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(bottom));
+            tabs.horizontal(|ui| {
+                for (i, t) in ["Stackup", "Via Types", "Impedance"].iter().enumerate() {
+                    ui.selectable_value(&mut e.tab, i, *t);
+                }
+                save = ui
+                    .add_enabled(writable, egui::Button::new("Save to PCB"))
+                    .clicked();
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(e.summary());
+                if ui.button(UNITS[e.unit].0).clicked() {
+                    e.cycle()
+                }
+                ui.add_enabled_ui(writable, |ui| {
+                    e.controls(ui, false);
+                    e.presets(ui);
+                });
+            });
+            egui::ScrollArea::both()
+                .max_height((bottom.top() - ui.cursor().top() - 4.).max(20.))
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(writable, |ui| match e.tab {
+                        0 => e.grid(ui, s),
+                        1 => {
+                            ui.label(format!(
+                                "Thru 1:{} · through capability · {} placed vias",
+                                e.draft.rows.len(),
+                                s.pcb.vias.len()
+                            ));
+                            lamination(ui, s, &e.draft.rows);
+                            types(ui, &mut e.draft.rows)
+                        }
+                        _ => electrical(ui, &e.draft.rows, &mut e.width, &mut e.length),
+                    });
+                });
         } else {
-            rows.swap(i, j)
+            ui.add_enabled_ui(writable, |ui| e.properties(ui, s));
+        }
+        if history == (e.undo.len(), e.redo.len()) {
+            e.record(before);
+        }
+        if e.deciding() {
+            ui.ctx().request_repaint();
+        }
+
+        if save {
+            self.save_tab(Tab::Stackup);
+        }
+    }
+    pub(super) fn stack_keys(&mut self, ui: &mut egui::Ui) {
+        if ui.ctx().text_edit_focused()
+            || self.stack_ui.deciding()
+            || egui::Popup::is_any_open(ui.ctx())
+        {
+            return;
+        }
+        let ctrl = |key| free::exact_key(ui, key, |m| m.ctrl && !m.shift && !m.alt);
+        if ctrl(egui::Key::Q) {
+            self.stack_ui.cycle()
+        }
+        for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
+            if ctrl(key) {
+                self.stack_ui.history(redo)
+            }
         }
     }
 }

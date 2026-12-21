@@ -12,6 +12,7 @@ pub fn configuration(source: &Board) -> Result<Board> {
         id: source.id,
         outline: source.outline.clone(),
         stack: source.stack.clone(),
+        stack_details: source.stack_details.clone(),
         copper_layers: source.copper_layers,
         via_tenting: source.via_tenting,
         mounting_holes: source.mounting_holes.clone(),

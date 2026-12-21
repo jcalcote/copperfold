@@ -59,7 +59,9 @@ struct Choice {
     name: Option<String>,
     draft: Option<usize>,
 }
+const STACK: usize = 2;
 struct Owner {
+    stack_disk: bool,
     revision: ProjectRevision,
     title: String,
     rows: Vec<Choice>,
@@ -107,7 +109,8 @@ impl Review {
                 // never retire a replacement owner or discard a local draft.
                 if scope.closes() {
                     ensure!(
-                        !app.closing()
+                        !app.stack_ui.editing()
+                            && !app.closing()
                             && app.flow.pending().is_none()
                             && !app.membership_drawing_dirty()
                             && app.can_activate()
@@ -435,7 +438,7 @@ impl Owner {
         let revision = a.document_status().context("Owner unavailable")?;
         ensure!(Some(revision) == a.revision, "Project changed. Retry.");
         let state = a.state.as_ref().context("Project unavailable")?;
-        let views: Vec<_> = a
+        let mut views: Vec<_> = a
             .documents
             .nav
             .order
@@ -443,7 +446,16 @@ impl Owner {
             .copied()
             .filter(|v| !matches!(v, Other(..) | Free(_)) && scope.view(a, *v))
             .collect();
-        let targets = if let Scope::Linked(_, id) = scope {
+        let parent = !scope.saving() && views.contains(&Document(Tab::Pcb));
+        if parent
+            && a.documents.tabs.contains(&Tab::Stackup)
+            && !views.contains(&Document(Tab::Stackup))
+        {
+            views.insert(0, Document(Tab::Stackup));
+        }
+        let stack_disk = scope.closes() || scope == Scope::Save || parent;
+        let stack = a.stack_ui.editing() && (stack_disk || views.contains(&Document(Tab::Stackup)));
+        let mut targets = if let Scope::Linked(_, id) = scope {
             vec![id]
         } else {
             views
@@ -455,6 +467,13 @@ impl Owner {
                 .filter(|id| a.documents.dirty.contains(id))
                 .collect()
         };
+        if stack
+            && parent
+            && a.documents.dirty.contains(&state.output_job.id)
+            && a.stack_changes_job()
+        {
+            targets.push(state.output_job.id);
+        }
         let selected = if scope.closes() || matches!(scope, Scope::Save | Scope::BeforeCopy(_)) {
             a.documents.dirty.iter().copied().collect()
         } else {
@@ -483,6 +502,25 @@ impl Owner {
                 draft: None,
             });
         }
+        if stack {
+            rows.push(Choice {
+                id: state.pcb.id,
+                label: path
+                    .with_file_name(a.document_name(Tab::Stackup))
+                    .display()
+                    .to_string(),
+                kind: if stack_disk {
+                    "Stackup · transfer and save PCB and affected job"
+                } else {
+                    "Stackup · transfer to PCB only"
+                }
+                .into(),
+                owner: a.session(),
+                save: true,
+                name: None,
+                draft: Some(STACK),
+            });
+        }
         for i in 0..2 {
             if a.flow.dirty(i)
                 && (scope.closes() || scope == Scope::Save || views.contains(&Constraint(i)))
@@ -508,6 +546,7 @@ impl Owner {
             title.push_str(" · unchecked edits remain in the owning window");
         }
         Ok(Self {
+            stack_disk,
             revision,
             title,
             views,
@@ -574,6 +613,46 @@ impl Owner {
             a.document_status() == Some(self.revision),
             "Project changed. Review again."
         );
+        let transfer = self.rows.iter().any(|r| r.draft == Some(STACK) && r.save);
+        if transfer {
+            let s = a.state.as_ref().context("Missing board")?;
+            let mut ids = vec![s.pcb.id];
+            if a.stack_changes_job() {
+                ids.push(s.output_job.id)
+            }
+            if self.stack_disk {
+                for id in ids {
+                    if let Some(d) = self.rows.iter().find(|d| d.id == id && d.draft.is_none()) {
+                        ensure!(
+                            d.save,
+                            "Save the PCB and affected job together with Stackup, or discard the draft."
+                        );
+                    } else if let Some(d) = s.manifest.documents.iter().find(|d| d.id == id) {
+                        self.rows.push(Choice {
+                            id,
+                            label: a
+                                .client
+                                .record
+                                .manifest_path
+                                .with_file_name(&d.path)
+                                .display()
+                                .to_string(),
+                            kind: category(&d.path).into(),
+                            owner: a.session(),
+                            save: true,
+                            name: None,
+                            draft: None,
+                        });
+                    }
+                }
+            }
+            ensure!(
+                Some(self.revision) == a.revision,
+                "Project changed. Review again."
+            );
+            self.revision = a.publish_stack()?;
+            self.rows.retain(|r| r.draft != Some(STACK));
+        }
         self.discard.clear();
         let mut save = vec![];
         let mut names = BTreeMap::new();
@@ -685,11 +764,14 @@ impl DesktopApp {
         self.resolve_review(ctx, r);
     }
     pub(in crate::desktop::ui) fn begin_group_review(&mut self, ctx: &egui::Context, scope: Scope) {
+        if self.group.review.is_some() {
+            return;
+        }
         match Review::collect(self, scope) {
             Ok(mut review) => {
                 let show = review
                     .choices()
-                    .any(|r| scope != Scope::Save || r.name.is_some());
+                    .any(|r| scope != Scope::Save || r.name.is_some() || r.draft == Some(STACK));
                 if show {
                     self.group.review = Some(review);
                     ctx.request_repaint();
@@ -711,8 +793,12 @@ impl DesktopApp {
     }
     fn resolve_review(&mut self, ctx: &egui::Context, mut review: Review) {
         if let Err(e) = review.apply(self, ctx) {
-            let interactive =
-                review.scope != Scope::Save || review.choices().any(|r| r.name.is_some());
+            let interactive = review.scope != Scope::Save
+                || review
+                    .owners
+                    .iter()
+                    .any(|o| o.stack_disk && o.views.contains(&Document(Tab::Stackup)))
+                || review.choices().any(|r| r.name.is_some());
             let mut completed = vec![];
             let mut dirty = vec![];
             let loose = self.free.dirty_files();
@@ -743,7 +829,13 @@ impl DesktopApp {
                 owner.rows.retain(|r| {
                     if r.draft.map_or_else(
                         || app.documents.dirty.contains(&r.id),
-                        |i| app.flow.dirty(i),
+                        |i| {
+                            if i == STACK {
+                                app.stack_ui.editing()
+                            } else {
+                                app.flow.dirty(i)
+                            }
+                        },
                     ) {
                         dirty.push(r.label.clone());
                         true
@@ -975,6 +1067,9 @@ impl Choice {
         index: usize,
     ) -> Option<bool> {
         let mut decision = None;
+        let stack = self.draft == Some(STACK);
+        let yes = if stack { "Transfer" } else { "Save" };
+        let no = if stack { "Discard" } else { "Don't Save" };
         let key = self.key();
         ui.push_id(key, |ui| {
             ui.horizontal(|ui| {
@@ -1002,7 +1097,7 @@ impl Choice {
                         selection.select(&self.kind, keys, index, false, false);
                     }
                     response.context_menu(|ui| {
-                        for (name, value) in [("Save", true), ("Don't Save", false)] {
+                        for (name, value) in [(yes, true), (no, false)] {
                             if ui.button(name).clicked() {
                                 decision = Some(value);
                                 ui.close();
@@ -1010,10 +1105,10 @@ impl Choice {
                         }
                     });
                     egui::ComboBox::from_id_salt("decision")
-                        .selected_text(if self.save { "Save" } else { "Don't Save" })
+                        .selected_text(if self.save { yes } else { no })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.save, true, "Save");
-                            ui.selectable_value(&mut self.save, false, "Don't Save");
+                            ui.selectable_value(&mut self.save, true, yes);
+                            ui.selectable_value(&mut self.save, false, no);
                         });
                 }
             });
@@ -1087,6 +1182,9 @@ impl Review {
         ui.set_width((ui.ctx().content_rect().width() - 80.).clamp(260., 800.));
         if let Some(next) = opening {
             ui.label(format!("Opening {}", next.display()));
+        }
+        if self.choices().any(|r| r.draft == Some(STACK)) {
+            ui.label(if saving{"Save transfers each Stackup and writes its PCB and affected job. Cancel keeps the drafts."}else{"Choose Transfer or Discard for each Stackup. Cancel keeps all drafts."});
         }
         let total = self.choices().count();
         let yes = self.choices().filter(|r| r.save).count();
@@ -1182,6 +1280,160 @@ mod tests {
         let id = right.session();
         app.add_owner(right);
         Ok((root, app, id))
+    }
+    #[test]
+    fn stackup_picker_blocks_save_close_and_activation() -> Result<()> {
+        let (_root, mut a, _) = pair()?;
+        a.select_tab(Tab::Pcb);
+        a.open_stack();
+        a.stack_ui.change_thickness();
+        let rev = a.revision;
+        a.stack_ui.begin_picker();
+        a.save_tab(Tab::Stackup);
+        a.start_close(&egui::Context::default(), Tab::Stackup);
+        a.select_tab(Tab::Pcb);
+        assert_eq!(a.tab, Tab::Stackup);
+        assert!(a.group.close.is_none() && a.stack_ui.deciding() && a.stack_ui.editing());
+        assert_eq!(a.revision, rev);
+        Ok(())
+    }
+    #[test]
+    fn stackup_close_transfer_and_save_all_use_frozen_owners() -> Result<()> {
+        let (_root, mut a, b) = pair()?;
+        let ctx = egui::Context::default();
+        let peer = a.owner_mut(b).unwrap();
+        peer.select_tab(Tab::Pcb);
+        peer.open_stack();
+        peer.stack_ui.four();
+        let path = peer.client.record.manifest_path.clone();
+        let revision = peer.revision;
+        peer.open_stack();
+        assert_eq!(
+            peer.documents
+                .tabs
+                .iter()
+                .filter(|t| **t == Tab::Stackup)
+                .count(),
+            1
+        );
+        let r = Review::collect(&mut a, Scope::Project(b))?;
+        assert_eq!(r.owners[0].rows.len(), 1);
+        drop(r);
+        let peer = a.owner_mut(b).unwrap();
+        assert_eq!(peer.revision, revision);
+        assert!(peer.stack_ui.editing());
+        peer.group.targets = vec![Document(Tab::Stackup)];
+        let mut r = Review::collect(&mut a, Scope::Selection(b, false))?;
+        r.apply(&mut a, &ctx)?;
+        let peer = a.owner_mut(b).unwrap();
+        assert!(!peer.documents.tabs.contains(&Tab::Stackup));
+        assert!(peer.documents.tabs.contains(&Tab::Pcb));
+        assert_eq!(peer.state.as_ref().unwrap().pcb.board.layers().len(), 4);
+        assert_eq!(load_project(&path)?.pcb.board.layers().len(), 2);
+        assert_eq!(a.state.as_ref().unwrap().pcb.board.layers().len(), 2);
+        let mut r = Review::collect(&mut a, Scope::Save)?;
+        r.apply(&mut a, &ctx)?;
+        assert_eq!(load_project(&path)?.pcb.board.layers().len(), 4);
+        Ok(())
+    }
+    #[test]
+    fn stackup_dirty_parent_cancel_stale_and_discard() -> Result<()> {
+        let (_root, mut a, _) = pair()?;
+        let ctx = egui::Context::default();
+        a.select_tab(Tab::Pcb);
+        a.open_stack();
+        a.stack_ui.change_thickness();
+        let scope = Scope::Selection(a.session(), false);
+        a.group.targets = vec![Document(Tab::Pcb)];
+        let mut review = Review::collect(&mut a, scope)?;
+        assert!(review.owners[0].views.contains(&Document(Tab::Stackup)));
+        assert!(a.execute_result(change(&a, "Changed")));
+        assert!(review.apply(&mut a, &ctx).is_err());
+        assert!(a.stack_ui.editing());
+        let mut retry = Review::collect(&mut a, scope)?;
+        assert!(retry.apply(&mut a, &ctx).is_err());
+        assert!(a.stack_ui.editing());
+        let mut retry = Review::collect(&mut a, scope)?;
+        retry.choices().for_each(|r| r.save = false);
+        retry.apply(&mut a, &ctx)?;
+        assert!(!a.documents.tabs.contains(&Tab::Pcb));
+        assert!(!a.documents.tabs.contains(&Tab::Stackup));
+        Ok(())
+    }
+    #[test]
+    fn stackup_retry_after_partial_job_publish_does_not_transfer_twice() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Retry.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        // Native manifest sections reopen in UUID order. Force PCB before job.
+        for doc in &mut state.manifest.documents {
+            if doc.id == state.pcb.id {
+                doc.id = Id::from_u128(1);
+                state.pcb.id = doc.id;
+            }
+            if doc.id == state.output_job.id {
+                doc.id = Id::from_u128(u128::MAX);
+                state.output_job.id = doc.id;
+            }
+        }
+        state.manifest.documents.sort_by_key(|d| d.id);
+        state.manifest.sync_display_order();
+        let doc = state
+            .manifest
+            .documents
+            .iter_mut()
+            .find(|d| d.id == state.pcb.id)
+            .unwrap();
+        doc.path = format!("Boards/{}", doc.path);
+        std::fs::create_dir(root.path().join("Boards"))?;
+        save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut a = DesktopApp::new(
+            Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        );
+        a.select_tab(Tab::Pcb);
+        a.open_stack();
+        a.stack_ui.four();
+        let blocked = root.path().join(".eda/history");
+        std::fs::write(&blocked, "block")?;
+        let ctx = egui::Context::default();
+        let r = Review::collect(&mut a, Scope::Save)?;
+        a.resolve_review(&ctx, r);
+        let mut retry = a.group.review.take().context("Expected job retry")?;
+        assert!(!a.stack_ui.editing());
+        assert!(retry.choices().all(|c| c.draft.is_none()));
+        let items = eda_format::project_io::inspect_save_intent(&path)?.unwrap();
+        assert_eq!(
+            items.iter().map(|i| i.state).collect::<Vec<_>>(),
+            ["target", "prior"]
+        );
+        let revision = a.revision;
+        std::fs::remove_file(blocked)?;
+        retry.apply(&mut a, &ctx)?;
+        assert_eq!(a.revision, revision);
+        assert_eq!(load_project(&path)?, a.client.snapshot()?);
+        Ok(())
+    }
+    #[test]
+    fn stackup_save_all_includes_new_job_change() -> Result<()> {
+        let (_root, mut a, _) = pair()?;
+        a.select_tab(Tab::Pcb);
+        a.open_stack();
+        a.stack_ui.four();
+        let mut r = Review::collect(&mut a, Scope::Save)?;
+        r.apply(&mut a, &egui::Context::default())?;
+        let saved = load_project(&a.client.record.manifest_path)?;
+        assert_eq!(saved.pcb.board.layers().len(), 4);
+        assert!(
+            saved
+                .output_job
+                .gerber_layers
+                .contains(&Layer::Inner(1).gerber())
+        );
+        assert!(!a.stack_ui.editing());
+        assert!(a.documents.dirty.is_empty());
+        Ok(())
     }
     fn change(a: &DesktopApp, name: &str) -> Command {
         Command::SetNetLabel {

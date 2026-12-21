@@ -1126,6 +1126,16 @@ impl Files {
         }
     }
     pub(super) fn edit_menu(&mut self, ui: &mut egui::Ui) {
+        if self
+            .active
+            .and_then(|id| self.named(id))
+            .is_some_and(|f| f.path.extension().is_some_and(|x| x == "edapcb"))
+        {
+            ui.menu_button("Design", |ui| {
+                ui.add_enabled(false, egui::Button::new("Layer Stack Manager"));
+                ui.label("Attach the PCB to a writable project first.");
+            });
+        }
         if self.active.is_some_and(|id| self.design(id)) {
             ui.menu_button("Edit", |ui| {
                 for (label, a) in [("Undo    Ctrl+Z", Undo), ("Redo    Ctrl+Y", Redo)] {

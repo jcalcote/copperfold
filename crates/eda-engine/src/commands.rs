@@ -382,6 +382,10 @@ pub enum Command {
     SetRoutingPolicy {
         policy: eda_model::routing::Policy,
     },
+    PublishStack {
+        stack: Vec<eda_model::stack::StackLayer>,
+        details: eda_model::stack::StackDetails,
+    },
     SetStack {
         stack: Vec<eda_model::stack::StackLayer>,
     },
@@ -3579,6 +3583,10 @@ fn apply_with_binding(
             state.pcb.board.routing = policy;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
+        Command::PublishStack { stack, details } => {
+            state.pcb.board.stack_details = details;
+            apply_with_binding(state, Command::SetStack { stack }, optimize_wires, bind)
+        }
         Command::SetStack { stack } => {
             let mask = stack.iter().fold(0, |bits, r| bits | r.layer.bit());
             let changed_foils = state.pcb.board.mask() ^ mask;
@@ -3603,6 +3611,27 @@ fn apply_with_binding(
             let before = b.layers();
             let old_stack = b.stack.clone();
             b.copper_layers = stack.len() as u8;
+            b.stack_details
+                .foils
+                .retain(|k, _| stack.iter().any(|r| r.layer.key() == *k));
+            b.stack_details.implicit_gap = None;
+            if b.stack_details.symmetry && !b.stack_details.mismatch(&stack).is_empty() {
+                return Err(EngineError::SlideBlocked(
+                    "Release Stack Symmetry or mirror the physical properties before changing the stack.",
+                ));
+            }
+            // Keep the receiving project's mechanical override for label-only edits.
+            let mut implicit = eda_model::stack::preset(2);
+            if let Some(top) = stack.first() {
+                implicit[0].material.clone_from(&top.material)
+            }
+            if old_stack.is_empty() && stack == implicit {
+                b.stack_details.implicit_gap = Some(stack[0].material.clone());
+                if !state.pcb.valid_stack() {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                return Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]));
+            }
             b.stack = stack;
             for v in &state.pcb.vias {
                 if v.layer_mask == 3 {
@@ -5687,7 +5716,7 @@ impl Engine {
     }
 }
 
-fn migrate_layers(
+pub fn migrate_layers(
     job: &mut eda_model::OutputJob,
     before: &[Layer],
     b: &eda_model::Board,

@@ -212,6 +212,7 @@ impl EditorView {
             Document(Tab::Symbols) => "Schematic Library",
             Document(Tab::Footprints) => "PCB Library",
             Document(Tab::Pcb) => "PCB",
+            Document(Tab::Stackup) => "Stackup",
             Document(Tab::Bom) => "ActiveBOM",
             Document(Tab::OutputJob) => "Output Job",
             Document(Tab::Drawing(_)) => "Draftsman Drawing",
@@ -226,6 +227,7 @@ impl EditorView {
             Document(Tab::Symbols) => "SCHLIB",
             Document(Tab::Footprints) => "PCBLIB",
             Document(Tab::Pcb) => "PCB",
+            Document(Tab::Stackup) => "STACK",
             Document(Tab::Bom) => "BOM",
             Document(Tab::OutputJob) => "JOB",
             Document(Tab::Drawing(_)) => "DWF",
@@ -346,7 +348,7 @@ impl DesktopApp {
         self.sync_navigation();
     }
     pub(super) fn can_activate(&mut self) -> bool {
-        self.finish_label_name() && self.flush_drawing()
+        !self.stack_ui.deciding() && self.finish_label_name() && self.flush_drawing()
     }
     pub(super) fn activate(&mut self, v: EditorView) -> bool {
         self.free.workspace.focused = false;

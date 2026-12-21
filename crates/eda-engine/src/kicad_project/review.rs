@@ -143,7 +143,7 @@ pub(super) fn inspect(
         notes.insert(format!("{arcs} board arcs converted to straight chords, maximum deviation 0.001 mm. Review machined outline."));
     }
     if doc.one("setup")?.children("stackup").next().is_some() {
-        notes.insert("Review core/prepreg roles, loss tangent, mask color and thickness, copper finish and impedance constraints separately. Inner power layers use positive copper.".into());
+        notes.insert("Review core/prepreg roles, loss tangent, mask color (mask thickness is metadata only, rounded to µm), copper finish and impedance constraints separately. Inner power layers use positive copper.".into());
     }
     notes.insert("Check source grid origin, via process, solder mask bridges, class priorities and drill sizes. Recheck board constraints and pin conflict matrix in native DRC and ERC. Review same-net connections after repour, including priority and minimum thickness, before fabrication.".into());
     Ok(())

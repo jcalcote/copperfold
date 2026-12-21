@@ -75,6 +75,7 @@ impl DesktopApp {
                 }
                 Tab::Symbols => s.symbols.id,
                 Tab::Footprints => s.footprints.id,
+                Tab::Stackup => Id::nil(),
                 Tab::Pcb => s.pcb.id,
                 Tab::Bom => s.active_bom.as_ref().map_or(Id::nil(), |d| d.id),
                 Tab::OutputJob => s.output_job.id,
@@ -93,6 +94,9 @@ impl DesktopApp {
 
     pub(super) fn document_label(&self, tab: Tab) -> String {
         let mut label = self.document_name(tab);
+        if tab == Tab::Stackup && self.stack_ui.editing() {
+            label.push_str(" *");
+        }
         if self
             .document_id(tab)
             .is_some_and(|id| self.documents.dirty.contains(&id))
@@ -134,6 +138,16 @@ impl DesktopApp {
     }
 
     pub(super) fn save_tab(&mut self, tab: Tab) {
+        if tab == Tab::Stackup {
+            if let Err(e) = self.publish_stack() {
+                self.status = e.to_string();
+                self.stack_ui.error = self.status.clone();
+                if self.group.inactive {
+                    self.open_notice = Some(self.status.clone());
+                }
+            }
+            return;
+        }
         if self.documents.tabs.contains(&tab)
             && (!tab.is_schematic() || self.finish_label_name())
             && let Some(document_id) = self.document_id(tab)
@@ -175,10 +189,16 @@ impl DesktopApp {
         }
     }
     pub(super) fn start_close(&mut self, _ctx: &egui::Context, target: Tab) {
-        if !self.closing() && self.can_activate() && self.document_status().is_some() {
-            if self
-                .document_id(target)
-                .is_some_and(|id| !self.documents.dirty.contains(&id))
+        if !self.stack_ui.deciding()
+            && !self.closing()
+            && self.can_activate()
+            && self.document_status().is_some()
+        {
+            if target == Tab::Stackup && !self.stack_ui.editing()
+                || !(target == Tab::Pcb && self.documents.tabs.contains(&Tab::Stackup))
+                    && self
+                        .document_id(target)
+                        .is_some_and(|id| !self.documents.dirty.contains(&id))
             {
                 self.finish_close(target)
             } else {
@@ -188,6 +208,9 @@ impl DesktopApp {
     }
 
     pub(super) fn finish_close(&mut self, tab: Tab) {
+        if tab == Tab::Stackup {
+            self.stack_ui.reset();
+        }
         if tab == Tab::Bom {
             self.bom_editor = Default::default();
         }
@@ -204,6 +227,12 @@ impl DesktopApp {
             return;
         }
         if free::exact_key(ui, egui::Key::S, |m| m.ctrl && !m.alt && !m.shift) {
+            if self.tab == Tab::Stackup {
+                if !ui.ctx().text_edit_focused() {
+                    self.save_tab(Tab::Stackup)
+                }
+                return;
+            }
             if self.variants.open
                 && let Some(s) = &self.state
             {

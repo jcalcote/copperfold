@@ -235,7 +235,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
@@ -1657,6 +1657,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
+        if !model.board.stack_details.empty() {
+            fields.push(field(
+                17,
+                5,
+                serde_json::to_vec(&model.board.stack_details)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if !model.board.stack.is_empty() {
             fields.push(field(
                 10,
@@ -1987,6 +1995,11 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         .map_err(|e| FormatError::Invalid(e.to_string()))?
         .unwrap_or_default();
     let board = Board {
+        stack_details: optional(board_rows[0], 17, 5)?
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|e| FormatError::Invalid(e.to_string()))?
+            .unwrap_or_default(),
         timing: read_appearance(board_rows[0], 14)?,
         signals: read_appearance(board_rows[0], 13)?,
         placement: optional(board_rows[0], 12, 5)?

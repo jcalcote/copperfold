@@ -152,6 +152,15 @@ impl DesktopApp {
         }
     }
     pub(super) fn review_remove(&mut self, ids: Vec<Id>) {
+        if self.documents.tabs.contains(&Tab::Stackup)
+            && self
+                .document_id(Tab::Pcb)
+                .is_some_and(|id| ids.contains(&id))
+        {
+            self.start_close(&egui::Context::default(), Tab::Stackup);
+            self.status = "Finish closing Stackup and retry removal.".into();
+            return;
+        }
         let Some(s) = &self.state else { return };
         let items = ids
             .into_iter()

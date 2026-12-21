@@ -214,6 +214,10 @@ impl DesktopApp {
             let a = self
                 .owner_mut(rev.session_id)
                 .context("Owner unavailable")?;
+            ensure!(
+                !a.stack_ui.editing(),
+                "Save to PCB or close and discard Stackup before renaming."
+            );
             ensure!(a.revision == Some(rev), "Project changed. Reopen Rename.");
             let warning = match &d.target {
                 Target::Group => unreachable!(),

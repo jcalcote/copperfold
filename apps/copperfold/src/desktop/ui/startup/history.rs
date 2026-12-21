@@ -8,6 +8,8 @@ use std::mem::take;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Tab {
+    #[serde(default)]
+    stackup: bool,
     path: PathBuf,
     owner: Option<(PathBuf, Id, Id)>,
     identity: Option<u64>,
@@ -81,7 +83,13 @@ impl Layout {
                         continue;
                     }
                     let Document(t) = v.local() else { continue };
-                    let Some(id) = a.document_id(t) else { continue };
+                    let Some(id) = a.document_id(if t == super::super::Tab::Stackup {
+                        super::super::Tab::Pcb
+                    } else {
+                        t
+                    }) else {
+                        continue;
+                    };
                     if a.documents.pending.contains_key(&id) {
                         continue;
                     }
@@ -104,6 +112,7 @@ impl Layout {
                 out.active = Some(out.tabs.len())
             }
             out.tabs.push(Tab {
+                stackup: matches!(v.local(), Document(super::super::Tab::Stackup)),
                 path,
                 owner,
                 identity,
@@ -114,6 +123,7 @@ impl Layout {
     fn paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.tabs
             .iter()
+            .filter(|t| !t.stackup)
             .map(|t| &t.path)
             .chain(&self.projects)
             .chain(&self.group)
@@ -561,6 +571,7 @@ impl Startup {
             }
         }
         if tabs {
+            let mut stacks = vec![];
             let mut paths = vec![];
             let mut active = None;
             for (i, t) in layout.tabs.iter().enumerate() {
@@ -592,6 +603,19 @@ impl Startup {
                         continue;
                     }
                 }
+                if t.stackup {
+                    if let Some((project, pid, id)) = &t.owner
+                        && let Some(a) = &self.editor
+                        && let Some(owner) = a.editors().find(|o| {
+                            o.client.record.manifest_path == *project
+                                && o.client.record.project_id == *pid
+                                && o.document_id(super::super::Tab::Pcb) == Some(*id)
+                        })
+                    {
+                        stacks.push((owner.session(), layout.active == Some(i)));
+                    }
+                    continue;
+                }
                 paths.push(p.clone());
                 if layout.active == Some(i) {
                     active = Some(p.clone());
@@ -607,6 +631,28 @@ impl Startup {
                 if !error.is_empty() {
                     warnings.push(error)
                 }
+            }
+            if let Some(a) = &mut self.editor {
+                for (session, active) in stacks {
+                    let Some(owner) = a.owner_mut(session) else {
+                        continue;
+                    };
+                    if !owner.documents.tabs.contains(&super::super::Tab::Pcb) {
+                        continue;
+                    }
+                    owner.documents.tabs.push(super::super::Tab::Stackup);
+                    owner.sync_stack();
+                    owner.sync_navigation();
+                    if active {
+                        if a.session() == session {
+                            a.select_tab(super::super::Tab::Stackup);
+                        } else {
+                            a.foreign_activate(session, Document(super::super::Tab::Stackup));
+                            a.finish_activation();
+                        }
+                    }
+                }
+                a.sync_navigation();
             }
         }
         ensure!(warnings.is_empty(), "{}", warnings.join("\n"));
@@ -856,6 +902,7 @@ mod tests {
             let owner = &projects[n];
             let path = owner.parent().unwrap().join(&d.path);
             layout.tabs.push(Tab {
+                stackup: false,
                 identity: identity(&path),
                 path,
                 owner: (n != 2).then_some((owner.clone(), state.manifest.id, d.id)),

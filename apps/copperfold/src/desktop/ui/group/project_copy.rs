@@ -207,6 +207,9 @@ impl Chooser {
                 next.reserve_members()?;
                 if !app.documents.tabs.is_empty() {
                     for &tab in &app.documents.tabs {
+                        if tab == Tab::Stackup {
+                            continue;
+                        }
                         ensure!(
                             next.document_id(tab).is_some()
                                 && next.document_id(tab) == app.document_id(tab),
@@ -214,7 +217,12 @@ impl Chooser {
                         );
                     }
                     next.documents.tabs.clone_from(&app.documents.tabs);
-                    next.select_tab(app.tab);
+                    next.documents.tabs.retain(|t| *t != Tab::Stackup);
+                    next.select_tab(if app.tab == Tab::Stackup {
+                        Tab::Pcb
+                    } else {
+                        app.tab
+                    });
                 }
                 for i in 0..2 {
                     if app.flow.open[i] {
@@ -224,7 +232,11 @@ impl Chooser {
                 if let Some(i) = app.flow.active {
                     next.open_requirement(i);
                 } else if !app.documents.tabs.is_empty() {
-                    next.select_tab(app.tab);
+                    next.select_tab(if app.tab == Tab::Stackup {
+                        Tab::Pcb
+                    } else {
+                        app.tab
+                    });
                 }
                 let owner = next._host.as_ref().unwrap();
                 ensure!(owner.desktop_files().current, "Copy changed during open");
@@ -262,7 +274,7 @@ impl DesktopApp {
         );
         ensure!(
             !self.stack_ui.editing(),
-            "Apply or cancel the Layer Stack Manager draft before copying or renaming."
+            "Save to PCB or close and discard the Layer Stack Manager draft before copying or renaming."
         );
         ensure!(
             self.simulation.copy_ready(),

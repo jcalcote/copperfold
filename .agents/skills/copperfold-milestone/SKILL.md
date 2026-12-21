@@ -25,6 +25,14 @@ For each feature use three distinct fresh subagents with no inherited conversati
 6. **Correct and retest.** Return implementation findings to the implementer. Have the implementation reviewer independently repeat the failed scenario and affected regressions. Reuse the same agents for corrections within this milestone when available. If the contract must change, pause affected code, reopen design review for the change, pin the amended contract and repeat affected implementation checks. Never relax a requirement merely to pass a test.
 7. **Architect accepts and commits.** Verify the integrated result on a disposable fixture and follow the documented tutorial. Record design and interaction outcomes separately under the same IDs. Run the pinned formatting, locked workspace build and tests, all-target Clippy with warnings denied and relevant domain checks. Apply PCB import checks where applicable. Update specs, ADRs as needed, matrix, parity inventory and plan. Inspect the staged diff, commit the verified workflow locally and proceed to the next authorized milestone. Do not start the next implementation before acceptance.
 
+## Keep retrospective implementation within the original workflow
+
+For release audits, pin each original user task, its starting state, intended result and normal follow-on edit from the tag before reviewing. Independently inventory the full relevant Altium references. Preserve the design and implementation review gates and the [retrospective review policy](../../../docs/plans/retrospective.md#scope-of-retrospective-fixes).
+
+- Fix defects and omissions that prevent completing, verifying, revising or safely recovering the original task. Include missing ordinary entry paths and interaction details even if no tagged code implements them. Follow current dependencies far enough to protect later work.
+- When a discovery enables a separate user goal, record its evidence, impact, owning release or named future milestone, and a concrete acceptance check. Assign or reuse a stable DC ID in the [deferred capabilities register](../../../docs/plans/deferred-capabilities.md) in the same commit. Link the ID in the review. Do not expand the current implementation or require another child review solely for that discovery. At the owner release, check whether it belonged to that tag before scheduling implementation.
+- Record the classification in design review. Keep related fixes together, reopen scope only for evidence that affects the original task, and reconcile every finding at release exit. A deferred capability earns no verification credit.
+
 ## Batch fixes and verification within each workflow
 
 - Collect related review findings into one correction pass. Keep each finding and its regression case individually traceable. Report a blocker early if it prevents further review or risks data loss.

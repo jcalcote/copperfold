@@ -163,7 +163,7 @@ impl Editor {
             Properties => {
                 tab.is_design()
                     || tab.library().is_some()
-                    || matches!(tab, Tab::Drawing(_) | Tab::Bom)
+                    || matches!(tab, Tab::Drawing(_) | Tab::Stackup | Tab::Bom)
             }
             _ => true,
         }

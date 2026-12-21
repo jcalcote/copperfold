@@ -233,6 +233,8 @@ impl DesktopApp {
         };
         if a.documents.nav.constraint_focus {
             a.save_requirement(0);
+        } else if a.documents.focus == Some(Tab::Stackup) {
+            a.save_tab(Tab::Stackup);
         } else if let Some(t) = a.documents.focus {
             if let Some(document_id) = a.document_id(t) {
                 a.request(Operation::SaveDocument { document_id });

@@ -2015,3 +2015,14 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** Linux X11/KWin. Previewing copied projects preserved 36 native files. Addition positions survived saving and reopening three new sheets, independent of the displayed order. Project validation showed 17 components and 7 nets. Git badges distinguished tracked, staged, untracked and unknown membership. Legacy order approximates original chronology. Thumbnails simplify geometry.
 - **Interaction.** Exercised Preferences, project and individual icon hover, project grid paging, unseen board prompt, grouped tabs, inactive project activation, Escape, tree reorder, validation, net double-click and Clear Filter. Physical high-DPI displays, all floating edge cases, repeated channels, delayed storage, all click and expansion combinations and other OSes unverified. R03c/d own further navigation, graph and auxiliary previews. R07 owns automatic sheet numbers.
+
+### 2026-12-21 · Retrospective scope clarification
+
+The [deferred capabilities register](../plans/deferred-capabilities.md) supersedes earlier assignments of adjacent R03 and R07a work. Review missing interaction and recovery steps of the historical workflows in full. Keep independent tasks visible for their named owners, with no verification credit until exercised.
+
+### 2026-12-21 · W11 W14 LAY-002 LAY-009 · Stackup document
+
+[Manager](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack), [layer tabs](https://www.altium.com/documentation/altium-designer/pcb/your-view-of-the-board) and [tutorial](https://www.altium.com/documentation/altium-designer/tutorial/creating-configuring-pcb-document) checked 2026-12-21. [LS1–5](retro-03-stackup.md) · [review](../verification/retro-03-stackup.md).
+
+- **Design result.** Linux KWin/X11. Save to PCB left disk unchanged. Save All persisted independent mask, foil and dielectric labels and symmetry with the original implicit 2.3 mm mechanical setting. Tutorial labels are local examples. A four-layer disposable KiCad import retained both 12 µm masks, gap properties and 1.6 mm excluding masks. Independent native reload checked the data. Focused tests covered partial output-job failure and retry.
+- **Interaction.** Exercised Design and layer-tab context, grid, F11 Properties, Material, Thru 1:2, unit cycling, dirty Cancel, Save to PCB, split, detach, context Close, keyboard close, main and detached modal shortcuts. Unverified routes include loose and read-only boards, grouped middle-click, physical display changes, restart placement, Windows and macOS. [DC-010–014](../plans/deferred-capabilities.md) track deeper stack construction.
