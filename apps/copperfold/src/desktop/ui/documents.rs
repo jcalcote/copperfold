@@ -143,7 +143,7 @@ impl DesktopApp {
         }
         let row = self.member_row(ui, EditorView::Document(tab), label);
         row.context_menu(|ui| {
-            if !self.member_actions(ui, EditorView::Document(tab)) {
+            if !self.member_actions(ui, EditorView::Document(tab)) || self.free.active.is_some() {
                 return;
             }
             if tab == Tab::Bom
@@ -348,6 +348,51 @@ impl DesktopApp {
         None
     }
 
+    pub(super) fn close_project_documents_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Close Project Documents").clicked() {
+            self.close_project_documents(ui.ctx());
+            ui.close();
+        }
+    }
+    pub(super) fn close_project_documents(&mut self, ctx: &egui::Context) {
+        // Never apply a subset of a group when a member needs save review.
+        if self.closing()
+            || !self.can_activate()
+            || self.flow.pending().is_some()
+            || !self.documents.pending.is_empty()
+        {
+            self.open_feedback(
+                "Finish pending edits or save the project before closing its documents.".into(),
+            );
+            return;
+        }
+        let Some(revision) = self.document_status() else {
+            self.open_feedback(self.status.clone());
+            return;
+        };
+        if self.revision != Some(revision) || !self.documents.dirty.is_empty() {
+            self.open_feedback(
+                "The project has changes. Review and save or close individual documents first."
+                    .into(),
+            );
+            return;
+        }
+        for i in 0..2 {
+            if self.flow.open[i] {
+                self.review_requirement(i, true);
+            }
+        }
+        for tab in self.documents.tabs.clone() {
+            self.finish_close(ctx, CloseTarget::Tab(tab), revision);
+        }
+    }
+    pub(super) fn project_close_menu(&mut self, ui: &mut egui::Ui) {
+        self.close_project_documents_button(ui);
+        if ui.button("Close Project").clicked() {
+            self.start_close(ui.ctx(), CloseTarget::Project);
+            ui.close();
+        }
+    }
     pub(super) fn start_close(&mut self, ctx: &egui::Context, target: CloseTarget) {
         if !matches!(target, CloseTarget::Tab(_))
             && let Some(i) = self.flow.pending()

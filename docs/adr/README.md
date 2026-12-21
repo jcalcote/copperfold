@@ -103,3 +103,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0097](0097-project-handoff.md) | Preserve unsaved work until a new project session is ready. |
 | [0098](0098-document-activation.md) | Keep member, view and activation history independent of tab position. |
 | [0099](0099-project-library-ownership.md) | Keep project library browsing and linked edits under session ownership. |
+| [0100](0100-free-document-ownership.md) | Distinguish independent copies from existing project members and aliases. |

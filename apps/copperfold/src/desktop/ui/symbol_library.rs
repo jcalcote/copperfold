@@ -180,7 +180,14 @@ impl Editor {
         );
         let snapshot = Snapshot::read(&path, &mut (128 * 1024 * 1024))?;
         let lib = model_codec::editable_symbols(&cfb::read_bytes(&snapshot.bytes)?)?;
-        Ok(Self::from_library(lib, Some(LocalFile { path, snapshot })))
+        Ok(Self::from_library(
+            lib,
+            Some(LocalFile {
+                lease: free::Lease::acquire(&path, true)?,
+                path,
+                snapshot,
+            }),
+        ))
     }
     fn save(&mut self, as_new: bool) -> Result<()> {
         let path = if !as_new && let Some(file) = &self.file {
@@ -428,8 +435,10 @@ mod tests {
         assert!(e.draft.lib.symbols[1].pins.is_empty());
         e.draft.lib.view.as_mut().unwrap().cycle(false);
         e.write(path.clone())?;
+        let expected = e.draft.lib.clone();
+        drop(e);
         let mut reopened = Editor::open(path.clone())?;
-        assert_eq!(reopened.draft.lib, e.draft.lib);
+        assert_eq!(reopened.draft.lib, expected);
         assert_eq!(reopened.draft.lib.symbols[0].pins, pins);
         assert_eq!(reopened.draft.lib.view.unwrap().snap_step, 100000);
         fs::write(tmp.path().join("active.edaproj"), "")?;
@@ -462,7 +471,9 @@ mod tests {
                 ..Default::default()
             });
             editor.write(path.clone())?;
-            assert_eq!(Editor::open(path)?.draft.lib, editor.draft.lib);
+            let expected = editor.draft.lib.clone();
+            drop(editor);
+            assert_eq!(Editor::open(path)?.draft.lib, expected);
         }
         Ok(())
     }

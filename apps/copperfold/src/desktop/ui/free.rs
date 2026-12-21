@@ -1,0 +1,1523 @@
+//! Free views never receive a project client. A tab key denotes one snapshot,
+//! independent of native IDs which are often shared by copied designs.
+use super::navigation::{EditorView::*, Navigation};
+use super::preferences::Preferences;
+use super::*;
+use anyhow::{Context, Result, ensure};
+use eda_format::{cfb, model_codec as codec};
+use egui::Key;
+use same_file::Handle;
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const TYPES: [(&str, &str); 7] = [
+    ("edasch", "Schematic"),
+    ("edapcb", "PCB"),
+    ("edaschlib", "Schematic Library"),
+    ("edapcblib", "PCB Library"),
+    ("edabom", "ActiveBOM"),
+    ("edadwf", "Draftsman Drawing"),
+    ("edaoutjob", "Output Job"),
+];
+
+pub(super) fn pick() -> Vec<PathBuf> {
+    let mut extensions = vec!["edaproj"];
+    extensions.extend(TYPES.map(|t| t.0));
+    let mut picker = rfd::FileDialog::new()
+        .set_title("Open")
+        .add_filter("Supported files", &extensions)
+        .add_filter("Copperfold project", &["edaproj"]);
+    for (ext, name) in TYPES {
+        picker = picker.add_filter(name, &[ext]);
+    }
+    picker
+        .add_filter("All files", &["*"])
+        .pick_files()
+        .unwrap_or_default()
+}
+pub(super) fn shortcut(ui: &mut egui::Ui) -> bool {
+    ui.input_mut(|i| {
+        let Some(m) = i.events.iter().find_map(|e| match e {
+            egui::Event::Key {
+                key: Key::O,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd => {
+                Some(*modifiers)
+            }
+            _ => None,
+        }) else {
+            return false;
+        };
+        i.consume_key(m, Key::O)
+    })
+}
+pub(super) fn quick(ui: &mut egui::Ui) -> bool {
+    let r = ui
+        .small_button("      Open")
+        .on_hover_text("Open file (Ctrl+O)");
+    let corner = r.rect.left_center() + egui::vec2(4., -4.);
+    let folder = Color32::from_rgb(226, 167, 59);
+    for (dx, dy, w, h) in [(0., -1., 6., 3.), (0., 1., 13., 8.)] {
+        ui.painter().rect_filled(
+            Rect::from_min_size(corner + egui::vec2(dx, dy), egui::vec2(w, h)),
+            1.,
+            folder,
+        );
+    }
+    r.clicked()
+}
+pub(super) fn menu(ui: &mut egui::Ui) -> bool {
+    if ui
+        .add(egui::Button::new("Open…").shortcut_text("Ctrl+O"))
+        .clicked()
+    {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
+fn normalized(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .ok()
+        .or_else(|| {
+            path.parent()?
+                .canonicalize()
+                .ok()
+                .map(|d| d.join(path.file_name().unwrap_or_default()))
+        })
+        .unwrap_or_else(|| path.into())
+}
+
+// Advisory desktop reservations survive replace-by-rename via the path key,
+// and hard links via an independent identity key. Never lock native data
+// (mandatory Windows locks would prevent reading it).
+#[derive(Clone)]
+pub(super) struct Lease {
+    path: PathBuf,
+    identity: Option<Arc<Handle>>,
+    _locks: Vec<Arc<File>>,
+}
+fn lock(key: impl std::hash::Hash, write: bool) -> Result<Arc<File>> {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    let folder = directories::BaseDirs::new()
+        .context("User directory unavailable")?
+        .data_local_dir()
+        .join("copperfold/file-owners");
+    std::fs::create_dir_all(&folder)?;
+    let f = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join(format!("{:x}", h.finish())))?;
+    if write {
+        f.try_lock()
+    } else {
+        f.try_lock_shared()
+    }
+    .context("File is in use. Close its editor or project first.")?;
+    Ok(Arc::new(f))
+}
+impl Lease {
+    pub(super) fn acquire(path: &Path, write: bool) -> Result<Self> {
+        let path = normalized(path);
+        let mut locks = vec![lock(("path", &path), write)?];
+        let identity = if path.try_exists()? {
+            ensure!(path.is_file(), "Expected a regular file");
+            let handle = Handle::from_path(&path)?;
+            locks.push(lock(("file", &handle), write)?);
+            Some(Arc::new(handle))
+        } else {
+            None
+        };
+        Ok(Self {
+            path,
+            identity,
+            _locks: locks,
+        })
+    }
+    pub(super) fn saved(&self, file: &Path) -> Result<Self> {
+        let h = Handle::from_path(file)?;
+        Ok(Self {
+            path: self.path.clone(),
+            _locks: vec![self._locks[0].clone(), lock(("file", &h), true)?],
+            identity: Some(Arc::new(h)),
+        })
+    }
+    fn matches(&self, path: &Path) -> bool {
+        self.path == normalized(path)
+            || self
+                .identity
+                .as_deref()
+                .is_some_and(|h| Handle::from_path(path).is_ok_and(|x| x == *h))
+            || same_file::is_same_file(&self.path, path).unwrap_or(false)
+    }
+}
+#[derive(Default)]
+pub(super) struct Files {
+    tabs: Vec<Snapshot>,
+    pub active: Option<Id>,
+    pub focus: Option<Id>,
+    pub requests: Vec<PathBuf>,
+    pub pending: Vec<PathBuf>,
+    pub members: Vec<(Id, Lease)>,
+    progress: Option<(usize, std::time::Instant)>,
+}
+struct Snapshot {
+    key: Id,
+    lease: Lease,
+    kind: usize,
+    data: Content,
+}
+enum Content {
+    Library(Box<(ProjectState, project_library::Browser)>),
+    Design(Vec<(String, Design)>, usize),
+    Settings(String, f32),
+}
+impl Snapshot {
+    fn read(path: &Path) -> Result<Self> {
+        let kind = TYPES
+            .iter()
+            .position(|(ext, _)| {
+                path.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+            })
+            .context("Unsupported type. Choose a native Copperfold file.")?;
+        let lease = Lease::acquire(path, false)?;
+        let file = lease.identity.as_ref().context("File not found")?.as_file();
+        ensure!(
+            file.metadata()?.len() <= 256 * 1024 * 1024,
+            "File exceeds the 256 MiB inspection limit"
+        );
+        let bytes = std::fs::read(&lease.path)?;
+        ensure!(
+            Handle::from_path(&lease.path)? == **lease.identity.as_ref().unwrap(),
+            "File changed during open"
+        );
+        let data = match kind {
+            0 => {
+                let sch = codec::decode_schematic(&cfb::read_bytes(&bytes)?)?;
+                ensure!(!sch.sheets.is_empty(), "Missing sheet");
+                let mut pages = vec![];
+                for sheet in &sch.sheets {
+                    pages.push((sheet.name.clone(), Design::sheet(&sch, sheet)?));
+                }
+                Content::Design(pages, 0)
+            }
+            1 => Content::Design(
+                vec![(
+                    "PCB".into(),
+                    Design::board(codec::decode_pcb(&cfb::read_bytes(&bytes)?)?)?,
+                )],
+                0,
+            ),
+            2 | 3 => {
+                // The library browser reads only the supplied library and its peer.
+                // Keep the peer inactive, even for copied records with identical IDs.
+                let mut state = eda_engine::fixture::project_only("");
+                let native = cfb::read_bytes(&bytes)?;
+                if kind == 2 {
+                    state.symbols = codec::decode_symbols(&native)?;
+                } else {
+                    state.footprints = codec::decode_footprints(&native)?;
+                }
+                Content::Library(Box::new((state, Default::default())))
+            }
+            _ => {
+                use std::fmt::Write;
+                let mut text = String::new();
+                match kind {
+                    4 => {
+                        let bom = eda_format::project_io::parse_bom(&bytes)?;
+                        writeln!(
+                            text,
+                            "Production quantity   {}\nShow not fitted   {}\n\nColumns",
+                            bom.settings.quantity, bom.settings.show_not_fitted
+                        )?;
+                        for c in &bom.settings.current.columns {
+                            writeln!(
+                                text,
+                                "  {:?}   {}   {}   {} px",
+                                c.key,
+                                c.alias,
+                                if c.visible { "Shown" } else { "Hidden" },
+                                c.width
+                            )?;
+                        }
+                        write!(
+                            text,
+                            "\nSaved settings\n{}",
+                            serde_json::to_string_pretty(&bom)?
+                        )?;
+                    }
+                    5 => {
+                        let doc: eda_model::project::DrawingFile = serde_json::from_slice(&bytes)?;
+                        let drawing: eda_engine::publishing::Drawing =
+                            serde_json::from_value(doc.content.clone())?;
+                        ensure!(
+                            !doc.id.is_nil() && doc.id == drawing.id && !drawing.sheets.is_empty(),
+                            "Invalid drawing definition"
+                        );
+                        writeln!(
+                            text,
+                            "{}   {}   {}\nSource   {}",
+                            drawing.title, drawing.number, drawing.author, drawing.source
+                        )?;
+                        for sheet in &drawing.sheets {
+                            writeln!(
+                                text,
+                                "\nSheet   {}   {} × {} mm",
+                                sheet.name, sheet.size[0], sheet.size[1]
+                            )?;
+                            for item in &sheet.items {
+                                writeln!(
+                                    text,
+                                    "  {:?}   ({}, {}) mm",
+                                    item.kind, item.at[0], item.at[1]
+                                )?;
+                            }
+                        }
+                        write!(
+                            text,
+                            "\nSaved definition\n{}",
+                            serde_json::to_string_pretty(&doc)?
+                        )?;
+                    }
+                    _ => {
+                        let job =
+                            eda_format::manifest::parse_output_job(std::str::from_utf8(&bytes)?)?;
+                        writeln!(
+                            text,
+                            "{}\nGerber layers   {}\nDrill enabled   {}\nDRC enabled   {}",
+                            job.name,
+                            job.gerber_layers.join(", "),
+                            job.drill_enabled,
+                            job.drc_enabled
+                        )?;
+                        if let Some(layout) = &job.layout {
+                            writeln!(text, "Active outputs   {:?}", layout.active.rows)?;
+                            for folder in &layout.active.folders {
+                                writeln!(text, "  {}   {:?}", folder.name, folder.links)?;
+                            }
+                        }
+                        write!(
+                            text,
+                            "\nSaved settings\n{}",
+                            serde_json::to_string_pretty(&job)?
+                        )?;
+                    }
+                }
+                Content::Settings(text, 14.)
+            }
+        };
+        Ok(Self {
+            key: Id::new_v4(),
+            kind,
+            lease,
+            data,
+        })
+    }
+    fn label(&self) -> String {
+        let path = &self.lease.path;
+        format!(
+            "{} · {}",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            path.parent().unwrap_or(path).display()
+        )
+    }
+    fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut open = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("{} · Read-only snapshot", TYPES[self.kind].1));
+            open = ui
+                .button("Open Project…")
+                .on_hover_text("Select the owning project to resolve references and edit")
+                .clicked();
+            ui.label("Close and reopen to refresh disk changes.");
+        });
+        ui.label(match self.kind{
+ 0=>"Unresolved symbols marked ? at their saved locations. Pin geometry, hierarchy and connectivity require the owning project. Decorative graphics, notes and directives are omitted.",
+ 1=>"Unresolved footprints marked ? at their saved locations. Land geometry and computed fills require the owning project. Only outline, copper boundaries, routes, vias and placement anchors shown.",
+ 2|3=>"External models and paired library links unresolved. Open the owning project for editing and placement.",
+ _=>"Saved definition only. Project references unresolved. Open the owning project to calculate or export."
+ });
+        ui.separator();
+        ui.push_id(self.key, |ui| match &mut self.data {
+            Content::Design(pages, index) => {
+                if pages.len() > 1 {
+                    egui::ComboBox::from_label("Sheet")
+                        .selected_text(&pages[*index].0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in pages.iter().enumerate() {
+                                ui.selectable_value(index, i, name);
+                            }
+                        });
+                }
+                pages[*index].1.show(ui);
+            }
+            Content::Library(pair) => pair.1.snapshot(ui, &pair.0, self.kind == 3),
+            Content::Settings(text, size) => {
+                ui.horizontal(|ui| {
+                    if ui.button("Fit").clicked() {
+                        *size = 14.;
+                    }
+                    ui.add(egui::Slider::new(size, 9.0..=28.0).text("Text size"));
+                });
+                egui::ScrollArea::both().show(ui, |ui| {
+                    ui.label(egui::RichText::new(&*text).monospace().size(*size))
+                });
+            }
+        });
+        open
+    }
+}
+
+struct Design {
+    objects: Vec<Shape>,
+    properties: String,
+    camera: Option<Camera>,
+    selected: Option<usize>,
+}
+struct Shape {
+    path: Vec<Point>,
+    label: String,
+    color: Color32,
+    width: i64,
+    info: String,
+}
+impl Design {
+    fn new(properties: String) -> Self {
+        Self {
+            objects: vec![],
+            properties,
+            camera: None,
+            selected: None,
+        }
+    }
+    fn add(
+        &mut self,
+        path: &[Point],
+        label: String,
+        color: Color32,
+        width: i64,
+        item: &impl serde::Serialize,
+    ) -> Result<()> {
+        ensure!(
+            path.iter()
+                .all(|p| p.x.unsigned_abs() < 1 << 60 && p.y.unsigned_abs() < 1 << 60),
+            "Out of range geometry"
+        );
+        if !path.is_empty() {
+            self.objects.push(Shape {
+                path: path.into(),
+                label,
+                color,
+                width,
+                info: serde_json::to_string(item)?,
+            });
+        }
+        Ok(())
+    }
+    fn sheet(s: &eda_model::Schematic, page: &eda_model::Sheet) -> Result<Self> {
+        let mut d = Self::new(format!(
+            "{}\n{}\n{}\n{} ports · {} blocks\n{} buses",
+            page.name,
+            page.id,
+            s.id,
+            page.ports.len(),
+            page.symbols.len(),
+            page.buses.len()
+        ));
+        for b in &page.buses {
+            d.add(&b.vertices, String::new(), Color32::LIGHT_BLUE, 0, b)?;
+        }
+        for t in &page.ports {
+            d.add(&[t.position], t.name.clone(), Color32::GOLD, 0, t)?;
+        }
+        for block in &page.symbols {
+            let a = block.position;
+            let size = block.dimensions();
+            let b = Point::new(a.x.saturating_add(size.x), a.y.saturating_add(size.y));
+            d.add(
+                &[a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a],
+                "? Sheet".into(),
+                Color32::LIGHT_BLUE,
+                0,
+                block,
+            )?;
+        }
+        for w in s.wires.iter().filter(|record| record.sheet_id == page.id) {
+            d.add(&w.vertices, String::new(), Color32::LIGHT_GREEN, 0, w)?;
+        }
+        for j in s
+            .junctions
+            .iter()
+            .filter(|record| record.sheet_id == page.id)
+        {
+            d.add(&[j.position], String::new(), Color32::LIGHT_GREEN, 0, j)?;
+        }
+        for l in s.labels.iter().filter(|record| record.sheet_id == page.id) {
+            d.add(&[l.position], l.name.clone(), Color32::LIGHT_BLUE, 0, l)?;
+        }
+        for c in s
+            .components
+            .iter()
+            .filter(|record| record.sheet_id == page.id)
+        {
+            d.add(
+                &[c.position],
+                format!("? {}", c.designator),
+                Color32::YELLOW,
+                0,
+                c,
+            )?;
+        }
+        Ok(d)
+    }
+    fn board(b: eda_model::Pcb) -> Result<Self> {
+        let mut d = Self::new(format!(
+            "PCB {}\n{} components · {} pads\n{} nets · {} routes · {} vias\n{} copper layers",
+            b.id,
+            b.components.len(),
+            b.pads.len(),
+            b.nets.len(),
+            b.tracks.len(),
+            b.vias.len(),
+            b.board.copper_layers
+        ));
+        let mut outline = b.board.outline.clone();
+        if let Some(&p) = outline.first() {
+            outline.push(p);
+        }
+        d.add(&outline, String::new(), Color32::WHITE, 0, &b.board.outline)?;
+        for f in &b.board.fixed_copper {
+            let mut points = f.vertices.clone();
+            if let Some(&p) = points.first() {
+                points.push(p);
+            }
+            d.add(&points, String::new(), Color32::LIGHT_RED, 0, f)?;
+        }
+        for f in &b.board.pours.polygons {
+            let mut points = f.outline.clone();
+            if let Some(&p) = points.first() {
+                points.push(p);
+            }
+            d.add(&points, String::new(), Color32::DARK_GRAY, 0, f)?;
+        }
+        for t in &b.tracks {
+            d.add(
+                &t.vertices,
+                String::new(),
+                if t.layer == Layer::TopCopper {
+                    Color32::LIGHT_RED
+                } else {
+                    Color32::LIGHT_BLUE
+                },
+                t.width,
+                t,
+            )?;
+        }
+        for v in &b.vias {
+            d.add(&[v.position], String::new(), Color32::GOLD, v.diameter, v)?;
+        }
+        let mut lands = HashMap::<_, Vec<_>>::new();
+        for pad in &b.pads {
+            lands.entry(pad.component_id).or_default().push(pad);
+        }
+        for c in &b.components {
+            let pads = lands.remove(&c.id).unwrap_or_default();
+            d.add(
+                &[c.position],
+                format!("? {}", c.designator),
+                Color32::YELLOW,
+                0,
+                &(c, pads),
+            )?;
+        }
+        Ok(d)
+    }
+    fn show(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("snapshot_props")
+            .resizable(true)
+            .default_size(280.)
+            .show(ui, |ui| {
+                ui.heading("Properties");
+                if ui.button("Document summary").clicked() {
+                    self.selected = None;
+                }
+                ui.small("Coordinates in native units");
+                egui::ScrollArea::both().show(ui, |ui| {
+                    if let Some(i) = self.selected {
+                        let info = &self.objects[i].info;
+                        let text = serde_json::from_str::<serde_json::Value>(info)
+                            .and_then(|v| serde_json::to_string_pretty(&v));
+                        ui.monospace(text.as_deref().unwrap_or(info));
+                    } else {
+                        ui.label(&self.properties);
+                    }
+                });
+            });
+        ui.horizontal(|ui| {
+            if ui.button("Fit").clicked() {
+                self.camera = None;
+            }
+            ui.label("Wheel to zoom · Drag to pan · Click to inspect");
+        });
+        let (r, p) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let rect = r.rect;
+        p.rect_filled(rect, 0., Color32::from_rgb(21, 30, 41));
+        let cam = self.camera.get_or_insert_with(|| {
+            let mut points = self.objects.iter().flat_map(|o| &o.path);
+            let mut lo = points.next().copied().unwrap_or(Point::new(0, 0));
+            let mut hi = lo;
+            for q in points {
+                lo.x = lo.x.min(q.x);
+                lo.y = lo.y.min(q.y);
+                hi.x = hi.x.max(q.x);
+                hi.y = hi.y.max(q.y);
+            }
+            let pad = egui::vec2(
+                (rect.width() * 0.15).clamp(0., 92.),
+                (rect.height() * 0.12).clamp(0., 25.),
+            );
+            Camera::fit(rect.shrink2(pad), (lo, hi))
+        });
+        if r.dragged() {
+            cam.pan(r.drag_delta());
+        }
+        if let Some(pos) = r.hover_pos() {
+            cam.zoom_at(
+                rect,
+                pos,
+                (ui.input(|i| i.smooth_scroll_delta.y) * 0.002).exp(),
+            );
+        }
+        let v = View { rect, camera: *cam };
+        let mut hit = None;
+        let mut best = 9.;
+        for (i, o) in self.objects.iter().enumerate() {
+            let color = if self.selected == Some(i) {
+                Color32::WHITE
+            } else {
+                o.color
+            };
+            let width = (o.width as f32 / NATIVE_PER_MM * cam.scale).max(1.5);
+            let start = v.screen(o.path[0]);
+            if o.path.len() == 1 {
+                p.circle_filled(start, (width / 2.).max(3.), color);
+            }
+            if !o.label.is_empty() {
+                p.text(
+                    start + egui::vec2(4., 0.),
+                    egui::Align2::LEFT_BOTTOM,
+                    &o.label,
+                    egui::FontId::proportional(13.),
+                    color,
+                );
+            }
+            let mut last = start;
+            let pointer = r.interact_pointer_pos().filter(|_| r.clicked());
+            let mut distance = pointer.map_or(f32::INFINITY, |q| q.distance(start));
+            for point in o.path.iter().skip(1) {
+                let next = v.screen(*point);
+                p.line_segment([last, next], (width, color));
+                if let Some(q) = pointer {
+                    let delta = next - last;
+                    let t = ((q - last).dot(delta) / delta.length_sq().max(0.00001)).clamp(0., 1.);
+                    distance = distance.min(q.distance(last + delta * t));
+                }
+                last = next;
+            }
+            if distance <= best {
+                best = distance;
+                hit = Some(i);
+            }
+        }
+        if r.clicked() {
+            self.selected = hit;
+        }
+    }
+}
+
+impl Files {
+    pub fn label(&self, id: Id) -> String {
+        self.tabs
+            .iter()
+            .find(|s| s.key == id)
+            .map(Snapshot::label)
+            .unwrap_or_default()
+    }
+    pub fn short_label(&self, id: Id) -> String {
+        let Some(tab) = self.tabs.iter().find(|s| s.key == id) else {
+            return String::new();
+        };
+        let path = &tab.lease.path;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut suffix = PathBuf::from(&*name);
+        for dir in path.components().rev().skip(1) {
+            if !self
+                .tabs
+                .iter()
+                .any(|s| s.key != id && s.lease.path.ends_with(&suffix))
+                && !self.members.iter().any(|(_, l)| l.path.ends_with(&suffix))
+            {
+                break;
+            }
+            suffix = Path::new(dir.as_os_str()).join(suffix);
+        }
+        if let Some(dir) = suffix.parent().filter(|d| !d.as_os_str().is_empty()) {
+            format!("{} · {}", name, dir.display())
+        } else {
+            name.into_owned()
+        }
+    }
+    pub fn views(&self) -> impl Iterator<Item = EditorView> + '_ {
+        self.tabs.iter().map(|s| Free(s.key))
+    }
+    pub fn existing(&self, path: &Path) -> Option<Id> {
+        self.tabs
+            .iter()
+            .find(|s| s.lease.matches(path))
+            .map(|s| s.key)
+    }
+    pub fn remove(&mut self, key: Id) {
+        self.tabs.retain(|s| s.key != key);
+        if self.active == Some(key) {
+            self.active = None;
+        }
+        if self.focus == Some(key) {
+            self.focus = None;
+        }
+    }
+    fn content(&mut self, ui: &mut egui::Ui) -> bool {
+        if let Some((count, at)) = self.progress {
+            if at.elapsed() < Duration::from_millis(750) {
+                ui.add(egui::ProgressBar::new(1.).text(format!("Opened {count} documents")));
+                ui.ctx().request_repaint();
+            } else {
+                self.progress = None;
+            }
+        }
+        self.tabs
+            .iter_mut()
+            .find(|s| Some(s.key) == self.active)
+            .is_some_and(|s| s.show(ui))
+    }
+    fn tree(&mut self, ui: &mut egui::Ui, search: &str, prefs: &Preferences) -> Tree {
+        let mut action = Tree::None;
+        let mut focus = self.focus;
+        if self.tabs.is_empty() {
+            return action;
+        }
+        let root = navigation::header("Free Documents", search).show(ui, |ui| {
+            for (kind, (_, name)) in TYPES.iter().enumerate() {
+                let items = self
+                    .tabs
+                    .iter()
+                    .filter(|s| s.kind == kind)
+                    .collect::<Vec<_>>();
+                let visible = items
+                    .iter()
+                    .filter(|s| {
+                        format!("{} {name}", s.label())
+                            .to_lowercase()
+                            .contains(search)
+                    })
+                    .collect::<Vec<_>>();
+                if visible.is_empty() {
+                    continue;
+                }
+                let header = navigation::header(name, search).show(ui, |ui| {
+                    for s in visible {
+                        let r = ui
+                            .push_id(s.key, |ui| {
+                                ui.add(
+                                    egui::Button::selectable(
+                                        self.active == Some(s.key),
+                                        format!("     {}", self.short_label(s.key)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(s.label())
+                            })
+                            .inner;
+                        ui.painter().circle_filled(
+                            r.rect.left_center() + egui::vec2(8., 0.),
+                            3.,
+                            ui.visuals().text_color(),
+                        );
+                        if r.clicked() || r.secondary_clicked() {
+                            focus = Some(s.key);
+                            action = Tree::Focus;
+                        }
+                        if r.double_clicked()
+                            || r.secondary_clicked()
+                            || r.clicked() && prefs.click_mode != 0
+                        {
+                            action = Tree::Open(vec![s.key]);
+                        }
+                        if focus == Some(s.key) {
+                            ui.painter().rect_stroke(
+                                r.rect,
+                                2.,
+                                (1., ui.visuals().strong_text_color()),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Open").clicked() {
+                                action = Tree::Open(vec![s.key]);
+                                ui.close();
+                            }
+                            if ui.button("Close").clicked() {
+                                action = Tree::Close(vec![s.key]);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+                header.header_response.context_menu(|ui| {
+                    action = category(ui, items.into_iter().map(|s| s.key).collect())
+                });
+            }
+        });
+        root.header_response
+            .context_menu(|ui| action = category(ui, self.tabs.iter().map(|s| s.key).collect()));
+        self.focus = focus;
+        action
+    }
+}
+enum Tree {
+    None,
+    Focus,
+    Open(Vec<Id>),
+    Close(Vec<Id>),
+}
+fn category(ui: &mut egui::Ui, ids: Vec<Id>) -> Tree {
+    if ui.button("Open All").clicked() {
+        ui.close();
+        Tree::Open(ids)
+    } else if ui.button("Close All").clicked() {
+        ui.close();
+        Tree::Close(ids)
+    } else {
+        Tree::None
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn activate_free(&mut self, key: Id) {
+        if self.tool != Tool::Select || self.dragging {
+            self.open_feedback(
+                "Finish or cancel the current command before switching documents.".into(),
+            );
+            return;
+        }
+        if self.free.active.is_none() && !self.can_activate() {
+            self.open_feedback(self.status.clone());
+            return;
+        }
+        self.flow.active = None;
+        self.free.active = Some(key);
+        self.free.focus = Some(key);
+        self.documents.focus = None;
+        self.documents.nav.constraint_focus = false;
+        self.sync_navigation();
+    }
+    pub(super) fn free_footprint(&self) -> bool {
+        self.free
+            .tabs
+            .iter()
+            .any(|s| Some(s.key) == self.free.active && s.kind == 3)
+    }
+    pub(super) fn free_tree(&mut self, ui: &mut egui::Ui, search: &str) {
+        let action = self.free.tree(ui, search, &self.preferences);
+        if !matches!(action, Tree::None) {
+            self.documents.focus = None;
+            self.documents.nav.constraint_focus = false;
+        }
+        match action {
+            Tree::Open(ids) => {
+                if ids.len() > 1 {
+                    self.free.progress = Some((ids.len(), std::time::Instant::now()));
+                }
+                for id in ids {
+                    if !self.activate(Free(id)) {
+                        break;
+                    }
+                }
+            }
+            Tree::Close(ids) => {
+                for id in ids {
+                    self.close_view(ui.ctx(), Free(id));
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn reserve_members(&mut self) -> Result<()> {
+        let root = self
+            .client
+            .record
+            .manifest_path
+            .parent()
+            .context("Project folder missing")?;
+        let state = self.state.as_ref().context("Project unavailable")?;
+        let mut members = vec![];
+        for d in &state.manifest.documents {
+            let path = root.join(&d.path);
+            let lease = if let Some((_, lease)) = self.free.members.iter().find(|(id, l)| {
+                *id == d.id
+                    && l.path == normalized(&path)
+                    && l.identity.as_deref() == Handle::from_path(&path).ok().as_ref()
+            }) {
+                lease.clone()
+            } else {
+                Lease::acquire(&path, false)
+                    .with_context(|| format!("Cannot reserve {}", path.display()))?
+            };
+            members.push((d.id, lease));
+        }
+        self.free.members = members;
+        Ok(())
+    }
+    fn owner(&self, path: &Path) -> Option<EditorView> {
+        let id = self.free.members.iter().find(|(_, l)| l.matches(path))?.0;
+        self.members()
+            .into_iter()
+            .find(|m| m.id == id)
+            .map(|m| m.view)
+    }
+    pub(super) fn adopt(&mut self, mut files: Files) {
+        let mut promote = vec![];
+        files.tabs.retain(|s| {
+            if let Some(v) = self.owner(&s.lease.path) {
+                promote.push(v);
+                false
+            } else {
+                true
+            }
+        });
+        files.members = std::mem::take(&mut self.free.members);
+        files.active = None;
+        files.focus = None;
+        self.free = files;
+        for view in promote {
+            self.activate(view);
+        }
+        self.sync_navigation();
+    }
+    pub(super) fn can_open_files(&self, ui: &egui::Ui) -> bool {
+        !self.new_project_open
+            && !self.closing()
+            && self.resolve.is_none()
+            && self.picker.is_none()
+            && !self.documents.exiting
+            && self.component_editor.is_none()
+            && !self.library_busy()
+            && self.styles.is_none()
+            && self.preferences_dialog.draft.is_none()
+            && !self.show_project_options
+            && !self.import_wizard.open
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && self.tool == Tool::Select
+            && !self.dragging
+    }
+    pub(super) fn pick_files(&mut self) {
+        if self.tool != Tool::Select || self.dragging {
+            self.open_feedback("Finish or cancel the active command before opening files.".into());
+            return;
+        }
+        self.free.requests = pick();
+    }
+    pub(super) fn free_ui(&mut self, ui: &mut egui::Ui) {
+        if ui.is_enabled() && !self.closing() && ui.memory(|m| m.top_modal_layer().is_none()) {
+            self.navigation_keys(ui);
+        }
+        egui::Panel::top("menu").show(ui, |ui| {
+            if quick(ui) {
+                self.pick_files();
+            }
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if menu(ui) {
+                        self.pick_files();
+                    }
+                    if ui.button("Open Project…").clicked() {
+                        self.picker = Some(project_picker::Picker::recent(Some(
+                            &self.client.record.manifest_path,
+                        )));
+                        ui.close();
+                    }
+                    if ui.button("Close Document    Ctrl+F4").clicked()
+                        && let Some(id) = self.free.active
+                    {
+                        self.close_view(ui.ctx(), Free(id));
+                        ui.close();
+                    }
+                    if ui.button("Close Project").clicked() {
+                        self.start_close(ui.ctx(), CloseTarget::Project);
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Project", |ui| {
+                    self.project_documents_button(ui);
+                    self.project_close_menu(ui);
+                });
+                self.window_documents(ui);
+            });
+        });
+        if let Some(message) = &self.open_notice {
+            let dismiss = egui::Panel::bottom("project_feedback")
+                .show(ui, |ui| {
+                    startup::notice(ui, message);
+                    ui.button("Dismiss").clicked()
+                })
+                .inner;
+            if dismiss {
+                self.open_notice = None;
+            }
+        }
+        egui::Panel::left("free_projects")
+            .default_size(255.)
+            .size_range(165.0..=380.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.heading("Projects");
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(s) = &self.state {
+                        ui.strong(&s.manifest.name)
+                            .context_menu(|ui| self.project_close_menu(ui));
+                    }
+                    self.member_tree(ui);
+                });
+            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.document_strip(ui, None);
+            if self.free.content(ui) {
+                self.picker = Some(project_picker::Picker::recent(Some(
+                    &self.client.record.manifest_path,
+                )));
+            }
+        });
+        self.close_dialog(ui.ctx());
+        self.naming_dialog(ui.ctx());
+        self.requirement_prompts(ui.ctx());
+    }
+}
+
+pub(super) fn split(paths: &mut Vec<PathBuf>) -> Result<Option<PathBuf>> {
+    let mut projects = paths.iter().filter(|p| project_picker::manifest(p));
+    let manifest = projects.next().cloned();
+    ensure!(
+        projects.next().is_none(),
+        "Choose only one project per Open. Project groups are unavailable."
+    );
+    paths.retain(|p| !project_picker::manifest(p));
+    Ok(manifest)
+}
+pub(super) struct Batch(std::thread::JoinHandle<Vec<(PathBuf, Result<Snapshot>)>>);
+impl Batch {
+    pub fn start(paths: Vec<PathBuf>) -> Self {
+        Self(std::thread::spawn(move || {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let result = Snapshot::read(&path);
+                    (path, result)
+                })
+                .collect()
+        }))
+    }
+    pub fn ready(&self) -> bool {
+        self.0.is_finished()
+    }
+    pub fn finish(
+        self,
+        mut editor: Option<&mut DesktopApp>,
+        files: &mut Files,
+        nav: &mut Navigation,
+    ) -> String {
+        let Ok(rows) = self.0.join() else {
+            return "File reader stopped. Retry Open.".into();
+        };
+        let mut errors = vec![];
+        if let Some(app) = editor.as_mut() {
+            app.refresh();
+            if let Err(e) = app.reserve_members() {
+                return format!("{e:#}");
+            }
+            if !app.can_activate() {
+                return app.status.clone();
+            }
+        }
+        for (path, result) in rows {
+            let owned = editor.as_ref().and_then(|app| app.owner(&path));
+            let current = editor
+                .as_deref_mut()
+                .map_or(&mut *files, |app| &mut app.free);
+            let target = if let Some(v) = owned {
+                v
+            } else if let Some(id) = current.existing(&path) {
+                Free(id)
+            } else {
+                match result {
+                    Ok(s) => {
+                        if normalized(&path) != s.lease.path
+                            || Handle::from_path(&path).ok().as_ref() != s.lease.identity.as_deref()
+                        {
+                            errors.push(format!(
+                                "{} · File changed during open. Retry.",
+                                path.display()
+                            ));
+                            continue;
+                        }
+                        let key = s.key;
+                        current.tabs.push(s);
+                        Free(key)
+                    }
+                    Err(e) => {
+                        errors.push(format!("{} · {e:#}", path.display()));
+                        continue;
+                    }
+                }
+            };
+            if let Some(app) = editor.as_mut() {
+                if !app.activate(target) {
+                    errors.push(format!("{} · {}", path.display(), app.status));
+                    break;
+                }
+            } else if let Free(id) = target {
+                files.select(nav, id);
+            }
+        }
+        errors.join("\n")
+    }
+}
+
+impl Files {
+    fn select(&mut self, nav: &mut Navigation, id: Id) {
+        self.active = Some(id);
+        self.focus = Some(id);
+        nav.sync(self.views().collect(), Some(Free(id)));
+    }
+    fn close(&mut self, nav: &mut Navigation, prefs: &Preferences, id: Id) {
+        let was = self.active == Some(id);
+        let next = prefs
+            .previous_close
+            .then(|| nav.previous(Free(id)))
+            .flatten()
+            .or_else(|| {
+                let i = nav.order.iter().position(|v| *v == Free(id))?;
+                nav.order
+                    .get(i + 1)
+                    .or_else(|| i.checked_sub(1).and_then(|j| nav.order.get(j)))
+                    .copied()
+            });
+        self.remove(id);
+        if was && let Some(Free(key)) = next {
+            self.select(nav, key);
+        }
+        nav.sync(self.views().collect(), self.active.map(Free));
+    }
+    pub fn standalone(
+        &mut self,
+        ui: &mut egui::Ui,
+        nav: &mut Navigation,
+        prefs: &Preferences,
+        open: &mut bool,
+        error: &str,
+    ) {
+        nav.sync(self.views().collect(), self.active.map(Free));
+        if ui.is_enabled()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && let Some(id) = self.active
+        {
+            let event = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key: Key::Tab | Key::F4 | Key::ArrowLeft | Key::ArrowRight,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(*modifiers),
+                    _ => None,
+                })
+            });
+            if let Some(m) = event {
+                let key = |k| ui.input_mut(|i| i.consume_key(m, k));
+                if m.ctrl && !m.alt && !m.shift && key(Key::F4) {
+                    self.close(nav, prefs, id);
+                } else if !ui.ctx().text_edit_focused() && !ui.input(|i| i.pointer.any_down()) {
+                    if m.ctrl && !m.alt && key(Key::Tab) {
+                        let next = nav.cycle(Free(id), m.shift, prefs.last_tab);
+                        if let Some(Free(next)) = next {
+                            self.select(nav, next);
+                        }
+                    } else if m.alt
+                        && !m.ctrl
+                        && !m.shift
+                        && !self.tabs.iter().any(|s| s.key == id && s.kind == 3)
+                    {
+                        let index = if key(Key::ArrowLeft) {
+                            nav.cursor.saturating_sub(1)
+                        } else if key(Key::ArrowRight) {
+                            nav.cursor + 1
+                        } else {
+                            nav.cursor
+                        };
+                        if let Some(&Free(next)) = nav.history.get(index) {
+                            nav.cursor = index;
+                            self.select(nav, next);
+                        }
+                    }
+                }
+            }
+        }
+        egui::Panel::top("standalone").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if menu(ui) {
+                        self.requests = pick();
+                    }
+                    if ui.button("Open Project…").clicked() {
+                        *open = true;
+                        ui.close();
+                    }
+                    if ui.button("Close Document    Ctrl+F4").clicked()
+                        && let Some(id) = self.active
+                    {
+                        self.close(nav, prefs, id);
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Window", |ui| {
+                    let order = nav.order.clone();
+                    let mut rows = |ui: &mut egui::Ui, start, end| {
+                        for (i, v) in order.iter().enumerate().take(end).skip(start) {
+                            if let Free(id) = *v
+                                && ui
+                                    .selectable_label(
+                                        self.active == Some(id),
+                                        format!("{}  {}", i + 1, self.label(id)),
+                                    )
+                                    .clicked()
+                            {
+                                self.select(nav, id);
+                                ui.close();
+                            }
+                        }
+                    };
+                    rows(ui, 0, 9);
+                    if order.len() > 9 {
+                        ui.menu_button("More Windows…", |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| rows(ui, 9, order.len()))
+                        });
+                    }
+                });
+                if quick(ui) {
+                    self.requests = pick();
+                }
+            });
+            if !error.is_empty() {
+                startup::notice(ui, error);
+            }
+        });
+        egui::Panel::left("free_projects")
+            .resizable(true)
+            .default_size(255.)
+            .size_range(165.0..=380.0)
+            .show(ui, |ui| {
+                ui.heading("Projects");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut nav.search)
+                            .hint_text("Search")
+                            .desired_width(ui.available_width() - 30.),
+                    );
+                    if ui.small_button("×").clicked() {
+                        nav.search.clear();
+                    }
+                });
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    match self.tree(ui, &nav.search.trim().to_lowercase(), prefs) {
+                        Tree::Open(ids) => {
+                            if ids.len() > 1 {
+                                self.progress = Some((ids.len(), std::time::Instant::now()));
+                            }
+                            for id in ids {
+                                self.select(nav, id);
+                            }
+                        }
+                        Tree::Close(ids) => {
+                            for id in ids {
+                                self.close(nav, prefs, id);
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            let reveal = reveal_active(ui, self.active.map(Free));
+            egui::ScrollArea::horizontal()
+                .id_salt("file_tabs")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for v in nav.order.clone() {
+                            if let Free(id) = v {
+                                let label = self.short_label(id);
+                                let r = ui
+                                    .add(
+                                        egui::Button::selectable(self.active == Some(id), &label)
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                    )
+                                    .on_hover_text(self.label(id));
+                                if reveal && self.active == Some(id) {
+                                    r.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if r.clicked() {
+                                    self.select(nav, id);
+                                }
+                                let mut close = false;
+                                r.context_menu(|ui| {
+                                    if ui.button("Close").clicked() {
+                                        close = true;
+                                        ui.close();
+                                    }
+                                });
+                                if ui.small_button("×").clicked()
+                                    || close
+                                    || prefs.middle_close && r.middle_clicked()
+                                {
+                                    self.close(nav, prefs, id);
+                                }
+                            }
+                        }
+                    })
+                });
+            *open |= self.content(ui);
+        });
+    }
+}
+
+pub(super) fn reveal_active(ui: &egui::Ui, active: Option<EditorView>) -> bool {
+    let id = ui.scope_id().with("last_revealed");
+    ui.data_mut(|d| {
+        let old = d.get_temp::<EditorView>(id);
+        if let Some(v) = active {
+            d.insert_temp(id, v);
+        } else {
+            d.remove::<EditorView>(id);
+        }
+        old != active
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io_hierarchical")
+    }
+    #[test]
+    fn open_batch_keeps_order_identity_and_failures() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = temp.path().join("IO.edasch");
+        let b = temp.path().join("other/IO.edasch");
+        fs::create_dir(b.parent().unwrap())?;
+        fs::copy(fixture().join("IO.edasch"), &a)?;
+        fs::copy(&a, &b)?;
+        let alias = temp.path().join("link.edasch");
+        fs::hard_link(&a, &alias)?;
+        let wrong = a.with_extension("edapcb");
+        fs::copy(&a, &wrong)?;
+        let missing = temp.path().join("missing.edasch");
+        let mut paths = vec![
+            a.clone(),
+            wrong.clone(),
+            fixture().join("power_io.edaproj"),
+            b.clone(),
+            missing,
+            alias,
+        ];
+        assert_eq!(split(&mut paths)?, Some(fixture().join("power_io.edaproj")));
+        let mut files = Files::default();
+        let errors = Batch::start(paths).finish(None, &mut files, &mut Navigation::default());
+        assert_eq!(files.tabs.len(), 2);
+        assert_eq!(files.active, files.existing(&a));
+        assert_ne!(files.active, files.existing(&b));
+        assert_eq!(errors.lines().count(), 2, "{errors}");
+        assert!(errors.find("IO.edapcb").unwrap() < errors.find("missing.edasch").unwrap());
+        assert!(
+            files
+                .short_label(files.existing(&b).unwrap())
+                .contains("other")
+        );
+        assert!(split(&mut vec!["A.edaproj".into(), "B.edaproj".into()]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn free_library_reservation_survives_replacement_and_rejects_unknown_required_records()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("symbols.edaschlib");
+        let alias = temp.path().join("other.edaschlib");
+        fs::copy(fixture().join("symbols.edaschlib"), &path)?;
+        let snapshot = Snapshot::read(&path)?;
+        fs::rename(&path, &alias)?;
+        fs::copy(&alias, &path)?;
+        for p in [&path, &alias] {
+            assert!(Lease::acquire(p, true).is_err());
+        }
+        drop(snapshot);
+        let owner = Lease::acquire(&path, true)?;
+        assert!(Snapshot::read(&path).is_err());
+        drop(owner);
+        let mut doc = cfb::read(&path)?;
+        doc.streams
+            .get_mut("Symbols/Data")
+            .unwrap()
+            .push(cfb::Record {
+                tag: 65000,
+                required: true,
+                id: Id::new_v4(),
+                fields: vec![],
+            });
+        cfb::write(&path, &doc)?;
+        assert!(
+            Snapshot::read(&path)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("unsupported required")
+        );
+        Ok(())
+    }
+    #[test]
+    fn previous_tab_after_multidrop_and_project_close() -> Result<()> {
+        let paths =
+            ["power_io.edasch", "power_io.edapcb", "IO.edasch"].map(|name| fixture().join(name));
+        let mut files = Files::default();
+        let mut nav = Navigation::default();
+        let errors = Batch::start(paths.to_vec()).finish(None, &mut files, &mut nav);
+        assert!(errors.is_empty(), "{errors}");
+        let [a, b, c] = paths.map(|p| files.existing(&p).unwrap());
+        let ctx = egui::Context::default();
+        let prefs = Preferences {
+            last_tab: true,
+            ..Default::default()
+        };
+        let press = |files: &mut Files, nav: &mut Navigation| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                files.standalone(ui, nav, &prefs, &mut false, "")
+            })
+            .textures_delta
+            .clear();
+        };
+        assert_eq!(files.active, Some(c));
+        press(&mut files, &mut nav);
+        assert_eq!(files.active, Some(b));
+        press(&mut files, &mut nav);
+        assert_eq!(files.active, Some(c));
+        let mut mixed = nav.order.clone();
+        mixed.push(Document(Tab::Pcb));
+        nav.sync(mixed, Some(Document(Tab::Pcb)));
+        files.active = None;
+        let mut nav = nav.into_standalone(&mut files);
+        assert_eq!(files.active, Some(c));
+        assert!(nav.history.iter().all(|v| matches!(v, Free(_))));
+        press(&mut files, &mut nav);
+        assert_eq!(files.active, Some(b));
+        let mut fresh = Navigation::default();
+        press(&mut files, &mut fresh);
+        assert_eq!(files.active, Some(c));
+        press(&mut files, &mut fresh);
+        assert_eq!(files.active, Some(b));
+        assert_ne!(files.active, Some(a));
+        Ok(())
+    }
+    #[test]
+    fn seven_intrinsic_views_and_standalone_navigation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        for name in [
+            "power_io.edasch",
+            "power_io.edapcb",
+            "symbols.edaschlib",
+            "footprints.edapcblib",
+            "fabrication.edaoutjob",
+        ] {
+            fs::copy(fixture().join(name), root.join(name))?;
+        }
+        let state = eda_format::project_io::load_project(&fixture().join("power_io.edaproj"))?;
+        let drawing = eda_engine::publishing::Drawing::new(&state, "Production");
+        fs::write(
+            root.join("Production.edadwf"),
+            serde_json::to_vec(&eda_model::project::DrawingFile {
+                id: drawing.id,
+                revision: 1,
+                content: serde_json::to_value(drawing)?,
+            })?,
+        )?;
+        fs::write(
+            root.join("BOM.edabom"),
+            serde_json::to_vec(&eda_model::bom::Document {
+                id: Id::new_v4(),
+                revision: 1,
+                format_version: 1,
+                settings: Default::default(),
+            })?,
+        )?;
+        let mut files = Files::default();
+        let errors = Batch::start(fs::read_dir(root)?.map(|p| p.unwrap().path()).collect()).finish(
+            None,
+            &mut files,
+            &mut Navigation::default(),
+        );
+        assert!(errors.is_empty(), "{errors}");
+        assert_eq!(files.tabs.len(), 7);
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let prefs = Preferences::default();
+        for item in files.views().collect::<Vec<_>>() {
+            let Free(id) = item else { unreachable!() };
+            files.select(&mut nav, id);
+            ctx.run_ui(Default::default(), |ui| {
+                files.standalone(ui, &mut nav, &prefs, &mut false, "")
+            })
+            .textures_delta
+            .clear();
+        }
+        let active = files.active;
+        let other = files
+            .tabs
+            .iter()
+            .find(|t| Some(t.key) != active)
+            .unwrap()
+            .key;
+        files.close(&mut nav, &prefs, other);
+        assert_eq!(files.active, active);
+        Ok(())
+    }
+}

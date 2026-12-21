@@ -10,6 +10,7 @@ const TITLES: [&str; 2] = ["SCH Library", "PCB Library"];
 
 #[derive(Default)]
 pub(super) struct Browser {
+    readonly: bool,
     hidden: bool,
     entries: List<Id>,
     details: List<usize>,
@@ -565,21 +566,8 @@ impl DesktopApp {
     pub(super) fn project_library_dialog(&mut self, ctx: &egui::Context) {
         let Some(i) = self.tab.library() else { return };
         let b = &mut self.libraries[i];
-        if let Some(text) = &b.inspection {
-            let mut close = false;
-            let r = surface::dialog(ctx, "library_properties").show(ctx, |ui| {
-                ui.heading("Properties");
-                ui.set_width((ctx.content_rect().width() - 70.).clamp(200., 540.));
-                egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() * 0.66)
-                    .show(ui, |ui| {
-                        ui.label(text);
-                    });
-                close = ui.button("Close").clicked();
-            });
-            if close || r.should_close() {
-                b.inspection = None;
-            }
+        if b.inspection.is_some() {
+            b.inspection_dialog(ctx);
         } else if let Some((revision, symbols, names)) = b.confirm.take() {
             let mut yes = false;
             let mut cancel = false;
@@ -702,7 +690,7 @@ fn entries(s: &ProjectState, pcb: bool, collapsed: &HashSet<Id>) -> Vec<Row<Id>>
         })
         .collect()
 }
-fn actions(ui: &mut egui::Ui, pcb: bool, selected: bool) -> Option<Action> {
+fn actions(readonly: bool, ui: &mut egui::Ui, pcb: bool, selected: bool) -> Option<Action> {
     for (label, a) in [
         ("Add", Add),
         ("Edit", Edit),
@@ -710,6 +698,9 @@ fn actions(ui: &mut egui::Ui, pcb: bool, selected: bool) -> Option<Action> {
         ("Properties", Properties),
         ("Place", Place),
     ] {
+        if readonly && a != Properties {
+            continue;
+        }
         if pcb && a == Place {
             continue;
         }
@@ -723,6 +714,18 @@ fn actions(ui: &mut egui::Ui, pcb: bool, selected: bool) -> Option<Action> {
     None
 }
 impl Browser {
+    pub(super) fn snapshot(&mut self, ui: &mut egui::Ui, s: &ProjectState, pcb: bool) {
+        self.readonly = true;
+        if self.hidden && ui.button("Show library panel").clicked() {
+            self.hidden = false;
+        }
+        if matches!(self.show(ui, s, pcb), Some(Properties | Edit))
+            && let Some(id) = self.entries.active
+        {
+            self.inspection = Some(properties(s, id, pcb));
+        }
+        self.inspection_dialog(ui.ctx());
+    }
     fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, pcb: bool) -> Option<Action> {
         let mut action = None;
         let mut rows = entries(s, pcb, &self.collapsed);
@@ -784,7 +787,7 @@ impl Browser {
                                 action = Some(if pcb { Properties } else { Edit });
                             }
                             r.context_menu(|ui| {
-                                if let Some(a) = actions(ui, pcb, true) {
+                                if let Some(a) = actions(self.readonly, ui, pcb, true) {
                                     action = Some(a);
                                     ui.close();
                                 }
@@ -811,7 +814,9 @@ impl Browser {
                         self.entries.all(&keys);
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if let Some(a) = actions(ui, pcb, self.entries.active.is_some()) {
+                        if let Some(a) =
+                            actions(self.readonly, ui, pcb, self.entries.active.is_some())
+                        {
                             action = Some(a);
                         }
                         if let Some(family) = rows
@@ -923,6 +928,27 @@ impl Browser {
     }
 }
 
+impl Browser {
+    fn inspection_dialog(&mut self, ctx: &egui::Context) {
+        let b = self;
+        if let Some(text) = &b.inspection {
+            let mut close = false;
+            let r = surface::dialog(ctx, "library_properties").show(ctx, |ui| {
+                ui.heading("Properties");
+                ui.set_width((ctx.content_rect().width() - 70.).clamp(200., 540.));
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.66)
+                    .show(ui, |ui| {
+                        ui.label(text);
+                    });
+                close = ui.button("Close").clicked();
+            });
+            if close || r.should_close() {
+                b.inspection = None;
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

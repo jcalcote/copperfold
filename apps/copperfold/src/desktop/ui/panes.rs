@@ -180,11 +180,11 @@ impl DesktopApp {
 
 impl DesktopApp {
     pub(super) fn split_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
-        if ui.button("Save").clicked() {
+        if self.free.active.is_none() && ui.button("Save").clicked() {
             self.save_tab(tab);
             ui.close();
         }
-        if ui.button("Save All").clicked() {
+        if self.free.active.is_none() && ui.button("Save All").clicked() {
             self.request(Operation::SaveAll);
             ui.close();
         }
@@ -195,7 +195,8 @@ impl DesktopApp {
             self.start_close(ui.ctx(), CloseTarget::Tab(tab));
             ui.close();
         }
-        if tab.is_design()
+        if self.free.active.is_none()
+            && tab.is_design()
             && self.document_id(Tab::Schematic).is_some()
             && self.document_id(Tab::Pcb).is_some()
         {
@@ -239,7 +240,10 @@ impl DesktopApp {
     pub(super) fn design_space(&mut self, ui: &mut egui::Ui) {
         if !self.split_visible() {
             self.document_strip(ui, None);
-            if !self.split_visible() && !self.documents.tabs.is_empty() {
+            if self.free.active.is_none()
+                && !self.split_visible()
+                && !self.documents.tabs.is_empty()
+            {
                 self.pane_content(ui, self.tab, true);
             }
 
@@ -301,7 +305,7 @@ impl DesktopApp {
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(tab).max_rect(area));
             child.set_clip_rect(area.intersect(ui.clip_rect()));
             self.document_strip(&mut child, Some(tab));
-            if self.tab != active || !self.split_visible() {
+            if self.free.active.is_some() || self.tab != active || !self.split_visible() {
                 ui.ctx().request_repaint();
                 return;
             }
@@ -409,61 +413,89 @@ impl DesktopApp {
     }
     pub(super) fn document_strip(&mut self, ui: &mut egui::Ui, pane: Option<Tab>) {
         self.sync_navigation();
-        let zoom = !self.flow.editing()
+        let zoom = self.free.active.is_none()
+            && !self.flow.editing()
             && self.tab.is_design()
             && pane.is_none_or(|p| p == self.tab)
             && ui.available_width() > 185.;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - if zoom { 105. } else { 0. }).max(50.);
             let layout = egui::Layout::left_to_right(egui::Align::Center);
-            ui.allocate_ui_with_layout(egui::vec2(width, 22.), layout.with_main_wrap(true), |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(width, 22.), layout, |ui| {
                 ui.set_width(width);
-                for v in self.documents.nav.order.clone() {
-                    if let Some(p) = pane
-                        && !(v == EditorView::Document(p)
-                            || p.is_schematic() && v != EditorView::Document(Tab::Pcb))
-                    {
-                        continue;
-                    }
-                    let label = self.view_label(v);
-                    let font = egui::TextStyle::Button.resolve(ui.style());
-                    let text =
-                        ui.painter()
-                            .layout_no_wrap(label.clone(), font, ui.visuals().text_color());
-                    let size = egui::vec2((text.size().x + 42.).min(width), 20.);
-                    ui.allocate_ui_with_layout(size, layout, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        let response = ui
-                            .push_id(v, |ui| {
-                                ui.add(
-                                    egui::Button::selectable(self.active_view() == Some(v), &label)
-                                        .truncate(),
-                                )
-                            })
-                            .inner
-                            .on_hover_text(label);
-                        if response.clicked() {
-                            self.activate(v);
-                        }
-                        response.context_menu(|ui| match v {
-                            EditorView::Document(t) => self.split_menu(ui, t),
-                            EditorView::Constraint(i) => {
-                                if ui.button("Close").clicked() {
-                                    self.review_requirement(i, true);
-                                    ui.close();
+                let reveal = free::reveal_active(ui, self.active_view());
+                egui::ScrollArea::horizontal()
+                    .id_salt(("project_tabs", pane))
+                    .max_width(width)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for v in self.documents.nav.order.clone() {
+                                if let Some(p) = pane
+                                    && !(v == EditorView::Document(p)
+                                        || p.is_schematic() && v != EditorView::Document(Tab::Pcb))
+                                {
+                                    continue;
                                 }
+                                let label = if let EditorView::Free(id) = v {
+                                    self.free.short_label(id)
+                                } else {
+                                    self.view_label(v)
+                                };
+                                let font = egui::TextStyle::Button.resolve(ui.style());
+                                let text = ui.painter().layout_no_wrap(
+                                    label.clone(),
+                                    font,
+                                    ui.visuals().text_color(),
+                                );
+                                let size = egui::vec2((text.size().x + 42.).min(width), 20.);
+                                ui.allocate_ui_with_layout(size, layout, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.;
+                                    let response = ui
+                                        .push_id(v, |ui| {
+                                            ui.add(
+                                                egui::Button::selectable(
+                                                    self.active_view() == Some(v),
+                                                    &label,
+                                                )
+                                                .truncate(),
+                                            )
+                                        })
+                                        .inner
+                                        .on_hover_text(self.view_label(v));
+                                    if reveal && self.active_view() == Some(v) {
+                                        response.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if response.clicked() {
+                                        self.activate(v);
+                                    }
+                                    response.context_menu(|ui| match v {
+                                        EditorView::Free(_) => {
+                                            if ui.button("Close").clicked() {
+                                                self.close_view(ui.ctx(), v);
+                                                ui.close();
+                                            }
+                                        }
+                                        EditorView::Document(t) => self.split_menu(ui, t),
+                                        EditorView::Constraint(i) => {
+                                            if ui.button("Close").clicked() {
+                                                self.review_requirement(i, true);
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                    if ui
+                                        .small_button("×")
+                                        .on_hover_text("Close document")
+                                        .clicked()
+                                        || self.preferences.middle_close
+                                            && response.middle_clicked()
+                                    {
+                                        self.close_view(ui.ctx(), v);
+                                    }
+                                });
                             }
-                        });
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Close document")
-                            .clicked()
-                            || self.preferences.middle_close && response.middle_clicked()
-                        {
-                            self.close_view(ui.ctx(), v);
-                        }
+                        })
                     });
-                }
             });
             if zoom {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

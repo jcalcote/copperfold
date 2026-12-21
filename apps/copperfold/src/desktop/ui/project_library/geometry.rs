@@ -811,7 +811,7 @@ impl Browser {
                 self.inspect(items, i);
                 ui.close();
             }
-            if let Some(cmd) = actions(ui, sym.is_none(), true) {
+            if let Some(cmd) = actions(self.readonly, ui, sym.is_none(), true) {
                 a = Some(cmd);
                 ui.close();
             }

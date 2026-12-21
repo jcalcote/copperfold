@@ -1874,3 +1874,10 @@ Linux X11 · [Altium references and derived wizard journey](cm5-import.md) · [d
 
 - **Design result.** A 74HC02 B instance on the child sheet reopened on its DIP-14 package. A custom pin and 2 mm pad survived deletion, Undo, Save All and reopen. Selective save refused an unsaved part dependency. Interrupted second-library save resumed after restoring access and rejected a foreign board edit.
 - **Interaction.** Tree double-click, context Open, Libraries Open All, Ctrl+Alt+O mask, both panel restoration routes, filter and jump, PCB navigation, primitive targeting, paired Add and Ctrl+S, placement Escape, next gate and right-click exit. Independent authoring and direct PCB placement remain open. Untested routes and platforms remain unverified.
+
+### W01 / W11 · General Open and free inspection · 2026-12-21
+
+[Public inventory F1–5](retro-02-files.md) · [Linux X11 results](../verification/retro-02-files.md) · PRJ-001.
+
+- **Design result.** Independent copies retained separate identities across twelve open files, seven native kinds and a project switch. Two single-file sheets stayed distinct. An attached edit survived cancelled and failed handoffs, then saved on a successful switch. Existing member aliases selected the current project document. Original source hashes matched.
+- **Interaction.** GTK picker via File, Ctrl+O and Quick Access, drop with multiple errors, Project Documents, mixed tabs, keyboard history and reverse traversal, Close Project Documents and Ctrl+F4. Free inspection reports missing resources explicitly. F6 editing and R02d mixed close remain required. No native macOS or Windows observations.

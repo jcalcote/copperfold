@@ -6,6 +6,7 @@ use crate::desktop::surface;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum EditorView {
     Document(Tab),
+    Free(Id),
     Constraint(usize),
 }
 use self::EditorView::*;
@@ -15,9 +16,9 @@ pub(super) struct Navigation {
     pub order: Vec<EditorView>,
     recent: Vec<EditorView>,
     last_sheet: Option<Tab>,
-    history: Vec<EditorView>,
-    cursor: usize,
-    search: String,
+    pub history: Vec<EditorView>,
+    pub cursor: usize,
+    pub search: String,
     pub constraint_focus: bool,
     chooser: Option<Chooser>,
     progress: Option<Progress>,
@@ -25,7 +26,7 @@ pub(super) struct Navigation {
     pub drawing_views: HashMap<Id, (Id, f32, Option<usize>)>,
 }
 impl Navigation {
-    fn sync(&mut self, views: Vec<EditorView>, active: Option<EditorView>) {
+    pub(super) fn sync(&mut self, views: Vec<EditorView>, active: Option<EditorView>) {
         self.order.retain(|v| views.contains(v));
         for v in views {
             if !self.order.contains(&v) {
@@ -74,6 +75,36 @@ impl Navigation {
             })
             .or(self.last_sheet)
     }
+    pub(super) fn into_standalone(self, files: &mut free::Files) -> Self {
+        // Preserve free tab order, activation and travel. No pending project dialog,
+        // camera or placement target survives closing its owner.
+        let mut nav = Self {
+            order: self.order,
+            recent: self.recent,
+            history: self.history,
+            cursor: self.cursor,
+            search: self.search,
+            ..Self::default()
+        };
+        nav.sync(files.views().collect(), None);
+        if files.active.is_none()
+            && let Some(Free(id)) = nav.recent.last().or_else(|| nav.order.first())
+        {
+            files.active = Some(*id);
+        }
+        files.focus = files.active;
+        nav.sync(files.views().collect(), files.active.map(Free));
+        nav
+    }
+    pub(super) fn cycle(&self, v: EditorView, reverse: bool, last: bool) -> Option<EditorView> {
+        if !reverse
+            && last
+            && let Some(previous) = self.previous(v)
+        {
+            return Some(previous);
+        }
+        self.neighbor(v, reverse)
+    }
     fn neighbor(&self, v: EditorView, reverse: bool) -> Option<EditorView> {
         let i = self.order.iter().position(|t| *t == v)?;
         let n = self.order.len();
@@ -85,7 +116,7 @@ impl Navigation {
             }],
         )
     }
-    fn previous(&self, v: EditorView) -> Option<EditorView> {
+    pub(super) fn previous(&self, v: EditorView) -> Option<EditorView> {
         self.recent.iter().rev().copied().find(|t| *t != v)
     }
 }
@@ -112,6 +143,7 @@ impl EditorView {
             Document(Tab::Bom) => "ActiveBOM",
             Document(Tab::OutputJob) => "Output Job",
             Document(Tab::Drawing(_)) => "Draftsman Drawing",
+            Free(_) => "Free Document",
             Constraint(_) => "Constraints",
         }
     }
@@ -124,12 +156,16 @@ impl EditorView {
             Document(Tab::Bom) => "BOM",
             Document(Tab::OutputJob) => "JOB",
             Document(Tab::Drawing(_)) => "DWF",
+            Free(_) => "FREE",
             Constraint(_) => "CST",
         }
     }
 }
 impl DesktopApp {
     pub(super) fn active_view(&self) -> Option<EditorView> {
+        if let Some(id) = self.free.active {
+            return Some(Free(id));
+        }
         if let Some(i) = self.flow.active {
             return Some(Constraint(i));
         }
@@ -145,6 +181,7 @@ impl DesktopApp {
                 views.push(Constraint(i));
             }
         }
+        views.extend(self.free.views());
         self.documents.nav.sync(views, self.active_view());
     }
     pub(super) fn closed_view(&mut self, v: EditorView) {
@@ -161,12 +198,12 @@ impl DesktopApp {
                     .or_else(|| index.checked_sub(1).and_then(|i| nav.order.get(i)))
                     .copied()
             });
-        let active = self
-            .flow
-            .active
-            .map(Constraint)
-            .unwrap_or(Document(self.tab))
-            == v;
+        let active = self.free.active.map(Free).unwrap_or_else(|| {
+            self.flow
+                .active
+                .map(Constraint)
+                .unwrap_or(Document(self.tab))
+        }) == v;
         self.reconcile_sheet_pane();
         if let Document(tab) = v
             && tab == self.tab
@@ -179,7 +216,10 @@ impl DesktopApp {
                 // Restore the mounted document even when another draft stays above it.
                 let draft = self.flow.active;
                 let focus = self.documents.focus;
-                if draft.is_some() || matches!(next, Some(Constraint(_))) {
+                if self.free.active.is_some()
+                    || draft.is_some()
+                    || matches!(next, Some(Constraint(_)))
+                {
                     self.tab = fallback;
                     self.restore_sheet_camera(fallback);
                     self.project_active_sheet();
@@ -209,6 +249,7 @@ impl DesktopApp {
     }
     pub(super) fn activate(&mut self, v: EditorView) -> bool {
         match v {
+            Free(id) => self.activate_free(id),
             Document(t) => self.select_tab(t),
             Constraint(i) => self.open_requirement(i),
         }
@@ -216,6 +257,7 @@ impl DesktopApp {
     }
     pub(super) fn view_label(&self, v: EditorView) -> String {
         match v {
+            Free(id) => self.free.label(id),
             Document(t) => self.document_label(t),
             Constraint(i) => {
                 let name = if i == 0 {
@@ -229,6 +271,11 @@ impl DesktopApp {
     }
     pub(super) fn close_view(&mut self, ctx: &egui::Context, v: EditorView) {
         match v {
+            Free(id) => {
+                self.closed_view(v);
+                self.free.remove(id);
+                self.sync_navigation();
+            }
             Document(t) => self.start_close(ctx, CloseTarget::Tab(t)),
             Constraint(i) => self.review_requirement(i, true),
         }
@@ -286,18 +333,17 @@ impl DesktopApp {
         if mods.ctrl && !mods.alt && key(Key::Tab) {
             if !editing && let Some(v) = active {
                 let nav = &self.documents.nav;
-                if let Some(next) = if !mods.shift && self.preferences.last_tab {
-                    nav.previous(v).or_else(|| nav.neighbor(v, false))
-                } else {
-                    nav.neighbor(v, mods.shift)
-                } {
+                if let Some(next) = nav.cycle(v, mods.shift, self.preferences.last_tab) {
                     self.activate(next);
                 }
             }
             return true;
         }
         if !editing
-            && (self.tab != Tab::Footprints || self.flow.editing())
+            && (!self.free_footprint()
+                && (self.free.active.is_some()
+                    || self.tab != Tab::Footprints
+                    || self.flow.editing()))
             && mods.alt
             && !mods.ctrl
             && !mods.shift
@@ -360,6 +406,7 @@ impl DesktopApp {
             ui.painter().circle_filled(at, 3.5, tint);
         }
         if row.clicked() || row.secondary_clicked() || row.double_clicked() {
+            self.free.focus = None;
             self.documents.focus = if let Document(t) = v { Some(t) } else { None };
             self.documents.nav.constraint_focus = v == Constraint(0);
             if row.double_clicked()
@@ -372,6 +419,7 @@ impl DesktopApp {
             }
         }
         let focused = match v {
+            Free(_) => false,
             Document(t) => self.documents.focus == Some(t),
             Constraint(_) => self.documents.nav.constraint_focus && self.documents.focus.is_none(),
         };
@@ -400,8 +448,9 @@ impl DesktopApp {
                 self.close_view(ui.ctx(), v);
                 ui.close();
             }
-            if ui.button("Save").clicked() {
+            if self.free.active.is_none() && ui.button("Save").clicked() {
                 match v {
+                    Free(_) => {}
                     Document(t) => self.save_tab(t),
                     Constraint(i) => {
                         self.save_requirement(i);
@@ -482,6 +531,7 @@ impl DesktopApp {
         if !libraries.is_empty() {
             self.category(ui, "Libraries", &libraries, &search);
         }
+        self.free_tree(ui, &search);
     }
     fn category(&mut self, ui: &mut egui::Ui, title: &str, items: &[Member], search: &str) {
         let visible = items
@@ -529,7 +579,8 @@ impl DesktopApp {
                         });
                     }
                 }
-                if title == "Source Documents"
+                if self.free.active.is_none()
+                    && title == "Source Documents"
                     && search.is_empty()
                     && self.state.as_ref().is_some_and(|s| {
                         s.active_bom.is_none()
@@ -826,7 +877,7 @@ impl DesktopApp {
         false
     }
 }
-fn header(name: &str, search: &str) -> egui::CollapsingHeader {
+pub(super) fn header(name: &str, search: &str) -> egui::CollapsingHeader {
     egui::CollapsingHeader::new(name)
         .id_salt((name, !search.is_empty()))
         .default_open(true)
@@ -835,7 +886,7 @@ fn header(name: &str, search: &str) -> egui::CollapsingHeader {
 #[derive(Clone)]
 pub(super) struct Member {
     pub view: EditorView,
-    id: Id,
+    pub id: Id,
     name: String,
 }
 struct Progress {
@@ -935,6 +986,45 @@ mod tests {
         );
         app.preferences = Default::default();
         (root, app)
+    }
+    #[test]
+    fn project_and_snapshot_tabs_keep_owners_on_open_close_and_handoff() {
+        let (root, mut app) = fixture();
+        app.reserve_members().unwrap();
+        let source = root.path().join("IO.edasch");
+        let loose = root.path().join("copy.edasch");
+        let link = root.path().join("alias.edasch");
+        std::fs::copy(&source, &loose).unwrap();
+        std::fs::hard_link(&source, &link).unwrap();
+        let revision = app.revision;
+        let mut files = free::Files::default();
+        let errors = free::Batch::start(vec![loose.clone(), link]).finish(
+            Some(&mut app),
+            &mut files,
+            &mut Navigation::default(),
+        );
+        assert!(errors.is_empty(), "{errors}");
+        assert!(matches!(app.active_view(), Some(Document(Tab::Child(_)))));
+        let id = app.free.existing(&loose).unwrap();
+        assert_eq!(app.free.views().count(), 1);
+        assert!(app.activate(Free(id)));
+        let ctx = egui::Context::default();
+        app.close_project_documents(&ctx);
+        assert_eq!(app.documents.nav.order, vec![Free(id)]);
+        assert_eq!(app.active_view(), Some(Free(id)));
+        assert_eq!(app.revision, revision);
+        app.close_view(&ctx, Free(id));
+        assert!(app.active_view().is_none());
+        let errors = free::Batch::start(vec![source, loose.clone()]).finish(
+            None,
+            &mut files,
+            &mut Navigation::default(),
+        );
+        assert!(errors.is_empty(), "{errors}");
+        app.adopt(files);
+        assert!(matches!(app.active_view(), Some(Document(Tab::Child(_)))));
+        assert!(app.free.existing(&loose).is_some());
+        assert_eq!(app.free.views().count(), 1);
     }
     fn press(app: &mut DesktopApp, key: egui::Key, modifiers: egui::Modifiers) {
         let ctx = egui::Context::default();

@@ -681,6 +681,8 @@ impl DesktopApp {
         let selection = self.selection.ids.clone();
         self.reset_editor_interaction();
         self.selection.ids = selection;
+        self.free.active = None;
+        self.free.focus = None;
         self.flow.active = Some(i);
         self.documents.nav.constraint_focus = i == 0;
         self.documents.focus = None;
@@ -922,7 +924,19 @@ impl DesktopApp {
     pub(super) fn requirement_toolbar(&mut self, ui: &mut egui::Ui, i: usize) {
         let rules = i == 1 && self.state.as_ref().unwrap().manifest.managed() == Some(false);
         egui::MenuBar::new().ui(ui, |ui| {
+            if free::quick(ui) {
+                self.pick_files();
+            }
             ui.menu_button("File", |ui| {
+                if free::menu(ui) {
+                    self.pick_files();
+                }
+                if ui.button("Open Project…").clicked() {
+                    self.picker = Some(project_picker::Picker::recent(Some(
+                        &self.client.record.manifest_path,
+                    )));
+                    ui.close();
+                }
                 if ui
                     .button(if i == 0 {
                         "Save    Ctrl+S"
@@ -955,7 +969,10 @@ impl DesktopApp {
                     }
                 }
             });
-            ui.menu_button("Project", |ui| self.project_documents_button(ui));
+            ui.menu_button("Project", |ui| {
+                self.project_documents_button(ui);
+                self.project_close_menu(ui);
+            });
             self.window_documents(ui);
             for menu in ["Tools", "Properties"] {
                 ui.menu_button(menu, |ui| {

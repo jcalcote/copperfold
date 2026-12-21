@@ -1,4 +1,5 @@
 //! Project-free desktop and shared local PCB project creation form.
+use super::free;
 use super::project_picker::{self, Picker};
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use crate::desktop::surface;
@@ -573,16 +574,12 @@ pub(super) fn recent_menu(
     chosen
 }
 
-fn dropped(ctx: &egui::Context) -> Result<Option<PathBuf>> {
-    ctx.input(|i| match i.raw.dropped_files.as_slice() {
-        [] => Ok(None),
-        [file] if project_picker::manifest(file.path()) => Ok(Some(file.path().to_owned())),
-        _ => anyhow::bail!("Drop one local .edaproj file at a time."),
-    })
-}
-
 #[derive(Default)]
 pub(crate) struct Startup {
+    files: free::Files,
+    nav: super::navigation::Navigation,
+    prefs: Option<Preferences>,
+    batch: Option<free::Batch>,
     editor: Option<Box<DesktopApp>>,
     opening: Option<Opening>,
     new_project: NewProject,
@@ -710,6 +707,10 @@ impl Startup {
                     ));
                     return;
                 }
+                if let Err(e) = next.reserve_members() {
+                    self.open_failed(format!("{e:#}"));
+                    return;
+                }
                 let path = &next.client.record.manifest_path;
                 let mut warnings = Vec::new();
                 if let Some(editor) = &mut self.editor {
@@ -757,6 +758,13 @@ impl Startup {
                         "Copperfold — {}",
                         path.display()
                     )));
+                let files = if let Some(app) = &mut self.editor {
+                    std::mem::take(&mut app.free)
+                } else {
+                    std::mem::take(&mut self.files)
+                };
+                next.adopt(files);
+                next.free.requests = std::mem::take(&mut next.free.pending);
                 self.editor = Some(next);
                 self.error.clear();
                 return;
@@ -771,6 +779,10 @@ impl Startup {
     }
 
     fn open_failed(&mut self, message: String) {
+        self.files.pending.clear();
+        if let Some(app) = &mut self.editor {
+            app.free.pending.clear();
+        }
         if let Some(editor) = &mut self.editor {
             if editor.new_project_open {
                 editor.new_project.error = message;
@@ -808,21 +820,92 @@ impl eframe::App for Startup {
             self.loading(ui);
             return;
         }
-        if let Some(editor) = &mut self.editor {
-            if !editor.new_project_open
-                && !editor.closing()
-                && editor.resolve.is_none()
-                && editor.picker.is_none()
-                && !editor.documents.exiting
-                && editor.component_editor.is_none()
-                && !editor.library_busy()
-            {
-                match dropped(ui.ctx()) {
-                    Ok(Some(path)) => editor.resolve = Some(project_picker::Resolve::new(path)),
-                    Err(e) => editor.open_feedback(e.to_string()),
-                    _ => {}
+        // A second drop replaces an unfinished standalone batch. Dropping
+        // its join handle discards every completion, including late errors.
+        if self.batch.is_some() && ui.input(|i| !i.raw.dropped_files.is_empty()) {
+            self.batch = None;
+        }
+        if let Some(job) = &self.batch {
+            let mut cancel =
+                ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested());
+            if cancel && self.editor.is_some() {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.spinner();
+                ui.heading("Opening files…");
+                cancel |= ui.button("Cancel").clicked();
+            });
+            if cancel {
+                self.batch = None;
+                self.open_failed("Opening cancelled".into());
+            } else if job.ready() {
+                let errors = self.batch.take().unwrap().finish(
+                    self.editor.as_deref_mut(),
+                    &mut self.files,
+                    &mut self.nav,
+                );
+                if let Some(app) = &mut self.editor {
+                    app.open_notice = (!errors.is_empty()).then_some(errors);
+                } else {
+                    self.error = errors;
                 }
             }
+            ui.ctx().request_repaint();
+            return;
+        }
+        let allowed = self.editor.as_ref().map_or_else(
+            || {
+                self.picker.is_none()
+                    && !self.creating
+                    && self.preferences.is_none()
+                    && !self.import_wizard.open
+                    && ui.memory(|m| m.top_modal_layer().is_none())
+            },
+            |app| app.can_open_files(ui),
+        );
+        let files = self
+            .editor
+            .as_deref_mut()
+            .map_or(&mut self.files, |app| &mut app.free);
+        let mut paths = std::mem::take(&mut files.requests);
+        paths.extend(ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_owned())
+                .collect::<Vec<_>>()
+        }));
+        if allowed && free::shortcut(ui) {
+            paths = free::pick();
+            if paths.is_empty() {
+                return;
+            }
+        }
+        if !paths.is_empty() {
+            if !allowed {
+                self.open_failed(
+                    "Finish or cancel the current command or dialog, then retry Open.".into(),
+                );
+            } else {
+                match free::split(&mut paths) {
+                    Err(e) => self.open_failed(e.to_string()),
+                    Ok(None) => self.batch = Some(free::Batch::start(paths)),
+                    Ok(Some(path)) => {
+                        files.pending = paths;
+                        if let Some(app) = &mut self.editor {
+                            app.resolve = Some(project_picker::Resolve::new(path));
+                        } else {
+                            self.opening = Some(Opening::start(path));
+                        }
+                    }
+                }
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
+        if let Some(editor) = &mut self.editor {
             editor.ui(ui, frame);
             if let Some(p) = editor.template_edit.take() {
                 self.opening = Some(Opening::edit(p));
@@ -848,8 +931,21 @@ impl eframe::App for Startup {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Title("Copperfold".into()));
                 self.recent = None;
+                self.files = std::mem::take(&mut editor.free);
+                self.files.members.clear();
+                self.nav =
+                    std::mem::take(&mut editor.documents.nav).into_standalone(&mut self.files);
+                self.prefs = None;
                 self.editor = None;
                 ui.ctx().request_repaint();
+            }
+            if let Some(app) = &mut self.editor {
+                if self.opening.is_none() && app.resolve.is_none() && !app.closing() {
+                    app.free.pending.clear();
+                }
+                if !app.free.requests.is_empty() {
+                    ui.ctx().request_repaint();
+                }
             }
             return;
         }
@@ -861,16 +957,39 @@ impl eframe::App for Startup {
             })
         });
         let mut selected = project_picker::show(ui.ctx(), &mut self.picker);
-        if self.picker.is_none() && !self.creating && self.preferences.is_none() {
-            match dropped(ui.ctx()) {
-                Ok(Some(p)) => selected = Some(p),
-                Err(e) => self.error = e.to_string(),
-                _ => {}
+        if self.files.active.is_some() {
+            if self.picker.is_some() || selected.is_some() {
+                ui.disable();
             }
+            self.files.standalone(
+                ui,
+                &mut self.nav,
+                self.prefs
+                    .get_or_insert_with(|| Preferences::load().unwrap_or_default()),
+                &mut open,
+                &self.error,
+            );
+            if open {
+                self.picker = Some(Picker::recent(None));
+            }
+            if let Some(p) = selected {
+                self.opening = Some(Opening::start(p));
+            }
+            if self.files.active.is_none()
+                || self.opening.is_some()
+                || !self.files.requests.is_empty()
+                || open
+            {
+                ui.ctx().request_repaint();
+            }
+            return;
         }
         egui::Panel::top("file").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    if free::menu(ui) {
+                        self.files.requests = free::pick();
+                    }
                     ui.menu_button("New", |ui| {
                         if ui.button("Project…").clicked() {
                             self.error.clear();
@@ -908,6 +1027,9 @@ impl eframe::App for Startup {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Projects");
+                if free::quick(ui) {
+                    self.files.requests = free::pick();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if super::preferences::preferences_button(ui).clicked() {
                         match super::preferences::StartupPreferences::load() {
@@ -944,6 +1066,9 @@ impl eframe::App for Startup {
                 notice(ui, &self.error);
             }
         });
+        if !self.files.requests.is_empty() {
+            ui.ctx().request_repaint();
+        }
         let path = if let Some(path) = self.import_wizard.show(ui.ctx()) {
             Some(path)
         } else if self.creating && self.new_project.dialog(ui.ctx(), &mut self.creating) {

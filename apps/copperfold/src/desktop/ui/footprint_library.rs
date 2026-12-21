@@ -10,6 +10,7 @@ use eda_model::{
 use std::path::{Path, PathBuf};
 
 pub(super) struct LocalFile {
+    pub(super) lease: free::Lease,
     pub(super) path: PathBuf,
     pub(super) snapshot: Snapshot,
 }
@@ -21,19 +22,29 @@ impl LocalFile {
             "Select an .edapcblib"
         );
         let snapshot = Snapshot::read(&path, &mut (128 * 1024 * 1024))?;
-        Ok(Self { path, snapshot })
+        Ok(Self {
+            lease: free::Lease::acquire(&path, true)?,
+            path,
+            snapshot,
+        })
     }
     pub(super) fn save(
         previous: Option<&Self>,
         path: &Path,
         doc: &cfb::NativeDocument,
     ) -> Result<Self> {
+        let lease = if let Some(old) = previous.filter(|old| old.path == path) {
+            old.lease.clone()
+        } else {
+            free::Lease::acquire(path, true)?
+        };
         let parent = path.parent().context("Choose a local folder")?;
         eda_engine::export::reject_links(parent)?;
         let staged = tempfile::NamedTempFile::new_in(parent)?;
         cfb::write(staged.path(), doc)?;
         staged.as_file().sync_all()?;
         let snapshot = Snapshot::read(staged.path(), &mut (128 * 1024 * 1024))?;
+        let lease = lease.saved(staged.path())?;
         if let Some(old) = previous.filter(|old| old.path == path) {
             ensure!(
                 !project_directory(parent),
@@ -49,6 +60,7 @@ impl LocalFile {
                 .context("Choose an unused filename. Open an existing library to edit it.")?;
         }
         Ok(Self {
+            lease,
             path: path.into(),
             snapshot,
         })
@@ -304,6 +316,10 @@ impl DesktopApp {
                     self.select_tab(tab);
                     return;
                 }
+                if let Some(id) = self.free.existing(&path) {
+                    self.activate_free(id);
+                    return;
+                }
                 match symbol_library::Editor::open(path) {
                     Ok(e) => self.symbol_library = Some(Box::new(e)),
                     Err(e) => self.library_error = Some(Failure::Open(format!("{e:#}"))),
@@ -318,6 +334,10 @@ impl DesktopApp {
             {
                 if let Some(tab) = self.project_member(&p) {
                     self.select_tab(tab);
+                    return;
+                }
+                if let Some(id) = self.free.existing(&p) {
+                    self.activate_free(id);
                     return;
                 }
                 match Editor::open(p) {
@@ -800,9 +820,12 @@ mod tests {
         let doc = model_codec::encode_footprints(&e.draft.lib)?;
         let file = LocalFile::save(None, &path, &doc)?;
         assert!(LocalFile::save(None, &path, &doc).is_err());
+        assert!(Editor::open(path.clone()).is_err());
+        drop(file);
         let reopened = Editor::open(path.clone())?;
         assert_eq!(e.draft.lib, reopened.draft.lib);
         assert_eq!(reopened.draft.lib.profile, Some(blue));
+        let file = reopened.file.unwrap();
         let next = LocalFile::save(Some(&file), &path, &doc)?;
         assert!(LocalFile::save(Some(&file), &path, &doc).is_err());
         let replacement = vec![42; next.snapshot.bytes.len() + 1];

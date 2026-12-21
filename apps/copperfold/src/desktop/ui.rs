@@ -19,6 +19,7 @@ mod eco_nets;
 mod fixed;
 mod footprint_layers;
 mod footprint_library;
+mod free;
 mod graphics;
 mod hierarchy;
 mod history;
@@ -403,6 +404,7 @@ fn sync_component_draft(
 }
 
 pub struct DesktopApp {
+    free: free::Files,
     mechanical: mechanical::View3d,
     simulation: simulation::Dashboard,
     stack_ui: stack::Editor,
@@ -763,6 +765,7 @@ impl DesktopApp {
             place_accelerator: false,
             drc_dialog: false,
             picker: None,
+            free: Default::default(),
             resolve: None,
             tool: Tool::Select,
             cross_select: false,
@@ -1272,6 +1275,8 @@ impl DesktopApp {
         if (self.tab != tab || self.flow.editing()) && !self.can_activate() {
             return;
         }
+        self.free.active = None;
+        self.free.focus = None;
         self.flow.active = None;
         if self.tab != tab {
             self.documents.hierarchy.compiled = None;
@@ -1769,6 +1774,7 @@ impl DesktopApp {
         let active = !self.documents.tabs.is_empty();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if free::menu(ui){self.pick_files();}
                 if let Some(e)=self.active_drawing(){e.dxf_menu(ui);}
                 if active && matches!(self.tab,Tab::Drawing(_)) && ui.button("Export to PDF…").clicked(){
                     if self.flush_drawing() && let Some(e)=self.active_drawing(){e.export();}
@@ -1950,7 +1956,9 @@ impl DesktopApp {
 if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui));}
             let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
-            ui.menu_button("Project", |ui| { self.project_documents_button(ui);
+            ui.menu_button("Project", |ui| {
+                self.project_documents_button(ui);
+                self.close_project_documents_button(ui);
                 ui.menu_button("Add New to Project",|ui|self.new_documents(ui));
                 if active && self.tab.is_design(){ self.release_button(ui); }
                 self.add_child_button(ui);
@@ -2284,7 +2292,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 project_name
             };
             self.git.summary(ui);
-            if ui.small_button("Save").clicked() {
+            if ui
+                .add_enabled(self.free.focus.is_none(), egui::Button::new("Save").small())
+                .clicked()
+            {
                 if let Some(tab) = self.documents.focus {
                     if let Some(document_id) = self.document_id(tab) {
                         self.request(Operation::SaveDocument { document_id });
@@ -2300,7 +2311,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if ui
                 .add_enabled(
-                    self.documents.focus.is_none() && !self.documents.nav.constraint_focus,
+                    self.free.focus.is_none()
+                        && self.documents.focus.is_none()
+                        && !self.documents.nav.constraint_focus,
                     egui::Button::new("Project Options…").small(),
                 )
                 .on_disabled_hover_text("Select the project name below to edit Project Options")
@@ -2309,14 +2322,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.show_project_options = true;
             }
             let project = ui.selectable_label(
-                self.documents.focus.is_none() && !self.documents.nav.constraint_focus,
+                self.free.focus.is_none()
+                    && self.documents.focus.is_none()
+                    && !self.documents.nav.constraint_focus,
                 egui::RichText::new(label).strong(),
             );
             if project.clicked() || project.secondary_clicked() {
+                self.free.focus = None;
                 self.documents.nav.constraint_focus = false;
                 self.documents.focus = None;
             }
             project.context_menu(|ui| {
+                self.close_project_documents_button(ui);
                 if ui.button("Explore").clicked() {
                     let program = if cfg!(target_os = "windows") {
                         "explorer.exe"
@@ -6357,6 +6374,7 @@ impl eframe::App for DesktopApp {
             if let Some(result) = project_picker::resolve(ctx, &mut self.resolve) {
                 match result {
                     Ok(dest) if dest.path == self.client.record.manifest_path => {
+                        self.free.requests = std::mem::take(&mut self.free.pending);
                         self.open_feedback(format!("Already open: {}", dest.path.display()));
                     }
                     Ok(dest) => self.start_close(ctx, CloseTarget::Open(dest)),
@@ -6412,6 +6430,10 @@ impl eframe::App for DesktopApp {
                 e.request_discard();
             }
         }
+        if self.free.active.is_some() {
+            self.free_ui(ui);
+            return;
+        }
         let waiting_for_board =
             self.tab == Tab::Pcb && (self.preparing.is_some() || self.board_failed);
         if self.component_editor.is_none()
@@ -6453,6 +6475,10 @@ impl eframe::App for DesktopApp {
                 }
             }
         }
+        if self.free.active.is_some() {
+            ui.ctx().request_repaint();
+            return;
+        }
         egui::Panel::top("menu").show(ui, |ui| {
             if let Some(i) = self.flow.active {
                 self.requirement_toolbar(ui, i);
@@ -6462,6 +6488,9 @@ impl eframe::App for DesktopApp {
                 ui.disable();
             }
             ui.horizontal(|ui| {
+                if free::quick(ui) {
+                    self.pick_files();
+                }
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
@@ -6495,6 +6524,10 @@ impl eframe::App for DesktopApp {
             });
             self.menu(ui);
         });
+        if self.free.active.is_some() {
+            ui.ctx().request_repaint();
+            return;
+        }
         if let Some(message) = &self.open_notice {
             let mut dismiss = false;
             egui::Panel::bottom("project_feedback").show(ui, |ui| {
@@ -6518,6 +6551,10 @@ impl eframe::App for DesktopApp {
         }
         self.side_group(ui, 0);
         self.side_group(ui, 1);
+        if self.free.active.is_some() {
+            ui.ctx().request_repaint();
+            return;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if self.flow.editing() {
                 self.document_strip(ui, None);
@@ -6527,6 +6564,7 @@ impl eframe::App for DesktopApp {
                 return;
             }
             if self.documents.tabs.is_empty() {
+                self.document_strip(ui, None);
                 ui.centered_and_justified(|ui| {
                     ui.label("Double-click a document in Projects to open it.")
                 });
@@ -6534,6 +6572,10 @@ impl eframe::App for DesktopApp {
             }
             self.design_space(ui);
         });
+        if self.free.active.is_some() {
+            ui.ctx().request_repaint();
+            return;
+        }
         if self.tab == Tab::Pcb && self.preparing.is_none() && !self.board_failed {
             self.workspace_dialogs(ui.ctx());
         }
