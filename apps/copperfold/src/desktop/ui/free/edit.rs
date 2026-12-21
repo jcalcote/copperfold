@@ -81,7 +81,50 @@ fn independent(path: &Path, existing: bool) -> Result<()> {
     Ok(())
 }
 
-fn archive(path: &Path, id: Id, bytes: &[u8]) -> Result<()> {
+#[derive(Default)]
+struct HistoryWorker {
+    pending: std::collections::VecDeque<eda_format::recovery::Ticket>,
+    running: Option<std::thread::JoinHandle<Vec<String>>>,
+}
+thread_local! {
+    static HISTORY:std::cell::RefCell<HistoryWorker>=std::cell::RefCell::new(HistoryWorker::default());
+}
+impl Files {
+    // Free files share one window thread. Queue after durable replacement,
+    // and drain remaining requests when that window closes.
+    pub(in crate::desktop::ui) fn service_history(wait: bool) -> (bool, Vec<String>) {
+        HISTORY.with_borrow_mut(|worker| {
+            let mut messages = vec![];
+            loop {
+                if let Some(job) = &worker.running {
+                    if !wait && !job.is_finished() {
+                        return (true, messages);
+                    }
+                    match worker.running.take().unwrap().join() {
+                        Ok(warnings) => messages.extend(warnings),
+                        Err(_) => messages.push(
+                            "Local History interrupted. Native files retained for retry.".into(),
+                        ),
+                    }
+                }
+                let Some(ticket) = worker.pending.pop_front() else {
+                    return (false, messages);
+                };
+                match std::thread::Builder::new().spawn(move || {
+                    ticket.finish();
+                    eda_format::recovery::warnings()
+                }) {
+                    Ok(job) => worker.running = Some(job),
+                    Err(e) => messages.push(format!(
+                        "Local History worker unavailable: {e}. Native files retained for retry."
+                    )),
+                }
+            }
+        })
+    }
+}
+
+fn archive(path: &Path, id: Id, bytes: &[u8]) -> Result<PathBuf> {
     let key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
     let dir = path
         .parent()
@@ -98,28 +141,13 @@ fn archive(path: &Path, id: Id, bytes: &[u8]) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(backup)?;
+    temp.persist_noclobber(&backup)?;
     #[cfg(unix)]
     for d in dir.ancestors().take(5) {
         fs::File::open(d)?.sync_all()?;
     }
-    let mut versions = vec![];
-    for entry in fs::read_dir(&dir)? {
-        let p = entry?.path();
-        if p.extension().is_some_and(|e| e == "bak")
-            && p.file_stem()
-                .and_then(|x| x.to_str())
-                .and_then(|n| n.split_once('-'))
-                .is_some_and(|(t, u)| t.parse::<u128>().is_ok() && Id::parse_str(u).is_ok())
-        {
-            versions.push(p);
-        }
-    }
-    versions.sort();
-    for old in versions.iter().rev().skip(10) {
-        fs::remove_file(old)?;
-    }
-    Ok(())
+    ensure!(fs::read(&backup)? == bytes, "Invalid native backup");
+    Ok(backup)
 }
 
 #[derive(Clone, Copy)]
@@ -473,6 +501,7 @@ impl Draft {
         temp.as_file().sync_all()?;
         let bytes = fs::read(temp.path())?;
         let next = out.saved(temp.path())?;
+        let mut native = None;
         if target.is_some() {
             if current_source {
                 self.check_source(lease)?;
@@ -481,7 +510,8 @@ impl Draft {
             ensure!(normalized(dest.unwrap()) == path, "Destination changed");
             temp.persist_noclobber(&path)?;
         } else {
-            archive(&path, cfb::read_bytes(&self.bytes)?.id, &self.bytes)?;
+            let doc = cfb::read_bytes(&self.bytes)?;
+            native = Some((archive(&path, doc.id, &self.bytes)?, doc));
             self.authorize(lease)?;
             temp.persist(&path)?;
         }
@@ -506,6 +536,19 @@ impl Draft {
                     path.display()
                 )
             });
+        }
+        if let Some((backup, doc)) = native {
+            let ticket = eda_format::recovery::Ticket::queue(
+                eda_format::recovery::Source {
+                    project: None,
+                    path: path.clone(),
+                    id: doc.id,
+                    revision: doc.revision,
+                },
+                backup,
+                &self.bytes,
+            );
+            HISTORY.with_borrow_mut(|worker| worker.pending.push_back(ticket));
         }
         if !copy {
             self.unsaved = false;
@@ -1121,6 +1164,41 @@ impl DesktopApp {
         if self.free.execute(id, a) && a == As {
             self.select_free(id);
         }
+    }
+}
+
+impl Files {
+    pub(in crate::desktop::ui) fn recovery_keys(&self) -> Vec<(Id, PathBuf, usize)> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.dirty())
+            .map(|tab| {
+                (
+                    tab.key,
+                    tab.lease.path.clone(),
+                    tab.draft
+                        .as_ref()
+                        .map_or(0, |d| Arc::as_ptr(&d.history[d.cursor]) as usize),
+                )
+            })
+            .collect()
+    }
+    pub(in crate::desktop::ui) fn recovery_documents(
+        &self,
+    ) -> Vec<(PathBuf, Result<NativeDocument>)> {
+        self.tabs
+            .iter()
+            .filter(|t| t.dirty())
+            .filter_map(|tab| {
+                let d = tab.draft.as_ref()?;
+                let doc = if *d.saved == *d.current() {
+                    cfb::read_bytes(&d.bytes).map_err(Into::into)
+                } else {
+                    d.encoded()
+                };
+                Some((tab.lease.path.clone(), doc))
+            })
+            .collect()
     }
 }
 

@@ -932,7 +932,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     Ok(())
 }
 
-fn cfb_bytes(doc: &cfb::NativeDocument, root: &Path) -> Result<Vec<u8>, FormatError> {
+pub fn cfb_bytes(doc: &cfb::NativeDocument, root: &Path) -> Result<Vec<u8>, FormatError> {
     let scratch_dir = root.join(".eda").join("tmp");
     fs::create_dir_all(&scratch_dir)?;
     let scratch = scratch_dir.join(format!("{}.cfb", eda_model::Id::new_v4()));
@@ -1059,13 +1059,16 @@ pub fn render_rebound_board(
 }
 
 fn save_bytes(
+    tickets: &mut Vec<crate::recovery::Ticket>,
+    owner: (&Path, Id),
     path: &Path,
     archive: &Path,
     previous_revision: u64,
     bytes: &[u8],
     binary: bool,
 ) -> Result<(), FormatError> {
-    history::save_checked(
+    if let Some(ticket) = history::save_member_checked(
+        owner,
         path,
         archive,
         previous_revision,
@@ -1080,7 +1083,9 @@ fn save_bytes(
             }
         },
         || Ok(()),
-    )?;
+    )? {
+        tickets.push(ticket);
+    }
     Ok(())
 }
 
@@ -1363,6 +1368,8 @@ fn prepare_save(path: &Path) -> Result<(), FormatError> {
 }
 
 fn retry_documents(
+    tickets: &mut Vec<crate::recovery::Ticket>,
+    manifest_path: &Path,
     root: &Path,
     project: &eda_model::Manifest,
     journal: &Path,
@@ -1408,6 +1415,8 @@ fn retry_documents(
             ));
         }
         save_bytes(
+            tickets,
+            (manifest_path, item.id),
             &item.path,
             &history::member_dir(root, project, item.id)?,
             entry.prior_revision.unwrap_or_default(),
@@ -1532,6 +1541,24 @@ fn save_group(
     new: &[Id],
     resume: bool,
 ) -> Result<(), FormatError> {
+    let mut tickets = vec![];
+    let result = replace_group(&mut tickets, manifest_path, state, ids, new, resume);
+    // Each successful replacement has a durable private predecessor. Finish
+    // the optional work even after a partial group, outside its write loop.
+    for ticket in tickets {
+        ticket.finish();
+    }
+    result
+}
+
+fn replace_group(
+    tickets: &mut Vec<crate::recovery::Ticket>,
+    manifest_path: &Path,
+    state: &ProjectState,
+    ids: Option<&[Id]>,
+    new: &[Id],
+    resume: bool,
+) -> Result<(), FormatError> {
     let includes = |id| ids.is_none_or(|ids| ids.contains(&id));
     let root = manifest_path
         .parent()
@@ -1572,6 +1599,8 @@ fn save_group(
         let journal = root.join(".eda/save-all.intent");
         if journal.try_exists()? {
             retry_documents(
+                tickets,
+                manifest_path,
                 root,
                 &state.manifest,
                 &journal,
@@ -1691,6 +1720,8 @@ fn save_group(
                     }
                 }
                 save_bytes(
+                    tickets,
+                    (manifest_path, item.id),
                     &item.path,
                     &history::member_dir(root, &state.manifest, item.id)?,
                     entry.prior_revision.unwrap_or(0),
@@ -1749,9 +1780,6 @@ fn save_group(
     crate::save_crash_tests::boundary("before_intent_removal");
     fs::remove_file(&intent_path)?;
     history::sync_parent(&intent_path)?;
-    for item in pending {
-        history::prune_in(&history::member_dir(root, &state.manifest, item.id)?)?;
-    }
     Ok(())
 }
 
@@ -1792,8 +1820,20 @@ pub fn save_one(
         )
     });
     let dir = history::member_dir(root, &state.manifest, document_id)?;
-    save_bytes(&path, &dir, previous, &bytes, binary)?;
-    history::prune_in(&dir)
+    let mut tickets = vec![];
+    save_bytes(
+        &mut tickets,
+        (manifest_path, document_id),
+        &path,
+        &dir,
+        previous,
+        &bytes,
+        binary,
+    )?;
+    for ticket in tickets {
+        ticket.finish();
+    }
+    Ok(())
 }
 
 /// Reconstruct the last pre-intent bytes in a new directory. The caller holds

@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub recovery: eda_format::recovery::Policy,
     pub reopen_group: bool,
     pub restore_documents: bool,
     pub templates: templates::Settings,
@@ -40,6 +41,7 @@ impl Default for Preferences {
             templates: Default::default(),
             manager: true,
             migration: true,
+            recovery: Default::default(),
             click_mode: 1,
             previous_close: true,
             last_tab: false,
@@ -199,11 +201,19 @@ impl Preferences {
             expected == &current,
             "Preferences changed. Cancel and reopen Preferences."
         );
+        if self.recovery != current.recovery {
+            self.recovery.validate()?;
+        }
         self.templates.validate_change(&current.templates)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(&serde_json::to_vec_pretty(self)?)?;
         file.as_file().sync_all()?;
         file.persist(path)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        if self.recovery != current.recovery {
+            RECOVERY_CHANGED.store(true, std::sync::atomic::Ordering::Release);
+        }
         Ok(())
     }
 }
@@ -293,7 +303,8 @@ impl Preferences {
 
 pub(super) struct StartupPreferences {
     pub templates: templates::Manager,
-    show_templates: bool,
+    page: PreferencePage,
+    tools: RecoveryTools,
     saved: Preferences,
     draft: Preferences,
     error: String,
@@ -304,7 +315,8 @@ impl StartupPreferences {
         let saved = Preferences::load()?;
         Ok(Self {
             templates: Default::default(),
-            show_templates: false,
+            page: PreferencePage::Locations,
+            tools: Default::default(),
             draft: saved.clone(),
             saved,
             error: String::new(),
@@ -322,20 +334,34 @@ impl StartupPreferences {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(
-                    &mut self.show_templates,
-                    false,
+                    &mut self.page,
+                    PreferencePage::Locations,
                     format!("System · {}", locations_label(&self.draft, &self.saved)),
                 );
                 ui.selectable_value(
-                    &mut self.show_templates,
-                    true,
+                    &mut self.page,
+                    PreferencePage::Templates,
                     "Data Management · Templates",
+                );
+                ui.selectable_value(
+                    &mut self.page,
+                    PreferencePage::Backup,
+                    "Data Management · Backup",
+                );
+                ui.selectable_value(
+                    &mut self.page,
+                    PreferencePage::LocalHistory,
+                    "Data Management · Local History",
                 );
             });
             egui::ScrollArea::vertical()
                 .max_height(ctx.content_rect().height() * 0.6)
                 .show(ui, |ui| {
-                    if self.show_templates {
+                    if self
+                        .tools
+                        .controls(ui, self.page, &mut self.draft.recovery, None)
+                    {
+                    } else if self.page == PreferencePage::Templates {
                         self.templates.controls(
                             ui,
                             &mut self.draft.templates,
@@ -360,8 +386,8 @@ impl StartupPreferences {
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Restore page defaults").clicked() {
-                    if self.show_templates {
-                        self.draft.templates = Default::default()
+                    if self.page != PreferencePage::Locations {
+                        self.draft.restore_page(self.page);
                     } else {
                         self.draft.reopen_group = false;
                         self.draft.restore_documents = false;
@@ -398,6 +424,7 @@ impl StartupPreferences {
 
 #[derive(Default)]
 pub(super) struct PreferencesDialog {
+    tools: RecoveryTools,
     templates: templates::Manager,
     pub draft: Option<Preferences>,
     page: PreferencePage,
@@ -410,6 +437,8 @@ pub(super) struct PreferencesDialog {
 enum PreferencePage {
     #[default]
     Wheel,
+    Backup,
+    LocalHistory,
     Projects,
     View,
     Locations,
@@ -425,6 +454,8 @@ impl Preferences {
     fn restore_page(&mut self, page: PreferencePage) {
         let defaults = Self::default();
         match page {
+            PreferencePage::Backup => self.recovery.backup = Default::default(),
+            PreferencePage::LocalHistory => self.recovery.history = Default::default(),
             PreferencePage::Projects => self.click_mode = defaults.click_mode,
             PreferencePage::View => {
                 self.restore_documents = false;
@@ -510,6 +541,8 @@ impl DesktopApp {
                     );
                     ui.selectable_value(&mut dialog.page, PreferencePage::Providers, "Parts Providers");
                     ui.strong("Data Management");
+ui.selectable_value(&mut dialog.page,PreferencePage::Backup,"Backup");
+ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Templates, "Templates");
                     ui.strong("Schematic");
                     ui.selectable_value(&mut dialog.page,PreferencePage::Colors,"Colors");
@@ -526,7 +559,7 @@ impl DesktopApp {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.page==PreferencePage::Projects{
+                            if dialog.tools.controls(ui,dialog.page,&mut draft.recovery,Some(&self.client.record.manifest_path)){}else if dialog.page==PreferencePage::Projects{
  ui.heading("Projects Panel");
  ui.label("Single click");
  for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}
@@ -698,6 +731,230 @@ pub(super) fn preferences_button(ui: &mut egui::Ui) -> egui::Response {
     r
 }
 
+static RECOVERY_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) fn recovery_changed() -> bool {
+    RECOVERY_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+#[derive(Default)]
+struct RecoveryTools {
+    loading: Option<std::thread::JoinHandle<anyhow::Result<CopyList>>>,
+    slots: Vec<(eda_format::recovery::Slot, String)>,
+    report: String,
+}
+type CopyList = (Vec<(eda_format::recovery::Slot, String)>, Vec<String>);
+fn copy_details(slot: &eda_format::recovery::Slot) -> String {
+    if slot.project.is_some() {
+        let mut lines = vec![String::from(
+            "Other project files at backup time. Presence alone does not establish compatibility. Open a complete project copy to check references.",
+        )];
+        for path in &slot.companions {
+            let state = match path.symlink_metadata() {
+                Ok(m) if m.is_file() => match std::fs::File::open(path) {
+                    Ok(_) => "Readable".to_string(),
+                    Err(e) => format!("Unavailable ({e})"),
+                },
+                Ok(_) => "Unavailable".into(),
+                Err(e) => format!("Unavailable ({e})"),
+            };
+            lines.push(format!("{state} · {}", path.display()));
+        }
+        return lines.join("\n");
+    }
+    if slot
+        .original
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("edasch"))
+    {
+        let embedded = slot
+            .read()
+            .ok()
+            .and_then(|b| eda_format::cfb::read_bytes(&b).ok())
+            .is_some_and(|d| {
+                d.extra_streams
+                    .contains_key(eda_engine::free_symbols::STREAM)
+            });
+        if embedded {
+            return "Cached symbols present. Source libraries are separate and may be required for updates.".into();
+        }
+        return "No cached symbols. Components may require the original source libraries, which are not included.".into();
+    }
+    "Single free document. Linked libraries and models may be required separately.".into()
+}
+fn list_copies() -> anyhow::Result<CopyList> {
+    let (slots, issues) = eda_format::recovery::catalog_report()?;
+    let details = slots
+        .into_iter()
+        .map(|slot| {
+            let info = copy_details(&slot);
+            (slot, info)
+        })
+        .collect();
+    Ok((details, issues))
+}
+impl RecoveryTools {
+    fn count(ui: &mut egui::Ui, n: &mut u8) {
+        if ui.add_enabled(*n > 1, egui::Button::new("−")).clicked() {
+            *n -= 1;
+        }
+        ui.add(egui::DragValue::new(n).range(1..=10));
+        if ui.add_enabled(*n < 10, egui::Button::new("+")).clicked() {
+            *n += 1;
+        }
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: PreferencePage,
+        p: &mut eda_format::recovery::Policy,
+        manifest: Option<&std::path::Path>,
+    ) -> bool {
+        let choose = |ui: &mut egui::Ui, path: &mut String, resolved: anyhow::Result<PathBuf>| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(path).desired_width(170.));
+                if ui.button("Browse…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                    && let Some(s) = dir.to_str()
+                {
+                    *path = s.into();
+                }
+            });
+            if let Ok(dir) = resolved {
+                ui.small(dir.display().to_string());
+            }
+        };
+        match page {
+            PreferencePage::Backup => {
+                ui.heading("Backup");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut p.backup.enabled, "Auto save every");
+                    if ui
+                        .add_enabled(
+                            p.backup.enabled && p.backup.minutes > 1,
+                            egui::Button::new("−"),
+                        )
+                        .clicked()
+                    {
+                        p.backup.minutes -= 1;
+                    }
+                    ui.add_enabled(
+                        p.backup.enabled,
+                        egui::DragValue::new(&mut p.backup.minutes)
+                            .range(1..=u32::MAX)
+                            .suffix(" minutes"),
+                    );
+                    if ui
+                        .add_enabled(
+                            p.backup.enabled && p.backup.minutes < u32::MAX,
+                            egui::Button::new("+"),
+                        )
+                        .clicked()
+                    {
+                        p.backup.minutes += 1;
+                    }
+                });
+                let resolved = p.recovery();
+                ui.add_enabled_ui(p.backup.enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Versions per file");
+                        Self::count(ui, &mut p.backup.versions);
+                    });
+                    ui.label("Path");
+                    choose(ui, &mut p.backup.path, resolved);
+                });
+                ui.small("Only committed changes are backed up. Finish text edits and placement first. Each session has its own slots.");
+                if ui
+                    .add_enabled(
+                        self.loading.is_none(),
+                        egui::Button::new("Show recovery copies"),
+                    )
+                    .clicked()
+                {
+                    self.loading = Some(std::thread::spawn(list_copies));
+                    self.report = "Checking recovery files…".into();
+                }
+                if self.loading.as_ref().is_some_and(|job| job.is_finished()) {
+                    match self.loading.take().unwrap().join() {
+                        Ok(Ok((slots, issues))) => {
+                            self.report = format!(
+                                "{} copies. Extract to a new file, then use File → Open.\n{}",
+                                slots.len(),
+                                issues.join("\n")
+                            );
+                            self.slots = slots;
+                        }
+                        Ok(Err(e)) => {
+                            self.report = format!("Could not inspect recovery copies: {e:#}")
+                        }
+                        Err(_) => self.report = "Recovery inspection interrupted".into(),
+                    }
+                }
+                if self.loading.is_some() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                ui.label(&self.report);
+                for (slot, details) in &self.slots {
+                    ui.separator();
+                    ui.label(format!(
+                        "{} · revision {} · {}",
+                        slot.original.display(),
+                        slot.revision,
+                        project_picker::local_date(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_nanos(slot.time)
+                        )
+                        .unwrap_or_default()
+                    ));
+                    ui.small(slot.path.display().to_string());
+                    ui.small(details);
+                    if ui.button("Extract copy…").clicked()
+                        && let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name(
+                                slot.original
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy(),
+                            )
+                            .save_file()
+                    {
+                        self.report = match slot.extract(&dest) {
+                            Ok(()) => format!("Use File → Open on {}", dest.display()),
+                            Err(e) => format!("Cannot extract: {e:#}"),
+                        };
+                    }
+                }
+            }
+            PreferencePage::LocalHistory => {
+                ui.heading("Local History");
+                ui.horizontal(|ui| {
+                    ui.label("Keep file history for");
+                    Self::count(ui, &mut p.history.days);
+                    ui.label("days");
+                });
+                ui.checkbox(
+                    &mut p.history.autosaves,
+                    "Add autosaved documents to history",
+                );
+                ui.checkbox(&mut p.history.global, "Use global repository");
+                let resolved = p.repository();
+                ui.add_enabled_ui(p.history.global, |ui| {
+                    choose(ui, &mut p.history.path, resolved)
+                });
+                ui.small("Keep at least ten ordinary versions and all labels. Native archives retain 30 days. Repository changes affect future saves only. Earlier versions stay at their existing locations.");
+                if let Some(project) = manifest
+                    && ui.button("Inspect private history").clicked()
+                {
+                    self.report = eda_format::history::audit(project)
+                        .unwrap_or_else(|e| format!("Inspection incomplete: {e:#}"));
+                }
+                ui.label(&self.report);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

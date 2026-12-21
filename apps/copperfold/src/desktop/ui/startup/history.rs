@@ -626,7 +626,7 @@ impl Startup {
             self.feedback(warnings.join("\n"))
         }
     }
-    fn feedback(&mut self, s: String) {
+    pub(super) fn feedback(&mut self, s: String) {
         if let Some(a) = &mut self.editor {
             a.open_feedback(s)
         } else {
@@ -711,6 +711,7 @@ impl eframe::App for Startup {
         }
         let before = self.layout();
         self.draw(ui, frame);
+        self.backups(ui.ctx());
         let paths = self
             .editor
             .as_ref()

@@ -218,6 +218,8 @@ pub struct Request {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Response {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub request_id: Id,
     pub project_revision: ProjectRevision,
     pub result: Option<serde_json::Value>,
@@ -230,6 +232,7 @@ impl Response {
         Self {
             request_id,
             project_revision: revision,
+            warnings: vec![],
             result: Some(serde_json::to_value(result).expect("serializable response")),
             error_code: None,
             error_message: None,
@@ -244,6 +247,7 @@ impl Response {
         Self {
             request_id,
             project_revision: revision,
+            warnings: vec![],
             result: None,
             error_code: Some(code.into()),
             error_message: Some(message.into()),
@@ -352,6 +356,9 @@ impl Client {
                         || response.project_revision.session_id != self.record.session_id
                     {
                         return Err(ClientError::WrongResponse);
+                    }
+                    for w in &response.warnings {
+                        eda_format::recovery::warn(w.clone());
                     }
                     return Ok(response);
                 }

@@ -4,6 +4,7 @@ use super::group::{
     Scope,
     saved::{Replacement, group_path},
 };
+mod backup;
 mod history;
 use super::project_picker::{self, Picker};
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
@@ -546,6 +547,7 @@ fn update_recent(path: &Path, manifest: &Path, previous: Option<&Path>) -> Resul
 
 #[derive(Default)]
 pub(crate) struct Startup {
+    backup: backup::Timer,
     initialized: bool,
     exited: bool,
     was_free: bool,

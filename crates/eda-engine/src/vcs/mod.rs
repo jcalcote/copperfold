@@ -11,7 +11,7 @@ use std::{
 };
 pub mod compare;
 mod revisions;
-const IGNORE: &str = ".eda/\n/outputs/\n/releases/\n.eda-output-*/\n*.swp\n*~\n";
+const IGNORE: &str = ".eda/\n/History/*~(*).*.Zip\n/History/**/*~(*).*.Zip\n/outputs/\n/releases/\n.eda-output-*/\n*.swp\n*~\n";
 const ATTR: &str = "*.edasch binary\n*.edapcb binary\n*.edaschlib binary\n*.edapcblib binary\n*.edaproj text eol=lf\n*.edaoutjob text eol=lf\n*.edasim text eol=lf\n";
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Status {

@@ -91,6 +91,10 @@ Baseline 02cacab · [contract](../specs/retro-02-groups.md) · [record](../verif
 
 Baseline fccbe68 · [contract](../specs/retro-02-save.md) · [record](../verification/retro-02-save.md). Design 46f95773 independently approved after six findings on 3d017f13. A accepted on Linux at 38f42445 after A1–4, independent retest and 937 passing workspace tests. B on 1fe38c0 reopened for five design findings, amended and independently approved at 0513e05e. Focus clarification approved at 9723b6d6. B accepted at e210d29d after B1, D3 and B2 corrections to bbd6fb30 and independent retest, 944 passing tests. C on 34a7ca3 in implementation after independent amendment review b5690c3f resolved five findings in c4d19c55. C accepted at 0fb3c956 after corrections to aaf9cc8a for C3, C6 and C7 and independent recheck. 952 workspace tests passed. D on b02eabc independently approved design 044cf9a2 after six findings in 493fef50. Integrated Linux acceptance at 4db09c0d after independent D-I1–3 retest of corrections to 34e29e8d. 961 tests passed. Continue with R02e.
 
+### R02e · Backup, history and recovery
+
+Baseline 5539c77 · [contract](../specs/retro-02-recovery.md) · [record](../verification/retro-02-recovery.md). Independent design review approved 129374bb after D1–8 on d28f9bdb. A accepted on Linux at 61c3f25f after independent A-I1–7 rechecks of 62e340fa and 7f20d0f8. Combined suite passed with 969 tests. B Storage Manager next.
+
 ### Required follow-on coverage
 
 - R02b. File → Open and Project Documents, free documents, document activation, tree, tabs and source membership.
@@ -105,7 +109,7 @@ Each subsequent slot is unstarted and inherits the last accepted commit as basel
 | Slot | Tagged scope | Matrix |
 | --- | --- | --- |
 | R02 | Open, recent, switch, add and manage source documents, save, local history, recovery, native identity | W01 |
-| R03 | Workspace panels, layout, navigation, document pairing, filters and selection. Reproduce scrollbar stealing clicks on overflowing project tabs per R02d C. | W11, W14 |
+| R03 | Workspace panels, layout, navigation, document pairing, filters and selection. Include shared Preferences defaults for branches and all pages, import and export per R02e D5. Reproduce scrollbar stealing clicks on overflowing project tabs per R02d C. | W11, W14 |
 | R04 | Components, providers, passive sourcing, local library imports, pin and footprint fidelity | W02 |
 | R05 | Placement, editing, annotations, selection sets, multipart units and swaps | W02 |
 | R06 | Sheet format, grid, wiring, junctions and net labels, movement and repair | W03 |

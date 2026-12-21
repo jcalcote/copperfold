@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+directories = "6.0.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 eda-model = { path = "../eda-model" }
 cfb.workspace = true
 same-file = "1.0.6"

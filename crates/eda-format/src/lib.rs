@@ -25,5 +25,6 @@ pub enum FormatError {
     InterruptedSave(String),
 }
 
+pub mod recovery;
 #[cfg(test)]
 mod save_crash_tests;

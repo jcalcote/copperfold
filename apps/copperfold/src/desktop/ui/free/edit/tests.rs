@@ -112,6 +112,8 @@ fn publication_roundtrip_and_local_history() -> Result<()> {
         wire(d, lease, x)?;
         d.publish(lease, None, false)?;
     }
+    let (busy, messages) = Files::service_history(true);
+    assert!(!busy && messages.is_empty(), "{messages:?}");
     let mut counts = fs::read_dir(dir.path().join(".eda/free-history"))?
         .map(|entry| {
             entry
@@ -124,7 +126,7 @@ fn publication_roundtrip_and_local_history() -> Result<()> {
         })
         .collect::<Vec<_>>();
     counts.sort();
-    assert_eq!(counts, [1, 10]);
+    assert_eq!(counts, [1, 14]);
     Ok(())
 }
 

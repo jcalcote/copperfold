@@ -324,7 +324,7 @@ fn serve(
             let Ok(request) = serde_json::from_slice::<Request>(&bytes) else {
                 return;
             };
-            let response = dispatch(
+            let mut response = dispatch(
                 &owner_record,
                 &owner_engine,
                 &gate,
@@ -332,6 +332,7 @@ fn serve(
                 &release,
                 request,
             );
+            response.warnings = eda_format::recovery::warnings();
             if let Ok(mut bytes) = serde_json::to_vec(&response) {
                 bytes.push(b'\n');
                 let _ = connection.write_all(&bytes);

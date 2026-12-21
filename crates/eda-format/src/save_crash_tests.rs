@@ -103,7 +103,7 @@ fn interrupted_replacements_preserve_readable_versions() {
 }
 
 #[test]
-fn retained_text_history_uses_prior_revision_and_keeps_ten_complete_versions() {
+fn retained_text_history_uses_prior_revision_and_keeps_all_recent_versions() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/power_io/power_io.edaproj");
     let root = env::temp_dir().join(format!("eda-retention-{}", Id::new_v4()));
@@ -116,8 +116,8 @@ fn retained_text_history_uses_prior_revision_and_keeps_ten_complete_versions() {
         save_one(&manifest, &state, state.output_job.id).unwrap();
     }
     let paths = retained_versions(&path, state.output_job.id).unwrap();
-    assert_eq!(paths.len(), 10);
-    for (file, revision) in paths.iter().zip((2..=11).rev()) {
+    assert_eq!(paths.len(), 12);
+    for (file, revision) in paths.iter().zip((0..=11).rev()) {
         let text = fs::read_to_string(file).unwrap();
         assert_eq!(
             crate::manifest::parse_output_job(&text).unwrap().revision,

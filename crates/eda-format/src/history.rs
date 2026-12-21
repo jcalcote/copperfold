@@ -139,6 +139,35 @@ pub fn save_checked(
     validate: impl FnOnce(&Path) -> Result<(), FormatError>,
     check: impl FnOnce() -> Result<(), FormatError>,
 ) -> Result<(), FormatError> {
+    if let Some(ticket) = save_member_checked(
+        (path, document_id_from_dir(dir)?),
+        path,
+        dir,
+        previous_revision,
+        bytes,
+        validate,
+        check,
+    )? {
+        ticket.finish();
+    }
+    Ok(())
+}
+fn document_id_from_dir(dir: &Path) -> Result<Id, FormatError> {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|s| Id::parse_str(s).ok())
+        .ok_or_else(|| FormatError::Invalid("history ID".into()))
+}
+
+pub(crate) fn save_member_checked(
+    owner: (&Path, Id),
+    path: &Path,
+    dir: &Path,
+    previous_revision: u64,
+    bytes: &[u8],
+    validate: impl FnOnce(&Path) -> Result<(), FormatError>,
+    check: impl FnOnce() -> Result<(), FormatError>,
+) -> Result<Option<crate::recovery::Ticket>, FormatError> {
     let parent = path
         .parent()
         .ok_or_else(|| FormatError::Invalid("parent".into()))?;
@@ -169,7 +198,8 @@ pub fn save_checked(
         #[cfg(test)]
         crate::save_crash_tests::boundary("after_temp_flush");
         validate(&temp)?;
-        if path.exists() {
+        let mut predecessor = None;
+        if path.try_exists()? {
             fs::create_dir_all(dir)?;
             // Persist every new directory entry leading to this backup.
             for ancestor in dir.ancestors() {
@@ -190,17 +220,39 @@ pub fn save_checked(
                 .as_nanos();
             let archived = dir.join(format!("{nanos}-{previous_revision}-{short_hash}.bak"));
             publish_bytes(&archived, &old)?;
+            if fs::read(&archived)? != old {
+                return Err(FormatError::Integrity(archived.display().to_string()));
+            }
+            predecessor = Some((archived, old));
             #[cfg(test)]
             crate::save_crash_tests::boundary("after_archive");
         }
         #[cfg(test)]
         crate::save_crash_tests::boundary("before_replace");
+        if let Some((archived, old)) = &predecessor
+            && (fs::read(path)? != *old || fs::read(archived)? != *old || archived.is_symlink())
+        {
+            return Err(FormatError::Invalid(
+                "Predecessor changed before replacement".into(),
+            ));
+        }
         check()?;
         fs::rename(&temp, path)?;
         sync_parent(path)?;
         #[cfg(test)]
         crate::save_crash_tests::boundary("after_replace");
-        Ok(())
+        Ok(predecessor.map(|(native, old)| {
+            crate::recovery::Ticket::queue(
+                crate::recovery::Source {
+                    project: Some(owner.0.to_owned()),
+                    id: owner.1,
+                    path: path.to_owned(),
+                    revision: previous_revision,
+                },
+                native,
+                &old,
+            )
+        }))
     })();
     if operation.is_err() {
         let _ = fs::remove_file(&temp);
@@ -224,11 +276,74 @@ pub fn retained_in(dir: &Path) -> Result<Vec<PathBuf>, FormatError> {
 }
 
 pub fn prune_history(path: &Path, document_id: Id) -> Result<(), FormatError> {
-    prune_in(&history_dir(path, document_id)?)
+    prune_in(&history_dir(path, document_id)?, path, document_id)
 }
-pub(crate) fn prune_in(dir: &Path) -> Result<(), FormatError> {
-    for old in retained_in(dir)?.into_iter().skip(10) {
-        fs::remove_file(old)?;
+pub(crate) fn prune_in(dir: &Path, project: &Path, id: Id) -> Result<(), FormatError> {
+    let source = crate::recovery::Source {
+        project: Some(project.to_owned()),
+        path: project.to_owned(),
+        id,
+        revision: 0,
+    };
+    crate::recovery::prune_native(&source, dir)
+        .map_err(|e| FormatError::Invalid(format!("{}: {e:#}", dir.display())))
+}
+
+/// An old manifest or interrupted transaction can still require a private
+/// binding no longer present in the working manifest. Inventory only.
+pub fn audit(project: &Path) -> anyhow::Result<String> {
+    let root = project
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing project folder"))?;
+    let active = crate::manifest::parse_project(&fs::read_to_string(project)?)?;
+    let base = member_dir(root, &active, active.id)?;
+    let mut historical = vec![];
+    let mut uncertain = root.join(".eda/save-all.intent").try_exists()?
+        || root.join(".eda/membership").try_exists()?;
+    for file in retained_in(&base)? {
+        crate::recovery::safe(&file)?;
+        if let Ok(m) = crate::manifest::parse_project(&fs::read_to_string(file)?) {
+            historical.push(m)
+        } else {
+            uncertain = true
+        }
     }
-    Ok(())
+    let mut report=vec!["Private copies retained. Unreferenced copies may still be needed by other projects or interrupted operations.".to_string()];
+    if base.try_exists()? {
+        for item in fs::read_dir(&base)? {
+            let item = item?;
+            if !item.file_type()?.is_dir() {
+                continue;
+            }
+            let Ok(id) = Id::parse_str(&item.file_name().to_string_lossy()) else {
+                continue;
+            };
+            for dir in fs::read_dir(item.path())? {
+                let dir = dir?;
+                if !dir.file_type()?.is_dir() {
+                    continue;
+                }
+                let path = dir.path();
+                let bound = |m: &Manifest| member_dir(root, m, id).is_ok_and(|d| d == path);
+                let status = if bound(&active) {
+                    "Current"
+                } else if historical.iter().any(bound) {
+                    "Earlier manifest"
+                } else if uncertain {
+                    "Unresolved"
+                } else {
+                    "Unreferenced by inspected manifests"
+                };
+                let mut size = 0;
+                for file in fs::read_dir(&path)? {
+                    let file = file?;
+                    if file.file_type()?.is_file() {
+                        size += file.metadata()?.len();
+                    }
+                }
+                report.push(format!("{status} · {size} bytes · {}", path.display()));
+            }
+        }
+    }
+    Ok(report.join("\n"))
 }
