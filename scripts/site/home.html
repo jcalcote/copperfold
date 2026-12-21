@@ -13,8 +13,10 @@
 <div class="switch" aria-label="Desktop screenshots">
 <button aria-pressed="true" data-image="power-io" data-alt="Power IO schematic and routed PCB in split view">Split view</button>
 <button aria-pressed="false" data-image="routing" data-alt="HVACcine Rev A routing around the USB connector and controller in Copperfold">Routing</button>
+<button aria-pressed="false" data-image="cm5-io" data-alt="Copperfold PCB editor showing the four-layer Raspberry Pi Compute Module 5 IO Board with pours shelved">CM5 IO</button>
 <button aria-pressed="false" data-image="rc-sweep" data-alt="Simulation Dashboard with the RC frequency response">Simulation</button>
 </div>
+<div id="cm5-credit" hidden>Raspberry Pi Compute Module 5 IO Board · <a href="https://www.raspberrypi.com/news/compute-module-5-on-sale-now/">Design by Raspberry Pi</a><br>KiCad design opened in Copperfold with pours shelved to show routing.</div>
 </div>
 </div>
 </section>
@@ -38,6 +40,7 @@ for (const button of document.querySelectorAll('.switch button')) {
     const image = document.querySelector('#screen');
     image.src = 'assets/' + button.dataset.image + '.png';
     image.alt = button.dataset.alt;
+    document.querySelector('#cm5-credit').hidden = button.dataset.image !== 'cm5-io';
     document.querySelector('#zoom').href = image.src;
     for (const other of button.parentElement.children) other.setAttribute('aria-pressed', other === button);
   };

@@ -231,6 +231,7 @@ def main():
     for asset in ("site.css", "traces.svg"):
         shutil.copyfile(SITE / asset, OUT / "assets" / asset)
     shutil.copyfile(ROOT / "apps/copperfold/assets/icons/copperfold-128.png", OUT / "assets/icon.png")
+    shutil.copyfile(ROOT / "docs/images/desktop/cm5-io.png", OUT / "assets/cm5-io.png")
     shutil.copyfile(ROOT / "docs/images/desktop/power-io.png", OUT / "assets/power-io.png")
     subprocess.run([sys.executable, ROOT / "scripts/parity.py", "--pages", SHA], check=True)
     (OUT / "atlas").mkdir()

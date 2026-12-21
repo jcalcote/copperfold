@@ -34,7 +34,9 @@ a:hover{color:#79300b}
 .platforms{font-size:12px;text-transform:none;letter-spacing:.5px;color:#b6c8da;margin-top:16px}
 .demo{min-width:0}
 .demo img{width:100%;height:auto;display:block;border-radius:9px;border:1px solid #8194a8;box-shadow:0 22px 56px #020c1b88;cursor:zoom-in}
-.switch{display:flex;justify-content:center;gap:24px;margin-top:16px}
+#cm5-credit{color:#c5d3e1;text-align:center;font-size:13px;margin-top:10px}
+#cm5-credit a{color:var(--light);text-decoration:underline}
+.switch{display:flex;flex-wrap:wrap;justify-content:center;gap:24px;margin-top:16px}
 .switch button{font:600 14px system-ui;border:none;background:none;color:#c5d3e1;padding:5px 0;cursor:pointer;border-bottom:2px solid transparent}
 .switch button[aria-pressed=true],.switch button:hover{color:var(--light);border-color:currentColor}
 .bench{padding:62px 0 78px}
