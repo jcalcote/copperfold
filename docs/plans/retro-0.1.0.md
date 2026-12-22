@@ -156,9 +156,13 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-14-session.md) and [review](../verification/retro-14-session.md). Baseline 38e6eb9. Design approved at 418c7688 after D1–6 on 1cea193c. IR1–3 and A1 closed. Accepted a286e30d after combined gates. DC-106–113 remain open. Next R15.
 
+## R15 · Package and first-board reconciliation
+
+Baseline 57d94ea. [Contract](../specs/retro-15-reconciliation.md) ea768f54 approved after D1–6. [Verification](../verification/retro-15-reconciliation.md) and [case index](../verification/retro-15-inventory.md). Independent return on fa320d53, D1, D4 and D5 corrections accepted at 02a714db. See the case index for platform and alternate-entry limits. Revisit channel assignments at 0.2.0.
+
 ## Queue
 
-Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.
+Historical assignment index. Follow the individual review records above and R15 for final disposition.
 
 | Slot | Tagged scope | Matrix |
 | --- | --- | --- |

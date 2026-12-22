@@ -2110,3 +2110,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Economy and dim generated 15 and 17 placements, 20 and 24 Top Paste openings, otherwise identical Gerbers. Unique consolidated headings and physical child revision vectors verified. Independent registration and fabrication readback covered both faces, drill hits and ten negative controls.
 - Interaction. Linux X11 C then V, component context and checkboxes, comparison copy, independent job population, Gerber remove/undo, folder context and F9, Generated Output recheck, replacement and reopen. See R13 for unverified alternatives and DC-101–105.
+
+### 2026-12-21 · W01–14 · Reconcile the first-board journey
+
+[Contract and dated public sources](retro-15-reconciliation.md) · [Tagged case index](../verification/retro-15-inventory.md) · [Package and edits](../verification/retro-15-reconciliation.md) · [Logic Light](../verification/logic-light/README.md#r15-linux-rerun--2026-12-21)
+
+- Design result. Linux x86-64, 57d94ea. Packaged and tagged board copies survived edit and offline restart. TP6 preserved the original routes, R1 returned to density A with unchanged traces and the separate series edit replaced two tracks. The blank-project build yielded five independently checked electrical groups. STM32 retained all 48 assigned pads offline.
+- Interaction. Isolated X11, no-argument Open, Projects, Components search, place, validate and execute ECO, Ctrl+W, cancel and resume, locate and repair, Undo/Redo, failed Save All and retry, F9 job and fresh reopen. See each report for actual entry paths, substitutions and observation limits. Native Windows and macOS interaction and wheel cadence remain unverified.

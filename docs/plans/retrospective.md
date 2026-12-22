@@ -8,7 +8,7 @@ Complete and commit each release's review, fixes, regressions and evidence befor
 
 | Release | Tagged commit | Starting material | Status |
 | --- | --- | --- | --- |
-| [0.1.0](../releases/0.1.0.md) | d6f1e5f | [Initial desktop journey and tooling](retro-0.1.0.md) | In progress |
+| [0.1.0](../releases/0.1.0.md) | d6f1e5f | [Initial desktop journey and tooling](retro-0.1.0.md) | [Reviewed locally](../verification/retro-15-reconciliation.md) · 2026-12-22 |
 | [0.2.0](../releases/0.2.0.md) | 60d24fd | KiCad projects, channels, pours, simulation | Queued |
 | [0.3.0](../releases/0.3.0.md) | eebd17e | Part authoring, assembly, simulation, project history | Queued |
 | [0.4.0](../releases/0.4.0.md) | 13a3817 | Generic parts, footprints and schematic workflows | Queued |
