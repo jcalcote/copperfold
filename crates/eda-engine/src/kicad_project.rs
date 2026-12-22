@@ -667,6 +667,12 @@ pub use schematic::{Conversion, convert_schematic};
 
 /// Transfer positive copper into a routed, origin-normalized board copy.
 pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
+    import_pours_with_notices(state, path).map(drop)
+}
+pub fn import_pours_with_notices(
+    state: &mut eda_model::ProjectState,
+    path: &Path,
+) -> Result<BTreeSet<String>> {
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     read_pours(state, path, &pcb, None)
 }
@@ -692,8 +698,9 @@ fn read_pours(
     path: &Path,
     pcb: &Node,
     source: Option<(&BTreeMap<String, Id>, &mut Conversion)>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     use eda_model::pcb::BoardRules;
+    let standalone = source.is_none();
     let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let mm = |v: f64| (v / 0.00000254).round() as i64;
     let (left, bottom) = board_origin(state, pcb)?;
@@ -703,7 +710,9 @@ fn read_pours(
     );
     let rules = &project["board"]["design_settings"]["rules"];
     let value = |v: &serde_json::Value| -> Result<i64> {
-        Ok(mm(v.as_f64().context("missing KiCad design rule")?))
+        let n = v.as_f64().context("missing KiCad design rule")?;
+        ensure!(!standalone || n >= 0., "Negative KiCad design rule");
+        Ok(mm(n))
     };
     let default = project["net_settings"]["classes"]
         .as_array()
@@ -724,11 +733,40 @@ fn read_pours(
     } else {
         Node::List(vec![])
     };
+    if standalone {
+        zones::validate_policy(&project["net_settings"], &doc)?;
+        zones::validate_inline_rules(pcb)?;
+    }
     for rule in doc.children("rule") {
         if let Some((name, gap)) = internal_gap(rule)
             && let Some(part) = state.pcb.components.iter().find(|p| p.designator == name)
         {
-            internal.insert(part.id, mm(gap));
+            if standalone {
+                ensure!(
+                    state
+                        .pcb
+                        .components
+                        .iter()
+                        .filter(|p| p.designator == name)
+                        .count()
+                        == 1
+                        && !internal.contains_key(&part.id),
+                    "Ambiguous footprint rule for {name}"
+                );
+            }
+            internal.insert(
+                part.id,
+                if standalone {
+                    mm(gap).max(value(&rules["min_clearance"])?)
+                } else {
+                    mm(gap)
+                },
+            );
+        } else if standalone {
+            bail!(
+                "Unsupported or unmatched custom rule {}. Use full project import and review constraints",
+                rule.atom(1)?
+            );
         }
     }
     let mut plan = eda_model::pcb::PourPlan {
@@ -754,13 +792,48 @@ fn read_pours(
     if source.is_none() {
         existing.extend(state.pcb.nets.iter().map(|n| (n.name.clone(), n.id)));
     }
-    let standalone = source.is_none();
     let names = source.as_ref().map_or(&existing, |(names, _)| *names);
-    let table = pcb
-        .children("net")
-        .map(|n| Ok((n.atom(1)?, n.atom(2)?)))
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut table = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for n in pcb.children("net") {
+        let (key, name) = (n.atom(1)?, n.atom(2)?);
+        let previous = table.insert(key, name);
+        if standalone {
+            let id = key.parse::<u32>().context("Invalid KiCad net ID")?;
+            ensure!(
+                n.items().len() == 3 && id.to_string() == key && previous.is_none(),
+                "Ambiguous KiCad net ID {key}"
+            );
+            if id == 0 {
+                ensure!(name.is_empty(), "Nonempty name for unconnected net");
+            } else {
+                ensure!(
+                    !name.trim().is_empty() && seen.insert(name),
+                    "Missing or duplicate KiCad net name"
+                );
+            }
+        }
+    }
+    if standalone {
+        ensure!(
+            existing.len() == state.pcb.nets.len() && existing.keys().all(|n| !n.trim().is_empty()),
+            "Missing or duplicate native net name"
+        );
+        zone_notes.insert("Regenerated zones on existing routing by net name and board extents. Verify alignment, pad overrides, contacts and island removal. Cached fills, routing preferences and placement rules do not transfer.".into());
+    }
     for z in pcb.children("zone") {
+        if standalone {
+            zones::validate_overlay(z)?;
+            if z.children("keepout").next().is_none()
+                && z.children("net").next().is_none()
+                && !table.is_empty()
+            {
+                ensure!(
+                    seen.contains(z.scalar("net_name")?),
+                    "Zone name missing from source net table"
+                );
+            }
+        }
         zones::read(
             z,
             (left, bottom),
@@ -816,7 +889,7 @@ fn read_pours(
         )?;
         let filename = Path::new(path.file_name().context("Missing project name")?);
         for (extension, notes) in [
-            ("kicad_pcb", zone_notes),
+            ("kicad_pcb", std::mem::take(&mut zone_notes)),
             ("kicad_pro", project_notes),
             ("kicad_dru", rule_notes),
         ] {
@@ -837,7 +910,7 @@ fn read_pours(
     state.pcb.board.fixed_copper.extend(drops);
     state.pcb.board.primitives.extend(keepouts);
     state.pcb.board.pours = plan;
-    Ok(())
+    Ok(zone_notes)
 }
 
 fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64)> {

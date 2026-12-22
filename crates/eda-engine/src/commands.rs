@@ -4038,6 +4038,9 @@ fn apply_with_binding(
             Ok((vec![b.id], docs, vec![]))
         }
         Command::SetPolygons { polygons } => {
+            if !crate::pours::valid_references(&state.pcb, &polygons) {
+                return Err(EngineError::InvalidGeometry);
+            }
             state.pcb.board.pours.polygons = polygons;
             if !state.pcb.board.pours.valid(&state.pcb.nets)
                 || state.pcb.board.pours.polygons.iter().any(|z| {

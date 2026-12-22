@@ -196,6 +196,52 @@ pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
             })
     })
 }
+/// Canvas selections and MCP object references use a single PCB ID space.
+/// Preserve an unchanged orphaned override left by an earlier component
+/// removal, but never create one through a full-array replacement.
+pub(crate) fn valid_references(pcb: &eda_model::Pcb, polygons: &[eda_model::pcb::Polygon]) -> bool {
+    if polygons.is_empty() {
+        return true;
+    }
+    let b = &pcb.board;
+    let ids: HashSet<_> = polygons.iter().map(|z| z.id).collect();
+    let mut reserved = [pcb.id, b.id]
+        .into_iter()
+        .chain(pcb.tracks.iter().map(|t| t.id))
+        .chain(pcb.vias.iter().map(|t| t.id))
+        .chain(pcb.components.iter().map(|t| t.id))
+        .chain(pcb.pads.iter().map(|t| t.id))
+        .chain(pcb.nets.iter().map(|t| t.id))
+        .chain(pcb.applied_constraints.iter().map(|t| t.id))
+        .chain(b.primitives.iter().map(|t| t.id))
+        .chain(b.graphics.iter().map(|t| t.id))
+        .chain(b.legend.iter().map(|t| t.id))
+        .chain(b.mounting_holes.iter().map(|t| t.id))
+        .chain(b.fixed_copper.iter().map(|t| t.id))
+        .chain(b.placement.groups.keys().copied())
+        .chain(
+            b.stack
+                .iter()
+                .filter(|r| r.plane.is_some())
+                .map(|r| plane_id(b.id, r.layer.bit())),
+        );
+    !reserved.any(|id| ids.contains(&id))
+        && polygons.iter().all(|z| {
+            z.relief.iter().all(|(id, relief)| {
+                pcb.components.iter().any(|c| c.id == *id)
+                    || b.pours
+                        .polygons
+                        .iter()
+                        .find(|p| p.id == z.id)
+                        .and_then(|p| p.relief.get(id))
+                        == Some(relief)
+            })
+        })
+}
+fn plane_id(board: Id, bit: u64) -> Id {
+    Id::from_u128(board.as_u128() ^ u128::from(bit))
+}
+
 fn planes(s: &ProjectState) -> Vec<eda_model::pcb::Polygon> {
     let b = &s.pcb.board;
     b.stack
@@ -203,7 +249,7 @@ fn planes(s: &ProjectState) -> Vec<eda_model::pcb::Polygon> {
         .filter_map(|r| {
             let mut z =
                 eda_model::pcb::Polygon::new(r.layer, Zone::Pour(r.plane?), b.outline.clone());
-            z.id = Id::from_u128(b.id.as_u128() ^ u128::from(r.layer.bit()));
+            z.id = plane_id(b.id, r.layer.bit());
             z.priority = i32::MIN;
             z.remove_dead = false;
             Some(z)

@@ -741,3 +741,335 @@ fn background_fill_is_valid_only_for_the_same_board_and_footprints() {
     assert!(std::rc::Rc::ptr_eq(&installed, &pours::fill(&s)));
     assert!(connected(&s));
 }
+
+#[test]
+fn bridge_contacts_control_unrouted_lines_and_drc_after_reopen() {
+    let mut s = board();
+    s.pcb.vias.truncate(2);
+    let check = |s: &ProjectState, split: bool| {
+        assert_eq!(connected(s), !split);
+        assert_eq!(eda_engine::planning::ratsnest(s).len(), usize::from(split));
+        assert_eq!(
+            eda_engine::checks::drc(s)
+                .iter()
+                .any(|f| f.rule_id == "DRC_UNROUTED"),
+            split
+        );
+    };
+    check(&s, false);
+    s.pcb.board.pours.polygons[0].shelved = true;
+    check(&reopen(&s), true);
+    s.pcb.board.pours.polygons[0].shelved = false;
+    let mut e = Engine::new(reopen(&s));
+    let mut polygons = e.snapshot().pcb.board.pours.polygons.clone();
+    polygons.push(Polygon::new(
+        Layer::BottomCopper,
+        Zone::Keepout,
+        rect(12, -1, 18, 21),
+    ));
+    e.execute(e.revision(), Command::SetPolygons { polygons })
+        .unwrap();
+    check(&reopen(e.snapshot()), true);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    check(&reopen(e.snapshot()), false);
+}
+
+#[test]
+fn dead_area_is_strict_and_a_track_alone_is_a_contact() {
+    let mut s = board();
+    s.pcb.vias.clear();
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.outline = rect(5, 5, 15, 15);
+    z.neck = 0;
+    z.remove_dead = false;
+    let area = 4_000_000_i64.pow(2);
+    for threshold in [area - 1, area, area + 1] {
+        s.pcb.board.pours.polygons[0].min_area = threshold;
+        assert_eq!(contains(&s, at(10, 10)), threshold <= area);
+    }
+    s.pcb.board.pours.polygons[0].remove_dead = true;
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: s.pcb.nets[0].id,
+        layer: Layer::BottomCopper,
+        width: 120000,
+        vertices: vec![at(1, 10), at(7, 10)],
+    });
+    assert!(contains(&s, at(10, 10)));
+    s.pcb.tracks[0].layer = Layer::TopCopper;
+    assert!(!contains(&s, at(10, 10)));
+}
+
+#[test]
+fn independent_thermal_styles_sample_real_land_and_gap() {
+    let mut s = dual();
+    let net = s.pcb.nets[0].id;
+    let mut via = board().pcb.vias.remove(0);
+    via.net_id = net;
+    via.position = xy(15., 10.);
+    s.pcb.vias.push(via);
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.outline = s.pcb.board.outline.clone();
+    z.neck = 0;
+    z.remove_dead = false;
+    z.spokes = 2;
+    z.thermal_angle = Some(0);
+    z.width = mm(0.2);
+    for (pad, via) in [
+        (Connect::Thermal, Connect::Direct),
+        (Connect::None, Connect::Thermal),
+        (Connect::Direct, Connect::None),
+    ] {
+        s.pcb.board.pours.polygons[0].pads = pad;
+        s.pcb.board.pours.polygons[0].vias = via;
+        for (style, h, v) in [
+            (pad, xy(9.7, 10.), xy(10., 11.)),
+            (via, xy(15.7, 10.), xy(15., 10.7)),
+        ] {
+            assert_eq!(contains(&s, h), style != Connect::None);
+            assert_eq!(contains(&s, v), style == Connect::Direct);
+        }
+    }
+    s.pcb.board.pours.polygons[0].vias = Connect::Thermal;
+    s.pcb.board.pours.polygons[0].spokes = 4;
+    assert!(contains(&s, xy(15., 10.7)));
+    assert!(!contains(&s, xy(15.5, 10.5)));
+}
+
+#[test]
+fn replacement_rejects_bad_sibling_and_preserves_imported_policy() {
+    let mut e = Engine::new(dual());
+    let before = e.snapshot().pcb.board.pours.clone();
+    let revision = e.revision();
+    let first = before.polygons[0].clone();
+    for case in 0..6 {
+        let mut second = first.clone();
+        if case != 0 {
+            second.id = Id::new_v4();
+        }
+        match case {
+            1 => second.outline = vec![at(1, 1), at(3, 3), at(3, 1), at(1, 3)],
+            2 => second.zone = Zone::Pour(Id::new_v4()),
+            3 => second.gap = 0,
+            4 => second.id = e.snapshot().pcb.pads[0].id,
+            5 => {
+                second.relief.insert(
+                    Id::new_v4(),
+                    eda_model::pcb::Relief {
+                        style: Connect::Direct,
+                        angle: 0,
+                        width: 20000,
+                        gap: 20000,
+                        spokes: 4,
+                    },
+                );
+            }
+            _ => (),
+        }
+        assert!(
+            e.execute(
+                revision,
+                Command::SetPolygons {
+                    polygons: vec![first.clone(), second]
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(e.revision(), revision);
+        assert_eq!(e.snapshot().pcb.board.pours, before);
+    }
+    e.execute(revision, Command::SetPolygons { polygons: vec![] })
+        .unwrap();
+    assert_eq!(
+        e.snapshot().pcb.board.pours.imported_rules,
+        before.imported_rules
+    );
+    assert!(
+        e.execute(
+            revision,
+            Command::SetPolygons {
+                polygons: vec![first]
+            }
+        )
+        .is_err()
+    );
+    assert!(e.snapshot().pcb.board.pours.polygons.is_empty());
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(reopen(e.snapshot()).pcb.board.pours, before);
+}
+
+#[test]
+fn overlay_rejects_ambiguous_rules_names_and_geometry_before_mutation() {
+    use eda_engine::kicad_project::import_pours;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("zone.kicad_pro");
+    let pcb = file.with_extension("kicad_pcb");
+    let dru = file.with_extension("kicad_dru");
+    let project = r#"{"net_settings":{"classes":[{"name":"Default","clearance":0.2,"track_width":0.55}]},"board":{"design_settings":{"rules":{"min_clearance":0.15,"min_hole_clearance":0.24,"min_copper_edge_clearance":0.5,"min_track_width":0.1}}}}"#;
+    let source = r#"(kicad_pcb(net 1 GND)
+        (gr_rect(start 10 10)(end 40.48 30.32)(layer Edge.Cuts))
+        (zone(net 1)(net_name GND)(layer B.Cu)(priority 2)
+          (connect_pads yes(clearance 0.24))(min_thickness 0.16)
+          (fill yes(thermal_gap 0.4)(thermal_bridge_width 0.3)(island_removal_mode 2)(island_area_min 2.5))
+          (polygon(pts(xy 10 10)(xy 40.48 10)(xy 40.48 30.32)(xy 10 30.32)))))"#;
+    let mut s = board();
+    s.pcb.board.pours.polygons.clear();
+    let refused = |s: &ProjectState, pro: &str, zone: &str, rules: &str| {
+        std::fs::write(&file, pro).unwrap();
+        std::fs::write(&pcb, zone).unwrap();
+        std::fs::write(&dru, rules).unwrap();
+        let mut copy = s.clone();
+        assert!(
+            import_pours(&mut copy, &file).is_err(),
+            "{pro} {zone} {rules}"
+        );
+        assert_eq!(s.pcb, copy.pcb);
+    };
+    for bad in [
+        source.replace("(net 1 GND)",r#"(net 1 GND)(net_class "High" "" (clearance 1.0)(add_net "GND"))"#),
+        source.replace("(net 1 GND)","(net 1 GND)(footprint X(layer F.Cu)(at 20 20)(zone(layer F.Cu)(keepout(copperpour not_allowed))(polygon(pts(xy 0 0)(xy 1 0)(xy 0 1)))))"),
+        source.replace("(net 1 GND)","(net 1 GND)(footprint X(pad 1 smd rect(zone_connect 0)))"),
+        source.replace("(net 1 GND)","(net 1 GND)(footprint X(clearance 1))"),
+        source.replace("(net 1 GND)", "(net 1 VCC)(net 1 GND)"),
+        source.replace("(net 1 GND)", "(net 1 GND)(net 1 VCC)"),
+        source.replace("(net 1 GND)", "(net 1 GND)(net 2 GND)"),
+        source.replace("(priority 2)", "(locked yes)"),
+        source.replace("(priority 2)", "(layer F.Cu)"),
+        source.replace("(fill yes", "(fill yes(smoothing fillet)"),
+        source.replace("2.5", "NaN"),
+        source.replace("40.48 30.32)(layer", "40 30.32)(layer"),
+        source.replace("GND", "Gnd"),
+    ] {
+        refused(&s, project, &bad, "");
+    }
+    for bad in [
+        project.replace("0.15", "-0.1"),
+        project.replace("0.15", "null"),
+        project.replace(
+            "\"classes\"",
+            r#""netclass_assignments":{"GND":"Wide"},"classes""#,
+        ),
+    ] {
+        refused(&s, &bad, source, "");
+    }
+    refused(
+        &s,
+        project,
+        source,
+        "(rule R(condition \"A.NetName == 'GND'\")(constraint clearance(min 0.5mm)))",
+    );
+    let mut ambiguous = s.clone();
+    ambiguous.pcb.nets[1].name = "GND".into();
+    refused(&ambiguous, project, source, "");
+    for (minimum, expected) in [("0.15", 0.2), ("0.28", 0.28)] {
+        for mode in 0..3 {
+            std::fs::write(&file, project.replace("0.15", minimum)).unwrap();
+            std::fs::write(&pcb, source.replace("mode 2", &format!("mode {mode}"))).unwrap();
+            let mut copy = s.clone();
+            import_pours(&mut copy, &file).unwrap();
+            let saved = reopen(&copy);
+            let plan = &saved.pcb.board.pours;
+            let z = &plan.polygons[0];
+            assert_eq!(z.remove_dead, mode == 0);
+            assert_eq!(
+                z.min_area,
+                if mode == 2 {
+                    (2.5 / 0.00000254_f64.powi(2)).round() as i64
+                } else {
+                    0
+                }
+            );
+            assert_eq!(plan.imported_rules.as_ref().unwrap().min_track, mm(0.1));
+            assert_eq!(
+                eda_engine::checks::constraints(&saved).copper_clearance,
+                mm(expected)
+            );
+            assert_eq!(saved.pcb.tracks, s.pcb.tracks);
+        }
+    }
+}
+
+#[test]
+fn long_plated_slot_and_round_mounting_hole_clip_the_refill() {
+    let mut s = dual();
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.outline = s.pcb.board.outline.clone();
+    z.pads = Connect::Direct;
+    z.neck = 0;
+    z.remove_dead = false;
+    s.pcb.board.pours.imported_rules.as_mut().unwrap().hole = mm(0.75);
+    s.pcb
+        .board
+        .mounting_holes
+        .push(eda_model::pcb::MountingHole {
+            id: Id::new_v4(),
+            position: xy(15., 5.),
+            diameter: mm(1.),
+            mask_open: [true; 2],
+        });
+    let fp = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|fp| fp.pads.iter().any(|p| p.number == "A"))
+        .unwrap();
+    let pad = fp.pads.iter_mut().find(|p| p.number == "A").unwrap();
+    pad.layer_mask = 3;
+    pad.drill = mm(0.2);
+    pad.width = mm(0.5);
+    fp.details.slots.push(eda_model::schematic::PlatedSlot {
+        pad: pad.id,
+        width: pad.drill,
+        height: mm(1.2),
+    });
+    for land in &mut s.pcb.pads {
+        if land.footprint_pad_id == pad.id {
+            land.net_id = None;
+            s.pcb.nets[0].member_pad_ids.retain(|&id| id != land.id);
+        }
+    }
+    assert!(!contains(&s, xy(15., 6.2)));
+    assert!(contains(&s, xy(15., 6.3)));
+    assert!(!contains(&s, xy(10., 11.3)));
+    assert!(contains(&s, xy(10., 11.4)));
+    for fp in &mut s.footprints.footprints {
+        fp.details.slots.clear();
+    }
+    assert!(contains(&s, xy(10., 11.3)));
+}
+
+#[test]
+fn track_identity_cannot_alias_a_polygon() {
+    let mut s = board();
+    let id = Id::new_v4();
+    s.pcb.tracks.push(eda_model::Track {
+        id,
+        locked: false,
+        net_id: s.pcb.nets[0].id,
+        layer: Layer::BottomCopper,
+        width: 120000,
+        vertices: vec![at(5, 10), at(7, 10)],
+    });
+    let mut polygons = s.pcb.board.pours.polygons.clone();
+    polygons[0].id = id;
+    let mut engine = Engine::new(s.clone());
+    assert!(
+        engine
+            .execute(engine.revision(), Command::SetPolygons { polygons })
+            .is_err()
+    );
+    assert_eq!(engine.snapshot().pcb, s.pcb);
+}

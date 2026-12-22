@@ -57,6 +57,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
         Tab::Pcb => {
             include!(state.pcb.components);
             include!(state.pcb.tracks);
+            include!(state.pcb.board.pours.polygons);
             found.extend(
                 state
                     .pcb

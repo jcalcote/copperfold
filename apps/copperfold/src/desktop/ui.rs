@@ -5618,6 +5618,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if self.graphic_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
+            if self.polygon_pick(ui, &response, &view, &state) {
+                return;
+            }
             self.show_connection(&painter, &view, preview_pointer);
             if let Some(target) = copper_target {
                 let center = view.screen(target.position);
@@ -6845,6 +6848,9 @@ impl DesktopApp {
         if self.unwind_keys(ui) {
             return;
         }
+        if self.polygon_delete(ui) {
+            return;
+        }
         if self.primitive_keys(ui) || self.fixed_keys(ui) {
             return;
         }
@@ -6854,7 +6860,7 @@ impl DesktopApp {
         if self.port_keys(ui) {
             return;
         }
-        if self.mechanical_keys(ui) {
+        if !self.polygon_active() && self.mechanical_keys(ui) {
             return;
         }
         if self.graphic_keys(ui) {

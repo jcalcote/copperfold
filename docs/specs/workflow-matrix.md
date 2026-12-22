@@ -2134,3 +2134,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux copies and checks](../verification/retro-q03-channels.md). Reused IO on routed Power IO through a six-row transfer. Checked five physical packages per shared part, independent signal groups, physical report positions, original routing, isolated interface repair, unsafe partial-save BOM refusal and recovery.
 - Interaction. [Public reference inventory and boundaries](retro-q03-channels.md). Design and Sheet Actions chooser, Escape and right-click cancellation, parent save, Ctrl+click navigation, compiled tabs, Navigator → pin → PCB → back, context and project-wide synchronization, Project and project-context validation, ECO, dragging staged TP4_IO2, read-only feedback and Undo. Retiring saved channels and configurable physical naming remain separate work.
+
+### Q04 · LAY-005 positive pours · 2026-12-22
+
+- Design result. [Linux checks](../verification/retro-q04-pours.md) cover imported restrictions, island thresholds, pad and via contacts, cutouts, priority, DRC, independent film connectivity and saved rebuilds. Unsupported overlay restrictions stop before publication.
+- Interaction. [Public reference and differences](retro-q04-pours.md). X11 Place, Tools and context actions, vertex and draft feedback, closure, manager, visibility, shelf, repour and Undo on fixture copies. Unexercised alternatives and other platforms unverified. [DC-124 through DC-127](../plans/deferred-capabilities.md) retain broader editing, administration and pour policy gaps.

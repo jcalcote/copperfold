@@ -5,6 +5,14 @@ use eda_model::pcb::{Connect, Hatch, Polygon, PourMode, Zone};
 #[derive(Default)]
 pub(super) struct Manager {
     open: bool,
+    revision: Option<ProjectRevision>,
+    anchor: Option<Point>,
+    moving: bool,
+    paused: bool,
+    style: Option<CornerStyle>,
+    reverse: bool,
+    single: bool,
+    warning: String,
     draft: Option<Polygon>,
     drawing: bool,
     editing: bool,
@@ -239,7 +247,178 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
         });
     });
 }
+impl Manager {
+    fn selected(z: &Polygon, revision: Option<ProjectRevision>) -> Self {
+        Self {
+            draft: Some(z.clone()),
+            original: Some(z.clone()),
+            revision,
+            ..Default::default()
+        }
+    }
+}
+fn edge(points: &[Point], v: &View, pos: Pos2) -> Option<usize> {
+    (0..points.len()).find(|&i| {
+        primitive::segment_distance(
+            [
+                v.screen(points[i]),
+                v.screen(points[(i + 1) % points.len()]),
+            ],
+            pos,
+        ) < 6.
+    })
+}
+
 impl DesktopApp {
+    fn polygon_at<'a>(&self, s: &'a ProjectState, v: &View, pos: Pos2) -> Option<&'a Polygon> {
+        if !self.pick_layer(self.layer) {
+            return None;
+        }
+        let point = v.native(pos, 0.).into();
+        let fills = eda_engine::pours::fill(s);
+        s.pcb
+            .board
+            .pours
+            .polygons
+            .iter()
+            .rev()
+            .filter(|z| !z.shelved && z.layer == self.layer && self.allows(z.id))
+            .filter_map(|z| {
+                let boundary = edge(&z.outline, v, pos).is_some()
+                    || z.voids.iter().any(|r| edge(r, v, pos).is_some());
+                let hit = boundary
+                    || if matches!(z.zone, Zone::Pour(_)) {
+                        fills.iter().any(|i| {
+                            i.polygon == z.id
+                                && i.contours
+                                    .iter()
+                                    .filter(|ring| {
+                                        eda_engine::geometry::inside_polygon(
+                                            point,
+                                            &ring
+                                                .iter()
+                                                .map(|&[x, y]| eda_engine::geometry::P { x, y })
+                                                .collect::<Vec<_>>(),
+                                        )
+                                    })
+                                    .count()
+                                    % 2
+                                    == 1
+                        })
+                    } else {
+                        eda_engine::geometry::inside_polygon(
+                            point,
+                            &z.outline
+                                .iter()
+                                .copied()
+                                .map(Into::into)
+                                .collect::<Vec<_>>(),
+                        )
+                    };
+                hit.then_some((boundary, z))
+            })
+            .max_by_key(|(boundary, z)| (*boundary, z.priority))
+            .map(|(_, z)| z)
+    }
+    pub(super) fn polygon_delete(&mut self, ui: &egui::Ui) -> bool {
+        if self.tab != Tab::Pcb
+            || self.tool != Tool::Select
+            || self.polygon_active()
+            || self.polygons.open
+            || ui.ctx().egui_wants_keyboard_input()
+            || !ui.input(|i| i.key_pressed(egui::Key::Delete))
+        {
+            return false;
+        }
+        let Some(z) = self.state.as_ref().and_then(|s| {
+            s.pcb.board.pours.polygons.iter().find(|z| {
+                Some(z.id) == self.selection.single()
+                    && !z.shelved
+                    && self.pick_layer(z.layer)
+                    && self.allows(z.id)
+            })
+        }) else {
+            return false;
+        };
+        self.polygons = Manager::selected(z, self.revision);
+        self.apply_polygon(true);
+        true
+    }
+    pub(super) fn polygon_pick(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        v: &View,
+        s: &ProjectState,
+    ) -> bool {
+        let drag = r.drag_started_by(egui::PointerButton::Primary);
+        if !(drag || r.clicked())
+            || self.tool != Tool::Select
+            || self.dragging
+            || self.polygons.open
+            || self.pcb_ui.setting_origin
+            || self.pcb_ui.pickup.command.is_some()
+            || self.pcb_ui.pickup.connection.is_some()
+            || s.pcb.board.pours.polygons.is_empty()
+        {
+            return false;
+        }
+        let Some(pos) = (if drag {
+            ui.input(|i| i.pointer.press_origin())
+        } else {
+            r.hover_pos()
+        }) else {
+            return false;
+        };
+        let Some(z) = self.polygon_at(s, v, pos) else {
+            return false;
+        };
+        if !self.pick_candidates(s, v, pos).is_empty() {
+            return false;
+        }
+        let selected = self.selection.single() == Some(z.id);
+        let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        let corner = z
+            .outline
+            .iter()
+            .position(|&a| v.screen(a).distance(pos) < 8.);
+        if drag && !selected && !ctrl {
+            return false;
+        }
+        self.selection.replace(Some(z.id));
+        self.status = format!(
+            "{} · Drag body or vertex · Ctrl+edge inserts · Double-click for Properties",
+            z.name
+        );
+        if r.double_clicked() {
+            self.polygons = Manager::selected(z, self.revision);
+            self.polygons.open = true;
+        } else if ctrl
+            && corner.is_none()
+            && let Some(i) = edge(&z.outline, v, pos)
+        {
+            self.polygons = Manager::selected(z, self.revision);
+            self.polygons
+                .draft
+                .as_mut()
+                .unwrap()
+                .outline
+                .insert(i + 1, v.native(pos, self.grid));
+            self.polygons.editing = true;
+            self.polygons.vertex = drag.then_some(i + 1);
+            self.status = "Drag new corner · Right-click finishes · Esc cancels".into();
+        } else if drag {
+            self.polygons = Manager::selected(z, self.revision);
+            self.polygons.editing = true;
+            self.polygons.vertex = corner;
+            if corner.is_none() {
+                self.polygons.anchor = Some(v.native(pos, self.grid));
+            }
+            self.status = "Release to position · Right-click finishes · Esc cancels".into();
+        }
+        true
+    }
+
     pub(super) fn polygon_place(&mut self, ui: &mut egui::Ui) {
         self.fixed_menu(ui);
         self.graphic_menu(ui);
@@ -302,6 +481,7 @@ impl DesktopApp {
                 z.name = label.into();
                 self.polygons = Manager {
                     open: true,
+                    revision: self.revision,
                     draft: Some(z),
                     ..Default::default()
                 };
@@ -318,15 +498,28 @@ impl DesktopApp {
         }
     }
     pub(super) fn polygon_tools(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Polygon Manager…").clicked() {
+        if ui.button("Polygon Manager…").clicked() && !self.polygons.open {
             self.reset_editor_interaction();
-            self.polygons = Manager {
-                open: true,
-                ..Default::default()
-            };
+            self.polygons.open = true;
+            self.polygons.revision = self.revision;
             ui.close();
         }
         self.copper_button(ui, copper::Mode::Inspect, "Islands and Pour Order…", None);
+        let selected = self.state.as_ref().is_some_and(|s| {
+            s.pcb
+                .board
+                .pours
+                .polygons
+                .iter()
+                .any(|z| Some(z.id) == self.selection.single())
+        });
+        if ui
+            .add_enabled(selected, egui::Button::new("Repour Selected"))
+            .clicked()
+        {
+            self.repour();
+            ui.close();
+        }
         if ui.button("Repour All").clicked() {
             self.repour();
             ui.close();
@@ -351,7 +544,9 @@ impl DesktopApp {
             return;
         };
         let mut polygons = s.pcb.board.pours.polygons.clone();
-        if polygons.iter().find(|p| p.id == z.id) != self.polygons.original.as_ref() {
+        if self.polygons.revision != self.revision
+            || polygons.iter().find(|p| p.id == z.id) != self.polygons.original.as_ref()
+        {
             self.status = "Polygon changed · reopen Polygon Manager".into();
             self.polygons = Manager::default();
             return;
@@ -364,7 +559,13 @@ impl DesktopApp {
             return;
         }
         if !delete && !eda_engine::board_shape::valid_outline(&z.outline) {
-            self.status = "Invalid polygon · Backspace removes the last corner".into();
+            self.status =
+                "Invalid polygon · Correct corners or press Backspace while drawing".into();
+            return;
+        }
+        if !delete && self.polygons.original.as_ref() == Some(&z) {
+            self.polygons = Manager::default();
+            self.status = "Polygon unchanged".into();
             return;
         }
         let check_fill = !delete && !z.shelved && matches!(z.zone, Zone::Pour(_));
@@ -378,6 +579,7 @@ impl DesktopApp {
         }
         if self.execute_result(Command::SetPolygons { polygons }) {
             self.polygons = Manager::default();
+            self.selection.replace((!delete).then_some(id));
             self.status = if check_fill && self.state.as_ref().is_some_and(|s| {
                 !eda_engine::pours::fill(s).iter().any(|i| i.polygon == id)
             }) {
@@ -385,6 +587,13 @@ impl DesktopApp {
             } else {
                 "Polygons updated · copper repoured"
             }.into();
+        } else {
+            self.polygons.warning = self.status.clone();
+            if self.polygons.drawing {
+                self.polygons.drawing = false;
+                self.polygons.paused = true;
+                self.polygons.open = true;
+            }
         }
     }
     pub(super) fn polygon_window(&mut self, ctx: &egui::Context) {
@@ -397,15 +606,31 @@ impl DesktopApp {
         let manager = &mut self.polygons;
         surface::tool("Polygon Manager").vscroll(true)
             .open(&mut open)
-            .default_width(440.)
+            .default_width(460.)
+            .default_height((ctx.content_rect().height()-120.).clamp(260.,680.))
             .resizable(true)
             .show(ctx, |ui| {
                 let all = &s.pcb.board.pours.polygons;
                 let fills = eda_engine::pours::fill(s);
-                if manager.original == manager.draft && ui.button("Review islands, order and via fields…").clicked() {
+                if ui.add_enabled(manager.original == manager.draft,
+                    egui::Button::new("Review islands, order and via fields…")).clicked() {
                     action = "review";
                 }
 
+                if manager.revision != self.revision && manager.draft.is_some() {
+                    manager.warning = "Project changed · Cancel and reopen to refresh".into();
+                }
+                ui.horizontal(|ui| {
+                    if manager.original.is_some() && ui.button("Repour Selected").clicked() {
+                        action = "repour";
+                    }
+                    if ui.button("Repour All").clicked() {
+                        action = "repour";
+                    }
+                });
+                ui.add(egui::Label::new(egui::RichText::new(
+                    if manager.warning.is_empty() { " " } else { &manager.warning }
+                ).color(Color32::LIGHT_RED)).truncate());
                 if manager.draft.is_none() && all.is_empty() {
                     ui.label("Use Place → Polygon Pour to draw an outline.");
                 }
@@ -451,6 +676,12 @@ impl DesktopApp {
                                 )
                                 .clicked()
                             {
+                                if manager.original != manager.draft {
+                                    manager.warning = "Apply or Cancel your changes before selecting another row".into();
+                                    continue
+                                }
+                                manager.revision = self.revision;
+                                manager.warning.clear();
                                 manager.draft = Some(z.clone());
                                 manager.original = Some(z.clone());
                             }
@@ -458,17 +689,12 @@ impl DesktopApp {
                     });
                 if let Some(z) = &mut manager.draft {
                     ui.separator();
-                    settings(ui, z, s);
-                    if let Some(error) = z.pattern_error() {
-                        ui.colored_label(Color32::LIGHT_RED, error);
-                    } else if z.pattern.mode == PourMode::Hatched && z.pattern.track_width >= z.pattern.grid_size {
-                        ui.label("Grid spacing is at or below track width. The interior will be solid.");
-                    } else if z.pattern.mode != PourMode::Solid && z.remove_dead {
-                        ui.label("Remove dead copper hides any outline or mesh without a same-net contact.");
-                    }
-                    ui.separator();
                     ui.horizontal(|ui| {
-                        if manager.original.is_none() && z.outline.is_empty() {
+                        if manager.paused {
+                            if ui.button("Resume Placement").clicked() {
+                                action = "draw";
+                            }
+                        } else if manager.original.is_none() && z.outline.is_empty() {
                             if ui.button("Start Placement").clicked() {
                                 action = "draw";
                             }
@@ -491,8 +717,14 @@ impl DesktopApp {
                             action = "cancel";
                         }
                     });
-                } else if ui.button("Repour All").clicked() {
-                    action = "repour";
+                    settings(ui, z, s);
+                    if let Some(error) = z.pattern_error() {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                    } else if z.pattern.mode == PourMode::Hatched && z.pattern.track_width >= z.pattern.grid_size {
+                        ui.label("Grid spacing is at or below track width. The interior will be solid.");
+                    } else if z.pattern.mode != PourMode::Solid && z.remove_dead {
+                        ui.label("Remove dead copper hides any outline or mesh without a same-net contact.");
+                    }
                 }
             });
         if !open || action == "cancel" {
@@ -506,6 +738,8 @@ impl DesktopApp {
             }
             "draw" | "edit" => {
                 manager.open = false;
+                manager.paused = false;
+                let layer = manager.draft.as_ref().unwrap().layer;
                 manager.drawing = action == "draw";
                 manager.editing = !manager.drawing;
                 self.status = if manager.drawing {
@@ -514,6 +748,7 @@ impl DesktopApp {
                     "Drag corners · Click edge to insert · Delete hovered corner · Right-click finishes · Esc cancels"
                 }
                 .into();
+                self.activate_layer(layer);
             }
             "apply" | "delete" => self.apply_polygon(action == "delete"),
             "repour" => self.repour(),
@@ -557,29 +792,10 @@ impl DesktopApp {
                         _ => None,
                     };
                     self.polygons.copper_context = handle.map(RouteHandle::id);
-                    self.polygons.context = r.hover_pos().and_then(|at| {
-                        let point = v.native(at, 0.001);
-                        s.pcb
-                            .board
-                            .pours
-                            .polygons
-                            .iter()
-                            .filter(|z| {
-                                self.allows(z.id)
-                                    && !z.shelved
-                                    && z.layer == self.layer
-                                    && eda_engine::geometry::inside_polygon(
-                                        point.into(),
-                                        &z.outline
-                                            .iter()
-                                            .copied()
-                                            .map(Into::into)
-                                            .collect::<Vec<_>>(),
-                                    )
-                            })
-                            .max_by_key(|z| z.priority)
-                            .map(|z| z.id)
-                    });
+                    self.polygons.context = r
+                        .hover_pos()
+                        .and_then(|at| self.polygon_at(s, v, at))
+                        .map(|z| z.id);
                 }
                 self.drc_cursor(ui, r, v);
                 r.context_menu(|ui| {
@@ -653,7 +869,7 @@ impl DesktopApp {
                                 self.copper_button(ui, mode, text, Some(z.id));
                             }
                             for label in [
-                                "Properties…",
+                                "Properties…","Polygon Manager…","Edit Vertices","Move Polygon","Delete",
                                 "Repour Selected",
                                 if z.shelved { "Restore" } else { "Shelve" },
                             ] {
@@ -662,17 +878,22 @@ impl DesktopApp {
                                     if label == "Repour Selected" {
                                         self.repour();
                                     } else {
-                                        self.polygons = Manager {
-                                            open: true,
-                                            draft: Some(z.clone()),
-                                            original: Some(z.clone()),
-                                            ..Default::default()
-                                        };
-                                        if label != "Properties…" {
-                                            if let Some(q) = &mut self.polygons.draft {
-                                                q.shelved = !q.shelved;
+                                        let anchor=self.selection.wire_context.map(|pos|v.native(pos,self.grid));
+                                        self.selection.replace(Some(z.id));
+                                        self.polygons=Manager::selected(z,self.revision);
+                                        match label {
+                                            "Properties…"|"Polygon Manager…"=>self.polygons.open=true,
+                                            "Edit Vertices"|"Move Polygon"=>{
+                                                self.polygons.editing=true;
+                                                self.polygons.moving=label=="Move Polygon";
+                                                if self.polygons.moving{self.polygons.anchor=anchor;}
+                                                self.status=if self.polygons.moving{"Click to place · Esc to cancel"}else{"Drag corners · Ctrl+edge inserts · Delete hovered corner · Right-click finishes · Esc cancels"}.into();
                                             }
-                                            self.apply_polygon(false);
+                                            "Delete"=>self.apply_polygon(true),
+                                            _=>{
+                                                self.polygons.draft.as_mut().unwrap().shelved = !z.shelved;
+                                                self.apply_polygon(false);
+                                            }
                                         }
                                     }
                                 }
@@ -683,6 +904,9 @@ impl DesktopApp {
             }
             return false;
         }
+        // The interactive branch returns before the normal component pass.
+        // Paint lands and component artwork beneath the draft and handles.
+        draw_pcb_components(p, s, v, &self.selection, self.pcb_options());
         let m = &mut self.polygons;
         let Some(z) = &mut m.draft else {
             return false;
@@ -696,23 +920,86 @@ impl DesktopApp {
         }
         let cursor = r.hover_pos().map(|pos| v.native(pos, self.grid));
         let mut finish = r.secondary_clicked() || esc;
+        let mut preview = vec![];
+        let mut ghost = None;
         if m.drawing {
+            if key(egui::Key::Tab) {
+                m.paused = true;
+                m.drawing = false;
+                m.open = true;
+                return true;
+            }
+            let style = m.style.get_or_insert(CornerStyle::Track45);
+            if key(egui::Key::Space) {
+                if ui.input(|i| i.modifiers.shift) {
+                    *style = style.next();
+                } else {
+                    m.reverse = !m.reverse;
+                }
+            }
+            if key(egui::Key::Num1) {
+                m.single = !m.single;
+            }
             if key(egui::Key::Backspace) {
                 z.outline.pop();
             }
-            if (r.clicked() || key(egui::Key::Enter))
-                && let Some(at) = cursor
-            {
-                if z.outline.len() >= 3 && z.outline.first() == Some(&at) {
-                    finish = true;
-                } else if z.outline.last() != Some(&at) {
-                    z.outline.push(at);
+            if let Some(at) = cursor {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                p.circle_stroke(v.screen(at), 5., Stroke::new(1., Color32::WHITE));
+                p.text(
+                    v.screen(at) + Vec2::new(12., 10.),
+                    egui::Align2::LEFT_TOP,
+                    format!(
+                        "{} · {} · Shift+Space mode · Space bend · 1 edges · Tab properties",
+                        style.label(),
+                        if m.single { "One edge" } else { "Two edges" }
+                    ),
+                    egui::FontId::proportional(12.),
+                    Color32::WHITE,
+                );
+                let closing = z.outline.len() >= 3 && z.outline.first() == Some(&at);
+                preview = if closing || finish {
+                    vec![]
+                } else if let Some(&last) = z.outline.last() {
+                    corner_path(last, at, *style, !m.reverse)
+                } else {
+                    vec![at]
+                };
+                if m.single && preview.len() == 2 {
+                    ghost = preview.pop();
+                }
+                if r.clicked() || key(egui::Key::Enter) {
+                    if closing {
+                        finish = true;
+                    } else {
+                        z.outline.append(&mut preview);
+                    }
                 }
             }
             if finish && z.outline.len() < 3 {
                 self.polygons = Manager::default();
                 self.status = "Polygon placement cancelled".into();
                 return true;
+            }
+        } else if let Some(anchor) = m.anchor {
+            if let (Some(at), Some(original)) = (cursor, &m.original) {
+                for (q, a) in z
+                    .outline
+                    .iter_mut()
+                    .chain(z.voids.iter_mut().flatten())
+                    .zip(
+                        original
+                            .outline
+                            .iter()
+                            .chain(original.voids.iter().flatten()),
+                    )
+                {
+                    *q = Point::new(a.x + at.x - anchor.x, a.y + at.y - anchor.y);
+                }
+                finish |= m.moving && (r.clicked() || key(egui::Key::Enter));
+            }
+            if !m.moving && r.drag_stopped() {
+                m.anchor = None;
             }
         } else {
             if let Some(pos) = r.hover_pos() {
@@ -761,16 +1048,26 @@ impl DesktopApp {
         for &q in &path {
             p.circle_filled(q, 4., Color32::WHITE);
         }
-        if m.drawing
-            && let Some(at) = cursor
-        {
-            path.push(v.screen(at));
+        path.extend(preview.iter().map(|&a| v.screen(a)));
+        if let (Some(q), Some(last)) = (ghost, path.last()) {
+            p.line_segment([*last, v.screen(q)], Stroke::new(1., Color32::LIGHT_GRAY));
         }
-        if path.len() > 1 {
+        for ring in &z.voids {
             p.add(egui::Shape::closed_line(
-                path,
+                ring.iter().map(|&a| v.screen(a)).collect(),
                 Stroke::new(2., Color32::YELLOW),
             ));
+        }
+        if path.len() > 1 {
+            let points: Vec<_> = z.outline.iter().chain(&preview).copied().collect();
+            let invalid = points.len() >= 3 && !eda_engine::board_shape::valid_outline(&points);
+            let color = if invalid {
+                Color32::LIGHT_RED
+            } else {
+                Color32::YELLOW
+            };
+            p.line_segment([path[0], *path.last().unwrap()], Stroke::new(1., color));
+            p.add(egui::Shape::line(path, Stroke::new(2., color)));
         }
         if finish {
             self.apply_polygon(false);
@@ -806,7 +1103,12 @@ impl DesktopApp {
                 .iter()
                 .filter(|z| !z.shelved && z.layer == layer)
             {
-                let color = if matches!(z.zone, Zone::Pour(_)) {
+                let color = if self.selection.single() == Some(z.id) && z.layer == self.layer {
+                    for &a in &z.outline {
+                        p.circle_filled(v.screen(a), 4., Color32::YELLOW);
+                    }
+                    Color32::YELLOW
+                } else if matches!(z.zone, Zone::Pour(_)) {
                     pcb_copper_color(layer)
                 } else {
                     Color32::LIGHT_RED
@@ -823,5 +1125,101 @@ impl DesktopApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn polygon_placement_pause_and_stale_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pours.edaproj");
+        let initial = eda_engine::fixture::empty_project("Pour");
+        eda_format::project_io::save_all(&path, &initial).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.select_tab(Tab::Pcb);
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.));
+        let frame = |app: &mut DesktopApp, pos: Pos2, key: egui::Key, shift| {
+            let modifiers = egui::Modifiers {
+                shift,
+                ..Default::default()
+            };
+            for pressed in [true, false] {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events: vec![
+                            egui::Event::ModifiersChanged(modifiers),
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.editor_keys(ui);
+                        app.editor(ui);
+                    },
+                )
+                .textures_delta
+                .clear();
+            }
+        };
+        let a = Pos2::new(300., 300.);
+        let b = Pos2::new(550., 450.);
+        frame(&mut app, a, egui::Key::Escape, false);
+        app.polygons = Manager {
+            drawing: true,
+            revision: app.revision,
+            draft: Some(Polygon::new(app.layer, Zone::Cutout, vec![])),
+            ..Default::default()
+        };
+        frame(&mut app, a, egui::Key::Enter, false);
+        frame(&mut app, b, egui::Key::Space, true);
+        frame(&mut app, b, egui::Key::Num1, false);
+        frame(&mut app, b, egui::Key::Enter, false);
+        let before = app.polygons.draft.clone().unwrap().outline;
+        assert!(app.polygons.single);
+        assert!(!app.pcb_ui.outline.planning);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].y, before[1].y);
+        frame(&mut app, b, egui::Key::Tab, false);
+        assert!(app.polygons.paused && app.polygons.open);
+        assert_eq!(app.polygons.draft.as_ref().unwrap().outline, before);
+        app.polygons.open = false;
+        app.polygons.paused = false;
+        app.polygons.drawing = true;
+        frame(&mut app, b, egui::Key::Enter, false);
+        frame(&mut app, Pos2::new(a.x, b.y), egui::Key::Enter, false);
+        frame(&mut app, a, egui::Key::Enter, false);
+        let z = &app.state.as_ref().unwrap().pcb.board.pours.polygons[0];
+        assert_eq!(z.outline.len(), 4);
+        app.polygons = Manager::selected(z, app.revision);
+        app.polygons.draft.as_mut().unwrap().name = "New".into();
+        let draft = app.polygons.draft.clone();
+        app.repour();
+        assert_eq!(app.polygons.draft, draft);
+        assert_eq!(app.polygons.revision, app.revision);
+        app.change_history(false);
+        app.apply_polygon(false);
+        assert!(app.status.contains("reopen"));
+        assert!(
+            app.client
+                .snapshot()
+                .unwrap()
+                .pcb
+                .board
+                .pours
+                .polygons
+                .is_empty()
+        );
     }
 }

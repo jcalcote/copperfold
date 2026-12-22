@@ -185,7 +185,11 @@ async fn run() -> anyhow::Result<()> {
             if command == "project" && action == "import-kicad-pours" =>
         {
             let mut state = eda_format::project_io::load_project(native.as_ref())?;
-            eda_engine::kicad_project::import_pours(&mut state, source.as_ref())?;
+            for note in
+                eda_engine::kicad_project::import_pours_with_notices(&mut state, source.as_ref())?
+            {
+                eprintln!("{note}");
+            }
             let fills = eda_engine::pours::fill(&state);
             println!(
                 "{} polygons, {} islands. Imported board minima, default clearance and supported internal pad rules. Review other constraints separately.",

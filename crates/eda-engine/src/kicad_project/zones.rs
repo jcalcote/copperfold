@@ -266,3 +266,155 @@ pub(super) fn read(
     }
     Ok(())
 }
+
+// The overlay keeps the native routing policy. Fail closed when a source
+// condition cannot be expressed by its single Default and footprint gaps.
+pub(super) fn validate_policy(settings: &serde_json::Value, doc: &Node) -> Result<()> {
+    let classes = settings["classes"].as_array().context("Missing classes")?;
+    ensure!(
+        classes.iter().filter(|c| c["name"] == "Default").count() == 1,
+        "Ambiguous Default class"
+    );
+    for c in classes {
+        ensure!(
+            c["name"] == "Default"
+                || c["nets"].is_null()
+                || c["nets"].as_array().is_some_and(Vec::is_empty),
+            "Assigned non-Default net class requires full import"
+        );
+    }
+    let assignments = &settings["netclass_assignments"];
+    ensure!(
+        assignments.is_null()
+            || assignments
+                .as_object()
+                .is_some_and(|a| a.values().all(|v| v == "Default"
+                    || v.as_array()
+                        .is_some_and(|l| l.iter().all(|x| x == "Default")))),
+        "Unsupported net class assignments"
+    );
+    let patterns = &settings["netclass_patterns"];
+    ensure!(
+        patterns.is_null()
+            || patterns
+                .as_array()
+                .is_some_and(|a| a.iter().all(|v| v["netclass"] == "Default")),
+        "Unsupported net class patterns"
+    );
+    for entry in doc.items().iter().skip(1) {
+        match entry.atom(0)? {
+            "version" if entry.atom(1)? == "1" => (),
+            "rule" => {
+                let c = entry.one("constraint")?;
+                ensure!(
+                    entry.items().len() == 4
+                        && c.items().len() == 3
+                        && !entry.scalar("condition")?.is_empty()
+                        && !c.scalar("min")?.is_empty(),
+                    "Unsupported custom clearance rule"
+                );
+            }
+            _ => bail!("Unsupported KiCad rule file entry"),
+        }
+    }
+    Ok(())
+}
+
+/// Standalone transfers don't import footprints or routed objects. Local
+/// copper rules on those records cannot safely be assumed to match the target.
+pub(super) fn validate_inline_rules(pcb: &Node) -> Result<()> {
+    for node in pcb.items().iter().skip(1) {
+        if node.atom(0).ok() == Some("zone") {
+            continue;
+        }
+        reject_local_rule(node)?;
+    }
+    Ok(())
+}
+
+fn reject_local_rule(node: &Node) -> Result<()> {
+    if let Ok(
+        tag @ ("net_class"
+        | "netclass"
+        | "add_net"
+        | "rule"
+        | "zone"
+        | "keepout"
+        | "zone_connect"
+        | "clearance"
+        | "zone_clearance"
+        | "trace_clearance"
+        | "trace_min"
+        | "copper_edge_clearance"
+        | "hole_clearance"
+        | "thermal_gap"
+        | "thermal_width"
+        | "thermal_bridge_width"
+        | "thermal_bridge_angle"
+        | "zone_layer_connections"),
+    ) = node.atom(0)
+    {
+        bail!(
+            "Unsupported inline {tag} in standalone zone transfer. Use full project import and review the local rules"
+        );
+    }
+    for field in node.items().iter().skip(1) {
+        if matches!(field, Node::List(_)) {
+            reject_local_rule(field)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_overlay(z: &Node) -> Result<()> {
+    ensure!(
+        z.children("layer").count() + z.children("layers").count() == 1
+            && z.children("polygon").count() == 1
+            && z.children("keepout").count() <= 1,
+        "Ambiguous zone geometry"
+    );
+    if z.children("layer").next().is_some() {
+        z.scalar("layer")?;
+    }
+    if z.children("keepout").next().is_some() {
+        return Ok(());
+    }
+    ensure!(
+        !layout::copper_locked(z)?,
+        "Locked zone cannot transfer as editable copper"
+    );
+    if z.children("priority").next().is_some() {
+        z.scalar("priority")?.parse::<i32>()?;
+    }
+    let fill = z.one("fill")?;
+    ensure!(
+        fill.children("smoothing").next().is_none() || fill.scalar("smoothing")? == "none",
+        "Zone corner smoothing requires review"
+    );
+    for key in ["mode", "island_removal_mode"] {
+        if fill.children(key).next().is_some() {
+            fill.scalar(key)?;
+        }
+    }
+    if fill.children("island_area_min").next().is_some() {
+        let area = fill.scalar("island_area_min")?.parse::<f64>()? / 0.00000254f64.powi(2);
+        ensure!(area >= 0. && area < i64::MAX as f64, "Invalid island area");
+    }
+    let cp = z.one("connect_pads")?;
+    ensure!(
+        cp.items().len() == 2 + usize::from(cp.atom(1).is_ok()),
+        "Ambiguous pad connection"
+    );
+    for (node, key) in [
+        (cp, "clearance"),
+        (z, "min_thickness"),
+        (fill, "thermal_gap"),
+        (fill, "thermal_bridge_width"),
+    ] {
+        ensure!(
+            node.scalar(key)?.parse::<f64>()? >= 0.,
+            "Invalid zone {key}"
+        );
+    }
+    Ok(())
+}
