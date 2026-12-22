@@ -1403,6 +1403,7 @@ impl DesktopApp {
         self.flow.active = None;
         if self.tab == Tab::Pcb {
             self.pcb_grid = self.grid;
+            self.mechanical.navigation.reset();
         }
         if self.tab != tab || self.documents.tabs.is_empty() {
             let linked = (self.preferences.cross_select
@@ -2323,11 +2324,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             });
             ui.menu_button("View", |ui| {self.full_button(ui);
                 if let Some(e)=self.active_drawing(){e.view_menu(ui);}
-                if active && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
+                if active && !self.viewing_3d() && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
                 if active && self.tab==Tab::Pcb {if ui.button("Board Planning Mode    1").clicked(){self.mode(false);self.pcb_ui.outline.planning=true;ui.close();}for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
                 if active && self.tab==Tab::Pcb{
                     if self.mechanical.active{ui.menu_button("3D View Control",|ui|self.mechanical.orientations(ui));}
-                    ui.menu_button("Connections",|ui|{
+                    else {ui.menu_button("Connections",|ui|{
                         for (label,show,part) in [("Show Net",true,false),("Hide Net",false,false),("Show Component",true,true),("Hide Component",false,true)]{
                             if ui.button(label).clicked(){self.reset_editor_interaction();self.pcb_ui.pickup.connection=Some((show,part));self.status="Click target or empty space to choose · right-click ends".into();ui.close();}
                         }
@@ -2344,13 +2345,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 ui.close();
                             }
                         }
-                    });
+                    });}
                 }
                 ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
                 if active && self.tab.is_design() {
                     self.zoom_menu(ui);
                 }
-                if active && self.tab.is_design() && ui.button("Jump…    J").clicked() {
+                if active && self.tab.is_design() && !self.viewing_3d() && ui.button("Jump…    J").clicked() {
                     self.open_jump();
                     ui.close();
                 }
@@ -2380,6 +2381,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 if active && self.tab == Tab::Pcb && ui.button("View Configuration  (L)").clicked()
                 {
+                    self.pcb_ui.view_options = false;
                     self.reveal(PanelTab::View);
                     ui.close();
                 }
@@ -2680,13 +2682,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn view_settings(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.pcb_ui.view_options, false, "Layers & Colors");
+            ui.selectable_value(&mut self.pcb_ui.view_options, true, "View Options");
+        });
         if self.pcb_ui.view_options {
-            ui.heading("View Options");
-            if ui.button("Layers & Colors").clicked() {
-                self.pcb_ui.view_options = false;
+            ui.heading("General Settings");
+            let mut active = self.mechanical.active;
+            if ui.checkbox(&mut active, "3D").changed() {
+                self.mode(active);
+            }
+            self.mechanical.display_options(ui);
+            if active {
+                return;
             }
         } else {
-            ui.heading("Layers & Colors");
             ui.horizontal(|ui| {
                 ui.color_edit_button_srgba(&mut self.board_color);
                 ui.label("Board area");
@@ -7493,7 +7503,7 @@ impl eframe::App for DesktopApp {
                 self.preferences.iec_symbols,
             )
         });
-        if self.mechanical.gpu.is_none() {
+        if self.mechanical.gpu.is_none() && std::env::var_os("COPPERFOLD_3D_SOFTWARE").is_none() {
             self.mechanical.gpu = frame.wgpu_render_state().cloned();
         }
         // Keep the displayed transaction pinned through a press/release

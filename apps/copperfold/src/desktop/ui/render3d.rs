@@ -1,9 +1,12 @@
 //! Shared camera for the GPU board viewport and standalone software previews.
 mod gpu;
+mod navigation;
 use super::*;
 use eda_engine::mechanical::{Bounds, Layer, Surface, V};
+pub(super) use navigation::Navigation;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Camera {
+    pub roll: f64,
     pub yaw: f64,
     pub tilt: f64,
     pub pan: Vec2,
@@ -16,6 +19,7 @@ pub(super) struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self {
+            roll: 0.,
             yaw: std::f64::consts::FRAC_PI_4,
             tilt: (1. / 3f64.sqrt()).acos(),
             pan: Vec2::ZERO,
@@ -51,12 +55,11 @@ impl Transform {
         let scale = 0.78
             * c.zoom
             * (w as f64 / x.max(span * 0.35)).min(h as f64 / y.max(z).max(span * 0.35));
-        let (s, k) = c.yaw.sin_cos();
-        let (a, d) = c.tilt.sin_cos();
+        let [right, up, front] = c.axes();
         // Embedded previews stay inside the document viewport as they orbit.
         let scale = if c.embedded {
-            let dx = x * k.abs() + y * s.abs();
-            let dy = (x * s.abs() + y * k.abs()) * d.abs() + z * a.abs();
+            let dx = dot(right.map(f64::abs), [x, y, z]);
+            let dy = dot(up.map(f64::abs), [x, y, z]);
             0.85 * c.zoom * (w as f64 / dx.max(0.01)).min(h as f64 / dy.max(0.01))
         } else {
             scale
@@ -68,9 +71,9 @@ impl Transform {
                 h as f64 / 2. + c.pan.y as f64,
                 0.,
             ],
-            right: [k, -s, 0.],
-            up: [s * d, k * d, a],
-            front: [-s * a, -k * a, d],
+            right,
+            up,
+            front,
             scale,
             lens: if c.perspective { 0.36 / span } else { 0. },
         }
@@ -91,7 +94,7 @@ impl Transform {
         let [x, y] = [at.x as f64, at.y as f64];
         let zero = self.world([x, y, 0.]);
         let slope = self.front[2] + self.lens * self.center[2];
-        if slope.abs() > 1e-6 {
+        if self.front[2].abs() > 1e-6 && slope.abs() > 1e-6 {
             let q = self.world([x, y, -zero[2] / slope]);
             if (0..2).all(|i| (b[0][i]..=b[1][i]).contains(&q[i])) {
                 return q;
@@ -111,6 +114,8 @@ impl Transform {
     }
 }
 pub(super) struct Frame {
+    ratio: f32,
+    bounds: Bounds,
     size: [usize; 2],
     camera: Camera,
     t: Transform,
@@ -125,16 +130,6 @@ enum Backend {
     },
 }
 impl Frame {
-    pub fn fit(&self, c: &mut Camera, b: Bounds) {
-        let t = Transform::new(*c, b, self.size);
-        let span = sub(b[1], b[0]);
-        for (axis, size) in [(t.right, self.size[0]), (t.up, self.size[1])] {
-            let projected = dot(axis.map(f64::abs), span) * t.scale;
-            if projected > 0. {
-                c.zoom = c.zoom.min(0.86 * size as f64 / projected)
-            }
-        }
-    }
     pub fn renderer_name(&self) -> String {
         match &self.backend {
             Backend::Gpu(g) => g.adapter_name(),
@@ -215,6 +210,8 @@ impl Frame {
             size,
             camera: c,
             t,
+            bounds: b,
+            ratio: 1.,
             backend: Backend::Software {
                 z,
                 owners,
@@ -287,6 +284,7 @@ impl Frame {
             .then(|| (self.t.world([x as f64 + 0.5, y as f64 + 0.5, z]), owner))
     }
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) fn canvas(
     ui: &mut egui::Ui,
     c: &mut Camera,
@@ -294,95 +292,14 @@ pub(super) fn canvas(
     bounds: Bounds,
     surfaces: &[Surface],
     size: Vec2,
+    navigation: &mut Navigation,
     gpu: Option<&eframe::egui_wgpu::RenderState>,
 ) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let ratio = (1200. / size.x.max(size.y)).min(1.);
     let size = [size.x, size.y].map(|n| ((n * ratio) as usize).max(1));
-    let secondary = r.dragged_by(egui::PointerButton::Secondary);
-    if !secondary {
-        ui.data_mut(|d| d.remove::<V>(r.id.with("orbit_origin")));
-    }
-    let mut zoom = 0.;
-    if r.dragged() {
-        let delta = r.drag_delta();
-        if r.dragged_by(egui::PointerButton::Primary)
-            || (secondary && ui.input(|i| i.modifiers.shift))
-        {
-            let before = Transform::new(*c, bounds, size);
-            let anchor_id = r.id.with("orbit_origin");
-            let pivot = if secondary {
-                let origin = ui
-                    .input(|i| i.pointer.press_origin())
-                    .unwrap_or(rect.center());
-                let at = (origin - rect.min) * ratio;
-                ui.data_mut(|data| {
-                    if r.drag_started() || data.get_temp::<V>(anchor_id).is_none() {
-                        data.insert_temp(anchor_id, before.board_pivot(at, bounds));
-                    }
-                    data.get_temp::<V>(anchor_id).unwrap()
-                })
-            } else {
-                before.center
-            };
-            // Half a turn per viewport height, independent of render resolution.
-            let speed = std::f64::consts::PI / f64::from(rect.height().clamp(360., 1000.));
-            c.yaw += f64::from(delta.x) * speed;
-            c.tilt = (c.tilt + f64::from(delta.y) * speed)
-                .clamp(-std::f64::consts::PI, std::f64::consts::PI);
-            let shift = sub(
-                before.project(pivot),
-                Transform::new(*c, bounds, size).project(pivot),
-            );
-            c.pan += Vec2::new(shift[0] as f32, shift[1] as f32);
-        } else if secondary && ui.input(|i| i.modifiers.ctrl) {
-            zoom -= delta.y / 20.0;
-        } else {
-            c.pan += delta * ratio
-        }
-    }
-    if r.hovered() {
-        ui.input(|i| {
-            for e in &i.events {
-                if let egui::Event::MouseWheel {
-                    delta,
-                    modifiers,
-                    unit,
-                    ..
-                } = e
-                {
-                    let scale = match unit {
-                        egui::MouseWheelUnit::Point => 1.,
-                        egui::MouseWheelUnit::Line => 32.,
-                        egui::MouseWheelUnit::Page => rect.height(),
-                    };
-                    let d = *delta * scale;
-                    if modifiers.ctrl || modifiers.command {
-                        zoom += d.y / 32.
-                    } else if c.embedded {
-                        // The enclosing dialog owns wheel scrolling.
-                        continue;
-                    } else if modifiers.shift {
-                        c.pan.x += (d.y + d.x) * ratio
-                    } else {
-                        c.pan += d * ratio
-                    }
-                }
-            }
-            if i.key_pressed(egui::Key::PageUp) {
-                zoom += 1.
-            }
-            if i.key_pressed(egui::Key::PageDown) {
-                zoom -= 1.
-            }
-        });
-    }
-    if zoom != 0. {
-        let old = c.zoom;
-        c.zoom = (old * 1.14f64.powf(zoom as f64)).clamp(0.05, 100.);
-        let at = (r.hover_pos().unwrap_or(rect.center()) - rect.center()) * ratio;
-        c.pan = at + (c.pan - at) * (c.zoom / old) as f32;
-    }
+    navigation.prepare(c, bounds, size, ratio, surfaces);
+    navigation.input(ui, &r, c, bounds, size, ratio);
     if frame
         .as_ref()
         .is_none_or(|f| f.camera != *c || f.size != size)
@@ -402,6 +319,8 @@ pub(super) fn canvas(
                     size,
                     camera: *c,
                     t,
+                    ratio,
+                    bounds,
                     backend: Backend::Gpu(renderer),
                 }
             } else {
@@ -409,6 +328,7 @@ pub(super) fn canvas(
             },
         );
     }
+    frame.as_mut().unwrap().ratio = ratio;
     let id = match &frame.as_ref().unwrap().backend {
         Backend::Gpu(g) => g.id,
         Backend::Software { image, .. } => image.id(),
@@ -419,6 +339,7 @@ pub(super) fn canvas(
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
         Color32::WHITE,
     );
+    navigation.paint(ui, rect);
     r
 }
 

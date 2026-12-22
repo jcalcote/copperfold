@@ -14,7 +14,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 | T06 | 3cae5d5. Diagonal thermal and engineering readiness, native and source-control round trips. | Accepted locally |
 | T07 | 6b1db37, db2e0ea. Author and edit a symbol, footprint, body and SPICE model, reuse, links and ECO. DC-015, 016, 018, 051. | Accepted locally |
 | T08 | 76f5030. Inspect, associate, align and export mechanical assembly. DC-041 and 080. | Accepted locally |
-| T09 | e09ead7, 3e32312. 3D navigation, rendering, orbit performance, views and projections. | After T08 |
+| T09 | e09ead7, 3e32312. 3D navigation, rendering, orbit performance, views and projections. | Accepted locally |
 | T10 | 3956f4e, 43a1c54, eafc268. KiCad reference orientation, polygon import, editable board artwork, mask and copper output. | After T09 |
 | T11 | 9b8410f, c9db2a3. ERC/DRC coverage, rule inventory, batch verification and preview fixture. | After T10 |
 | T12 | 8c348c5, eebd17e. Reconcile delta, compatibility, linked models and extracted package rehearsal. | After T11 |
@@ -50,3 +50,7 @@ Baseline 3247163. [Contract](../specs/retro-t07-authoring.md) · [Evidence](../v
 ## T08 · Mechanical assembly
 
 Baseline 2f95ebc. [Contract](../specs/retro-t08-mechanical.md) · [Evidence](../verification/retro-t08-mechanical.md). Design returned at 3ca946ac, approved at 76669fdf after D1–4. Accepted 57f6e5ac after independent retest. Continue to T09.
+
+## T09 · 3D navigation
+
+Baseline 2ff370b. [Contract](../specs/retro-t09-views.md) · [Evidence](../verification/retro-t09-views.md). Design returned at a78805af and approved at 027ae311. Accepted 5ff5994b after independent retest. Continue to T10.

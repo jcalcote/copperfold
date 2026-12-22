@@ -49,6 +49,9 @@ impl Renderer {
         if count == 0 || count as u64 * 12 > device.limits().max_buffer_size {
             return None;
         }
+        if std::env::var_os("COPPERFOLD_3D_TRACE").is_some() {
+            eprintln!("3D upload and targets · {size:?} · {count} vertices");
+        }
         let mut vertices = Vec::with_capacity(count);
         let mut extent = 1.0f64;
         let mut batches = Vec::new();

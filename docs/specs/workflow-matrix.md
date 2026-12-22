@@ -2204,3 +2204,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux checks](../verification/retro-t08-mechanical.md). Independent STEP readback, KiCad XY comparison, removable provider sources, output population, shared model edits, restored originals, protected export and 4 to 6 mm opposing faces after repositioning. Bounds screening and mesh distance do not certify enclosure fit.
 - Interaction. [Reference and substitutions](retro-t08-mechanical.md). X11 PCB → 3, 3D Body, Checks, Ctrl+Z/Y, Reports → Measure 3D Objects, Ctrl+Enter, Q, Ctrl+C, Shift+C, Messages, vertex measurement, hide bodies, viewer and File exports. See evidence for remaining gaps and unverified alternates.
+
+### T09 · MEC-002 3D navigation · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t09-views.md). 194 synthetic component solids, both faces. Camera-only changes reused buffers. Resize rebuilt targets and moving C3 refreshed picks. Verified two pan scales, GPU path on software Vulkan and separate CPU raster fallback.
+- Interaction. [Reference and differences](retro-t09-views.md). X11 Shift sphere axes and rim, physical keypad and main row, Ctrl+F, View menu zoom and fit, L, Ctrl+D, View → Panels, Preferences restart, normal and transferred mode switches. Transfer normalizes to top for 2D. Physical GPU, other platforms and unlisted paths unverified.

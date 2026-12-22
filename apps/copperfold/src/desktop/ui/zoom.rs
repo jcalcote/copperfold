@@ -204,7 +204,35 @@ impl Navigation {
 }
 
 impl DesktopApp {
+    pub(super) fn viewing_3d(&self) -> bool {
+        self.tab == Tab::Pcb && self.mechanical.active
+    }
     pub(super) fn zoom_menu(&mut self, ui: &mut egui::Ui) {
+        if self.viewing_3d() {
+            for (label, key, factor) in [("Zoom In", "PgUp", 1.5), ("Zoom Out", "PgDn", 1. / 1.5)] {
+                if ui
+                    .add(egui::Button::new(label).shortcut_text(key))
+                    .clicked()
+                {
+                    self.mechanical.menu_zoom(factor);
+                    ui.close();
+                }
+            }
+            for (label, key) in [
+                ("Fit Document", ""),
+                ("Fit All Objects", "Ctrl+PgDn"),
+                ("Fit Board", ""),
+            ] {
+                if ui
+                    .add(egui::Button::new(label).shortcut_text(key))
+                    .clicked()
+                {
+                    self.mechanical.fit();
+                    ui.close();
+                }
+            }
+            return;
+        }
         for (label, centered) in [("Area", false), ("Around Point", true)] {
             if ui.button(label).clicked() {
                 self.navigation.region = Some(Region {
@@ -279,7 +307,8 @@ impl DesktopApp {
             let modal = surface::dialog(ctx, "zoom_choices").show(ctx, |ui| {
                 surface::title(ui, "Zoom", surface::Size::Form);
                 self.zoom_menu(ui);
-                if self.tab == Tab::Pcb && ui.button("Select…").clicked() {
+                if self.tab == Tab::Pcb && !self.mechanical.active && ui.button("Select…").clicked()
+                {
                     self.navigation.value = Some(String::new());
                     ui.close();
                 }
@@ -1310,5 +1339,61 @@ mod tests {
             assert!((scale / limit - reverse).abs() < 1e-5);
             assert!(app.pcb_camera.unwrap().center.is_finite());
         }
+    }
+
+    #[test]
+    fn mechanical_zoom_menu_never_queues_2d_navigation() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Pcb);
+        app.mode(true);
+        let ctx = egui::Context::default();
+        let draw = |app: &mut DesktopApp, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.zoom_menu(ui),
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + Vec2::splat(5.)))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let labels = draw(&mut app, vec![]);
+        for absent in [
+            "Area",
+            "Around Point",
+            "Selected Objects",
+            "Filtered Objects",
+            "Zoom Last",
+        ] {
+            assert!(!labels.contains_key(absent));
+        }
+        for label in [
+            "Zoom In",
+            "Zoom Out",
+            "Fit Document",
+            "Fit All Objects",
+            "Fit Board",
+        ] {
+            app.mechanical.navigation.fit = false;
+            let p = labels[label];
+            draw(
+                &mut app,
+                vec![egui::Event::PointerMoved(p), button(p, true)],
+            );
+            draw(&mut app, vec![button(p, false)]);
+            assert_eq!(app.mechanical.navigation.fit, label.starts_with("Fit"));
+            assert!(app.zoom_request.is_none() && app.fit_view.is_none());
+        }
+        app.mode(false);
+        assert!(app.zoom_request.is_none() && app.fit_view.is_none());
     }
 }

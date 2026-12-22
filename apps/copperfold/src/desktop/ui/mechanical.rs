@@ -19,6 +19,7 @@ pub(super) struct View3d {
     pending: Option<Receiver<Result<Scene, String>>>,
     frame: Option<Frame>,
     camera: Camera,
+    pub navigation: render3d::Navigation,
     variant: Option<Id>,
     rules: V,
     filter: String,
@@ -64,6 +65,7 @@ impl DesktopApp {
         if v.revision != Some(rev) {
             v.rules = mech::rules(s);
             v.frame = None;
+            v.navigation.reset();
             v.scene = None;
             v.measure.invalidate();
             v.revision = Some(rev);
@@ -84,7 +86,12 @@ impl DesktopApp {
         }
         if let Some(rx) = &v.pending {
             match rx.try_recv() {
-                Ok(Ok(scene)) => v.scene = Some(scene),
+                Ok(Ok(scene)) => {
+                    if v.scene.is_none() && v.camera == Camera::default() {
+                        v.navigation.fit = true;
+                    }
+                    v.scene = Some(scene);
+                }
                 Ok(Err(e)) => v.message = e,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ui.spinner();
@@ -98,6 +105,8 @@ impl DesktopApp {
         if v.scene.is_none() {
             ui.label(&v.message);
             if ui.button("2D Layout Mode").clicked() {
+                v.navigation.reset();
+                v.measure.start(Mode::Off);
                 v.active = false
             }
             return;
@@ -105,6 +114,8 @@ impl DesktopApp {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             if ui.button("2D   2").clicked() {
+                v.navigation.reset();
+                v.measure.start(Mode::Off);
                 v.active = false
             }
             if ui.button("Fit").clicked() {
@@ -135,15 +146,7 @@ impl DesktopApp {
                 .on_hover_text("Projection · independent of view orientation");
             v.measure.toolbar(ui);
             ui.menu_button("Layers", |ui| {
-                for (flag, label) in v.camera.show.iter_mut().zip([
-                    "Board",
-                    "Copper",
-                    "Solder mask",
-                    "Silkscreen",
-                    "Components",
-                ]) {
-                    ui.checkbox(flag, label);
-                }
+                v.layers(ui);
                 if let Some(frame) = &v.frame {
                     ui.separator();
                     ui.small(frame.renderer_name());
@@ -288,7 +291,13 @@ impl DesktopApp {
                     });
             });
         });
-        if v.visible != v.camera.show || v.revision.is_none() {
+        if v.revision.is_none() {
+            v.measure.invalidate();
+            v.frame = None;
+            ui.ctx().request_repaint();
+            return;
+        }
+        if v.visible != v.camera.show {
             v.measure.invalidate();
             v.visible = v.camera.show;
         }
@@ -297,6 +306,9 @@ impl DesktopApp {
         }
         v.measure.status(ui);
         v.camera.selected = self.selection.single();
+        v.navigation.blocked = v.editor.is_some()
+            || self.preferences_dialog.draft.is_some()
+            || self.show_project_options;
         let r = canvas(
             ui,
             &mut v.camera,
@@ -304,10 +316,11 @@ impl DesktopApp {
             scene.bounds,
             &scene.surfaces,
             ui.available_size().max(Vec2::splat(1.)),
+            &mut v.navigation,
             v.gpu.as_ref(),
         );
         let f = v.frame.as_ref().unwrap();
-        if v.editor.is_none()
+        if !v.navigation.blocked
             && !v.measure.interact(ui, &r, f, s, scene)
             && r.clicked()
             && let Some(p) = r.interact_pointer_pos()
@@ -400,8 +413,10 @@ impl DesktopApp {
             self.pcb_ui.outline.planning = false;
             self.reset_editor_interaction();
         }
+        self.mechanical.navigation.reset();
         self.mechanical.active = on;
         if !on {
+            self.mechanical.navigation.transfer = None;
             self.mechanical.editor = None;
             self.mechanical.measure.start(Mode::Off)
         }
@@ -410,7 +425,10 @@ impl DesktopApp {
         if self.tab != Tab::Pcb {
             return false;
         }
-        if ui.ctx().text_edit_focused() {
+        if ui.ctx().text_edit_focused()
+            || egui::Popup::is_any_open(ui.ctx())
+            || !ui.input(|i| i.focused)
+        {
             return self.mechanical.active;
         }
         if self.mechanical.editor.is_some() {
@@ -419,7 +437,49 @@ impl DesktopApp {
             }
             return true;
         }
-        if self.mechanical.active && self.mechanical.view_key(ui) {
+        if self.mechanical.active && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.mechanical.navigation.reset();
+        }
+        for (key, on) in [(egui::Key::Num3, true), (egui::Key::Num2, false)] {
+            if free::exact_key(ui, key, |m| m.ctrl && m.alt && !m.shift) {
+                if self.mechanical.active != on {
+                    if on {
+                        self.mechanical.navigation.transfer = self.pcb_camera;
+                    } else if let Some(frame) = &self.mechanical.frame {
+                        let (view, normalized) = frame.planar();
+                        self.pcb_camera = Some(view);
+                        if normalized {
+                            self.status = "2D uses top orientation · edge or off-board views use board center".into();
+                        }
+                    }
+                    self.mode(on);
+                }
+                return true;
+            }
+        }
+        if self.mechanical.active {
+            for (k, options) in [(egui::Key::L, false), (egui::Key::D, true)] {
+                if free::exact_key(ui, k, |m| m.ctrl == options && !m.alt && !m.shift) {
+                    self.pcb_ui.view_options = options;
+                    self.reveal(PanelTab::View);
+                    return true;
+                }
+            }
+            if free::exact_key(ui, egui::Key::F, |m| m.ctrl && !m.alt && !m.shift) {
+                self.mechanical.camera.orbit(0., PI, 0.);
+                return true;
+            }
+            if free::exact_key(ui, egui::Key::PageDown, |m| m.ctrl && !m.alt && !m.shift) {
+                self.mechanical.fit();
+                return true;
+            }
+        }
+        if self.mechanical.active
+            && self.mechanical.view_key(
+                ui,
+                self.preferences.scene_steps().unwrap_or([PI / 6., 12.7]),
+            )
+        {
             return true;
         }
         if !self.mechanical.active && self.tool == Tool::Route {
@@ -670,6 +730,7 @@ impl BodyEditor {
             bounds,
             &[surf],
             Vec2::new(ui.available_width(), 245.),
+            &mut render3d::Navigation::default(),
             None,
         );
         let f = self.frame.as_ref().unwrap();
@@ -747,7 +808,7 @@ impl Orientation {
             _ => return None,
         })
     }
-    fn angles(self, c: &Camera) -> (f64, f64) {
+    fn angles(self) -> (f64, f64) {
         let iso = (1. / 3f64.sqrt()).acos();
         match self {
             Top => (0., 0.),
@@ -759,31 +820,44 @@ impl Orientation {
             Isometric => (FRAC_PI_4, iso),
             Flipped => (FRAC_PI_4, PI - iso),
             Quarter => (FRAC_PI_2, 0.),
-            Orthogonal => {
-                let snap = |a: f64| (a / FRAC_PI_2).round() * FRAC_PI_2;
-                let (s, k) = c.tilt.sin_cos();
-                let yaw = snap(c.yaw);
-                let tilt = if k.abs() >= s.abs() * (c.yaw - yaw).cos() {
-                    if k < 0. { PI } else { 0. }
-                } else {
-                    FRAC_PI_2.copysign(s)
-                };
-                (yaw, tilt)
-            }
+            Orthogonal => unreachable!("snap uses all three axes"),
         }
     }
 }
 impl View3d {
+    fn layers(&mut self, ui: &mut egui::Ui) {
+        for (flag, label) in self.camera.show.iter_mut().zip([
+            "Board substrate",
+            "Copper",
+            "Solder mask",
+            "Silkscreen overlay",
+            "Show 3D Bodies",
+        ]) {
+            ui.checkbox(flag, label);
+        }
+    }
+    pub(super) fn display_options(&mut self, ui: &mut egui::Ui) {
+        ui.heading("3D Projection");
+        ui.radio_value(&mut self.camera.perspective, false, "Orthographic");
+        ui.radio_value(&mut self.camera.perspective, true, "Perspective");
+        self.layers(ui);
+    }
     fn orient(&mut self, o: Orientation) {
-        (self.camera.yaw, self.camera.tilt) = o.angles(&self.camera);
+        if o == Orthogonal {
+            self.camera.snap();
+        } else {
+            self.camera.roll = 0.;
+            (self.camera.yaw, self.camera.tilt) = o.angles();
+        }
         self.fit();
     }
-    fn fit(&mut self) {
+    pub(super) fn menu_zoom(&mut self, factor: f64) {
+        self.camera.zoom_at(Vec2::ZERO, factor);
+    }
+    pub(super) fn fit(&mut self) {
         self.camera.pan = Vec2::ZERO;
         self.camera.zoom = 1.;
-        if let (Some(scene), Some(frame)) = (&self.scene, &self.frame) {
-            frame.fit(&mut self.camera, scene.bounds);
-        }
+        self.navigation.fit = true;
     }
     pub(super) fn orientations(&mut self, ui: &mut egui::Ui) {
         for (o, label, key) in Orientation::PRESETS {
@@ -796,7 +870,7 @@ impl View3d {
             }
         }
     }
-    fn view_key(&mut self, ui: &egui::Ui) -> bool {
+    fn view_key(&mut self, ui: &egui::Ui, [step, mm]: [f64; 2]) -> bool {
         let event = ui.input(|i| {
             i.events.iter().find_map(|e| {
                 if let egui::Event::Key {
@@ -833,16 +907,25 @@ impl View3d {
         };
         if let Some(o) = Orientation::shortcut(key, pad, mods.ctrl) {
             self.orient(o)
-        } else if pad && !mods.ctrl {
-            let step = PI / 6.;
-            match key {
-                egui::Key::Num4 => self.camera.yaw -= step,
-                egui::Key::Num6 => self.camera.yaw += step,
-                egui::Key::Num8 => self.camera.tilt -= step,
-                egui::Key::Num2 => self.camera.tilt += step,
+        } else if pad {
+            let direction = match key {
+                egui::Key::Num4 => -Vec2::X,
+                egui::Key::Num6 => Vec2::X,
+                egui::Key::Num8 => -Vec2::Y,
+                egui::Key::Num2 => Vec2::Y,
                 _ => return false,
+            };
+            if mods.ctrl {
+                if let Some(frame) = &self.frame {
+                    frame.pan_step(&mut self.camera, direction, mm);
+                }
+            } else {
+                self.camera.orbit(
+                    f64::from(direction.x) * step,
+                    f64::from(direction.y) * step,
+                    0.,
+                );
             }
-            self.camera.tilt = (self.camera.tilt + PI).rem_euclid(2. * PI) - PI;
         } else {
             return false;
         }
@@ -889,7 +972,7 @@ impl PackagePreview {
             if !self.flat {
                 for (name, view) in [("Top", Top), ("Front", Front), ("ISO", Isometric)] {
                     if ui.button(name).clicked() {
-                        let (yaw, tilt) = view.angles(&self.camera);
+                        let (yaw, tilt) = view.angles();
                         self.camera = Camera {
                             yaw,
                             tilt,
@@ -946,6 +1029,7 @@ impl PackagePreview {
             bounds,
             &surfaces,
             Vec2::new(ui.available_width(), 235.),
+            &mut render3d::Navigation::default(),
             None,
         );
         let frame = self.frame.as_ref().unwrap();

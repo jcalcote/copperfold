@@ -48,6 +48,7 @@ pub(super) struct Preferences {
     pub components_cut_wires: bool,
     pub directional_selection: bool,
     pub wheel: WheelBindings,
+    pub scene_steps: [String; 2],
     pub new_sheet: sheet_page::PageFormat,
 }
 impl Default for Preferences {
@@ -92,6 +93,7 @@ impl Default for Preferences {
             components_cut_wires: true,
             directional_selection: true,
             wheel: Default::default(),
+            scene_steps: ["30".into(), "500".into()],
             new_sheet: Default::default(),
         }
     }
@@ -203,12 +205,20 @@ impl Preferences {
     pub(super) fn load() -> anyhow::Result<Self> {
         Self::load_at(&Self::path()?)
     }
+    pub(super) fn scene_steps(&self) -> Option<[f64; 2]> {
+        let [rotation, mils] = self
+            .scene_steps
+            .each_ref()
+            .map(|v| v.trim().parse::<f64>().unwrap_or_default());
+        ((0.0..=360.).contains(&rotation) && rotation > 0. && mils > 0. && mils <= 1e8)
+            .then_some([rotation.to_radians(), mils * 0.0254])
+    }
     fn load_at(path: &std::path::Path) -> anyhow::Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let p: Self = serde_json::from_slice(&bytes)?;
                 anyhow::ensure!(
-                    p.new_sheet.valid() && p.wheel.valid(),
+                    p.new_sheet.valid() && p.wheel.valid() && p.scene_steps().is_some(),
                     "Invalid preferences"
                 );
                 Ok(p)
@@ -482,6 +492,7 @@ pub(super) struct PreferencesDialog {
 enum PreferencePage {
     #[default]
     Wheel,
+    Scene,
     Navigation,
     Backup,
     LocalHistory,
@@ -503,6 +514,7 @@ impl Preferences {
     fn restore_page(&mut self, page: PreferencePage) {
         let defaults = Self::default();
         match page {
+            PreferencePage::Scene => self.scene_steps = defaults.scene_steps,
             PreferencePage::Navigation => {
                 self.navigation_dim = defaults.navigation_dim;
                 self.cross_select = false;
@@ -631,6 +643,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                     );
                     ui.selectable_value(&mut dialog.page, PreferencePage::Sheet, "Default sheet");
                     ui.strong("PCB Editor");
+                    ui.selectable_value(&mut dialog.page, PreferencePage::Scene, "General");
                     ui.selectable_value(&mut dialog.page, PreferencePage::Routing, "Interactive Routing");
                 });
                 ui.add_space(4.);
@@ -670,7 +683,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                 ui.separator();
                                 if ui
                                     .add_enabled(
-                                        draft.new_sheet.valid() && draft.wheel.valid(),
+                                        draft.new_sheet.valid() && draft.wheel.valid() && draft.scene_steps().is_some(),
                                         egui::Button::new(if *draft == self.preferences {
                                             "Edit current sheet…"
                                         } else {
@@ -698,6 +711,15 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                     &mut draft.reset_designators_on_paste,
                                     "Reset Parts Designators on Paste",
                                 );
+                            } else if dialog.page == PreferencePage::Scene {
+                                ui.heading("PCB Editor · General");
+                                for (value,label) in draft.scene_steps.iter_mut().zip(["3D Scene Rotation (°)", "3D Scene Panning (mil)"]) {
+                                    ui.label(label);
+                                    ui.text_edit_singleline(value);
+                                }
+                                if draft.scene_steps().is_none() {
+                                    ui.colored_label(Color32::LIGHT_RED,"Enter positive steps up to 360° and 100000000 mil.");
+                                }
                             } else if dialog.page == PreferencePage::Routing {
                                 ui.heading("Interactive Routing");
                                 ui.checkbox(&mut draft.pin_swapping,"Pin Swapping");
@@ -739,10 +761,10 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel |= ui.button("Cancel").clicked();
-                    apply=ui.add_enabled(draft.new_sheet.valid() && draft.wheel.valid(),egui::Button::new("Apply")).clicked();
+                    apply=ui.add_enabled(draft.new_sheet.valid() && draft.wheel.valid() && draft.scene_steps().is_some(),egui::Button::new("Apply")).clicked();
                     save = ui
                         .add_enabled(
-                            draft.new_sheet.valid() && draft.wheel.valid(),
+                            draft.new_sheet.valid() && draft.wheel.valid() && draft.scene_steps().is_some(),
                             egui::Button::new("OK"),
                         )
                         .clicked();
@@ -1271,4 +1293,26 @@ impl PanelSettings {
         ui.add(egui::Slider::new(&mut self.near, 1..=100).text("Close transparency %"));
         ui.add(egui::Slider::new(&mut self.distance, 1..=600).text("Distance (points)"));
     }
+}
+
+#[test]
+fn scene_steps_survive_restart_and_reject_invalid_input() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("preferences.json");
+    let original = Preferences::load_at(&path).unwrap();
+    assert_eq!(original.scene_steps().unwrap(), [30f64.to_radians(), 12.7]);
+    let mut draft = original.clone();
+    for i in 0..2 {
+        for bad in ["0", "-1", "NaN", "inf", ""] {
+            draft.scene_steps[i] = bad.into();
+            assert!(draft.scene_steps().is_none());
+        }
+        draft.restore_page(PreferencePage::Scene);
+    }
+    draft.scene_steps = ["22.5".into(), "1000".into()];
+    draft.save_at(&path, &original).unwrap();
+    assert_eq!(
+        Preferences::load_at(&path).unwrap().scene_steps().unwrap(),
+        [22.5f64.to_radians(), 25.4]
+    );
 }
