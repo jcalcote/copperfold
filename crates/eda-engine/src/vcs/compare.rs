@@ -63,10 +63,10 @@ fn fields(a: &Value, b: &Value) -> String {
             continue;
         }
         let show = |v: &Value| {
-            if v.is_array() || v.is_object() {
-                String::new()
+            if matches!(k.as_str(), "vertices" | "position" | "at") {
+                v.to_string()
             } else {
-                v.to_string().chars().take(60).collect()
+                v.to_string().chars().take(120).collect()
             }
         };
         let (old, new) = (show(&a[&k]), show(&b[&k]));
@@ -81,8 +81,22 @@ fn fields(a: &Value, b: &Value) -> String {
 pub fn diff(old: &ProjectState, new: &ProjectState) -> Result<Diff> {
     let (a, b) = (serde_json::to_value(old)?, serde_json::to_value(new)?);
     let mut d = Diff::default();
-    for (doc, x) in a.as_object().unwrap() {
-        let y = &b[doc];
+    for doc in a
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(b.as_object().unwrap().keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let (x, y) = (&a[doc], &b[doc]);
+        if x.is_null() || y.is_null() {
+            d.rows.push(if x.is_null() {
+                format!("+ {doc} · added")
+            } else {
+                format!("− {doc} · removed")
+            });
+            continue;
+        }
         let keys = x
             .as_object()
             .unwrap()
@@ -117,7 +131,7 @@ pub fn diff(old: &ProjectState, new: &ProjectState) -> Result<Diff> {
                         (Some(f), Some(t)) => ("Δ", fields(f, t)),
                     };
                     d.rows.push(format!(
-                        "{verb} {doc} / {k} · {} · {detail}",
+                        "{verb} {doc} / {k} · {} ({id}) · {detail}",
                         name(last.or(first).unwrap())
                     ));
                     if let Some(v) = first {
@@ -128,7 +142,13 @@ pub fn diff(old: &ProjectState, new: &ProjectState) -> Result<Diff> {
                     }
                 }
             } else if l != r {
-                d.rows.push(format!("Δ {doc} / {k} · {}", fields(l, r)))
+                let detail = fields(l, r);
+                let detail = if detail.is_empty() {
+                    format!("{l} → {r}")
+                } else {
+                    detail
+                };
+                d.rows.push(format!("Δ {doc} / {k} · {detail}"))
             }
         }
     }
@@ -159,7 +179,9 @@ pub fn merge(
 ) -> Result<ProjectState> {
     ensure!(
         ours.manifest.documents == theirs.manifest.documents
-            && base.manifest.documents == ours.manifest.documents,
+            && base.manifest.documents == ours.manifest.documents
+            && base.manifest.attachments == ours.manifest.attachments
+            && ours.manifest.attachments == theirs.manifest.attachments,
         "Project document lists differ"
     );
     let (a, mut b, c) = (

@@ -571,3 +571,313 @@ fn insight_status_distinguishes_ignored_from_tracked_in_nested_project() {
     assert!(!status.tracked.contains("Ignored.txt"));
     assert!(!status.files.contains_key("Ignored.txt"));
 }
+
+#[test]
+fn review_covers_destination_tracking_and_all_project_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let p = setup(dir);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let setup = dir.join("café.edasim");
+    fs::write(&setup, b"initial").unwrap();
+    let base = run(&p, &mut e, Action::Commit("Initial".into())).status;
+    assert_eq!(base.tracking, "No upstream");
+    assert!(base.history[0].1.contains("Copperfold Test"));
+    let first = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    for target in [&first, &other] {
+        git(target.path(), &["init", "--bare", "-b", "main"]);
+    }
+    git(
+        dir,
+        &["remote", "add", "origin", first.path().to_str().unwrap()],
+    );
+    let r = Repo::new(&p);
+    let reviewed = r.status(e.snapshot()).unwrap();
+    let push = Action::Push("origin".into());
+    git(
+        dir,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            other.path().to_str().unwrap(),
+        ],
+    );
+    assert!(
+        r.run(
+            push.clone(),
+            &mut e,
+            &reviewed.stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    git(
+        dir,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            first.path().to_str().unwrap(),
+        ],
+    );
+    let multiple = r.status(e.snapshot()).unwrap();
+    assert!(
+        r.run(
+            push.clone(),
+            &mut e,
+            &multiple.stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    for target in [&first, &other] {
+        assert!(git(target.path(), &["branch", "-a"]).is_empty());
+    }
+    git(dir, &["config", "--unset-all", "remote.origin.pushurl"]);
+    git(dir, &["config", "push.followTags", "true"]);
+    git(dir, &["tag", "-a", "candidate", "-m", "Local only"]);
+    run(&p, &mut e, push);
+    assert!(git(first.path(), &["tag"]).is_empty());
+    git(dir, &["branch", "-u", "origin/main"]);
+    assert!(
+        r.status(e.snapshot())
+            .unwrap()
+            .tracking
+            .contains("up to date")
+    );
+    fs::write(&setup, b"reviewed").unwrap();
+    let review = r.status(e.snapshot()).unwrap();
+    fs::write(&setup, b"changed").unwrap();
+    assert!(
+        r.run(
+            Action::Commit("stale".into()),
+            &mut e,
+            &review.stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    git(dir, &["rm", "-f", "café.edasim"]);
+    let review = r.status(e.snapshot()).unwrap();
+    assert_eq!(review.files["café.edasim"], "D ");
+    let result = run(&p, &mut e, Action::Commit("deleted".into())).status;
+    assert!(result.tracking.contains("ahead 1"));
+    assert!(result.files.is_empty());
+    assert_eq!(
+        git(
+            dir,
+            &[
+                "diff",
+                "--name-status",
+                "HEAD~",
+                "HEAD",
+                "--",
+                "café.edasim"
+            ]
+        )
+        .chars()
+        .next(),
+        Some('D')
+    );
+}
+
+#[test]
+fn compare_reports_both_wire_paths_and_optional_document_changes() {
+    let old = eda_engine::fixture::power_io();
+    let mut new = old.clone();
+    new.schematic.wires[0].vertices[0].x += 1;
+    let w = &new.schematic.wires[0];
+    let diff = compare::diff(&old, &new).unwrap();
+    assert!(diff.rows.iter().any(|row| row.contains(&w.id.to_string())
+        && row.contains("vertices")
+        && row.contains("→")));
+    for kind in [-1, 1] {
+        assert!(diff.shapes.iter().any(|s| {
+            s.kind == kind
+                && s.points
+                    == if kind == 1 {
+                        &w.vertices
+                    } else {
+                        &old.schematic.wires[0].vertices
+                    }
+                    .as_slice()
+        }));
+    }
+    new.drawings.insert(
+        eda_model::Id::new_v4(),
+        eda_model::project::DrawingFile {
+            id: eda_model::Id::new_v4(),
+            revision: 1,
+            content: serde_json::json!({}),
+        },
+    );
+    assert!(
+        compare::diff(&old, &new)
+            .unwrap()
+            .rows
+            .iter()
+            .any(|s| s.contains("drawings"))
+    );
+    assert!(
+        compare::diff(&new, &old)
+            .unwrap()
+            .rows
+            .iter()
+            .any(|s| s.contains("drawings"))
+    );
+}
+
+#[test]
+fn ignored_worktree_copy_must_not_replace_reviewed_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let x = root.join("x.edasim");
+    fs::write(&x, "public").unwrap();
+    let first = run(&p, &mut e, Action::Commit("base".into())).status;
+    git(root, &["rm", "--cached", "x.edasim"]);
+    fs::write(root.join(".git/info/exclude"), "x.edasim\n").unwrap();
+    fs::write(&x, "private").unwrap();
+    let repo = Repo::new(&p);
+    let review = repo.status(e.snapshot()).unwrap();
+    assert_eq!(review.files["x.edasim"], "D ");
+    assert!(
+        repo.run(
+            Action::Commit("remove".into()),
+            &mut e,
+            &review.stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), first.head);
+    assert_eq!(fs::read_to_string(x).unwrap(), "private");
+    assert_eq!(
+        git(root, &["diff", "--cached", "--name-status"]),
+        "D\tx.edasim"
+    );
+}
+
+#[test]
+fn push_preserves_literal_destination_and_branch_when_tag_shares_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let first = run(&p, &mut e, Action::Commit("base".into())).status;
+    run(&p, &mut e, Action::Tag("main".into()));
+    let parent = tempfile::tempdir().unwrap();
+    let bare = parent.path().join("Local #2");
+    fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let status = Repo::new(&p).status(e.snapshot()).unwrap();
+    assert_eq!(status.push_targets["origin"], bare.to_str().unwrap());
+    assert_eq!(status.branch, "main");
+    assert_eq!(status.branches, ["main"]);
+    run(&p, &mut e, Action::Push("origin".into()));
+    assert_eq!(
+        git(&bare, &["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+    assert_eq!(git(&bare, &["rev-parse", "HEAD"]), first.head);
+}
+
+#[test]
+fn pull_checks_live_branch_before_integrating_reviewed_commit() {
+    reviewed_pull(true);
+}
+
+#[test]
+fn pull_overrides_squash_and_verifies_head() {
+    reviewed_pull(false);
+}
+
+fn reviewed_pull(deleted: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let p = setup(root);
+    let mut e = Engine::new(load_project(&p).unwrap());
+    let first = run(&p, &mut e, Action::Commit("base".into())).status;
+    fs::write(root.join("x.edasim"), "updated").unwrap();
+    let second = run(&p, &mut e, Action::Commit("setup".into())).status;
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "--bare", "-b", "main"]);
+    git(
+        root,
+        &["remote", "add", "origin", bare.path().to_str().unwrap()],
+    );
+    run(&p, &mut e, Action::Push("origin".into()));
+    git(root, &["reset", "--hard", &first.head]);
+    git(root, &["config", "branch.main.mergeoptions", "--squash"]);
+    let review = run(&p, &mut e, Action::Fetch("origin".into())).status;
+    if deleted {
+        git(bare.path(), &["update-ref", "-d", "refs/heads/main"]);
+    }
+    let result = Repo::new(&p).run(
+        Action::FastForward("origin".into()),
+        &mut e,
+        &review.stamp,
+        false,
+        Origin::Desktop,
+    );
+    if deleted {
+        assert!(result.is_err());
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), first.head);
+        assert!(!root.join("x.edasim").exists());
+        let fetch = run(&p, &mut e, Action::Fetch("origin".into())).status;
+        assert!(!fetch.remote_heads.contains_key("origin"));
+    } else {
+        assert_eq!(result.unwrap().status.head, second.head);
+    }
+    assert!(git(root, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn tagged_source_must_match_actual_attachment_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let p = setup(root);
+    let mut state = load_project(&p).unwrap();
+    state
+        .manifest
+        .attachments
+        .insert(eda_model::Id::new_v4(), "notes.txt".into());
+    state.manifest.sync_display_order();
+    save_all(&p, &state).unwrap();
+    let notes = root.join("notes.txt");
+    fs::write(&notes, "original").unwrap();
+    let mut e = Engine::new(load_project(&p).unwrap());
+    run(&p, &mut e, Action::Commit("base".into()));
+    run(&p, &mut e, Action::Tag("A".into()));
+    git(root, &["update-index", "--assume-unchanged", "notes.txt"]);
+    fs::write(notes, "external").unwrap();
+    let repo = Repo::new(&p);
+    let review = repo.status(e.snapshot()).unwrap();
+    assert!(review.files.is_empty());
+    let dest = root.join("release");
+    assert!(
+        repo.run(
+            Action::Release {
+                tag: "A".into(),
+                destination: dest.clone()
+            },
+            &mut e,
+            &review.stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    assert!(!dest.exists());
+}

@@ -3,6 +3,7 @@ use crate::desktop::surface;
 use eda_engine::vcs::{Action, Report, Status, compare::Diff, conflict};
 use std::thread::JoinHandle;
 
+type Worker = JoinHandle<Result<(Report, ProjectRevision), String>>;
 #[derive(Default)]
 pub(super) struct Panel {
     status: Status,
@@ -11,7 +12,9 @@ pub(super) struct Panel {
     tab: usize,
     last: Option<Instant>,
     pub(super) refresh: bool,
-    worker: Option<(Action, JoinHandle<Result<Report, String>>)>,
+    worker: Option<(Action, Worker)>,
+    reviewed: Option<ProjectRevision>,
+    pulling: bool,
     confirmation: Option<(String, Action)>,
     message: String,
     comment: String,
@@ -55,7 +58,9 @@ impl Panel {
         }
         let normalized = path.replace('\\', "/");
         let Some(code) = self.status.files.get(&normalized) else {
-            return if self.status.tracked.contains(&normalized) {
+            return if self.status.ignored.contains(&normalized) {
+                "Ignored"
+            } else if self.status.tracked.contains(&normalized) {
                 "Clean"
             } else {
                 "Unknown"
@@ -106,15 +111,20 @@ impl Panel {
     }
     fn review(&mut self, ui: &mut egui::Ui, dirty: bool) -> Option<Action> {
         let mut action = None;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.strong(self.summary_text());
-            ui.monospace(self.status.head.get(..10).unwrap_or(""));
+            if let Some(id) = self.status.head.get(..10) {
+                ui.monospace(id);
+            }
             if ui.button("Refresh").clicked() {
                 self.refresh = true;
             }
         });
         if !self.message.is_empty() {
             ui.label(&self.message);
+        }
+        if self.failed && self.reviewed.is_none() {
+            return None;
         }
         if self.status.changed_on_disk {
             ui.colored_label(egui::Color32::ORANGE,"Files changed outside Copperfold. Save is blocked. Reload will preserve unsaved edits in .eda/recovery.");
@@ -139,7 +149,10 @@ impl Panel {
                 .clicked()
                 .then_some(Action::Init);
         }
-        ui.small(&self.status.root);
+        ui.small(format!(
+            "{} · Last known tracking status · {}",
+            self.status.root, self.status.tracking
+        ));
         ui.horizontal_wrapped(|ui| {
             for (i, t) in TABS.iter().enumerate() {
                 ui.selectable_value(&mut self.tab, i, *t);
@@ -153,6 +166,9 @@ impl Panel {
         match self.tab {
             0 => {
                 ui.label("Saved project files · index / working tree");
+                for path in &s.ignored {
+                    ui.small(format!("Ignored · {path}"));
+                }
                 egui::ScrollArea::vertical().max_height(260.).show(ui,|ui|{
                 for (path,code) in &s.files{
                     ui.horizontal_wrapped(|ui|{
@@ -181,6 +197,7 @@ impl Panel {
                 if ui.add_enabled(ready,egui::Button::new("Commit")).on_hover_text("Commit all listed files locally").clicked(){
                     action=Some(Action::Commit(self.comment.clone()));
                 }
+                if ui.button("Cancel").clicked(){self.comment.clear(); self.open=false;}
                 if ui.add_enabled(!s.head.is_empty(),egui::Button::new("Compare with HEAD")).clicked(){
                     self.selected=s.head.clone();self.tab=1;action=Some(Action::Compare(s.head.clone()));
                 }
@@ -249,6 +266,7 @@ impl Panel {
                                 },
                             ));
                         }
+                        ui.small("The map shows positions and polylines. Other properties appear only in the list.");
                         draw_diff(ui, d, &mut self.page);
                     }
                 }
@@ -296,15 +314,14 @@ impl Panel {
                             action = Some(Action::Fetch(r.clone()));
                         }
                         if ui.button("Pull…").clicked() {
-                            let prompt = format!(
-                                "Fast-forward from {r} and reload? Undo history will be cleared."
-                            );
-                            self.confirmation = Some((prompt, Action::FastForward(r.clone())));
+                            self.pulling=true;
+                            action=Some(Action::Fetch(r.clone()));
                         }
-                        if ui.button("Push…").clicked() {
+                        let url = s.push_targets.get(r);
+                        if ui.add_enabled(url.is_some(),egui::Button::new("Push…")).on_disabled_hover_text("Configure a single push destination").clicked() {
                             let prompt = format!(
-                                "Publish the entire committed history of {} to {r}/{}?",
-                                s.branch, s.branch
+                                "Push {} at {} to {r}/{} ({})? Includes all committed history, including changes outside this project.",
+                                s.branch, s.head, s.branch, url.unwrap()
                             );
                             self.confirmation = Some((prompt, Action::Push(r.clone())));
                         }
@@ -340,7 +357,12 @@ impl Panel {
                     let destination =
                         parent.join(format!("Copperfold-{}", self.tag.replace(['/', '\\'], "-")));
                     self.confirmation = Some((
-                        format!("Generate {} from {}?", destination.display(), self.tag),
+                        format!(
+                            "Generate {} from {} at {}?",
+                            destination.display(),
+                            self.tag,
+                            s.head
+                        ),
                         Action::Release {
                             tag: self.tag.clone(),
                             destination,
@@ -440,19 +462,23 @@ impl DesktopApp {
         {
             let (a, w) = self.git.worker.take().unwrap();
             self.git.last = Some(Instant::now());
+            let pull = std::mem::take(&mut self.git.pulling);
             match w
                 .join()
                 .unwrap_or_else(|_| Err("Git task interrupted".into()))
             {
                 Err(e) => {
                     self.git.failed = true;
+                    self.git.reviewed = None;
+                    self.git.refresh = !matches!(a, Action::Status);
                     self.git.message = e.clone();
                     self.git.comparison = None;
                     if !matches!(a, Action::Status) {
                         self.status = e;
                     }
                 }
-                Ok(r) => {
+                Ok((r, revision)) => {
+                    self.git.reviewed = Some(revision);
                     if r.reloaded {
                         self.reset_editor_interaction();
                         self.eco = None;
@@ -483,6 +509,22 @@ impl DesktopApp {
                     }
                     g.failed = false;
                     g.status = r.status;
+                    if pull
+                        && g.open
+                        && let Action::Fetch(remote) = &a
+                    {
+                        if let Some(id) = g.status.remote_heads.get(remote) {
+                            g.confirmation = Some((
+                                format!(
+                                    "Fast-forward {} from {} to {remote}/{} at {id} and reload? Undo history will be cleared.",
+                                    g.status.branch, g.status.head, g.status.branch
+                                ),
+                                Action::FastForward(remote.clone()),
+                            ));
+                        } else {
+                            g.message = format!("No fetched branch {remote}/{}", g.status.branch);
+                        }
+                    }
                     if !g.status.remotes.contains(&g.remote) {
                         g.remote = g.status.remotes.first().cloned().unwrap_or_default();
                     }
@@ -491,14 +533,28 @@ impl DesktopApp {
         }
         let g = &mut self.git;
         let mut action = None;
+        if g.reviewed.is_some_and(|rev| Some(rev) != self.revision) {
+            g.comparison = None;
+            if g.confirmation.take().is_some() {
+                g.message = "Editor changed. Review again.".into();
+            }
+            g.refresh = true;
+            g.reviewed = None;
+        }
         if g.open {
+            if g.confirmation.is_none()
+                && !ctx.text_edit_focused()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+            {
+                g.refresh = true;
+            }
             let mut open = true;
             surface::tool("History & Version Control")
                 .default_size([635., 680.])
                 .open(&mut open)
                 .vscroll(true)
                 .show(ctx, |ui| {
-                    if g.worker.is_some() {
+                    if g.worker.is_some() || g.reviewed.is_none() && g.refresh {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label("Reading Git repository…");
@@ -522,13 +578,17 @@ impl DesktopApp {
                         action = g.review(ui, !self.documents.dirty.is_empty());
                     }
                 });
-            g.open = open;
+            g.open &= open;
+            if !g.open {
+                g.confirmation = None;
+            }
         }
         if g.worker.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
         if action.is_none()
+            && g.confirmation.is_none()
             && (g.refresh
                 || g.last.is_none()
                 || (!g.open && g.last.is_some_and(|t| t.elapsed().as_secs() >= 15)))
@@ -539,15 +599,7 @@ impl DesktopApp {
             g.refresh = false;
             let client = self.client.clone();
             let stamp = g.status.stamp.clone();
-            let fetch = if let Action::FastForward(remote) = &a {
-                Some(Operation::VersionControl {
-                    action: Action::Fetch(remote.clone()),
-                    stamp: stamp.clone(),
-                    expected_revision,
-                })
-            } else {
-                None
-            };
+            let expected_revision = g.reviewed.unwrap_or(expected_revision);
             let op = Operation::VersionControl {
                 action: a.clone(),
                 stamp,
@@ -556,20 +608,14 @@ impl DesktopApp {
             g.worker = Some((
                 a,
                 std::thread::spawn(move || {
-                    if let Some(fetch) = fetch
-                        && let Some(error) = client
-                            .request(fetch)
-                            .map_err(|e| e.to_string())?
-                            .error_message
-                    {
-                        return Err(error);
-                    }
                     let r = client.request(op).map_err(|e| e.to_string())?;
                     let v = r.result.ok_or_else(|| {
                         r.error_message
                             .unwrap_or_else(|| "Git operation failed".into())
                     })?;
-                    serde_json::from_value(v).map_err(|e| e.to_string())
+                    serde_json::from_value(v)
+                        .map(|report| (report, r.project_revision))
+                        .map_err(|e| e.to_string())
                 }),
             ));
             ctx.request_repaint();

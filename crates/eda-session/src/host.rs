@@ -465,7 +465,10 @@ fn dispatch(
             | Operation::LocalVersions { .. }
             | Operation::SaveDependencies { .. }
             | Operation::VersionControl {
-                action: vcs::Action::Status | vcs::Action::Reload,
+                action: vcs::Action::Status
+                    | vcs::Action::Reload
+                    | vcs::Action::Compare(_)
+                    | vcs::Action::Resolve { .. },
                 ..
             }
     ) && !(matches!(
@@ -487,7 +490,13 @@ fn dispatch(
     }
     if !matches!(
         request.operation,
-        Operation::DocumentStatus | Operation::DesktopFiles | Operation::LocalVersions { .. }
+        Operation::DocumentStatus
+            | Operation::DesktopFiles
+            | Operation::LocalVersions { .. }
+            | Operation::VersionControl {
+                action: vcs::Action::Status | vcs::Action::Reload,
+                ..
+            }
     ) && !(matches!(request.origin, eda_engine::undo::Origin::Desktop)
         && (matches!(
             request.operation,
@@ -877,7 +886,7 @@ fn dispatch(
                 }
             };
             let status = vcs::Status {
-                changed_on_disk: stamp != *disk.stamp.lock().unwrap(),
+                changed_on_disk: !disk.current(manifest_path, engine.saved_snapshot()),
                 stamp,
                 ..Default::default()
             };
@@ -890,7 +899,7 @@ fn dispatch(
                 },
             );
         }
-        let external = changed();
+        let external = !disk.current(manifest_path, engine.saved_snapshot());
         if revision != expected_revision && !matches!(action, Action::Status) {
             return Response::error(
                 request.request_id,
@@ -901,22 +910,8 @@ fn dispatch(
         }
         if matches!(
             action,
-            Action::Fetch(_)
-                | Action::Push(_)
-                | Action::Release { .. }
-                | Action::Compare(_)
-                | Action::Status
+            Action::Fetch(_) | Action::Compare(_) | Action::Status
         ) {
-            if !engine.dirty_documents().is_empty()
-                && matches!(action, Action::Release { .. } | Action::Push(_))
-            {
-                return Response::error(
-                    request.request_id,
-                    revision,
-                    "Unsaved",
-                    "Save changes first",
-                );
-            }
             let mut snapshot = eda_engine::Engine::new(engine.snapshot().clone());
             drop(engine);
             return match repo.run(action, &mut snapshot, &stamp, external, request.origin) {
@@ -929,10 +924,12 @@ fn dispatch(
             Action::Reload | Action::Switch(_) | Action::FastForward(_)
         );
         return match repo.run(action, &mut engine, &stamp, external, request.origin) {
-            Ok(report) => {
+            Ok(mut report) => {
                 if reload {
                     disk.published(manifest_path, &engine);
                 }
+                report.status.changed_on_disk =
+                    !disk.current(manifest_path, engine.saved_snapshot());
                 Response::ok(request.request_id, engine.revision(), report)
             }
             Err(e) => Response::error(

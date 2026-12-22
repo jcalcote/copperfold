@@ -335,8 +335,14 @@ fn external_edits_block_overwrites_without_losing_the_editor_copy() {
     use eda_engine::vcs::{Action, Report};
     let folder = std::env::temp_dir().join(format!("copperfold-external-{}", Id::new_v4()));
     let manifest = folder.join("power_io.edaproj");
-    let state = fixture::power_io();
+    let mut state = fixture::power_io();
+    state
+        .manifest
+        .attachments
+        .insert(Id::new_v4(), "Design notes.txt".into());
+    state.manifest.sync_display_order();
     save_all(&manifest, &state).unwrap();
+    std::fs::write(folder.join("Design notes.txt"), b"project assets").unwrap();
     let host = Host::start(&manifest, SessionMode::Background).unwrap();
     let client = Client::attach(&manifest).unwrap();
     let revision = client
@@ -411,6 +417,10 @@ fn external_edits_block_overwrites_without_losing_the_editor_copy() {
         .unwrap()
         .unwrap()
         .path();
+    assert_eq!(
+        std::fs::read(dir.join("Design notes.txt")).unwrap(),
+        b"project assets"
+    );
     let backup = eda_format::project_io::load_project(&dir.join("power_io.edaproj")).unwrap();
     assert_eq!(
         backup.schematic.labels.len(),

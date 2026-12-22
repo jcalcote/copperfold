@@ -34,9 +34,14 @@ impl Repo<'_> {
         let manifest = eda_format::manifest::parse_project(std::str::from_utf8(&bytes)?)?;
         fs::create_dir_all(dir)?;
         fs::write(dir.join(name), bytes)?;
-        for d in manifest.documents {
-            let bytes = self.blob(commit, &d.path)?;
-            let dest = dir.join(d.path);
+        for file in manifest
+            .documents
+            .iter()
+            .map(|d| &d.path)
+            .chain(manifest.attachments.values())
+        {
+            let bytes = self.blob(commit, file)?;
+            let dest = dir.join(file);
             fs::create_dir_all(dest.parent().unwrap())?;
             fs::write(dest, bytes)?;
         }
@@ -45,6 +50,10 @@ impl Repo<'_> {
     fn read_revision(&self, id: &str, state: &ProjectState) -> Result<ProjectState> {
         let tmp = tempfile::tempdir()?;
         oid(id)?;
+        ensure!(
+            self.git(&["cat-file", "-t", id])? == "commit",
+            "Select a commit"
+        );
         let (name, _) = self
             .manifest_at(id, state)?
             .context("Cannot find this project in the selected revision")?;
@@ -77,13 +86,19 @@ impl Repo<'_> {
         commit: &str,
         tag: &str,
         destination: &Path,
-        revision: ProjectRevision,
+        engine: &Engine,
+        stamp: &str,
     ) -> Result<String> {
+        let revision = engine.revision();
         ensure!(!destination.exists(), "Choose a new release directory");
         let parent = destination.parent().context("Missing release parent")?;
         let temp = tempfile::tempdir_in(parent)?;
         let root = temp.path();
         let state = self.materialize(commit, &root.join("Source"))?;
+        ensure!(
+            &state == engine.saved_snapshot(),
+            "Tagged project differs from the editor. Review and reopen."
+        );
         let mut findings = crate::checks::erc(&state);
         findings.extend(crate::checks::drc(&state));
         let errors = findings
@@ -154,21 +169,50 @@ impl Repo<'_> {
             "Selected folder must pass DRC"
         );
         let mut sources = BTreeMap::new();
-        for name in files(&state, self.path)? {
-            sources.insert(
-                name.clone(),
-                format!(
-                    "{:x}",
-                    Sha256::digest(fs::read(root.join("Source").join(name))?)
-                ),
+        for name in files(&state, self.path)?
+            .into_iter()
+            .chain(state.manifest.attachments.values().cloned())
+        {
+            let live = self.dir.join(&name);
+            crate::commands::attachments::ordinary(&live)?;
+            let bytes = fs::read(root.join("Source").join(&name))?;
+            ensure!(
+                fs::read(live)? == bytes,
+                "Working source differs from tag: {name}. Commit or restore it before release."
             );
+            sources.insert(name, format!("{:x}", Sha256::digest(bytes)));
         }
         let record = serde_json::json!({"commit":commit,"tag":tag,"project":state.manifest.name,"source_sha256":sources,"checks":findings,"outputs":manifest});
         fs::write(
             root.join("release.json"),
             serde_json::to_vec_pretty(&record)?,
         )?;
-        ensure!(!destination.exists(), "Destination exists");
+        ensure!(
+            self.status(engine.snapshot())?.stamp == stamp,
+            "Git state changed while generating. Review the tag again."
+        );
+        // A release may be built directly inside this worktree. Only our
+        // private staging directory may appear as an untracked change.
+        let repo = PathBuf::from(self.git(&["rev-parse", "--show-toplevel"])?).canonicalize()?;
+        let staging = root.canonicalize()?;
+        for entry in self
+            .git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?
+            .split_terminator('\0')
+        {
+            ensure!(
+                entry.starts_with("?? ") && repo.join(&entry[3..]).starts_with(&staging),
+                "Repository changed during release"
+            );
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            root,
+            rustix::fs::CWD,
+            destination,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         fs::rename(root, destination)?;
         Ok(format!(
             "Released {tag} from {commit} to {}",
@@ -182,6 +226,16 @@ impl Repo<'_> {
         );
         Ok(())
     }
+    // A normal fetch can leave a deleted or excluded remote branch in
+    // refs/remotes. Do not prune the user's refs or accept that stale tip.
+    fn live_tip(&self, remote: &str, branch: &str, id: &str) -> Result<bool> {
+        let target = self.checked_ref("heads", branch)?;
+        let refs = self.git(&["ls-remote", "--refs", "--", remote, &target])?;
+        Ok(refs
+            .lines()
+            .any(|line| line.split_once('\t') == Some((id, target.as_str()))))
+    }
+
     pub fn run(
         &self,
         action: Action,
@@ -203,21 +257,30 @@ impl Repo<'_> {
             return Ok(report);
         }
         let clean = engine.dirty_documents().is_empty();
+        if !matches!(action, Compare(_) | Init) {
+            ensure!(
+                s.stamp == stamp,
+                "Git state changed. Refresh and review again"
+            );
+        }
         if !matches!(action, Compare(_) | Fetch(_) | Init | MergePreview(_)) {
             ensure!(
                 clean || matches!(action, Reload),
                 "Save or discard editor changes first"
-            );
-            ensure!(
-                s.stamp == stamp,
-                "Git state changed. Refresh and review again"
             );
         }
         ensure!(
             !external || matches!(action, Reload | Resolve { .. } | Compare(_) | Fetch(_)),
             "Project changed on disk. Reload before continuing"
         );
+        if !matches!(action, Compare(_) | Status | Fetch(_) | Init) {
+            ensure!(
+                !self.dir.join(".eda/save-all.intent").try_exists()?,
+                "Finish interrupted save before Git operations"
+            );
+        }
         let mut reload = false;
+        let mut checkout = None;
         report.message = match action.clone() {
             Status => unreachable!(),
             Init => {
@@ -235,8 +298,30 @@ impl Repo<'_> {
                         .join(".eda/recovery")
                         .join(eda_model::Id::new_v4().to_string());
                     let copy = dir.join(self.path.file_name().context("Missing project name")?);
+                    for name in files(state, self.path)? {
+                        fs::create_dir_all(dir.join(name).parent().unwrap())?;
+                    }
                     eda_format::project_io::save_all(&copy, state)?;
-                    load_project(&copy)?;
+                    for name in state.manifest.attachments.values() {
+                        safe(name)?;
+                        let source = self.dir.join(name);
+                        ensure!(
+                            source.is_file() && !source.is_symlink(),
+                            "Missing or linked attachment {name}"
+                        );
+                        let dest = dir.join(name);
+                        fs::create_dir_all(dest.parent().unwrap())?;
+                        let mut output = fs::File::create_new(&dest)?;
+                        std::io::copy(&mut fs::File::open(&source)?, &mut output)?;
+                        ensure!(
+                            fs::read(&source)? == fs::read(&dest)?,
+                            "Backup mismatch for {name}"
+                        );
+                    }
+                    ensure!(
+                        &load_project(&copy)? == state,
+                        "Recovery copy did not match the editor. Reload cancelled."
+                    );
                     format!(
                         "Reloaded disk files. Previous editor contents saved in {}",
                         copy.display()
@@ -263,7 +348,8 @@ impl Repo<'_> {
                         "Constraint workflows differ. Open this revision in a separate checkout."
                     );
                     ensure!(
-                        target.manifest.documents == state.manifest.documents,
+                        target.manifest.documents == state.manifest.documents
+                            && target.manifest.attachments == state.manifest.attachments,
                         "Document list differs. Open this revision in a separate checkout."
                     );
                     ensure!(
@@ -311,9 +397,22 @@ impl Repo<'_> {
                     self.checked_ref("heads", &name)?
                 };
                 let id = self.git(&["rev-parse", "--verify", &target])?;
+                if pull {
+                    ensure!(
+                        self.live_tip(&name, &s.branch, &id)?,
+                        "Remote branch changed or disappeared. Fetch and review again."
+                    );
+                }
                 let prefix = self.prefix()?;
                 let (mut allowed, _) = self.managed(state)?;
-                allowed.extend(files(&self.read_revision(&id, state)?, self.path)?);
+                let next = self.materialize(&id, tempfile::tempdir()?.path())?;
+                ensure!(
+                    next.manifest.id == state.manifest.id,
+                    "Target belongs to another project"
+                );
+                allowed.extend(files(&next, self.path)?);
+                allowed.extend(next.manifest.attachments.values().cloned());
+                checkout = Some(next);
                 for p in self
                     .git(&["diff", "--name-only", "--no-renames", "-z", "HEAD", &id])?
                     .split_terminator('\0')
@@ -325,8 +424,25 @@ impl Repo<'_> {
                         "Checkout also changes {p}. Close affected projects and switch with Git."
                     );
                 }
+                ensure!(
+                    self.status(state)?.stamp == stamp,
+                    "Git state changed. Refresh and review again"
+                );
                 if pull {
-                    self.git(&["merge", "--no-overwrite-ignore", "--ff-only", &id])?;
+                    self.git(&["merge-base", "--is-ancestor", &s.head, &id])
+                        .context("Cannot fast-forward to this revision. Review branch history.")?;
+                    self.git(&[
+                        "merge",
+                        "--no-overwrite-ignore",
+                        "--no-squash",
+                        "--ff-only",
+                        &id,
+                    ])?;
+                    ensure!(
+                        self.head() == id,
+                        "Fast-forward did not reach the reviewed commit. Inspect the checkout and index."
+                    );
+                    self.clean_tree()?;
                 } else {
                     self.git(&["switch", "--no-overwrite-ignore", "--no-guess", &name])?;
                 }
@@ -350,8 +466,20 @@ impl Repo<'_> {
                     !s.branch.is_empty() && !s.head.is_empty(),
                     "Select a branch with a commit"
                 );
+                ensure!(
+                    s.push_targets.contains_key(&remote),
+                    "Configure a single push destination"
+                );
+                ensure!(
+                    self.git(&["config", "--bool", &format!("remote.{remote}.mirror")])
+                        .as_deref()
+                        .ok()
+                        != Some("true"),
+                    "Mirror pushes are unsupported"
+                );
                 self.git(&[
                     "push",
+                    "--recurse-submodules=no",
                     "--no-follow-tags",
                     "--",
                     &remote,
@@ -364,7 +492,7 @@ impl Repo<'_> {
                 let id = self.git(&["rev-parse", "--verify", &format!("{r}^{{commit}}")])?;
                 ensure!(id == s.head, "Select a tag on the current commit");
                 self.clean_tree()?;
-                self.release(&id, &tag, &destination, engine.revision())?
+                self.release(&id, &tag, &destination, engine, stamp)?
             }
             Resolve { path, theirs } => {
                 ensure!(
@@ -383,6 +511,12 @@ impl Repo<'_> {
                     .join(eda_model::Id::new_v4().to_string());
                 fs::create_dir_all(&backup)?;
                 fs::copy(&file, backup.join(file.file_name().unwrap()))?;
+                let stage = if theirs { 3 } else { 2 };
+                let chosen = self.git(&["rev-parse", "--verify", &format!(":{stage}:./{path}")])?;
+                ensure!(
+                    self.status(state)?.stamp == stamp,
+                    "Conflict changed. Refresh and review again"
+                );
                 self.git(&[
                     "checkout",
                     if theirs { "--theirs" } else { "--ours" },
@@ -390,6 +524,11 @@ impl Repo<'_> {
                     &path,
                 ])?;
                 self.git(&["add", "--", &path])?;
+                ensure!(
+                    self.git(&["rev-parse", "--verify", &format!(":./{path}")])? == chosen,
+                    "Staged resolution differs from requested version. Inspect Git and backup at {}",
+                    backup.display()
+                );
                 format!(
                     "Staged {path}. Finish the merge in Git and reload. Backup in {}",
                     backup.display()
@@ -397,7 +536,15 @@ impl Repo<'_> {
             }
         };
         if reload {
-            let next = load_project(self.path)?;
+            let next = load_project(self.path)
+                .with_context(|| format!("Cannot reload. Editor retained. {}", report.message))?;
+            ensure!(
+                checkout.is_none_or(|target| target == next),
+                "Checkout differs from preview. Editor retained. Review disk changes."
+            );
+            for d in &next.manifest.documents {
+                crate::commands::attachments::ordinary(&self.dir.join(&d.path))?;
+            }
             ensure!(
                 next.manifest.id == engine.snapshot().manifest.id,
                 "Project identity changed. Reopen this project."
@@ -405,8 +552,25 @@ impl Repo<'_> {
             engine.reload_checkout(next);
             report.reloaded = true;
         }
-        report.status = self.status(engine.snapshot())?;
-        report.status.changed_on_disk = external && !reload;
+        match self.status(engine.snapshot()) {
+            Ok(status) => report.status = status,
+            Err(error) if report.reloaded => report
+                .message
+                .push_str(&format!(" · Refresh Git status failed: {error:#}")),
+            Err(error) => return Err(error).context(report.message),
+        }
+        if let Fetch(remote) = &action
+            && let Some(id) = report.status.remote_heads.get(remote)
+            && !self.live_tip(remote, &report.status.branch, id)?
+        {
+            report.status.remote_heads.remove(remote);
+            report
+                .message
+                .push_str(" · Remote branch missing or changed. Review tracking refs.");
+        }
+        report.status.changed_on_disk = (external && !reload)
+            || (matches!(action, Resolve { .. })
+                && load_project(self.path).as_ref().ok() != Some(engine.saved_snapshot()));
         Ok(report)
     }
 }

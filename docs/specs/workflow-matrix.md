@@ -2184,3 +2184,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t04-logic.md). Five staggered relays, drive renumbering, separate body and tied MOS, JFET, loaded logic, clock and current controls. DC-136 verified on repeated edits, solver loads and saved dependencies.
 - Interaction. [Reference and substitutions](retro-t04-logic.md). X11 dashboard edited a bus, recovered from bad width, protected a selected current, removed and remapped a preceding bus, checked five saved traces and loaded a discrete model with explicit body copy. Other platforms and unexercised alternate actions remain unverified.
+
+### T05 · COL-001–003 and MFG-004 project version control · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t05-git.md). Verified scoped history, restore and backup, protected confirmations, conflict stage choices, local push and pull, TP40 and 17 physical mappings, empty ECO and extracted r1 sources and fabrication outputs.
+- Interaction. [Public controls and substitutions](retro-t05-git.md). X11 Projects, document context and Project menu, Commit, Show History, Restore, Undo/Redo, Save All, recovery, F5, branch creation and switching, Push cancellation and confirmation, Fetch, Pull, conflict choices, tag and folder release. Unexercised alternates and other platforms remain unverified. Whole-project scope and local branch UI remain alternatives.

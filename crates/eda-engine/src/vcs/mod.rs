@@ -1,6 +1,6 @@
 //! Project-scoped Git operations. All paths are relative to the manifest directory.
 use anyhow::{Context, Result, bail, ensure};
-use eda_model::{ProjectRevision, ProjectState};
+use eda_model::ProjectState;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,6 +29,14 @@ pub struct Status {
     pub changed_on_disk: bool,
     pub stamp: String,
     pub upstream: String,
+    #[serde(default)]
+    pub tracking: String,
+    #[serde(default)]
+    pub push_targets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub remote_heads: BTreeMap<String, String>,
+    #[serde(default)]
+    pub ignored: BTreeSet<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
@@ -407,6 +415,16 @@ impl<'a> Repo<'a> {
                 );
             }
         }
+        if !self.head().is_empty() {
+            for name in self
+                .git(&["ls-tree", "--name-only", "-z", "HEAD", "--", "."])?
+                .split_terminator('\0')
+            {
+                if !name.contains('/') && name.ends_with(".edasim") {
+                    paths.insert(name.into());
+                }
+            }
+        }
         // ls-files defaults to the current directory's prefix, unlike porcelain.
         let mut tracked = BTreeSet::new();
         for p in self
@@ -434,8 +452,11 @@ impl<'a> Repo<'a> {
         let prefix = self.prefix()?;
         let head = self.head();
         let branch = self
-            .git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .unwrap_or_default();
+            .git(&["symbolic-ref", "--quiet", "HEAD"])
+            .unwrap_or_default()
+            .strip_prefix("refs/heads/")
+            .unwrap_or_default()
+            .to_owned();
         let (managed, tracked) = self.managed(state)?;
         let mut files = BTreeMap::new();
         let raw = self.git(&[
@@ -452,17 +473,21 @@ impl<'a> Repo<'a> {
                 .strip_prefix(&prefix)
                 .context("Unexpected Git path")?;
             if managed.contains(name) {
-                files.insert(name.to_string(), item[..2].into());
+                ensure!(
+                    files.insert(name.to_string(), item[..2].into()).is_none(),
+                    "Partial staging for {name}. Unstage or restore it before reviewing"
+                );
             }
         }
         let mut history = vec![];
         if !head.is_empty() {
             let mut args = vec![
                 "log",
-                "--all",
+                "--branches",
+                "HEAD",
                 "--decorate=short",
                 "-80",
-                "--format=%H%x09%as  %d %s",
+                "--format=%H%x09%as  %an  %d %s",
                 "--",
             ];
             args.extend(managed.iter().map(String::as_str));
@@ -478,20 +503,77 @@ impl<'a> Repo<'a> {
         let list = |args: &[&str]| -> Result<Vec<String>> {
             Ok(self.git(args)?.lines().map(String::from).collect())
         };
-        let stamp = format!(
-            "{:x}",
-            Sha256::digest(format!(
-                "{head}{branch}{files:?}{}{}{}",
-                self.git(&["ls-files", "--stage", "-z", "--", "."])?,
-                self.git(&[
-                    "for-each-ref",
-                    "--format=%(refname) %(objectname)",
-                    "refs/heads",
-                    "refs/tags"
-                ])?,
-                digest(self.dir, managed)?
-            ))
-        );
+        let upstream = self
+            .git(&["rev-parse", "--abbrev-ref", "@{upstream}"])
+            .unwrap_or_default();
+        let tracking = if upstream.is_empty() {
+            "No upstream".into()
+        } else {
+            let counts =
+                self.git(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])?;
+            match counts.split_once('\t').context("Invalid upstream counts")? {
+                ("0", "0") => format!("{upstream} · up to date"),
+                ("0", b) => format!("{upstream} · behind {b}"),
+                (a, "0") => format!("{upstream} · ahead {a}"),
+                (a, b) => format!("{upstream} · diverged · ahead {a}, behind {b}"),
+            }
+        };
+        let remotes = list(&["remote"])?;
+        let mut push_targets = BTreeMap::new();
+        let mut remote_heads = BTreeMap::new();
+        let mut hash = Sha256::new();
+        for remote in &remotes {
+            ensure!(!remote.starts_with('-'), "Invalid Git remote name");
+            let urls = self.git(&["remote", "get-url", "--push", "--all", remote])?;
+            let fetch = self.git(&["remote", "get-url", "--all", remote])?;
+            hash.update(format!("{remote:?}{urls:?}{fetch:?}"));
+            if !urls.is_empty() && !urls.contains(['\r', '\n']) {
+                // Avoid exposing URL credentials in status or confirmations.
+                let shown = if let Some((scheme, rest)) = urls.split_once("://")
+                    && !scheme.eq_ignore_ascii_case("file")
+                    && !scheme.contains(['/', '\\'])
+                {
+                    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+                    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+                    format!(
+                        "{scheme}://{}{path}",
+                        authority.rsplit('@').next().unwrap_or_default()
+                    )
+                } else {
+                    urls.clone()
+                };
+                push_targets.insert(remote.clone(), shown);
+            }
+            if !branch.is_empty()
+                && let Ok(id) = self.git(&[
+                    "rev-parse",
+                    "--verify",
+                    &format!("refs/remotes/{remote}/{branch}"),
+                ])
+            {
+                remote_heads.insert(remote.clone(), id);
+            }
+        }
+        let ignored = managed
+            .iter()
+            .filter(|path| {
+                !tracked.contains(*path)
+                    && !files.contains_key(*path)
+                    && self.dir.join(path).is_file()
+            })
+            .cloned()
+            .collect();
+        hash.update(format!("{root:?}{head:?}{branch:?}{files:?}{tracking:?}"));
+        hash.update(self.raw(&["ls-files", "--stage", "-z", "--", "."])?);
+        hash.update(self.raw(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ])?);
+        hash.update(digest(self.dir, managed)?);
+        let stamp = format!("{:x}", hash.finalize());
         Ok(Status {
             root,
             branch,
@@ -500,12 +582,14 @@ impl<'a> Repo<'a> {
             tracked,
             history,
             stamp,
-            branches: list(&["branch", "--format=%(refname:short)"])?,
-            remotes: list(&["remote"])?,
+            branches: list(&["branch", "--format=%(refname:lstrip=2)"])?,
+            remotes,
+            remote_heads,
+            push_targets,
+            ignored,
+            upstream,
+            tracking,
             tags: list(&["tag", "--list"])?,
-            upstream: self
-                .git(&["rev-parse", "--abbrev-ref", "@{upstream}"])
-                .unwrap_or_default(),
             changed_on_disk: false,
         })
     }
@@ -513,14 +597,29 @@ impl<'a> Repo<'a> {
         ensure!(!msg.trim().is_empty(), "Enter a commit message");
         ensure!(!s.files.is_empty(), "No project changes to commit");
         ensure!(
-            !s.files.values().any(|v| conflict(v)
-                || v == "MM"
-                || v == "AM"
-                || v == "MD"
-                || v == "AD"),
+            !s.files
+                .values()
+                .any(|v| conflict(v) || (v != "??" && !v.contains(' '))),
             "Resolve conflicts or partial staging first"
         );
-        for n in files(state, self.path)? {
+        ensure!(
+            self.raw(&["ls-files", "--unmerged", "-z"])?.is_empty(),
+            "Resolve repository conflicts first"
+        );
+        // commit --only takes working bytes even when the index says
+        // deleted. Ignored survivors do not produce a second status row.
+        for (name, code) in &s.files {
+            if code.contains('D') {
+                ensure!(
+                    matches!(self.dir.join(name).symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+                    "Reviewed deletion still exists on disk: {name}. Move the file or unstage the deletion."
+                );
+            }
+        }
+        for n in files(state, self.path)?
+            .into_iter()
+            .chain(state.manifest.attachments.values().cloned())
+        {
             ensure!(
                 self.dir.join(&n).is_file() && !self.dir.join(&n).is_symlink(),
                 "Missing or linked document {n}"
@@ -531,6 +630,8 @@ impl<'a> Repo<'a> {
                 "Required document is ignored: {n}"
             );
         }
+        self.git(&["var", "GIT_AUTHOR_IDENT"])
+            .context("Configure Git user.name and user.email before committing")?;
         let mut add = vec!["add", "--intent-to-add", "--"];
         for (n, code) in &s.files {
             if code == "??" {

@@ -7116,6 +7116,7 @@ impl DesktopApp {
             }
         }
         if editor_shortcuts
+            && !self.git.dialog_open()
             && !self.free.docks.owns_refresh(ui.ctx().viewport_id())
             && (self.tab.is_schematic() || self.tab == Tab::Pcb)
             && free::exact_key(ui, egui::Key::F5, |m| m.is_none())

@@ -39,3 +39,9 @@ Set up remotes and authentication with Git. **Fetch** obtains remote refs. **Pul
 The public [local release workflow](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/design-release/local) informed this sequence on 2026-12-14. Enable both copper layers, board outline, NC drill, bill of materials and pick and place in the Output Job. Select any other required layers, including masks and legends. Commit, create or select a local tag at HEAD, then choose **Release Project** and a parent directory. A clean checkout and no pending ECO rows or ERC/DRC errors are required. Warnings are recorded for review.
 
 Read native blobs directly from the tagged commit. Generate in a temporary sibling directory. Publish locally to a new Copperfold-tag folder containing Source, Outputs and release.json with the tag, commit, source SHA-256 values, check results and output manifest including hashes. Existing destinations are refused. This is a traceability check. The designer must still inspect the generated files and verify fabrication requirements.
+
+## Review and confirmation · 2026-12-22
+
+[Review contract](retro-t05-git.md) and [Linux checks](../verification/retro-t05-git.md). F5 refreshes local state. The last known tracking status can be stale until Fetch. Check the history author, project paths and both status columns. Resolve staged deletions with surviving working files outside Copperfold before committing. Cancel clears the comment.
+
+Push shows the destination and outgoing revision. A changed review requires refresh. Pull obtains the incoming revision before confirmation and checks the remote tip again before fast-forwarding. A missing remote branch or an unavailable remote can therefore stop the action even with cached history. A conflict choice applies to the reviewed stages only. A tagged release checks source files including attachments against the extracted revision. Git status alone cannot establish equality.
