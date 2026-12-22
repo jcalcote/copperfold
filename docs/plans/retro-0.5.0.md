@@ -22,7 +22,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V14 | 7b57ecc, 4ddb680, 50c4e36. Planning, trial routes, guided routing and protected review. DC-087. | Accepted |
 | V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Accepted |
 | V16 | 2ca8c4d, f37bf0c. Constrained placement, escapes and reviewed pin, gate and pair swaps. DC-048. | Accepted |
-| V17 | 60c0c8c, e97c850, ebbe7fb, f96f5bd, 723829f. Portable KiCad dependencies, component metadata, notes, rules, groups, relocation and CAM comparison. | Queued |
+| V17 | 60c0c8c, e97c850, ebbe7fb, f96f5bd, 723829f. Portable KiCad dependencies, component metadata, notes, rules, groups, relocation and CAM comparison. | Accepted |
 | V18 | 8ebb487, b9bfcbc, 92d36bb, 0c71367. Generic component artwork follow-up and physical requirements handoff. | Queued |
 | V19 | 761a03a, 80fafea. README, examples, compatibility, release rehearsal and reconciliation. | Queued |
 
@@ -89,3 +89,7 @@ Baseline 72722b1. [Contract](../specs/retro-v15-batch.md) · [Evidence](../verif
 ## V16 · Placement and assignment review
 
 Baseline efd9c9e. [Contract](../specs/retro-v16-optimization.md) · [Evidence](../verification/retro-v16-optimization.md). Design approved 37d0444b after G1–5. Returned 1543b180, reviewed 7eccedc1, approved navigation correction e443c124 and MCP inventory 15b5082b. DC-048 covered, DC-245–249 open. v16B passed. Next V17.
+
+## V17 · Portable project transfer
+
+Baseline 9246b81. [Contract](../specs/retro-v17-portability.md) · [Evidence](../verification/retro-v17-portability.md). Design returned 85604433 and approved c1c200ff after G1–5. Implementation returned fde3bdc6 and approved 56855e9c. DC-250–251. v17A passed. Next V18.

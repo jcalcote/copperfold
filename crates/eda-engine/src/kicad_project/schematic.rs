@@ -982,26 +982,70 @@ fn check_repeated_footprint(
         .iter()
         .find(|f| f.id == id)
         .context("missing shared footprint")?;
-    // The library is shared. A second instance must not lose a different
-    // model reference or placement, including when the asset is unavailable.
-    if let Some(original) = state
+    let original = state
         .symbols
         .symbols
         .iter()
         .filter_map(|s| s.import.as_ref())
         .find(|o| o.footprint_id == id)
-        .and_then(|o| o.device_key.parse::<Id>().ok())
-        .and_then(|key| source.footprints.get(&key))
-    {
-        let current = &source.footprints[&fp.uuid];
-        if original.children("model").count() > 1 || current.children("model").count() > 1 {
-            let models = |n: &Node| serde_json::to_string(&n.children("model").collect::<Vec<_>>());
-            ensure!(
-                models(original)? == models(current)?,
-                "Repeated channels must share STEP model placements"
-            );
+        .context("missing shared part origin")?;
+    let key = original.device_key.parse::<Id>()?;
+    let first = source
+        .footprints
+        .get(&key)
+        .context("missing shared part source")?;
+    let first_ref = property(first, "Reference")?;
+    let part = source
+        .resolve(&fp.uuid.to_string())
+        .with_context(|| format!("Check repeated channels {first_ref} and {}", fp.reference))?;
+    let current = part
+        .symbol
+        .import
+        .as_ref()
+        .context("missing repeated part origin")?;
+    // Compare after schematic overrides and embedding, before the secondary
+    // occurrence is reduced to an annotation on the shared definition.
+    let mut differences = BTreeSet::new();
+    for name in original.parameters.keys().chain(current.parameters.keys()) {
+        if original.parameters.get(name) != current.parameters.get(name) {
+            differences.insert(name.as_str());
         }
     }
+    if original.datasheet_pdf != current.datasheet_pdf {
+        differences.insert("Datasheet PDF contents");
+    }
+    if original.spice_models != current.spice_models {
+        differences.insert("simulation definitions (Sim.Library / Spice_Lib_File)");
+    }
+    match (&original.step_model, &current.step_model) {
+        (Some(a), Some(b)) => {
+            if a.name != b.name {
+                differences.insert("STEP filename");
+            }
+            if a.contents != b.contents {
+                differences.insert("STEP contents");
+            }
+            if a.placement != b.placement || a.additional_placements != b.additional_placements {
+                differences.insert("STEP model placements");
+            }
+        }
+        (None, None) => {
+            // An unavailable model has no resolved placement to compare.
+            let models = |n: &Node| serde_json::to_string(&n.children("model").collect::<Vec<_>>());
+            if models(first)? != models(&source.footprints[&fp.uuid])? {
+                differences.insert("unavailable STEP model references or placements");
+            }
+        }
+        _ => {
+            differences.insert("STEP model presence");
+        }
+    }
+    ensure!(
+        differences.is_empty(),
+        "Repeated channels {first_ref} and {} differ in {}. Match these fields and attachments in the source or use separate sheet definitions, then import again.",
+        fp.reference,
+        differences.into_iter().collect::<Vec<_>>().join(", ")
+    );
     fn eco_paths(
         fp: &eda_model::Footprint,
     ) -> impl Iterator<Item = &eda_model::schematic::DrawingPath> {
@@ -1010,9 +1054,6 @@ fn check_repeated_footprint(
             .iter()
             .filter(|d| crate::library::kicad_eco_layer(&d.layer).is_some())
     }
-    // Resolve even surface-mount repeats. A later occurrence can introduce
-    // invalid graphics or paths missing from the first definition.
-    let part = source.resolve(&fp.uuid.to_string())?;
     fn labels(
         fp: &eda_model::Footprint,
     ) -> std::collections::HashMap<&eda_model::schematic::FixedLegendText, usize> {

@@ -203,3 +203,13 @@ When resolving a placed part or recovering its background, require a single matc
 ### Board profile and aperture import · 2026-12-22
 
 [V07](retro-v07-profiles.md) covers a single exterior with independent enclosed Edge.Cuts profiles. Preserve an internal rectangle as a cutout and a parallel pair with matching semicircular ends as a routed slot. Refuse open, crossing, touching, nested or separate exterior contours. Import filled zero-stroke F.Mask, B.Mask, F.Paste and B.Paste rectangles as positive process openings on their source face. Reject unsupported strokes. A mirrored B.SilkS plot may be preserved as individual strokes. Dwgs.User dimensions reported as omitted have no editable native measurement. See the [disposable Dual probes](../verification/retro-v07-profiles.md).
+
+## Repeated channels and portable dependencies · 2026-12-22
+
+[V17 contract and public references](retro-v17-portability.md) · [Linux evidence](../verification/retro-v17-portability.md).
+
+Both project modes share one library definition for repeated physical components. Match the effective component fields, PDF bytes, simulation assets, model contents and placements across occurrences before publishing. If incompatible, review the references and named fields. Correct the source data or split the differing sheet definitions and analyze again. A single shared definition cannot hold independent occurrence models. Preserve unavailable datasheet references as plain metadata and surface the affected reference in import notices. Use Properties → Imported parameters → Save datasheet copy to recover an embedded PDF. Choose another destination after a write error.
+
+Imported back-side model placement compensates for KiCad's opposite local flip axis before board rotation. Check the orientation in 3D and compare assembly STEP against the intended board datum. Existing native projects retain saved placements. On a repeated interface error double-click the port in Messages to inspect the compiled occurrence. Change a single entry on its parent, or use the shared editor for a change to all instances.
+
+For mixed drills the two-layer comparator reads the source via process and layer pair independently. Match L1–L2 laser coordinates and diameters, then match remaining mechanical plated hits and slots separately. Run `python scripts/test_verify_kicad_import.py` in the same environment to exercise exchanged processes and endpoint errors.

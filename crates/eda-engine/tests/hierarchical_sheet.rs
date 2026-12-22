@@ -675,6 +675,42 @@ fn channel_undo_and_navigator_follow_physical_identity() {
                 .any(|c| c.id == part.id && c.designator == name)
         );
     }
+    let mut conflict = e.snapshot().clone();
+    let entry = &mut conflict
+        .schematic
+        .sheets
+        .iter_mut()
+        .flat_map(|page| &mut page.symbols)
+        .find(|sym| sym.id == instance)
+        .unwrap()
+        .entries[0];
+    entry.io = if entry.io == PortDirection::Input {
+        PortDirection::Bidirectional
+    } else {
+        PortDirection::Input
+    };
+    let port = view.sheets[0]
+        .ports
+        .iter()
+        .find(|p| p.name == entry.name)
+        .unwrap();
+    let findings = checks::erc(&conflict);
+    let targets = findings
+        .iter()
+        .filter(|f| f.rule_id == "ERC_SHEET_INTERFACE")
+        .flat_map(|f| &f.targets)
+        .collect::<Vec<_>>();
+    assert_eq!(targets.len(), 2);
+    let target = targets.iter().find(|t| t.document_id == view.id).unwrap();
+    assert_eq!(
+        eda_engine::channels::locate_terminal(
+            &conflict.schematic,
+            target.sheet_id,
+            target.object_id
+        ),
+        Some((port.id, instance))
+    );
+    assert_eq!(target.document_id, view.id);
     let nested = run(
         &mut e,
         Command::AddChildSheet {

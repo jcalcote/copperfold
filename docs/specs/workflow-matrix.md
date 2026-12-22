@@ -1621,6 +1621,19 @@ Linux X11 under Xvfb with software Vulkan. [Connected drag](connected-drag.md#fi
 - **Design result, Linux.** Repeated CLI conversion of unchanged KiCad source, native save, relocation, source-copy removal and reopen. All 160 connectivity groups, 208 placements, 1,181 tracks and 194 vias matched. Confirmed empty ECO, zero DRC, four explained ERC endpoints and validated export. Independently parsed both nine-layer plot sets and matched all 284 plated operations including five slots and three laser hits, five nonplated holes, all source track strokes and copper, mask and paste flash centers within 0.001 mm. Five additional top strokes trace the explicit 0.010 mm boundary of a custom pad. Native thermal relief and plane refill differ, especially near the connector. Glyphs and clipping differ. Exclusions are evidence only. Repeated channels use shared library definitions. Unlinked mounting-hole construction circles, reference placeholders, arbitrary groups and plot preferences are not fully reproduced. The Dual test also verifies a deliberately deficient via ring, independent hole minima and mixed-span lamination.
 - **Interaction, Linux.** Opened an isolated native copy and double-clicked a repeated child sheet, PCB and power sheet in Projects. Observed five channel tabs and five placement rooms. Selected a capacitor and opened Properties → Imported parameters. Manufacturer, order code, description and datasheet citation were visible. [Altium import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import), [parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) and [drill output](https://www.altium.com/documentation/altium-designer/pcb/blind-buried-micro-vias) consulted 2026-12-17. CLI conversion was used for the comparison. Import Wizard, keyboard shortcuts, context entry, cancellation, via process label, PDF save and other platforms unverified in this pass.
 
+### V17 · Portable dependencies and I1–I5 · Linux X11 · 2026-12-22
+
+[Public sources and acceptance checks](retro-v17-portability.md) · [Measured results and limits](../verification/retro-v17-portability.md).
+
+| Task | Design result | Interaction |
+| --- | --- | --- |
+| Portable models | Reopened embedded STEP. Matched both sides at four rotations in XY. | Import Wizard, Projects, View → 3D Layout Mode, 3 and Shift+Z. |
+| I1 | Two processes on L1–L2, separate drill ownership. | Select Object → Via → Properties identified both processes. |
+| I2 | Exactly two reports for the Right mismatch. Left unaffected. | Validate and double-click both ends. Correct entry in Properties, revalidate, Undo, Redo, reopen. |
+| I3 | One outside member D1 after strict rule, undone cleanly. Missing group UUID reported. | MCP board_tools. Desktop group recovery unverified. |
+| I4 | Different shared fields fail before publication. Moved PDF byte match. | Wizard Back and reanalysis, Finish, Imported parameters, cancel, write failure and retry. |
+| I5 | Compared mixed processes, slots and NPTH. Exchanged hits and 2 µm shift refused. | CLI plus independent parsing. Silk parsed only. |
+
 ## Physical packages · 2026-12-17
 
 P1 covers radial electrolytic capacitors. Public references reviewed 2026-12-17 include Altium's [footprint creation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) and [placement rules](https://www.altium.com/documentation/altium-designer/pcb-placement-rules). Copperfold exposes this through generic component configuration. The presets and comparison controls are local decisions documented in [ADR 0063](../adr/0063-physical-package-recipes.md).

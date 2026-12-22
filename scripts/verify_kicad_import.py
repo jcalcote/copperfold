@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
+from gerbonara.cad.kicad.sexp import parse_sexp
 from gerbonara.excellon import ExcellonFile
 from gerbonara.rs274x import GerberFile
 
@@ -23,7 +24,7 @@ def check(condition, message):
         raise ValueError(message)
 
 
-def compare(title, expected, actual, expected_extra=0):
+def unmatched(title, expected, actual):
     """Allow one micrometre of quantization per coordinate. Preserve multiplicity."""
     left, right = Counter(expected), Counter(actual)
     extra = list((right - left).elements())
@@ -41,10 +42,15 @@ def compare(title, expected, actual, expected_extra=0):
                 break
         else:
             raise ValueError(f"{title}: missing {item} µm")
+    return left.total(), extra
+
+
+def compare(title, expected, actual, expected_extra=0):
+    count, extra = unmatched(title, expected, actual)
     if extra:
-        print(f"{title}: additional native geometry (µm) {extra[:10]}")
+        print(f"{title}: additional native geometry (µm) {extra}")
     check(len(extra) == expected_extra, f"{title}: {len(extra)} extra features")
-    print(f"{title}: {left.total()} matched")
+    print(f"{title}: {count} matched")
 
 
 def features(objects, origin, drill=False):
@@ -69,7 +75,29 @@ def strokes(objects, origin):
             yield (round(obj.aperture.diameter * 1000), *next(features([obj], origin)))
 
 
-def verify_plots(source, native, microvias, extra_strokes):
+def laser_hits(board, origin):
+    """KiCad combines both processes in PTH. Classify from the original board."""
+    for via in board[1:]:
+        if not isinstance(via, list) or str(via[0]) != "via":
+            continue
+        if not any(str(token) == "micro" for token in via[1:] if not isinstance(token, list)):
+            continue
+        fields = {str(field[0]): field[1:] for field in via if isinstance(field, list)}
+        check(sorted(map(str, fields["layers"])) == ["B.Cu", "F.Cu"],
+              "Expected two-layer F.Cu–B.Cu microvia")
+        x, y = fields["at"]
+        diameter, = fields["drill"]
+        yield (round(diameter * 1000), round((x - origin[0]) * 1000),
+               round((-y - origin[1]) * 1000))
+
+
+def verify_plated(expected, mechanical, laser, source_laser):
+    _, source_mechanical = unmatched("KiCad laser hits in plated drill file", source_laser, expected)
+    compare("Laser L1-L2 drill positions and sizes", source_laser, laser)
+    compare("Mechanical plated drill positions, sizes and slots", source_mechanical, mechanical)
+
+
+def verify_plots(source, native, microvias, extra_strokes, board=None):
     def source_layer(ext):
         return GerberFile.open(next(source.glob(f"*.g{ext}"))).objects
 
@@ -99,14 +127,17 @@ def verify_plots(source, native, microvias, extra_strokes):
     def drills(path, offset):
         return list(features(ExcellonFile.open(path).objects, offset, drill=True))
 
-    laser = [hit for file in native.glob("micro-*.drl") for hit in drills(file, zero)]
-    check(len(laser) == microvias, "Laser hit count differs from imported microvia count")
-    for suffix, name in [("PTH", "plated"), ("NPTH", "nonplated")]:
-        expected = drills(next(source.glob(f"*-{suffix}.drl")), origin)
-        actual = drills(native / f"{name}.drl", zero)
-        if suffix == "PTH":
-            actual += laser
-        compare(name + " drill positions, sizes and slots", expected, actual)
+    source_laser = list(laser_hits(board, origin)) if board is not None else []
+    check(len(source_laser) == microvias, "Source and imported microvia counts differ")
+    laser_files = list(native.glob("micro-*.drl"))
+    check([p.name for p in laser_files] == (["micro-L1-L2.drl"] if source_laser else []),
+          "Unexpected laser drill span or missing drill file")
+    laser = drills(laser_files[0], zero) if laser_files else []
+    verify_plated(drills(next(source.glob("*-PTH.drl")), origin),
+                  drills(native / "plated.drl", zero), laser, source_laser)
+    compare("Nonplated drill positions, sizes and slots",
+            drills(next(source.glob("*-NPTH.drl")), origin),
+            drills(native / "nonplated.drl", zero))
 
 
 def main():
@@ -124,6 +155,8 @@ def main():
         check(not root.is_relative_to(src.parent), "Use a dedicated project directory")
         shutil.copytree(src.parent, source, symlinks=True)
         pcb = source / src.with_suffix(".kicad_pcb").name
+        # Gerbonara needs a delimiter before opening parentheses in compact files.
+        board = parse_sexp(pcb.read_text(encoding="utf-8").replace("(", " ("))
         plots = root / "plots"
         plots.mkdir()
         for action in [["drill", "--excellon-separate-th"],
@@ -149,7 +182,7 @@ def main():
         output = root / "cam"
         check(cli("cli", moved, "export", output)["validation_status"] == "passed",
               "Output validation failed")
-        verify_plots(plots, output, report["microvias"], Counter(args.extra_copper_stroke))
+        verify_plots(plots, output, report["microvias"], Counter(args.extra_copper_stroke), board)
 
 
 if __name__ == "__main__":

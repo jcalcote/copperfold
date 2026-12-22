@@ -65,9 +65,44 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     assert_eq!(report.part_check.len(), 2);
     let error = kicad_project::convert_schematic(&project).err().unwrap();
     assert!(format!("{error:#}").contains("share footprint geometry"));
+    let matching = pcb.replace("(size 4 1)", "(size 2 1)");
+    fs::create_dir(at("other")).unwrap();
+    fs::write(at("other/Diode.step"), format!("{step} ")).unwrap();
+    for (changed, field) in [
+        (
+            matching.replacen("xyz 1 2 3", "xyz 4 5 6", 1),
+            "STEP model placements",
+        ),
+        (
+            matching.replacen("/Diode.step", "/other/Diode.step", 1),
+            "STEP contents",
+        ),
+        (
+            matching.replacen("/Diode.step", "/missing.step", 1),
+            "STEP model presence",
+        ),
+        (
+            matching.replace(
+                "(property Reference D2",
+                "(property Vendor Beta (layer F.Fab))(property Reference D2",
+            ),
+            "Vendor",
+        ),
+    ] {
+        fs::write(at("Dual.kicad_pcb"), changed).unwrap();
+        let error = kicad_project::convert_schematic(&project).err().unwrap();
+        let message = format!("{error:#}");
+        for term in ["D1", "D2", field, "import again"] {
+            assert!(message.contains(term), "{message}");
+        }
+    }
     fs::write(
         at("Dual.kicad_pcb"),
-        pcb.replace("(size 4 1)", "(size 2 1)"),
+        matching.replacen(
+            "(property Reference D1",
+            "(property Manufacturer Other (layer F.Fab))(property Reference D1",
+            1,
+        ),
     )
     .unwrap();
     // PCB pads deliberately carry other nets. Connectivity comes from the
@@ -103,6 +138,41 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let path = at("import/Dual.edaproj");
     eda_format::project_io::save_all(&path, &converted).unwrap();
     let sheet = fs::read_to_string(at("Channel.kicad_sch")).unwrap();
+    for reference in [
+        "docs/missing.html",
+        "manual.txt",
+        "HTTP://example.org/manual",
+        "~",
+        "",
+    ] {
+        fs::write(
+            at("Channel.kicad_sch"),
+            sheet.replace("https://example.org/diode.pdf", reference),
+        )
+        .unwrap();
+        let (state, report) = kicad_project::convert_schematic(&project).unwrap();
+        let origin = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == state.schematic.components[0].symbol_id)
+            .and_then(|s| s.import.as_ref())
+            .unwrap();
+        let expected = !matches!(reference, "~" | "");
+        assert_eq!(
+            origin.parameters.get("Datasheet").map(String::as_str),
+            expected.then_some(reference)
+        );
+        assert!(origin.datasheet_pdf.is_empty());
+        for designator in ["D1", "D2"] {
+            let notice =
+                format!("{designator}: local datasheet unavailable or unsupported: {reference}");
+            assert_eq!(
+                report.notices.contains(&notice),
+                expected && !reference.starts_with("HTTP://")
+            );
+        }
+    }
     fs::write(
         at("Channel.kicad_sch"),
         sheet

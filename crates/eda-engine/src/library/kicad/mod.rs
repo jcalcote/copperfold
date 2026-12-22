@@ -205,7 +205,7 @@ impl Package {
         let wanted = model_reference(fp)?.unwrap_or("");
         let mut transforms = fp
             .children("model")
-            .map(model_transform)
+            .map(|model| model_transform(model, self.placement.is_some_and(|(_, bottom)| bottom)))
             .collect::<Result<Vec<_>>>()?;
         let count = transforms.len();
         let mut matches = self.files.iter().filter(|(file, _)| {
@@ -292,7 +292,7 @@ pub(crate) fn model_reference(fp: &Node) -> Result<Option<&str>> {
     Ok(Some(name))
 }
 
-fn model_transform(model: &Node) -> Result<String> {
+fn model_transform(model: &Node, bottom: bool) -> Result<String> {
     let mut placement = String::new();
     ensure!(
         model.children("at").next().is_none() || model.children("offset").next().is_none(),
@@ -322,7 +322,16 @@ fn model_transform(model: &Node) -> Result<String> {
             ));
         }
     }
-    crate::mechanical::Placement::parse(&placement)?;
+    let mut transform = crate::mechanical::Placement::parse(&placement)?;
+    if bottom {
+        // KiCad mounts the model by flipping local Y. Native bottom
+        // footprints flip local X. A half-turn after the model's local
+        // transform reconciles these frames before the board rotation.
+        transform.offset[0] *= -1.;
+        transform.offset[1] *= -1.;
+        transform.rotation[2] = transform.rotation[2].rem_euclid(360.) - 180.;
+        return Ok(serde_json::to_string(&transform)?);
+    }
     Ok(placement)
 }
 
@@ -885,4 +894,36 @@ pub(crate) fn mechanical_symbol(def: &Node) -> Result<Symbol> {
         pin_name_offset: None,
         import: None,
     })
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use crate::mechanical::Placement;
+
+    #[test]
+    fn placed_back_model_uses_kicad_y_flip_before_board_rotation() {
+        let model =
+            Node::parse("(model audit.step (offset (xyz 3 -3 1)) (rotate (xyz 0 0 90)))").unwrap();
+        let mut c = eda_model::BoardComponent {
+            position: Default::default(),
+            rotation: 0,
+            bottom: true,
+            designator: "D1".into(),
+            id: Id::new_v4(),
+            source_component_id: Id::new_v4(),
+            footprint_id: Id::new_v4(),
+            swap_enabled: None,
+            pending_gate_swap: None,
+            legend: None,
+        };
+        let placement = Placement::parse(&model_transform(&model, true).unwrap()).unwrap();
+        for (angle, expected) in [(0, [5., 4., -5.6]), (90, [-4., 5., -5.6])] {
+            c.rotation = angle;
+            let point = placement.mounted(&c, 1.6, [1., 2., 3.]);
+            for (actual, want) in point.into_iter().zip(expected) {
+                assert!((actual - want).abs() < 1e-9);
+            }
+        }
+    }
 }

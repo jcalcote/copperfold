@@ -457,10 +457,11 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                 for t in items {
                     let named = || others.iter().filter(|o| o.named(&t.name));
                     if !named().any(|o| o.io == t.io) {
-                        let peer = if sheet.id == parent.id {
-                            &child.name
+                        let child_name = sym.channel.as_ref().unwrap_or(&child.name);
+                        let (local, peer) = if sheet.id == parent.id {
+                            (&parent.name, child_name)
                         } else {
-                            &parent.name
+                            (child_name, &parent.name)
                         };
                         let detail = match named().next() {
                             Some(o) => format!("direction differs from {peer} ({:?})", o.io),
@@ -476,10 +477,7 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                             position: Some(t.position),
                             measured: None,
                             required: None,
-                            explanation: format!(
-                                "{}: {} ({:?}) {detail}",
-                                sheet.name, t.name, t.io
-                            ),
+                            explanation: format!("{local}: {} ({:?}) {detail}", t.name, t.io),
                         });
                     }
                 }

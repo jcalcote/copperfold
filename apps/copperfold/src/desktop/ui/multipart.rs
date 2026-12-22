@@ -229,7 +229,9 @@ impl DesktopApp {
                 {
                     self.status = match std::fs::write(path, pdf) {
                         Ok(()) => "Saved datasheet copy".into(),
-                        Err(e) => e.to_string(),
+                        Err(e) => format!(
+                            "Datasheet copy failed · {e}. Choose a writable file and try again."
+                        ),
                     };
                 }
             });

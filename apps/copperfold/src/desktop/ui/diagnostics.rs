@@ -522,8 +522,15 @@ impl DesktopApp {
                 .documents
                 .full_schematic
                 .as_ref()
-                .and_then(|s| eda_engine::channels::locate(s, t.object_id))
-                .map_or((t.object_id, None), |(part, channel, _)| (part.id, channel));
+                .and_then(|s| {
+                    eda_engine::channels::locate(s, t.object_id)
+                        .map(|(part, channel, _)| (part.id, channel))
+                        .or_else(|| {
+                            eda_engine::channels::locate_terminal(s, t.sheet_id, t.object_id)
+                                .map(|(id, channel)| (id, Some(channel)))
+                        })
+                })
+                .unwrap_or((t.object_id, None));
             let tab = self.tab_for_object(object);
             if self.document_id(tab) != Some(t.document_id) {
                 self.status = "Drawing target unavailable. Validate again.".into();

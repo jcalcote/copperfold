@@ -312,6 +312,20 @@ pub fn locate(s: &Schematic, component: Id) -> Option<(&Component, Option<Id>, S
     None
 }
 
+/// Resolve compiled ERC ports and entries by identity. Repeated sheets
+/// deliberately share both their source terminal names and coordinates.
+pub fn locate_terminal(s: &Schematic, sheet: Id, terminal: Id) -> Option<(Id, Id)> {
+    let path = paths(s)
+        .into_iter()
+        .find(|p| scoped(p.instance, p.symbol.child) == sheet)?;
+    let page = s.sheets.iter().find(|page| page.id == path.symbol.child)?;
+    page.ports
+        .iter()
+        .chain(page.symbols.iter().flat_map(|sym| &sym.entries))
+        .find(|t| scoped(path.instance, t.id) == terminal)
+        .map(|t| (t.id, path.instance))
+}
+
 /// Physical views use the project net names, including any parent overrides.
 pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> {
     let path = paths(&state.schematic)

@@ -101,8 +101,9 @@ fn parameters(node: &Node) -> BTreeMap<String, String> {
     node.children("property")
         .filter_map(|p| {
             let (key, value) = (p.atom(1).ok()?, p.atom(2).ok()?);
-            (!matches!(key, "Reference" | "Value" | "Footprint") && !matches!(value, "" | "~"))
-                .then(|| (key.into(), value.into()))
+            (!matches!(key, "Reference" | "Value" | "Footprint")
+                && !matches!(value.trim(), "" | "~"))
+            .then(|| (key.into(), value.into()))
         })
         .collect()
 }
@@ -610,35 +611,43 @@ impl LibrarySource for Source {
                 .with_context(|| format!("Mounting hole {}", fp.reference))?;
             part.notices.push(format!("{}: linked nonplated hole retained despite DNP. Excluded from BOM, pick and place and simulation. Fabrication text, including reference and value, and simulation models omitted from outputs.",fp.reference));
         }
+        let mut keys = BTreeSet::new();
+        for field in placed.children("property") {
+            let key = field.atom(1)?;
+            ensure!(
+                keys.insert(key) && field.atom(2).is_ok(),
+                "{}: invalid or duplicate footprint parameter {key}",
+                fp.reference
+            );
+        }
         let mut fields = parameters(placed);
         fields.extend(symbol.parameters.clone());
         let origin = part.symbol.import.as_mut().context("Missing part source")?;
         if let Some(value) = symbol
             .datasheet
             .as_deref()
-            .filter(|v| !matches!(*v, "" | "~"))
+            .filter(|v| !matches!(v.trim(), "" | "~"))
             .or_else(|| fields.get("Datasheet").map(String::as_str))
             .or_else(|| property(definition, "Datasheet").ok())
             .map(str::trim)
             .filter(|v| !matches!(*v, "" | "~"))
             .map(str::to_owned)
         {
-            if value.starts_with("https://") || value.starts_with("http://") {
+            if value.split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+            }) {
                 origin.source_notice = Some(format!("Datasheet: {value}"));
                 fields.insert("Datasheet".into(), value);
-            } else if value.to_ascii_lowercase().ends_with(".pdf")
-                || value.contains(['/', '\\']) && value.starts_with(['$', '/', '.'])
-            {
-                fields.remove("Datasheet");
-                if let Some(data) = models::pdf(&self.root, &value) {
-                    origin.datasheet_pdf = data;
-                    fields.insert("Datasheet".into(), "Embedded PDF".into());
-                } else {
-                    part.notices.push(format!(
-                        "{}: local datasheet unavailable or unsupported: {value}",
-                        fp.reference
-                    ));
-                }
+            } else if let Some(data) = models::pdf(&self.root, &value) {
+                origin.datasheet_pdf = data;
+                fields.insert("Datasheet".into(), "Embedded PDF".into());
+            } else {
+                part.notices.push(format!(
+                    "{}: local datasheet unavailable or unsupported: {value}",
+                    fp.reference
+                ));
+                // Retain the reference as plain source metadata, never a live link.
+                fields.insert("Datasheet".into(), value);
             }
         }
         for key in ["Sim.Library", "Spice_Lib_File"] {
@@ -662,6 +671,15 @@ impl LibrarySource for Source {
         }
         if part.footprint.details.mounting_hole {
             origin.spice_models.clear();
+        }
+        if let Some(model) = &origin.step_model
+            && model.additional_placements.is_empty()
+            && let Err(error) = crate::mechanical::decode(model)
+        {
+            part.notices.push(format!(
+                "{}: embedded STEP {} cannot be rendered: {error}",
+                fp.reference, model.name
+            ));
         }
         origin.parameters = fields;
         Ok(part)
