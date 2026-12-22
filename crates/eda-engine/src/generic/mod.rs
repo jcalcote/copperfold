@@ -25,7 +25,7 @@ use eda_model::{Id, Point, ProjectState, Symbol, schematic::GenericRatings};
 pub use packages::{array_preset, pattern};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-pub use symbols::{display_symbol, has_modes};
+pub use symbols::{display_symbol, has_modes, supports_modes};
 const PROVIDER: &str = "copperfold.generic";
 fn id(domain: &str, key: &str, index: usize) -> Id {
     let hash = Sha256::digest(format!("{PROVIDER}/1/{domain}/{key}/{index}"));
@@ -76,6 +76,20 @@ pub fn family_of(symbol: &Symbol) -> Option<&'static Family> {
     family(origin.device_key.split(':').next()?)
 }
 impl Family {
+    /// All families with alternate representations use a fixed pin set.
+    pub fn mode_available(&self, state: &ProjectState) -> bool {
+        if !has_modes(self) {
+            return false;
+        }
+        let symbol_id = id("symbol", self.key, 0);
+        state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == symbol_id)
+            .is_none_or(supports_modes)
+    }
+
     pub fn draft(&self) -> Spec {
         Spec {
             family: self.key.into(),
@@ -96,6 +110,10 @@ impl Family {
         fp: eda_model::Footprint,
         iec: bool,
     ) -> Result<LibraryPart> {
+        ensure!(
+            family_of(&part.symbol).is_some_and(|f| f.key == self.key),
+            "Missing or incompatible generic symbol origin"
+        );
         if let std::borrow::Cow::Owned(s) = display_symbol(&part.symbol, iec) {
             part.symbol = s;
         }
@@ -111,10 +129,18 @@ impl Family {
                         .package_step(&part.footprint.name)?,
                 });
             }
-            part.symbol.import.as_mut().unwrap().bodies = vec![p.envelope];
+            part.symbol
+                .import
+                .as_mut()
+                .context("Missing symbol origin")?
+                .bodies = vec![p.envelope];
         }
         part.alternates.clear();
-        let origin = part.symbol.import.as_mut().unwrap();
+        let origin = part
+            .symbol
+            .import
+            .as_mut()
+            .context("Missing symbol origin")?;
         origin.provider = crate::library::authoring::PROVIDER.into();
         origin.alternate_footprint_ids.clear();
         crate::library::authoring::duplicate(&mut part);
@@ -191,6 +217,10 @@ impl Family {
         Ok(part)
     }
 }
+fn matches_origin(saved: &Symbol, stock: &Symbol) -> bool {
+    matches!((&saved.import,&stock.import),(Some(o),Some(expected)) if o.provider == PROVIDER && o.device_key==expected.device_key)
+}
+
 impl Spec {
     pub fn from_component(state: &ProjectState, c: &eda_model::Component) -> Option<Self> {
         let symbol = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)?;
@@ -273,6 +303,34 @@ impl Spec {
             iec,
         )
     }
+    /// Resolve the same numbered project definition for all interactive
+    /// previews and copies. A matching ID alone does not establish provenance.
+    pub fn project_part(&self, state: &ProjectState) -> Result<LibraryPart> {
+        let mut part = self.part()?;
+        if let Some(symbol) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == part.symbol.id)
+        {
+            ensure!(
+                matches_origin(symbol, &part.symbol),
+                "Missing or incompatible project symbol origin"
+            );
+            part.symbol.clone_from(symbol);
+        }
+        Ok(part)
+    }
+
+    /// Freeze the project artwork (including local appearance edits) in an
+    /// independently editable definition.
+    pub fn project_copy(&self, state: &ProjectState, default_iec: bool) -> Result<LibraryPart> {
+        family(&self.family).context("Unknown family")?.custom_part(
+            self.project_part(state)?,
+            self.footprint()?,
+            self.mode.iec(default_iec),
+        )
+    }
     pub fn requirements_changed(&self, c: &eda_model::Component, footprint: Id) -> bool {
         let mut incoming = self.ratings.clone();
         incoming.invalidate();
@@ -297,9 +355,13 @@ impl Spec {
         let symbol = self.part()?.symbol;
         if let Some(saved) = state.symbols.symbols.iter().find(|s| s.id == symbol.id) {
             ensure!(
-                saved.pins == symbol.pins
-                    && saved.artwork == symbol.artwork
-                    && saved.annotations == symbol.annotations,
+                matches_origin(saved, &symbol)
+                    && (supports_modes(saved)
+                        || (saved.pins == symbol.pins
+                            && saved.artwork == symbol.artwork
+                            && saved.annotations == symbol.annotations
+                            && saved.unit == symbol.unit
+                            && saved.pin_name_offset == symbol.pin_name_offset)),
                 "Stored symbol has local changes. Use a separate custom copy."
             );
         }

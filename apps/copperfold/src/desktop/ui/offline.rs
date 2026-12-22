@@ -8,11 +8,18 @@ use eda_engine::{
     library::authoring,
 };
 pub(super) fn mode(ui: &mut egui::Ui, spec: &mut Spec, default_iec: bool) -> bool {
-    use generic::SymbolMode::*;
     if !generic::family(&spec.family).is_some_and(generic::has_modes) {
         return false;
     }
-    let before = spec.mode;
+    mode_choice(ui, &mut spec.mode, default_iec)
+}
+pub(super) fn mode_choice(
+    ui: &mut egui::Ui,
+    choice: &mut generic::SymbolMode,
+    default_iec: bool,
+) -> bool {
+    use generic::SymbolMode::*;
+    let before = *choice;
     let inherited = if default_iec {
         "Default (IEC)"
     } else {
@@ -21,18 +28,18 @@ pub(super) fn mode(ui: &mut egui::Ui, spec: &mut Spec, default_iec: bool) -> boo
     ui.horizontal(|ui| {
         ui.label("Mode");
         egui::ComboBox::from_id_salt("generic mode")
-            .selected_text(match spec.mode {
+            .selected_text(match *choice {
                 Inherit => inherited,
                 Ansi => "ANSI",
                 Iec => "IEC",
             })
             .show_ui(ui, |ui| {
                 for (mode, label) in [(Inherit, inherited), (Ansi, "ANSI"), (Iec, "IEC")] {
-                    ui.selectable_value(&mut spec.mode, mode, label);
+                    ui.selectable_value(choice, mode, label);
                 }
             });
     });
-    before != spec.mode
+    before != *choice
 }
 pub(super) type Owner = (Option<ProjectRevision>, Tab);
 
@@ -200,7 +207,9 @@ impl DesktopApp {
                 }
                 for line in &self.offline.summary{ui.label(line);}
                 if self.offline.entry.as_ref().is_some_and(|e|e.spec!=spec){ui.colored_label(Color32::ORANGE,"Changed draft · applying as a local edit without importing library choices.");}
-                mode(ui, &mut spec, self.preferences.iec_symbols);
+                if family.mode_available(state) {
+                    mode(ui, &mut spec, self.preferences.iec_symbols);
+                }
                 let before = spec.clone();
                 self.offline.evidence.show(ui,&mut spec);
                 ui.horizontal(|ui| {
@@ -289,7 +298,7 @@ impl DesktopApp {
                     self.offline.error.clear();
                     spec.ratings.invalidate();
                 }
-                let part = match spec.part() {
+                let part = match spec.project_part(state) {
                     Ok(part) => part,
                     Err(e) => {
                         ui.colored_label(Color32::LIGHT_RED, e.to_string());
@@ -365,7 +374,7 @@ impl DesktopApp {
                             .collect::<Vec<_>>()
                             .join("    "),
                     );
-                    ui.small(if !part.symbol.import.unwrap().spice_models.is_empty() {
+                    ui.small(if part.symbol.import.as_ref().is_some_and(|origin|!origin.spice_models.is_empty()) {
                         "Illustrative SPICE model · review assumptions and mapping"
                     } else if matches!(family.glyph, "r" | "cap" | "polar" | "core" | "coil") {
                         "Simulation · passive value"
@@ -516,7 +525,7 @@ impl DesktopApp {
             return;
         }
         if custom {
-            match spec.custom_copy(spec.mode.iec(self.preferences.iec_symbols)) {
+            match spec.project_copy(state, self.preferences.iec_symbols) {
                 Ok(part) => {
                     self.component_editor = Some(component_editor::Editor::from_part(part, None))
                 }
@@ -559,7 +568,13 @@ impl DesktopApp {
         self.offline.pending_owner = Some((self.revision, self.tab));
         self.placement_options = Default::default();
         self.preview_pin = None;
-        let symbol = spec.part().unwrap().symbol;
+        let symbol = match spec.project_part(state) {
+            Ok(part) => part.symbol,
+            Err(err) => {
+                self.status = err.to_string();
+                return;
+            }
+        };
         let mut temp = state.clone();
         temp.symbols.symbols.push(symbol.clone());
         self.designator = next_designator(

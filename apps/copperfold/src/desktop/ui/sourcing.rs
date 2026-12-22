@@ -674,7 +674,9 @@ impl DesktopApp {
         self.cancel_foreign();
         self.offline.pending = None;
         self.offline.pending_owner = Some((self.revision, self.tab));
-        self.placement_options = Default::default();
+        if self.placement_catalog != Some(p.id) {
+            self.placement_options = Default::default();
+        }
         self.preview_pin = None;
         self.symbol = Some(p.symbol_id);
         self.placement_footprint = Some(p.footprint_id);

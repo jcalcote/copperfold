@@ -308,3 +308,54 @@ impl Arrangement {
         Ok(changed)
     }
 }
+
+/// Index both ends of every segment, including the final approach of Auto Wire.
+#[derive(Default)]
+pub struct PinLeads(HashMap<(Id, Point), Vec<(Point, f64)>>);
+
+impl PinLeads {
+    pub fn new(s: &eda_model::Schematic) -> Self {
+        let mut leads = Self::default();
+        for w in &s.wires {
+            for pair in w.vertices.windows(2) {
+                for (a, b) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+                    leads
+                        .0
+                        .entry((w.sheet_id, a))
+                        .or_default()
+                        .push((b, f64::from(w.width_um.unwrap_or(250)) / 2000.));
+                }
+            }
+        }
+        leads
+    }
+
+    pub fn at(&self, sheet: Id, pin: Point) -> impl Iterator<Item = (Point, f64)> + '_ {
+        self.0.get(&(sheet, pin)).into_iter().flatten().copied()
+    }
+}
+
+/// Occupied rectangles in the renderer's coordinates (pixels or millimetres).
+/// Keep automatic fields in their usual row and slide to the nearest free gap.
+pub fn caption_left([x, y, right, bottom]: [f64; 4], obstacles: &[[f64; 4]], gap: f64) -> f64 {
+    let width = right - x;
+    let mut intervals = obstacles
+        .iter()
+        .filter(|r| r[1] < bottom + gap && r[3] > y - gap)
+        .map(|r| (r[0] - width - gap, r[2] + gap))
+        .collect::<Vec<_>>();
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut left = x;
+    let mut right = x;
+    for &(a, b) in &intervals {
+        if a < right && right < b {
+            right = b;
+        }
+    }
+    for &(a, b) in intervals.iter().rev() {
+        if a < left && left < b {
+            left = a;
+        }
+    }
+    if right - x <= x - left { right } else { left }
+}

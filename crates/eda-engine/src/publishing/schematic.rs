@@ -38,6 +38,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     dots.extend(sch.junctions.iter().map(|j| (j.sheet_id, j.position)));
     dots.sort_unstable_by_key(|(id, p)| (*id, p.x, p.y));
     dots.dedup();
+    let leads = crate::alignment::PinLeads::new(sch);
     let mut pages = vec![];
     for (i, sheet) in sheets.iter().enumerate() {
         if only.is_some_and(|n| n != i) {
@@ -103,7 +104,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             p.circle(xy(point), 0.55, NET, NET);
         }
         for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
-            p.component(s, c)?;
+            p.component(s, c, &leads)?;
         }
         for l in sch.labels.iter().filter(|l| l.sheet_id == sheet.id) {
             let [x, y] = xy(l.position);
@@ -296,23 +297,20 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     }
     Ok(pages)
 }
-/// Fit a title cell in physical page units. Reduce the type and wrap long
-/// unbroken identifiers, retaining every space on both sides of each break.
-pub fn title_lines(text: &str, width: f64, height: f64, max_size: f64) -> (Vec<&str>, f64) {
+fn advance(c: char) -> f64 {
     static FACE: std::sync::LazyLock<ttf_parser::Face<'static>> = std::sync::LazyLock::new(|| {
         ttf_parser::Face::parse(epaint_default_fonts::UBUNTU_LIGHT, 0).expect("bundled Ubuntu")
     });
     let em = f64::from(FACE.units_per_em());
-    let advances: Vec<_> = text
-        .char_indices()
-        .map(|(index, c)| {
-            let advance = FACE
-                .glyph_index(c)
-                .and_then(|id| FACE.glyph_hor_advance(id))
-                .map_or(1., |n| f64::from(n) / em);
-            (index, advance)
-        })
-        .collect();
+    FACE.glyph_index(c)
+        .and_then(|id| FACE.glyph_hor_advance(id))
+        .map_or(1., |n| f64::from(n) / em)
+}
+
+/// Fit a title cell in physical page units. Reduce the type and wrap long
+/// unbroken identifiers, retaining every space on both sides of each break.
+pub fn title_lines(text: &str, width: f64, height: f64, max_size: f64) -> (Vec<&str>, f64) {
+    let advances: Vec<_> = text.char_indices().map(|(i, c)| (i, advance(c))).collect();
     let mut count = 1;
     loop {
         let size = max_size.min(height / (1.35 * f64::from(count)));
@@ -433,7 +431,12 @@ impl Page {
         self.text([0., height * 0.35], text, height, color);
         self.end();
     }
-    fn component(&mut self, s: &ProjectState, c: &Component) -> Result<()> {
+    fn component(
+        &mut self,
+        s: &ProjectState,
+        c: &Component,
+        leads: &crate::alignment::PinLeads,
+    ) -> Result<()> {
         let symbol = s
             .symbols
             .symbols
@@ -537,8 +540,17 @@ impl Page {
         for t in &sym.annotations {
             self.note(t, at(t.position), c.rotation);
         }
+        let mut obstacles = vec![];
         for pin in sym.pins.iter().filter(|p| !p.hidden) {
             let [a, b] = at(pin.position);
+            obstacles.push([a - 0.2, b - 0.2, a + 0.2, b + 0.2]);
+            for (end, r) in leads.at(
+                c.sheet_id,
+                crate::connectivity::pin_position(c, pin.position),
+            ) {
+                let [ex, ey] = xy(end);
+                obstacles.push([a.min(ex) - r, b.min(ey) - r, a.max(ex) + r, b.max(ey) + r]);
+            }
             if let Some(q) = &pin.inversion {
                 self.circle(at(q.center), q.radius as f64 * MM, &pin_ink, "white");
             }
@@ -556,11 +568,33 @@ impl Page {
                 self.line([a, b], [u, v], &pin_ink, 0.17);
             }
             let vert = (a - u).abs() < (b - v).abs();
+            let width = pin.number.chars().map(advance).sum::<f64>() * 1.65;
+            // Right and top leads start at the body. Leave room for sloped
+            // edges and contact blades by moving the number toward the anchor.
             let (tx, ty) = if vert {
-                (a - 0.4, b.max(v) - 0.25)
+                (
+                    a - 0.4,
+                    if b > v {
+                        b - 0.4
+                    } else {
+                        (b + 0.4 + width).min(v - 0.22)
+                    },
+                )
             } else {
-                (a.min(u) + 0.25, b - 0.4)
+                (
+                    if a < u {
+                        a + 0.4
+                    } else {
+                        (a - 0.4 - width).max(u + 0.22)
+                    },
+                    b - 0.4,
+                )
             };
+            obstacles.push(if vert {
+                [tx - 1.5, ty - width, tx + 0.2, ty]
+            } else {
+                [tx, ty - 1.5, tx + width, ty + 0.2]
+            });
             let _ = write!(
                 self.svg,
                 r#"<g transform="translate({tx} {ty}) rotate({})">"#,
@@ -606,7 +640,7 @@ impl Page {
                 |v| s.symbols.displayed_reference(v, &c.designator, false),
             );
         let opts = &c.part_options;
-        for (hidden, text, offset, angle, at, height) in [
+        let mut fields = [
             (
                 opts.hide_designator,
                 reference.as_str(),
@@ -623,13 +657,40 @@ impl Page {
                 [x, y1 + 2.4],
                 2.,
             ),
-        ] {
-            if hidden {
+            (
+                false,
+                opts.visible_comment().unwrap_or_default(),
+                None,
+                None,
+                [
+                    x,
+                    y1 + if opts.hide_value || value.is_empty() || opts.value_offset.is_some() {
+                        2.4
+                    } else {
+                        5.4
+                    },
+                ],
+                2.1,
+            ),
+        ];
+        fields.sort_by_key(|f| f.2.is_none());
+        for (hidden, text, offset, angle, mut at, height) in fields {
+            if hidden || text.is_empty() {
                 continue;
             }
+            let width = text.chars().map(advance).sum::<f64>() * height * 1.06;
             if let Some(d) = offset {
                 let [a, b] = xy(c.position);
                 let [u, v] = xy(crate::geometry::rotate(d, c.rotation, c.mirrored));
+                let (dx, dy) = if matches!(
+                    crate::commands::caption_rotation(angle, c.rotation, c.mirrored),
+                    90 | 270
+                ) {
+                    (height, width / 2.)
+                } else {
+                    (width / 2., height * 0.65)
+                };
+                obstacles.push([a + u - dx, b + v - dy, a + u + dx, b + v + dy]);
                 self.manual_caption(
                     [a + u, b + v],
                     crate::commands::caption_rotation(angle, c.rotation, c.mirrored),
@@ -638,16 +699,16 @@ impl Page {
                     INK,
                 );
             } else {
+                let top = at[1] - 0.9 * height;
+                let bottom = at[1] + 0.28 * height;
+                at[0] = crate::alignment::caption_left(
+                    [at[0], top, at[0] + width, bottom],
+                    &obstacles,
+                    0.45,
+                );
+                obstacles.push([at[0], top, at[0] + width, bottom]);
                 self.text(at, text, height, INK);
             }
-        }
-        if let Some(comment) = c.part_options.visible_comment() {
-            self.text(
-                [x, y1 + if c.part_options.hide_value { 2.4 } else { 5.0 }],
-                comment,
-                2.1,
-                INK,
-            );
         }
         if !fit {
             self.line([x, y], [x1, y1], RED, 0.5);

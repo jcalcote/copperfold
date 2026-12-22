@@ -410,6 +410,8 @@ pub enum Command {
     },
     PlaceWithCaptions {
         placement: Box<Command>,
+        #[serde(default)]
+        symbol_mode: crate::generic::SymbolMode,
         hide_designator: bool,
         hide_value: bool,
         #[serde(default)]
@@ -3066,6 +3068,7 @@ fn apply_with_binding(
     match command {
         Command::PlaceWithCaptions {
             placement,
+            symbol_mode,
             hide_designator,
             hide_value,
             hide_comment,
@@ -3084,6 +3087,18 @@ fn apply_with_binding(
             let effects = apply_with_binding(state, *placement, optimize_wires, bind)?;
             if state.schematic.components.len() != n + 1 {
                 return Err(EngineError::InvalidGeometry);
+            }
+            if !symbol_mode.is_default() {
+                let component_id = state.schematic.components[n].id;
+                apply_with_binding(
+                    state,
+                    Command::SetSymbolMode {
+                        component_id,
+                        mode: symbol_mode,
+                    },
+                    optimize_wires,
+                    bind,
+                )?;
             }
             let opts = &mut state.schematic.components[n].part_options;
             opts.hide_designator = hide_designator;
@@ -4888,16 +4903,14 @@ fn apply_with_binding(
                 .iter_mut()
                 .find(|c| c.id == component_id)
                 .ok_or(EngineError::UnknownId)?;
-            let family = state
-                .symbols
-                .symbols
-                .iter()
-                .find(|s| s.id == c.symbol_id)
-                .and_then(crate::generic::family_of);
-            if !family.is_some_and(crate::generic::has_modes) {
+            let symbol = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id);
+            if !symbol.is_some_and(crate::generic::supports_modes) {
                 return Err(EngineError::LibraryImport(
                     "No alternate display mode for this symbol".into(),
                 ));
+            }
+            if c.part_options.symbol_mode == mode {
+                return Ok(Default::default());
             }
             c.part_options.symbol_mode = mode;
             Ok((vec![component_id], vec![state.schematic.id], vec![]))

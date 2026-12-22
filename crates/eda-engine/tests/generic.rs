@@ -605,7 +605,8 @@ fn symbol_modes_preserve_all_electrical_and_simulation_details() {
             assert_eq!(b.annotations[0].value, mark);
         }
     }
-    eprintln!("{count} alternate families");
+    assert_eq!(count, 30);
+    assert_eq!(generic::ALL.len(), 98);
 }
 #[test]
 fn graphical_mode_is_per_placement_and_undoable() {
@@ -2892,6 +2893,18 @@ fn separated_units_survive_matching_and_catalog_edits_restore_review() {
         .iter()
         .map(|c| c.id)
         .collect();
+    let acquired = &e.snapshot().schematic.components[1];
+    assert!(Spec::from_component(e.snapshot(), acquired).is_none());
+    let before = assembly::bom_csv(e.snapshot());
+    e.execute(
+        e.revision(),
+        Command::SetSymbolMode {
+            component_id: ids[1],
+            mode: generic::SymbolMode::Iec,
+        },
+    )
+    .unwrap();
+    assert_eq!(before, assembly::bom_csv(e.snapshot()));
     let single = |i: usize, value: &str| Command::SetComponent {
         component_id: ids[i],
         designator: None,
@@ -2947,4 +2960,191 @@ fn separated_units_survive_matching_and_catalog_edits_restore_review() {
     let bom = assembly::bom_csv(&saved);
     assert_eq!(bom.matches("Placeholder").count(), 3, "{bom}");
     assert_eq!(bom.matches(&cat.order_code).count(), 1, "{bom}");
+}
+
+#[test]
+fn mode_guard_checks_stock_drawing_and_numbered_anchors() {
+    use generic::SymbolMode::*;
+    let mut e = Engine::new(fixture::empty_project("mode guard"));
+    let mut spec = generic::family("r").unwrap().draft();
+    let component_id = add(&mut e, spec.clone(), "R1");
+    let cmd = |mode| Command::SetSymbolMode { component_id, mode };
+    let rev = e.revision();
+    let result = e.execute(rev, cmd(Inherit)).unwrap();
+    assert!(result.transaction_id.is_none());
+    assert_eq!(e.revision(), rev);
+    let source = e.snapshot().clone();
+    let symbol_id = source.schematic.components[0].symbol_id;
+    let original = source
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == symbol_id)
+        .unwrap();
+    assert!(generic::supports_modes(original));
+    for mode in [Inherit, Ansi] {
+        spec.mode = mode;
+        let copy = spec.project_copy(&source, true).unwrap();
+        assert!(!generic::supports_modes(&copy.symbol));
+        assert_ne!(copy.symbol.id, original.id);
+        assert!(
+            copy.symbol
+                .artwork
+                .iter()
+                .map(|g| &g.vertices)
+                .eq(generic::display_symbol(original, mode.iec(true))
+                    .artwork
+                    .iter()
+                    .map(|g| &g.vertices))
+        );
+        assert_eq!(
+            generic::display_symbol(&copy.symbol, false),
+            generic::display_symbol(&copy.symbol, true)
+        );
+    }
+    for change in 0..6 {
+        let mut state = source.clone();
+        let symbol = state
+            .symbols
+            .symbols
+            .iter_mut()
+            .find(|s| s.id == symbol_id)
+            .unwrap();
+        match change {
+            0 => symbol.artwork[0].vertices[0].x += 500,
+            1 => symbol.pins[0].position.x += 500,
+            2 => {
+                symbol.pins[0].number = "2".into();
+                symbol.pins[1].number = "1".into();
+            }
+            3 => symbol.import.as_mut().unwrap().provider = "import".into(),
+            4 => symbol.import = None,
+            _ => symbol.import.as_mut().unwrap().device_key = "r:other".into(),
+        }
+        assert!(!generic::supports_modes(symbol));
+        assert_eq!(generic::display_symbol(symbol, true).as_ref(), symbol);
+        assert!(spec.check_geometry(&state).is_err());
+        if change >= 3 {
+            assert!(spec.project_copy(&state, true).is_err());
+            assert!(spec.project_part(&state).is_err());
+        }
+        let mut e = Engine::new(state);
+        let rev = e.revision();
+        let before = e.snapshot().clone();
+        assert!(e.execute(rev, cmd(Iec)).is_err());
+        assert_eq!(e.revision(), rev);
+        assert_eq!(e.snapshot(), &before);
+    }
+    let mut styled = original.clone();
+    styled.artwork[0].ink.local = true;
+    styled.artwork[0].ink.line = Some([1, 2, 3]);
+    assert!(generic::supports_modes(&styled));
+}
+
+#[test]
+fn caption_clearance_indexes_final_wire_approach_and_manual_sibling() {
+    use eda_engine::alignment::{PinLeads, caption_left};
+    let mut sheet = fixture::empty_project("clearance").schematic;
+    let sheet_id = sheet.sheets[0].id;
+    let pin = Point::new(0, 0);
+    let bend = Point::new(0, 5_000_000);
+    sheet.wires.push(eda_model::schematic::Wire {
+        id: Id::new_v4(),
+        sheet_id,
+        vertices: vec![Point::new(500, 5_000_000), bend, pin],
+        width_um: Some(400),
+        color: None,
+    });
+    let index = PinLeads::new(&sheet);
+    assert_eq!(index.at(sheet_id, pin).collect::<Vec<_>>(), [(bend, 0.2)]);
+    let field = [-1., 1., 5., 3.];
+    assert_eq!(caption_left(field, &[], 0.5), -1.);
+    let lead = [-0.2, 0., 0.2, 10.];
+    assert_eq!(caption_left(field, &[lead], 0.5), 0.7);
+    assert_eq!(caption_left(field, &[lead, [0., 1., 9., 4.]], 0.5), -6.7);
+}
+
+#[test]
+fn mode_preview_and_copy_keep_project_strokes_on_numbered_leads() {
+    let family = generic::family("r").unwrap();
+    let mut e = Engine::new(fixture::empty_project("styled"));
+    let mut spec = family.draft();
+    spec.mode = generic::SymbolMode::Iec;
+    add(&mut e, spec.clone(), "R1");
+    let stock = spec.part().unwrap().symbol;
+    let edits = stock
+        .artwork
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let mut ink = g.ink;
+            ink.line = Some([i as u8, 2, 3]);
+            eda_engine::appearance::Edit::Graphic {
+                id: g.id,
+                ink,
+                filled: g.filled,
+            }
+        })
+        .collect();
+    e.execute(e.revision(), Command::SetSchematicAppearance { edits })
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("styled.PrjPcb");
+    save_all(&path, e.snapshot()).unwrap();
+    let mut state = load_project(&path).unwrap();
+    let mut decoy = stock.clone();
+    decoy.id = Id::new_v4();
+    state.symbols.symbols.insert(0, decoy);
+    assert!(family.mode_available(&state));
+    let preview = spec.project_part(&state).unwrap();
+    let copy = spec.project_copy(&state, false).unwrap();
+    for symbol in [
+        generic::display_symbol(&preview.symbol, true).as_ref(),
+        &copy.symbol,
+    ] {
+        assert_ne!(symbol.artwork[0].vertices, stock.artwork[0].vertices);
+        for (i, stroke) in symbol.artwork.iter().enumerate() {
+            assert!(stroke.ink.local);
+            assert_eq!(stroke.ink.line, Some([i as u8, 2, 3]));
+        }
+    }
+}
+
+#[test]
+fn automatic_comment_avoids_downward_lead_in_print() {
+    let mut e = Engine::new(fixture::empty_project("comment"));
+    let spec = generic::family("r").unwrap().draft();
+    let pin = spec.part().unwrap().symbol.pins[1].position;
+    add(&mut e, spec, "R1");
+    let mut state = e.snapshot().clone();
+    let c = &mut state.schematic.components[0];
+    c.rotation = 90;
+    c.part_options.comment = Some("LongComment".into());
+    c.part_options.hide_comment = false;
+    let at = eda_engine::connectivity::pin_position(c, pin);
+    state.schematic.wires.push(eda_model::schematic::Wire {
+        id: Id::new_v4(),
+        sheet_id: c.sheet_id,
+        vertices: vec![at, Point::new(at.x, at.y + 5_000_000)],
+        color: None,
+        width_um: None,
+    });
+    for hide in [true, false] {
+        state.schematic.components[0].part_options.hide_value = hide;
+        let page = eda_engine::publishing::schematic_page(&state, &Default::default(), 0).unwrap();
+        let x: f64 = page
+            .svg
+            .split_once(">LongComment</text>")
+            .unwrap()
+            .0
+            .rsplit_once("<text x=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(x > at.x as f64 * 0.00000254 + 0.4);
+    }
 }

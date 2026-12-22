@@ -204,6 +204,14 @@ impl DesktopApp {
         e.job = job;
         if !job {
             // Direct print must never inherit an OutJob's layer mask, mirror or range.
+            if mode == Mode::Schematic && self.preferences.iec_symbols {
+                // Resolve the personal default only on the private print snapshot.
+                for c in &mut Arc::make_mut(&mut e.source).schematic.components {
+                    if c.part_options.symbol_mode.is_default() {
+                        c.part_options.symbol_mode = eda_engine::generic::SymbolMode::Iec;
+                    }
+                }
+            }
             let defaults = Book::default();
             e.book.drawing_output = Default::default();
             e.book.board = defaults.board;

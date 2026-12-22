@@ -6,6 +6,7 @@ const CLOSED: &[&str] = &[
     "eda.generic_search",
     "eda.generic_preview",
     "eda.schematic_put_generic",
+    "eda.schematic_set_symbol_mode",
     // R02
     "eda.project_open",
     "eda.project_get",
@@ -154,6 +155,15 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
                 *v = json!({"type":"array","minItems":3,"items":coordinate_schema("Board vertex")})
             }
             "unit" | "width_unit" => v["enum"] = json!(["mil", "millimeter", "native"]),
+            "mode" if tool == "eda.schematic_set_symbol_mode" => {
+                v["enum"] = json!(["inherit", "ansi", "iec"])
+            }
+            "spec" if matches!(tool, "eda.schematic_put_generic" | "eda.generic_preview") => {
+                v["properties"] = json!({
+                    "mode":{"enum":["inherit","ansi","iec"]},"family":text,"package":text,"value":text,
+                    "physical":opt,"arrays":objects,"ratings":obj
+                })
+            }
             "mode" => v["enum"] = json!(["inherit", "no_report", "warning", "error", "fatal"]),
             "scope_kind" => v["enum"] = json!(["project", "net"]),
             "objects" => *v = ids.clone(),
@@ -368,7 +378,7 @@ fn first_release_inputs_are_closed_and_guarded() {
             .iter()
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        109
+        110
     );
     for name in CLOSED {
         let tool = tools.iter().find(|t| t.name == *name).unwrap();
@@ -386,6 +396,22 @@ fn first_release_inputs_are_closed_and_guarded() {
     }
     let id = Id::new_v4();
     let rev = json!({"session_id":id,"sequence":1});
+    let name = "eda.schematic_set_symbol_mode";
+    for mode in ["inherit", "ansi", "iec"] {
+        let mut args = json!({"component_id":id,"expected_revision":rev,"mode":mode});
+        assert!(validate(name, args.as_object().unwrap()).is_ok());
+        args["extra"] = json!(false);
+        assert!(validate(name, args.as_object().unwrap()).is_err());
+    }
+    assert!(
+        validate(
+            name,
+            json!({"component_id":id,"expected_revision":rev,"mode":"warning"})
+                .as_object()
+                .unwrap()
+        )
+        .is_err()
+    );
     let span = json!({"wire":id,"edge":0,"a":{"x":0,"y":0},"b":{"x":1,"y":2}});
     let batch = |other: Value| {
         validate(

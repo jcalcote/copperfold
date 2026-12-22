@@ -918,6 +918,134 @@ mod tests {
         );
     }
     #[test]
+    fn caption_clearance_at_resistor_and_base_wire_approaches() {
+        use eda_engine::generic::{SymbolMode, family};
+        egui::Context::default()
+            .run_ui(Default::default(), |ui| {
+                let origin = Point::new(0, 0);
+                for (key, pin, rotation, name, value) in [
+                    ("r", 1, (90, false), "R1", "100k"),
+                    ("r", 1, (270, true), "R3", "4.7k"),
+                    ("npn", 0, (0, false), "Q1", "NPN"),
+                    ("npn", 0, (0, true), "Q2", "NPN"),
+                ] {
+                    let symbol = family(key).unwrap().draft().part().unwrap().symbol;
+                    let at = symbol_world(origin, symbol.pins[pin].position, rotation);
+                    let below = Point::new(at.x, at.y + 8_000_000);
+                    let mut sch = eda_engine::fixture::empty_project("leads").schematic;
+                    let sheet = sch.sheets[0].id;
+                    sch.wires.push(eda_model::schematic::Wire {
+                        id: Id::new_v4(),
+                        sheet_id: sheet,
+                        vertices: vec![Point::new(9_000_000, below.y), below, at],
+                        width_um: None,
+                        color: None,
+                    });
+                    let index = eda_engine::alignment::PinLeads::new(&sch);
+                    for scale in [2.5, 14.] {
+                        let view = View {
+                            rect: Rect::from_center_size(Pos2::ZERO, Vec2::splat(800.)),
+                            camera: Camera {
+                                center: Vec2::ZERO,
+                                vertical: 1.,
+                                scale,
+                            },
+                        };
+                        let wire = Rect::from_two_pos(view.screen(at), view.screen(below))
+                            .expand(0.125 * scale);
+                        for mode in [SymbolMode::Ansi, SymbolMode::Iec] {
+                            let options = eda_model::schematic::PartOptions {
+                                symbol_mode: mode,
+                                ..Default::default()
+                            };
+                            let (numbers, fields) = draw_symbol_with_leads(
+                                ui.painter(),
+                                &view,
+                                &symbol,
+                                origin,
+                                rotation,
+                                (name, value, Some(&options)),
+                                (None, Some((sheet, &index))),
+                            );
+                            for field in fields.map(Option::unwrap) {
+                                assert!(
+                                    !field.intersects(wire),
+                                    "{name} {mode:?} {scale} {field:?} {wire:?}"
+                                );
+                                assert!(numbers.iter().all(|n| !field.intersects(*n)));
+                            }
+                        }
+                    }
+                }
+            })
+            .textures_delta
+            .clear();
+    }
+
+    #[test]
+    fn caption_comment_avoids_wire_with_hidden_or_visible_value() {
+        let symbol = eda_engine::generic::family("r")
+            .unwrap()
+            .draft()
+            .part()
+            .unwrap()
+            .symbol;
+        let at = symbol_world(Point::default(), symbol.pins[1].position, (90, false));
+        let end = Point::new(at.x, at.y + 8_000_000);
+        let mut sch = eda_engine::fixture::empty_project("comments").schematic;
+        let sheet = sch.sheets[0].id;
+        sch.wires.push(eda_model::schematic::Wire {
+            id: Id::new_v4(),
+            sheet_id: sheet,
+            vertices: vec![at, end],
+            width_um: None,
+            color: None,
+        });
+        let index = eda_engine::alignment::PinLeads::new(&sch);
+        for hide_value in [false, true] {
+            let view = View {
+                rect: Rect::from_center_size(Pos2::new(300., 300.), Vec2::splat(600.)),
+                camera: Camera {
+                    center: Vec2::ZERO,
+                    vertical: 1.,
+                    scale: 10.,
+                },
+            };
+            let options = eda_model::schematic::PartOptions {
+                hide_value,
+                comment: Some("LongComment".into()),
+                ..Default::default()
+            };
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                draw_symbol_with_leads(
+                    ui.painter(),
+                    &view,
+                    &symbol,
+                    Point::default(),
+                    (90, false),
+                    ("R1", "1k", Some(&options)),
+                    (None, Some((sheet, &index))),
+                );
+            });
+            output.textures_delta.clear();
+            let bounds = output
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "LongComment" => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                !bounds
+                    .intersects(Rect::from_two_pos(view.screen(at), view.screen(end)).expand(1.25))
+            );
+        }
+    }
+
+    #[test]
     fn caption_bounds_stay_in_sheet_units_from_overview_to_detail() {
         use eda_model::schematic::{PowerPort, PowerStyle};
         let state = eda_engine::fixture::power_io();

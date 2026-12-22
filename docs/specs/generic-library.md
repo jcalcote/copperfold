@@ -82,6 +82,8 @@ See [ADR 0032](../adr/0032-generic-components.md) and [acceptance evidence](work
 | Three relay modules | Winding and contact circles | Rectangular coil and plain contacts |
 | Ten single logic gates | Distinctive outlines | Rectangles marked &amp;, ≥1, =1 or 1 |
 
+While placing an eligible part, press **Tab**, set **Mode** and resume to use that choice for repeated placements. The selector is hidden for a shared drawing. A locally edited drawing keeps its primitives. The [direct print snapshot](../adr/0132-schematic-print-modes.md) applies the active preference to inherited symbols. Jobs and CLI use ANSI for inherited symbols. Set an explicit mode for consistent presentation across those paths.
+
 These 30 families have two presentations. The other 68 retain shared artwork, including nonpolarized capacitors and package-level logic ICs. No selector appears for shared artwork. Inversion bubbles and control marks remain visible on applicable gates. Imported and custom components retain their authored artwork. **Make custom copy** freezes the chosen presentation.
 
 MCP search returns `alternate_modes`. Use `spec.mode` on placement or edit, or call `eda.schematic_set_symbol_mode` with `component_id`, `expected_revision` and `mode` for a graphical change only. The values are `inherit`, `ansi` and `iec`. See [ADR 0033](../adr/0033-generic-symbol-modes.md).

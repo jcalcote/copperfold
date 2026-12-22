@@ -32,6 +32,38 @@ pub fn has_modes(f: &Family) -> bool {
     )
 }
 
+/// Compare to the generated source, independent of the active display mode.
+/// Appearance edits may recolor or fill a stroke without moving its vertices.
+pub fn supports_modes(symbol: &Symbol) -> bool {
+    let Some(f) = family_of(symbol).filter(|f| has_modes(f)) else {
+        return false;
+    };
+    static STOCK: std::sync::OnceLock<std::collections::HashMap<&str, Symbol>> =
+        std::sync::OnceLock::new();
+    let stock = STOCK.get_or_init(|| {
+        ALL.iter()
+            .filter(|f| has_modes(f))
+            .filter_map(|f| Some((f.key, f.draft().part().ok()?.symbol)))
+            .collect()
+    });
+    stock.get(f.key).is_some_and(|s| {
+        symbol
+            .import
+            .as_ref()
+            .is_some_and(|o| o.device_key == f.key)
+            && symbol.id == s.id
+            && symbol.unit == s.unit
+            && symbol.pins == s.pins
+            && symbol.annotations == s.annotations
+            && symbol.pin_name_offset == s.pin_name_offset
+            && symbol
+                .artwork
+                .iter()
+                .map(|g| (&g.vertices, g.width))
+                .eq(s.artwork.iter().map(|g| (&g.vertices, g.width)))
+    })
+}
+
 /// Only replace display primitives. A library definition with different pin
 /// anchors cannot use this template, even if it advertises the same family.
 pub fn display_symbol(symbol: &Symbol, iec: bool) -> Cow<'_, Symbol> {
@@ -45,6 +77,9 @@ pub fn display_symbol(symbol: &Symbol, iec: bool) -> Cow<'_, Symbol> {
             "polar" | "fuse" | "relay" | "dpdt" | "dip4" | "relay8"
         )
     {
+        return Cow::Borrowed(symbol);
+    }
+    if !supports_modes(symbol) {
         return Cow::Borrowed(symbol);
     }
     let key = format!("{}.{}", f.key, if iec { "iec" } else { "ansi" });
@@ -70,15 +105,48 @@ pub fn display_symbol(symbol: &Symbol, iec: bool) -> Cow<'_, Symbol> {
     for (a, b) in std::mem::take(&mut d.ends) {
         d.line(&[a, b]);
     }
-    // Carry a designer's explicit body fill decision across equivalent gates.
-    if let Some(old) = symbol
-        .artwork
-        .iter()
-        .find(|s| s.ink.local && s.vertices.len() > 2)
-        && let Some(body) = d.lines.iter_mut().find(|s| s.ink.background)
-    {
-        body.ink = old.ink;
-        body.filled = old.filled;
+    // Both generators append one lead per pin, in numbered order. The
+    // bodies may differ in stroke count (e.g. relay winding vs rectangle).
+    let pins = symbol.pins.len();
+    let (source, leads) = symbol.artwork.split_at(symbol.artwork.len() - pins);
+    let body_len = d.lines.len() - pins;
+    let (body, new_leads) = d.lines.split_at_mut(body_len);
+    for (old, new) in leads.iter().zip(new_leads) {
+        new.ink = old.ink;
+    }
+    let uniform = source.first().filter(|g| {
+        g.ink.local
+            && source
+                .iter()
+                .all(|s| s.ink.local && s.ink.line == g.ink.line)
+    });
+    let same_count = body.len() == source.len();
+    for (i, new) in body.iter_mut().enumerate() {
+        // Match unchanged marks first, then the corresponding contour.
+        let matching = source
+            .iter()
+            .find(|old| old.vertices == new.vertices)
+            .or_else(|| {
+                if new.ink.background {
+                    source.first()
+                } else if same_count {
+                    source.get(i)
+                } else {
+                    None
+                }
+            });
+        if let Some(old) = matching.filter(|old| old.ink.local)
+            && (!old.filled || old.vertices == new.vertices || new.ink.background)
+        {
+            new.ink = old.ink;
+            new.filled = old.filled;
+            continue;
+        }
+        // Never turn a replacement open stroke into a filled polygon.
+        if let Some(style) = matching.filter(|g| g.ink.local).or(uniform) {
+            new.ink.local = true;
+            new.ink.line = style.ink.line;
+        }
     }
     Cow::Owned(Symbol {
         view: None,

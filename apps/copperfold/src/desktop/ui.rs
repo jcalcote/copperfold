@@ -3134,7 +3134,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 {
                     ui.label(format!("{} pins · {}", symbol.pins.len(), fp.name));
                     ui.collapsing("Preview models", |ui| {
-                        super::library::preview_models(ui, symbol, fp, &mut self.preview_pin)
+                        let display = eda_engine::generic::display_symbol(
+                            symbol,
+                            self.placement_options
+                                .symbol_mode
+                                .iec(self.preferences.iec_symbols),
+                        );
+                        super::library::preview_models(ui, &display, fp, &mut self.preview_pin)
                     });
                 }
                 if ui.button("Place").clicked() {
@@ -3202,11 +3208,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         eda_engine::generic::Spec::for_footprint(&state, family, fp.id)
                 {
                     spec.value.clone_from(&self.value);
+                    spec.mode = self.placement_options.symbol_mode;
                     self.offline.edit(spec, None, owner);
                 }
                 ui.collapsing("Preview models", |ui| {
-                    let display =
-                        eda_engine::generic::display_symbol(symbol, self.preferences.iec_symbols);
+                    let display = eda_engine::generic::display_symbol(
+                        symbol,
+                        self.placement_options
+                            .symbol_mode
+                            .iec(self.preferences.iec_symbols),
+                    );
                     super::library::preview_models(ui, &display, fp, &mut self.preview_pin);
                 });
             } else {
@@ -3491,8 +3502,23 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
-                    if let Some(mut spec) =
-                        eda_engine::generic::Spec::from_component(&state, component)
+                    // Catalog placements can share the stock symbol without
+                    // carrying editable generic requirements.
+                    let mut mode = component.part_options.symbol_mode;
+                    if state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| s.id == component.symbol_id)
+                        .is_some_and(eda_engine::generic::supports_modes)
+                        && offline::mode_choice(ui, &mut mode, self.preferences.iec_symbols)
+                    {
+                        self.execute(Command::SetSymbolMode {
+                            component_id: component.id,
+                            mode,
+                        });
+                    }
+                    if let Some(spec) = eda_engine::generic::Spec::from_component(&state, component)
                     {
                         ui.strong(if spec.ratings.reviewed {
                             "Generic · Reviewed"
@@ -3522,12 +3548,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     "Calculated"
                                 }
                             ));
-                        }
-                        if offline::mode(ui, &mut spec, self.preferences.iec_symbols) {
-                            self.execute(Command::SetSymbolMode {
-                                component_id: component.id,
-                                mode: spec.mode,
-                            });
                         }
                         if ui.button("Configure Generic…").clicked() {
                             self.offline
@@ -3802,10 +3822,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 f.current().symbol.name,
                                 f.current().basename
                             ));
-                        } else if let Some((spec, symbol)) = &self.offline.pending
+                        } else if let Some((spec, symbol)) = &mut self.offline.pending
                             && self.symbol == Some(symbol.id)
                         {
                             ui.label(format!("{} · {}", symbol.name, spec.package));
+                            offline::mode(ui, spec, self.preferences.iec_symbols);
                         } else if let Some(s) = state
                             .symbols
                             .symbols
@@ -3813,6 +3834,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             .find(|s| Some(s.id) == self.symbol)
                         {
                             self.package_picker(ui, &state, s);
+                            if eda_engine::generic::supports_modes(s) {
+                                offline::mode_choice(
+                                    ui,
+                                    &mut self.placement_options.symbol_mode,
+                                    self.preferences.iec_symbols,
+                                );
+                            }
                             if let Some(origin) = &s.import
                                 && self.placement_package.is_none()
                             {
@@ -4521,9 +4549,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             };
             let opts = &self.placement_options;
-            let cmd = if opts.hide_designator || opts.hide_value || opts.comment.is_some() {
+            let cmd = if !opts.symbol_mode.is_default()
+                || opts.hide_designator
+                || opts.hide_value
+                || opts.comment.is_some()
+            {
                 Command::PlaceWithCaptions {
                     placement: Box::new(cmd),
+                    symbol_mode: opts.symbol_mode,
                     hide_designator: opts.hide_designator,
                     hide_value: opts.hide_value,
                     hide_comment: opts.hide_comment,
@@ -8887,7 +8920,15 @@ fn draw_pin_number(
     }
     let scale = view.camera.scale;
     let text = sheet_text(painter, number, 1.8 * scale, color);
-    let (origin, angle, bounds) = pin_number_layout(shoulder, hotspot, text.size, 0.22 * scale);
+    // Leave room for sloped bodies, contact blades and polarity marks.
+    let outward = hotspot - shoulder;
+    let shift = (outward.length() - text.size.x - 0.65 * scale).max(0.);
+    let (origin, angle, bounds) = pin_number_layout(
+        shoulder + outward.normalized() * shift,
+        hotspot,
+        text.size,
+        0.22 * scale,
+    );
     text.paint(painter, origin, angle);
     Some(bounds)
 }
@@ -8916,6 +8957,29 @@ fn draw_symbol(
     rotation: (u16, bool),
     labels: (&str, &str, Option<&eda_model::schematic::PartOptions>),
     highlight: Option<Color32>,
+) -> (Vec<Rect>, [Option<Rect>; 2]) {
+    draw_symbol_with_leads(
+        painter,
+        view,
+        symbol,
+        position,
+        rotation,
+        labels,
+        (highlight, None),
+    )
+}
+
+fn draw_symbol_with_leads(
+    painter: &egui::Painter,
+    view: &View,
+    symbol: &eda_model::Symbol,
+    position: Point,
+    rotation: (u16, bool),
+    labels: (&str, &str, Option<&eda_model::schematic::PartOptions>),
+    (highlight, leads): (
+        Option<Color32>,
+        Option<(Id, &eda_engine::alignment::PinLeads)>,
+    ),
 ) -> (Vec<Rect>, [Option<Rect>; 2]) {
     let mut numbers = Vec::new();
     let mut captions = [None; 2];
@@ -9131,7 +9195,24 @@ fn draw_symbol(
     let label_bounds =
         Rect::from_points(&corners.map(|p| view.screen(symbol_world(position, p, rotation))));
     let scale = view.camera.scale;
-    for (idx, (text, height, ink, offset)) in [
+    let extent = |r: Rect| [r.left(), r.top(), r.right(), r.bottom()].map(f64::from);
+    let mut obstacles = numbers.iter().copied().map(extent).collect::<Vec<_>>();
+    for pin in symbol.pins.iter().filter(|p| !p.hidden) {
+        let point = symbol_world(position, pin.position, rotation);
+        let at = view.screen(point);
+        obstacles.push(extent(Rect::from_center_size(
+            at,
+            Vec2::splat(if generated { 6. } else { 4. }),
+        )));
+        if let Some((sheet, index)) = leads {
+            for (end, radius) in index.at(sheet, point) {
+                obstacles.push(extent(
+                    Rect::from_two_pos(at, view.screen(end)).expand(radius as f32 * scale),
+                ));
+            }
+        }
+    }
+    let mut fields = [
         (
             designator,
             2.25,
@@ -9147,7 +9228,9 @@ fn draw_symbol(
     ]
     .into_iter()
     .enumerate()
-    {
+    .collect::<Vec<_>>();
+    fields.sort_by_key(|(_, (_, _, _, offset))| offset.is_none());
+    for (idx, (text, height, ink, offset)) in fields {
         if text.is_empty() {
             continue;
         }
@@ -9164,13 +9247,11 @@ fn draw_symbol(
                 label_bounds.left_bottom() + Vec2::new(0., gap)
             };
             let bounds = Rect::from_min_size(origin, size);
-            if numbers.iter().any(|r| r.intersects(bounds)) {
-                origin.x = numbers
-                    .iter()
-                    .filter(|r| r.bottom() >= bounds.top() && r.top() <= bounds.bottom())
-                    .map(|r| r.right() + scale)
-                    .fold(origin.x, f32::max);
-            }
+            origin.x = eda_engine::alignment::caption_left(
+                extent(bounds),
+                &obstacles,
+                f64::from(scale * 0.45),
+            ) as f32;
             Rect::from_min_size(origin, size)
         };
         let local = options.and_then(|o| {
@@ -9180,20 +9261,29 @@ fn draw_symbol(
                 o.value_rotation
             }
         });
-        captions[idx] = Some(captions::paint(
+        let painted = captions::paint(
             painter,
             shape,
             rect,
             eda_engine::commands::caption_rotation(local, rotation.0, rotation.1),
-        ));
+        );
+        obstacles.push(extent(painted));
+        captions[idx] = Some(painted);
     }
     if let Some(comment) = options.and_then(|o| o.visible_comment()) {
-        let origin = captions[1].map_or(label_bounds.left_bottom(), |r| r.left_bottom());
-        sheet_text(painter, comment, 2. * scale, ink.color(palette.value)).paint(
-            painter,
-            origin + Vec2::Y * scale * 0.5,
-            0.,
-        );
+        let shape = sheet_text(painter, comment, 2. * scale, ink.color(palette.value));
+        let mut origin = label_bounds.left_bottom() + Vec2::Y * scale * 0.5;
+        if let Some(value) = captions[1]
+            && options.is_none_or(|o| o.value_offset.is_none())
+        {
+            origin.y = value.bottom() + scale * 0.5;
+        }
+        origin.x = eda_engine::alignment::caption_left(
+            extent(Rect::from_min_size(origin, shape.size)),
+            &obstacles,
+            f64::from(scale * 0.45),
+        ) as f32;
+        shape.paint(painter, origin, 0.);
     }
     (numbers, captions)
 }
@@ -9437,6 +9527,7 @@ fn draw_schematic(
             rgb(net_color(junction.id).unwrap_or(palette.junction)),
         );
     }
+    let leads = eda_engine::alignment::PinLeads::new(&state.schematic);
     let mut placed_labels = Vec::new();
     let variant = variant_id.and_then(|id| state.manifest.variants.get(&id));
     for component in &state.schematic.components {
@@ -9449,7 +9540,7 @@ fn draw_schematic(
             .iter()
             .find(|symbol| symbol.id == component.symbol_id)
         {
-            let (numbers, fields) = draw_symbol(
+            let (numbers, fields) = draw_symbol_with_leads(
                 painter,
                 view,
                 symbol,
@@ -9469,7 +9560,7 @@ fn draw_schematic(
                     .1,
                     Some(&component.part_options),
                 ),
-                color,
+                (color, Some((component.sheet_id, &leads))),
             );
             placed_labels.extend(numbers);
             for (field, bounds) in [
