@@ -227,3 +227,9 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-198 | Open | [U09 D3](../specs/retro-u09-guides.md) | A generated courtyard does not prove configurable board-level courtyard separation. | Placement clearance review | Compare actual paths versus envelopes at rotated placements on both faces. Exercise pair scope, violations and recovery. |
 | DC-199 | Open | [U09 D3](../specs/retro-u09-guides.md) | Library authors cannot rely on an equivalent Reports → Component listing. | PCB library reports | Generate the active footprint report, open from project panel, compare pads, primitives and terminal order after edits. |
 | DC-200 | Open | [U09 I1](../verification/retro-u09-guides.md) | Manufacturer-derived packages retain their own mark policy and do not expose manual controls. | 0.6.0 physical package review | Check all generated indicators against their mapped terminals, including EP and dense variants. Preserve prior approval only for unchanged geometry. |
+
+## Discovered during the 0.5.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
+| DC-201 | Open | [V01 near miss](../verification/retro-v01-leads.md) | Distinct parallel signals 0.08 mm apart can look shorted and their captions can overlap. | Schematic readability diagnostics | Offset D0 by 5 mm against 5.08 mm pitch. Identify the two separate conductors and conflicting captions without joining them. Compare a true short, zoom and print. |

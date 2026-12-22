@@ -1,0 +1,31 @@
+# Requalifying 0.5.0
+
+[Audit policy](retrospective.md) · [Release](../releases/0.5.0.md) · [Prior exit](../verification/retro-u10-exit.md) · [Deferrals](deferred-capabilities.md) · [Original PCB plan](pcb-0.5.md).
+
+Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61. Group by original workflow. Reuse shared controls where unchanged. Compare the original design to public documentation before implementation. Verify each PCB group on disposable designs with relevant KiCad and fabrication checks. Review later additions for regression only. No publication.
+
+| ID | Tagged workflows | Stage |
+| --- | --- | --- |
+| V01 | 26cde0b, 41cc695, 05487e5, b338c95, 9ec1324, 5176e61. Connected lead refit, labels, parallel drags, bus entry protection and MCP segment target. | Accepted |
+| V02 | fe74f20, 358bbe6. Bus authoring, terminals, child mapping, edits, highlighting and KiCad. DC-061, DC-186. | Queued |
+| V03 | 2f870bd, 99f41fd, 727400f, dbb9eb6, 75164b7. Interactive route start, per-leg settings, through-via shove, locks and loop replacement. | Queued |
+| V04 | c7fd0fa, 5a2f480, 1f6845c, fe8e862. Stub repair, antenna checks, redundant copper and selective unroute. | Queued |
+| V05 | 6edf583, fb1c4cb, 2d13e6f, 201cdf5. Net fills, regions and patterned pours. DC-125. | Queued |
+| V06 | 8b9d592, ecaba43, 43a9c3e, e4d81ae. Free pads, vias, lines, arcs, keepouts and route pickup. DC-079. | Queued |
+| V07 | 4e539d8, e2166ed. Cutouts, slots, perimeter, text, dimensions and process apertures. | Queued |
+| V08 | 60641cc, 331f4de. Via spans and lamination with multilayer foundation. DC-010–014, DC-089. | Queued |
+| V09 | ac96f3c, 4f748e9, 8b02409, 96a8e6c. Scoped routing policy, net classes, KiCad copper and drill technology, CAM. | Queued |
+| V10 | 11c32a2, 01ebdfa. Route refit, neck-down, segment editing, tangent arcs and teardrops. DC-091. | Queued |
+| V11 | ae1b43d. Placement rooms, repeated channels, package escape. DC-083, DC-085, DC-122. | Queued |
+| V12 | ff5a365, c532b6c. Pair ECO, coupled and parallel routes, xSignals, path measurement and tuning. DC-086, DC-088. | Queued |
+| V13 | f1bbd99. Plane management, thermals, islands, stitching and shielding. DC-126. | Queued |
+| V14 | 7b57ecc, 4ddb680, 50c4e36. Planning, trial routes, guided routing and protected review. DC-087. | Queued |
+| V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Queued |
+| V16 | 2ca8c4d, f37bf0c. Constrained placement, escapes and reviewed pin, gate and pair swaps. DC-048. | Queued |
+| V17 | 60c0c8c, e97c850, ebbe7fb, f96f5bd, 723829f. Portable KiCad dependencies, component metadata, notes, rules, groups, relocation and CAM comparison. | Queued |
+| V18 | 8ebb487, b9bfcbc, 92d36bb, 0c71367. Generic component artwork follow-up and physical requirements handoff. | Queued |
+| V19 | 761a03a, 80fafea. README, examples, compatibility, release rehearsal and reconciliation. | Queued |
+
+## V01 · Continuous leads
+
+Baseline e740124. [Design](../specs/retro-v01-leads.md) 54414013 · [Review](../verification/retro-v01-leads.md). Independent design accepted. First review of 4f198090 returned three L3 cases for combined correction and independent retest. Approved 2cb2e708, v01A passed. Next V02.

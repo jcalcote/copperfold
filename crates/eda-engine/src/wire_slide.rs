@@ -236,7 +236,7 @@ pub(crate) fn apply(
         return Err(error);
     }
     let after = crate::bus::analyze(state);
-    if bus.taps != after.taps || bus.errors != after.errors {
+    if !bus.same_connections(&after) {
         state.schematic = original;
         return Err(EngineError::WireEdit(
             "Slide would change a bus attachment.",

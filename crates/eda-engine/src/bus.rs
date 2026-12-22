@@ -141,7 +141,31 @@ pub(crate) struct Analysis {
     pub joins: Vec<(Id, Id)>,
     pub errors: Vec<(Id, Id, Point, bool, String)>,
     pub taps: HashSet<(Id, Id)>,
+    // Direct contacts have no entry ID. Count them separately, using
+    // the island label because an extension may replace the touching wire.
+    direct: HashMap<(Id, Option<Id>), usize>,
 }
+
+impl Analysis {
+    /// A connected edit may move an existing diagnostic with its object.
+    /// Preserve the affected objects, kinds and multiplicities, including
+    /// invalid direct taps which never enter the set of resolved members.
+    pub(crate) fn same_connections(&self, other: &Self) -> bool {
+        fn diagnostics(a: &Analysis) -> Vec<(Id, Id, bool, &str)> {
+            let mut keys: Vec<_> = a
+                .errors
+                .iter()
+                .map(|(sheet, id, _, warning, text)| (*sheet, *id, *warning, text.as_str()))
+                .collect();
+            keys.sort_unstable();
+            keys
+        }
+        self.taps == other.taps
+            && self.direct == other.direct
+            && diagnostics(self) == diagnostics(other)
+    }
+}
+
 pub(crate) fn analyze(state: &ProjectState) -> Analysis {
     let sch = &state.schematic;
     let mut out = Analysis::default();
@@ -365,6 +389,8 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         for w in wires {
             for &p in w.vertices.first().into_iter().chain(w.vertices.last()) {
                 if let Some(i) = root_at(page.id, p) {
+                    let label = names.get(&w.id).map(|&(_, id)| id);
+                    *out.direct.entry((lines[i].id, label)).or_default() += 1;
                     taps.push((i, w.id, w.id, p))
                 } else if lines.iter().any(|b| b.sheet_id == page.id && hit(b, p)) {
                     out.errors.push((

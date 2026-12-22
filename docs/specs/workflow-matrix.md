@@ -2294,3 +2294,11 @@ CMP-011 · [Dated Altium references and scope](retro-u06-generics.md) · [Linux 
 
 - Design. Bundled solver and CLI agreed at 1 kHz, manufacturing export ran and 26 copied examples retained their check summaries after two saves. All 62 footprint diagrams present in printed Atlas.
 - Interaction. Extracted package with spaces in path, F9 → OUT [V] → sample 30, board tab, Components → nand → Mode → Cancel. Unchanged files on close. Browser checked search, size, links and Customize. Other OS runtimes unverified.
+
+## 2026-12-22 · V01 connected leads
+
+SCH-002 and SCH-004 · [Checks and public references](retro-v01-leads.md) · [Review and Linux evidence](../verification/retro-v01-leads.md).
+
+**Design result.** On disposable hierarchical Power IO, port and component edits retained eight groups and 35 pins. Both Bus Demo forms retained four named pairs and empty ECO on reopen. Checked straightening, separate lead lanes, diagonal and direct contacts, labels at free seams and fixed-end edits. Independent stdio used Coordinate targets on both axes, stale rejection and Undo.
+
+**Interaction.** Linux X11, Always Drag off. Active Bar Move → Drag and Edit → Move → Drag picked up IO_IN, U2 or J2 and a whole member away from its label. Verified missed pickup, cancellation, positive preview, blocked contact, Undo, Redo and save. A 1.27 mm grid allowed an exact pitch collision. At 0.5 mm the near miss could look identical (DC-201). Direct selection and handle alternatives also covered by U03 and U05. No live Altium, native Windows or macOS verification.

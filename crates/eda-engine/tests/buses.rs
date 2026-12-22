@@ -345,11 +345,14 @@ fn original_demo_vertical_trunk_returns_to_one_segment() {
 fn connector_bends_stagger_and_reverse_as_a_group() {
     for side in [0, 1] {
         let mut s = fixture::local();
+        for wire in s.schematic.wires.iter_mut().step_by(2) {
+            wire.vertices.reverse();
+        }
         let part = s.schematic.components[side].clone();
         let original = s.schematic.clone();
         for dy in [
-            196_850, 1_200_000, 1_999_999, 2_000_000, 2_400_000, 6_200_000, -2_400_000, -1_200_000,
-            0,
+            1, 196_850, 1_200_000, 1_999_999, 2_000_000, 2_400_000, 6_200_000, -2_400_000,
+            -1_200_000, 0,
         ] {
             eda_engine::commands::move_schematic_component_with_grid(
                 &mut s,
@@ -359,6 +362,12 @@ fn connector_bends_stagger_and_reverse_as_a_group() {
                 196850,
             )
             .unwrap();
+            s = reopen(&s);
+            assert_eq!(s.schematic.wires.len(), 8);
+            assert_eq!(
+                s.schematic.wires[4 * (1 - side)..4 * (1 - side) + 4],
+                original.wires[4 * (1 - side)..4 * (1 - side) + 4]
+            );
             let mut bends = Vec::new();
             for w in &s.schematic.wires[4 * side..4 * side + 4] {
                 if dy == 0 {
@@ -497,6 +506,23 @@ fn dragging_whole_member_keeps_entry_connected_through_extensions() {
         }
         let orig = w.clone();
         let old = s.schematic.labels[0].position;
+        let pin_ids = |state: &ProjectState| {
+            let mut nets = connectivity::compile(state)
+                .into_iter()
+                .map(|n| {
+                    let mut pins: Vec<_> = n
+                        .pins
+                        .iter()
+                        .map(|p| (p.component_id, p.symbol_pin_id))
+                        .collect();
+                    pins.sort();
+                    (n.names, pins)
+                })
+                .collect::<Vec<_>>();
+            nets.sort();
+            nets
+        };
+        let members = pin_ids(&s);
         let t = Transform {
             anchor: Point::default(),
             destination: Point::new(0, -984250),
@@ -504,7 +530,20 @@ fn dragging_whole_member_keeps_entry_connected_through_extensions() {
         };
         reposition(&mut s, &[orig.id], t, true).unwrap();
         let s = reopen(&s);
+        assert_eq!(pin_ids(&s), members);
         assert_eq!(s.schematic.wires.len(), 10);
+        let island = connectivity::connected_drawing(&s, orig.id);
+        assert!(island.contains(&s.schematic.labels[0].id));
+        assert!(
+            s.schematic.wires[8..]
+                .iter()
+                .all(|w| island.contains(&w.id))
+        );
+        assert!(
+            s.schematic.wires[8..]
+                .iter()
+                .any(|w| w.vertices.contains(orig.vertices.last().unwrap()))
+        );
         assert_eq!(
             s.schematic.wires[0].vertices,
             orig.vertices
@@ -527,21 +566,52 @@ fn dragging_whole_member_keeps_entry_connected_through_extensions() {
 fn whole_wire_drag_allows_sliding_past_its_entry_but_rejects_shorting_members() {
     let mut s = fixture::local();
     let id = s.schematic.wires[0].id;
-    let before = s.clone();
+
     let shift = |x, y| Transform {
         anchor: Point::default(),
         destination: Point::new(x, y),
         rotation: 0,
     };
     let pitch = s.schematic.wires[1].vertices[0].y - s.schematic.wires[0].vertices[0].y;
+    let command = |x, y| Command::RepositionSchematicSelection {
+        object_ids: vec![id],
+        transform: shift(x, y),
+        keep_connections: true,
+    };
+    let mut trial = s.clone();
+    reposition(&mut trial, &[id], shift(196850, 0), true).unwrap();
+    assert_eq!(trial.schematic.wires.len(), 9);
+    let original = s.schematic.wires[0].vertices.clone();
+    let mut e = Engine::new(s.clone());
+    let transaction_id = e
+        .execute(e.revision(), command(196850, 0))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let mut moved = e.snapshot().schematic.clone();
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    let revision = e.revision();
+    let before = e.snapshot().clone();
     assert_eq!(
-        reposition(&mut s, &[id], shift(0, pitch), true),
+        e.execute(revision, command(0, pitch)),
         Err(eda_engine::EngineError::ConnectivityChanged)
     );
-    assert_eq!(s, before);
-    reposition(&mut s, &[id], shift(196850, 0), true).unwrap();
-    assert_eq!(s.schematic.wires.len(), 9);
+    assert_eq!(e.revision(), revision);
+    assert_eq!(e.snapshot(), &before);
+    e.execute(revision, Command::Redo { transaction_id })
+        .unwrap();
+    s = reopen(e.snapshot());
+    moved.revision = s.schematic.revision;
+    assert_eq!(s.schematic, moved);
+    // Command cleanup coalesces the inline extension with its parent.
+    assert_eq!(s.schematic.wires.len(), 8);
+    let lead = s.schematic.wires.iter().find(|w| w.id == id).unwrap();
+    let mut end = original[1];
+    end.x += 196850;
+    assert_eq!(lead.vertices, [original[0], end]);
     assert!(checks::erc(&s).is_empty());
+    assert!(eco::propose(&s, e.revision()).rows.is_empty());
     assert_eq!(connectivity::compile(&s).len(), 4);
 }
 
@@ -698,4 +768,66 @@ fn scalar_cuts_cannot_expose_new_direct_bus_taps() {
         Command::DeleteWireSegments { segments: spans },
     )
     .unwrap();
+}
+
+#[test]
+fn connected_drag_cannot_add_a_new_direct_bus_member() {
+    let mut s = fixture::local();
+    let mut w = s.schematic.wires[0].clone();
+    w.id = Id::new_v4();
+    w.vertices = vec![
+        Point::new(u(131000), u(110000)),
+        Point::new(u(131000), u(115000)),
+    ];
+    let mut l = s.schematic.labels[0].clone();
+    l.id = Id::new_v4();
+    l.position = Point::new(u(131000), u(112000));
+    let id = w.id;
+    let dy = s.schematic.sheets[0].buses[0].vertices[2].y - w.vertices[0].y;
+    s.schematic.wires.push(w);
+    s.schematic.labels.push(l);
+    for named in [true, false] {
+        if !named {
+            s.schematic.labels.pop();
+        }
+        let before = s.clone();
+        assert_eq!(
+            reposition(
+                &mut s,
+                &[id],
+                Transform {
+                    anchor: Point::default(),
+                    destination: Point::new(0, dy),
+                    rotation: 0
+                },
+                true
+            ),
+            Err(eda_engine::EngineError::ConnectivityChanged)
+        );
+        assert_eq!(s, before);
+    }
+}
+
+#[test]
+fn a_direct_tap_must_not_duplicate_an_existing_diagonal_entry() {
+    let s = fixture::local();
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    assert_eq!(
+        e.execute(
+            rev,
+            Command::RepositionSchematicSelection {
+                object_ids: vec![s.schematic.wires[1].id],
+                transform: Transform {
+                    anchor: Point::default(),
+                    destination: Point::new(1_000_000, 0),
+                    rotation: 0
+                },
+                keep_connections: true,
+            }
+        ),
+        Err(eda_engine::EngineError::ConnectivityChanged)
+    );
+    assert_eq!(e.revision(), rev);
+    assert_eq!(e.snapshot(), &s);
 }

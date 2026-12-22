@@ -192,7 +192,7 @@ fn route(
         .sheets
         .iter()
         .any(|p| !p.buses.is_empty())
-        .then(|| (s.schematic.clone(), crate::bus::analyze(s).taps));
+        .then(|| (s.schematic.clone(), crate::bus::analyze(s)));
     let physical = compile_islands(s, false);
     let signature = islands(s, &HashSet::new());
     let (sheet, moves) = update(s)?;
@@ -262,8 +262,9 @@ fn route(
             sheet,
             optimize_wires,
         )?);
-        if !taps.is_subset(&crate::bus::analyze(s).taps) {
-            return Err(invalid("Position would detach a bus connection"));
+        if !taps.same_connections(&crate::bus::analyze(s)) {
+            s.schematic = original;
+            return Err(invalid("Position would change a bus connection"));
         }
     }
     Ok(changed)

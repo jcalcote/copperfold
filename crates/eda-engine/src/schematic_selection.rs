@@ -795,13 +795,11 @@ pub(crate) fn plan(
         )?);
     }
     let before = keep.then(|| islands(s, &retired));
-    let taps = keep.then(|| crate::bus::analyze(s).taps);
+    let taps = keep.then(|| crate::bus::analyze(s));
     let old = std::mem::replace(&mut s.schematic, target);
     if let Some(before) = before {
         let after = islands(s, &bridges);
-        if before != after
-            || taps
-                .is_some_and(|old| !old.is_empty() && !old.is_subset(&crate::bus::analyze(s).taps))
+        if before != after || taps.is_some_and(|old| !old.same_connections(&crate::bus::analyze(s)))
         {
             if let Some(conflicts) = feedback {
                 let changed_flags: HashSet<_> = before

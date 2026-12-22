@@ -845,6 +845,76 @@ mod tests {
     }
 
     #[test]
+    fn explicit_drag_picks_ports_and_wires_even_when_always_drag_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drag.edaproj");
+        let mut s = eda_engine::fixture::empty_project("Drag");
+        let at = Point::new(20_000_000, 20_000_000);
+        let port = Id::new_v4();
+        let wire = Id::new_v4();
+        let page = &mut s.schematic.sheets[0];
+        page.ports.push(eda_model::schematic::SheetTerminal {
+            id: port,
+            position: at,
+            name: "INPUT".into(),
+            length: None,
+            io: Default::default(),
+            facing: eda_model::schematic::PortFacing::Right,
+        });
+        s.schematic.wires.push(eda_model::Wire {
+            id: wire,
+            sheet_id: page.id,
+            width_um: None,
+            color: None,
+            vertices: vec![at, Point::new(at.x + 10_000_000, at.y)],
+        });
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.select_tab(Tab::Schematic);
+        app.preferences.always_drag = false;
+        app.schematic_camera = Some(Camera {
+            vertical: 1.,
+            center: Vec2::splat(at.x as f32 / NATIVE_PER_MM),
+            scale: 10.,
+        });
+        let ctx = egui::Context::default();
+        let click = |app: &mut DesktopApp, pos| {
+            canvas_frame(&ctx, app, vec![egui::Event::PointerMoved(pos)]);
+            canvas_frame(&ctx, app, vec![button(pos, true)]);
+            canvas_frame(&ctx, app, vec![button(pos, false)]);
+        };
+        let before = app.revision;
+        for (id, pos) in [(port, Pos2::new(460., 400.)), (wire, Pos2::new(615., 400.))] {
+            app.arm_pickup("Drag", true);
+            click(&mut app, Pos2::new(700., 600.));
+            assert_eq!(app.next_drag_mode, Some(true));
+            click(&mut app, pos);
+            assert_eq!(app.selection.single(), Some(id));
+            assert!(app.block_editor.busy());
+            let dest = pos + Vec2::new(0., 45.);
+            canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(dest)]);
+            assert!(
+                app.status.contains("Drag · connectivity OK"),
+                "{}",
+                app.status
+            );
+            if id == port {
+                canvas_frame(&ctx, &mut app, vec![key(Key::Escape)]);
+                assert!(!app.block_editor.busy());
+                assert_eq!(before, app.revision);
+            } else {
+                click(&mut app, dest);
+                assert_ne!(before, app.revision);
+                assert_eq!(app.next_drag_mode, Some(true));
+                let sch = &app.state.as_ref().unwrap().schematic;
+                assert_eq!(sch.sheets[0].ports[0].position, at);
+                assert_eq!(sch.wires.len(), 2);
+            }
+        }
+    }
+
+    #[test]
     fn drag_selection_shortcuts_preserve_pose_on_bend_change_and_pause() {
         let (_dir, mut app) = routed();
         app.select_tab(Tab::Schematic);

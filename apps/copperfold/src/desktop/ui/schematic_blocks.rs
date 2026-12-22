@@ -15,6 +15,7 @@ struct Gesture {
     rotation: u16,
     mirrored: bool,
     alternate_bend: bool,
+    repeat_pickup: bool,
     mouse_drag: bool,
     power_grab: Option<Vec2>,
     axis: Option<bool>,
@@ -184,6 +185,7 @@ impl DesktopApp {
         if let Some(anchor) = anchor {
             self.tool = Tool::Select;
             self.block_editor.gesture = Some(Gesture {
+                repeat_pickup: false,
                 power_grab: None,
                 axis: None,
                 revision: self.revision,
@@ -287,10 +289,7 @@ impl DesktopApp {
         ui.menu_button("Move", |ui| {
             for (label, keep) in [("Move", false), ("Drag", true)] {
                 if ui.button(label).clicked() {
-                    self.reset_editor_interaction();
-                    self.next_drag_mode = Some(keep);
-                    self.status =
-                        format!("{label} · click a component or power port to pick it up");
+                    self.arm_pickup(label, keep);
                     ui.close();
                 }
             }
@@ -308,6 +307,37 @@ impl DesktopApp {
             });
         });
     }
+    pub(super) fn arm_pickup(&mut self, name: &str, keep: bool) {
+        self.bar_tool(Tool::Select);
+        self.next_drag_mode = Some(keep);
+        self.status = format!("{name} · click a component, port, power port or wire");
+    }
+
+    pub(super) fn pick_object(&mut self, id: Id, anchor: Point, mouse_drag: bool, ctrl: bool) {
+        let explicit = self.next_drag_mode.take();
+        let keep = explicit.unwrap_or(self.preferences.always_drag ^ ctrl);
+        self.selection.replace(Some(id));
+        self.block_editor.gesture = Some(Gesture {
+            repeat_pickup: explicit.is_some() && !mouse_drag,
+            power_grab: None,
+            axis: None,
+            revision: self.revision,
+            action: Action::Move { keep },
+            anchor,
+            rotation: 0,
+            mirrored: false,
+            alternate_bend: false,
+            mouse_drag,
+            ids: vec![id],
+        });
+        self.status = if keep {
+            "Drag · attached wires follow"
+        } else {
+            "Move · wires stay in place"
+        }
+        .into();
+    }
+
     pub(super) fn start_power_drag(
         &mut self,
         label: &eda_model::NetLabel,
@@ -321,6 +351,7 @@ impl DesktopApp {
             .unwrap_or(self.preferences.always_drag ^ ctrl);
         self.selection.replace(Some(label.id));
         self.block_editor.gesture = Some(Gesture {
+            repeat_pickup: false,
             revision: self.revision,
             action: Action::Move { keep },
             anchor: label.position,
@@ -529,17 +560,27 @@ impl DesktopApp {
         } else {
             self.snap_step()
         };
+        let held = response.drag_started_by(egui::PointerButton::Primary);
+        let explicit = self.next_drag_mode.is_some();
+        let pickup = if held {
+            ui.input(|i| i.pointer.press_origin())
+        } else if explicit && response.clicked() {
+            response.interact_pointer_pos()
+        } else {
+            None
+        };
         if self.block_editor.gesture.is_none()
             && self.tool == Tool::Select
             && self.sch_filter.wires
             && !self.sch_filter.text.active()
-            && response.drag_started_by(egui::PointerButton::Primary)
-            && let Some(at) = ui.input(|i| i.pointer.press_origin())
-            && self.single_wire_handle(s, view, at).is_none()
+            && !self.dragging
+            && let Some(at) = pickup
+            && (explicit || self.single_wire_handle(s, view, at).is_none())
             && let Some(id) = wire_at(s, view, at)
             && self.allows(id)
             && self.selection.rectangle.is_none()
-            && (!self.selection.contains(id)
+            && (explicit
+                || !self.selection.contains(id)
                 || (self.selection.single() == Some(id) && buses::lines(s).any(|b| b.id == id)))
             && schematic_component_at(s, view, at, 8.).is_none()
             && !s
@@ -548,21 +589,18 @@ impl DesktopApp {
                 .iter()
                 .any(|l| view.screen(l.position).distance(at) < 10.)
         {
-            self.selection.replace(Some(id));
-            self.block_editor.gesture = Some(Gesture {
-                power_grab: None,
-                axis: None,
-                revision: self.revision,
-                action: Action::Move {
-                    keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
-                },
-                anchor: view.native(at, step),
-                rotation: 0,
-                mirrored: false,
-                alternate_bend: false,
-                mouse_drag: true,
-                ids: vec![id],
-            });
+            self.pick_object(
+                id,
+                view.native(at, step),
+                held,
+                ui.input(|i| i.modifiers.ctrl),
+            );
+            if !held {
+                // Consume the pickup click before testing for a placement click.
+                self.block_editor.connected = None;
+                self.block_editor.conflicts.clear();
+                return true;
+            }
         }
         self.block_editor.connected = None;
         self.block_editor.conflicts.clear();
@@ -575,6 +613,7 @@ impl DesktopApp {
             && self.selection.hit_selected(at, self.revision)
         {
             self.block_editor.gesture = Some(Gesture {
+                repeat_pickup: false,
                 power_grab: None,
                 axis: None,
                 revision: self.revision,
@@ -809,6 +848,11 @@ impl DesktopApp {
             format!("{tip}{bend}{mirror} · {}° · Tab properties", g.rotation)
         };
         if finished {
+            if g.repeat_pickup
+                && let Action::Move { keep } = g.action
+            {
+                self.next_drag_mode = Some(keep);
+            }
             let repeat = matches!(g.action, Action::Duplicate).then_some((g.rotation, g.mirrored));
             self.block_editor.gesture = None;
             if let Ok(command) = preview {

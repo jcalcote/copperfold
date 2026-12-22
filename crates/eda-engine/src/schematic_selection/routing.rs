@@ -241,9 +241,11 @@ fn distance(a: Point, b: Point) -> u128 {
 /// At a tap, keep the entire remainder verbatim, even if the tap is mid-edge.
 struct Leads<'a> {
     fixed: HashSet<Point>,
+    seam_labels: HashMap<Point, usize>,
     wires: Vec<&'a Wire>,
     protected: HashSet<Id>,
     join: bool,
+    local: bool,
 }
 
 impl Leads<'_> {
@@ -252,7 +254,7 @@ impl Leads<'_> {
         w: &Wire,
         points: &mut Vec<Point>,
         retired: &mut HashSet<Id>,
-        mut joined: impl FnMut(Id, bool),
+        mut joined: impl FnMut(Id, bool, Option<RidingLabel>),
     ) -> [bool; 2] {
         let horizontal = points[0].y == points[1].y;
         let mut current = w.id;
@@ -270,14 +272,18 @@ impl Leads<'_> {
                 .fixed
                 .iter()
                 .copied()
-                .chain(other().flat_map(|v| v.vertices.iter().copied()))
+                .chain(other().flat_map(|v| crate::connectivity::contacts(v, self.local)))
                 .filter(|&p| p != a && p != b && on_segment(p, a, b))
                 .min_by_key(|&p| distance(p, a));
             if let Some(p) = stop {
                 points.insert(i, p);
                 break;
             }
-            if self.fixed.contains(&b) {
+            // Defer releasing a lone label at a record end until all
+            // ordinary join checks below have passed. Never cross a T or
+            // release a label at a terminal, junction or style boundary.
+            let seam = self.seam_labels.get(&b);
+            if self.fixed.contains(&b) && (i + 1 < points.len() || seam.is_none()) {
                 break;
             }
             // A bend on the interior of another wire is also a branch. A
@@ -285,7 +291,12 @@ impl Leads<'_> {
             let mut touching =
                 other().filter(|v| v.vertices.windows(2).any(|e| on_segment(b, e[0], e[1])));
             if i + 1 < points.len() {
-                if touching.next().is_some() {
+                // A redundant inline handle on either run is not a contact.
+                if self.local && on_segment(b, a, points[i + 1]) {
+                    if other().any(|v| crate::connectivity::contacts(v, true).any(|p| p == b)) {
+                        break;
+                    }
+                } else if touching.next().is_some() {
                     break;
                 }
                 i += 1;
@@ -318,7 +329,15 @@ impl Leads<'_> {
             }
             current = next.id;
             retired.insert(current);
-            joined(current, forward);
+            joined(
+                current,
+                forward,
+                seam.map(|&index| RidingLabel {
+                    index,
+                    horizontal: axis,
+                    corner: axis != (b.y == c.y),
+                }),
+            );
             i += 1;
         }
         let fixed_axis = points[i - 1].y == points[i].y;
@@ -404,13 +423,15 @@ pub(crate) fn refit_bus(
         .ok_or(EngineError::UnknownId)?;
     occupied.points.extend(&fixed);
     let leads = Leads {
+        seam_labels: HashMap::new(),
         fixed,
         wires: trunks.iter().collect(),
         protected,
         join: true,
+        local: false,
     };
     let mut retired = HashSet::new();
-    leads.trim(source, &mut path, &mut retired, |_, _| {});
+    leads.trim(source, &mut path, &mut retired, |_, _, _| {});
     for w in &trunks {
         if w.id != line.id && !retired.contains(&w.id) {
             occupied.reserve(&w.vertices);
@@ -648,6 +669,7 @@ pub(super) fn reflow(
         .find(|p| p.id == sheet)
         .ok_or(EngineError::UnknownId)?;
     let mut leads = Leads {
+        seam_labels: HashMap::new(),
         fixed: anchors(original, &original.schematic, sheet)
             .into_iter()
             .map(|(p, _)| p)
@@ -673,12 +695,19 @@ pub(super) fn reflow(
             .chain(page.net_colors.keys().copied())
             .collect(),
         join: options.optimize_wires,
+        local: crate::connectivity::local_labels(original),
     };
     // A free label can be several records down a lead. Only release it
     // as a routing obstacle once we know the lead reached its record.
     let mut candidates = HashMap::new();
     if options.optimize_wires && !tips.is_empty() {
-        for (i, labels) in riding_labels(original, sheet, |_| true, changed) {
+        for (i, labels) in riding_labels(
+            original,
+            sheet,
+            |_| true,
+            changed,
+            Some(&mut leads.seam_labels),
+        ) {
             for rider in &labels {
                 leads
                     .fixed
@@ -709,16 +738,24 @@ pub(super) fn reflow(
             if side == 1 {
                 points.reverse();
             }
-            axes[side] = Some(leads.trim(w, &mut points, &mut retired, |id, forward| {
-                if let Some(mut others) = candidates.remove(&id) {
-                    if forward == (side == 1) {
-                        for rider in others.iter_mut().filter(|r| r.corner) {
+            axes[side] = Some(
+                leads.trim(w, &mut points, &mut retired, |id, forward, seam| {
+                    if let Some(mut rider) = seam {
+                        if side == 1 && rider.corner {
                             rider.horizontal = !rider.horizontal;
                         }
+                        labels.push(rider);
                     }
-                    labels.extend(others);
-                }
-            }));
+                    if let Some(mut others) = candidates.remove(&id) {
+                        if forward == (side == 1) {
+                            for rider in others.iter_mut().filter(|r| r.corner) {
+                                rider.horizontal = !rider.horizontal;
+                            }
+                        }
+                        labels.extend(others);
+                    }
+                }),
+            );
             if side == 1 {
                 points.reverse();
             }
@@ -760,7 +797,12 @@ pub(super) fn reflow(
             && !tips.contains_key(&(w.id, true))
             && !tips.contains_key(&(w.id, false))
     }) {
-        occupied.reserve(&w.vertices);
+        occupied
+            .points
+            .extend(crate::connectivity::contacts(w, leads.local));
+        occupied
+            .edges
+            .extend(w.vertices.windows(2).map(|e| (e[0], e[1])));
     }
     for run in &runs {
         occupied.points.insert(run.points[0]);
@@ -865,7 +907,7 @@ pub(super) fn carried_labels(
     selected: &HashSet<Id>,
     ids: &[Id],
 ) -> Vec<NetLabel> {
-    let mut indices: Vec<_> = riding_labels(state, sheet, |id| selected.contains(&id), ids)
+    let mut indices: Vec<_> = riding_labels(state, sheet, |id| selected.contains(&id), ids, None)
         .into_values()
         .flatten()
         .map(|r| r.index)
@@ -882,6 +924,7 @@ fn riding_labels(
     sheet: Id,
     moving_wire: impl Fn(Id) -> bool,
     changed: &[Id],
+    mut seam_labels: Option<&mut HashMap<Point, usize>>,
 ) -> HashMap<usize, Vec<RidingLabel>> {
     let sch = &state.schematic;
     let mut riders = HashMap::<usize, Vec<RidingLabel>>::new();
@@ -918,14 +961,17 @@ fn riding_labels(
         else {
             continue;
         };
-        if w.vertices.first() == Some(&p)
-            || w.vertices.last() == Some(&p)
-            || sch.wires.iter().enumerate().any(|(j, other)| {
-                i != j
-                    && other.sheet_id == sheet
-                    && other.vertices.windows(2).any(|e| on_segment(p, e[0], e[1]))
-            })
-        {
+        if w.vertices.first() == Some(&p) || w.vertices.last() == Some(&p) {
+            if let Some(seams) = seam_labels.as_deref_mut() {
+                seams.insert(p, index);
+            }
+            continue;
+        }
+        if sch.wires.iter().enumerate().any(|(j, other)| {
+            i != j
+                && other.sheet_id == sheet
+                && other.vertices.windows(2).any(|e| on_segment(p, e[0], e[1]))
+        }) {
             continue;
         }
         // Two adjacent edges meeting at p describe one vertex. An unrelated
@@ -979,6 +1025,7 @@ fn follow_lead(
                 }
             })
             .map(|v| v[1])
+            .filter(|p| *p == pos || !occupied.points.contains(p))
             .min_by_key(|&p| distance(p, pos))
     {
         return Ok(p);
@@ -996,36 +1043,42 @@ fn follow_lead(
             } else {
                 (a.y, b.y, pos.y)
             };
-            if u.abs_diff(v) < 2 {
-                return None;
-            }
-            let t = if x > u.min(v) && x < u.max(v) {
-                x
-            } else {
-                u.midpoint(v)
-            };
-            let p = if along {
-                Point::new(t, a.y)
-            } else {
-                Point::new(a.x, t)
-            };
-            if !on_segment(p, a, b)
-                || occupied.points.contains(&p)
-                || occupied
-                    .edges
-                    .iter()
-                    .any(|&(c, d)| (c, d) != (a, b) && on_segment(p, c, d))
-            {
-                return None;
-            }
-            Some((
-                (
-                    !rider.corner && horizontal != along,
-                    t != x,
-                    distance(p, pos),
-                ),
-                p,
-            ))
+            // Several riders on a collapsing leg can project to the same
+            // point. Try separated alternatives before rejecting the refit.
+            // Bisect successively finer intervals, bounded independently
+            // of drawing units. Stop at the first safe site on each leg.
+            let alternatives = (1..=8).flat_map(|depth| {
+                let divisions = 1_i128 << depth;
+                (1..divisions).step_by(2).map(move |k| {
+                    (i128::from(u) + (i128::from(v) - i128::from(u)) * k / divisions) as i64
+                })
+            });
+            std::iter::once(x)
+                .chain(alternatives)
+                .enumerate()
+                .find_map(|(rank, t)| {
+                    if t <= u.min(v) || t >= u.max(v) {
+                        return None;
+                    }
+                    let p = if along {
+                        Point::new(t, a.y)
+                    } else {
+                        Point::new(a.x, t)
+                    };
+                    if !on_segment(p, a, b)
+                        || occupied.points.contains(&p)
+                        || occupied
+                            .edges
+                            .iter()
+                            .any(|&(c, d)| (c, d) != (a, b) && on_segment(p, c, d))
+                    {
+                        return None;
+                    }
+                    Some((
+                        (!rider.corner && horizontal != along, rank, distance(p, pos)),
+                        p,
+                    ))
+                })
         })
         .min_by_key(|(score, _)| *score)
         .map(|(_, p)| p)
@@ -1052,7 +1105,7 @@ pub fn reshape_wire(
     let mut changed = vec![wire_id];
     if w.vertices.first() == path.first() && w.vertices.last() == path.last() {
         let mut occupied = obstacles(state, sch, w.sheet_id)?.0;
-        let riders = riding_labels(state, w.sheet_id, |id| id == wire_id, &[]);
+        let riders = riding_labels(state, w.sheet_id, |id| id == wire_id, &[], None);
         for other in sch
             .wires
             .iter()
@@ -1091,11 +1144,26 @@ pub fn reshape_wire(
             }
             occupied.points.insert(next);
         }
-        for (i, p) in moves {
-            state.schematic.labels[i].position = p;
+        // A fixed-end reshape is a connected edit, even when there are no
+        // labels to carry. Roll back labels and geometry together on failure.
+        let before = islands(state, &HashSet::new());
+        let taps = crate::bus::analyze(state);
+        let old = std::mem::replace(&mut state.schematic.wires[index].vertices, path);
+        for (i, p) in &mut moves {
+            std::mem::swap(&mut state.schematic.labels[*i].position, p);
         }
+        if before != islands(state, &HashSet::new())
+            || !taps.same_connections(&crate::bus::analyze(state))
+        {
+            state.schematic.wires[index].vertices = old;
+            for (i, p) in moves {
+                state.schematic.labels[i].position = p;
+            }
+            return Err(EngineError::ConnectivityChanged);
+        }
+    } else {
+        state.schematic.wires[index].vertices = path;
     }
-    state.schematic.wires[index].vertices = path;
     Ok(changed)
 }
 

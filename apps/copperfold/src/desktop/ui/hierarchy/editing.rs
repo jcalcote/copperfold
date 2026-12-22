@@ -10,7 +10,7 @@ impl DesktopApp {
     ) -> bool {
         let painter = ui.painter_at(view.rect);
         let sheet = &state.schematic.sheets[0];
-        if self.tool != Tool::Select || self.block_editor.busy() {
+        if self.tool != Tool::Select || self.block_editor.busy() || self.dragging {
             return false;
         }
         if let Some((t, mut name, start)) = self.documents.hierarchy.inline.take() {
@@ -121,6 +121,21 @@ impl DesktopApp {
             };
             if !self.allows(id) || self.selection.rectangle.is_some() {
                 return false;
+            }
+            let held = response.drag_started_by(egui::PointerButton::Primary);
+            let ctrl = ui.input(|i| i.modifiers.ctrl);
+            let explicit = self.next_drag_mode.is_some();
+            if sheet.ports.iter().any(|p| p.id == id)
+                && ((explicit && (response.clicked() || held))
+                    || (held
+                        && length.is_none()
+                        && !(self.preferences.always_drag ^ ctrl)
+                        && !(self.selection.ids.len() > 1 && self.selection.contains(id))))
+            {
+                let step = if ctrl { 0. } else { self.snap_step() };
+                self.pick_object(id, view.native(origin, step), held, ctrl);
+                self.paint_sheet(&painter, state, view, &self.selection);
+                return true;
             }
             if response.clicked()
                 && (ui.input(|i| i.modifiers.ctrl) || self.documents.hierarchy.navigate)

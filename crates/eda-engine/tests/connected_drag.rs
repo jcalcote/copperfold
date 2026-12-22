@@ -599,6 +599,10 @@ fn a_tap_protects_all_bends_beyond_it_in_either_wire_direction() {
             wire(&mut s, away[0], away[1]);
             let mut v = away.to_vec();
             if node == "through" {
+                // Only legacy connectivity treats the inline handle as a node.
+                s.manifest
+                    .extensions
+                    .remove("extension.schematic_connectivity");
                 v.push(at);
             }
             v.extend([p(12, 0), p(12, 3), p(15, 3), p(15, -4), p(24, -4)]);
@@ -1285,4 +1289,141 @@ fn placing_inline_vertex_at_bare_crossing_does_not_clean_unrelated_run() {
         [p(0, 0), p(10, 0)]
     );
     assert_eq!(connectivity::compile(e.snapshot()).len(), 2);
+}
+
+#[test]
+fn inline_handles_on_either_run_do_not_pin_a_crossing() {
+    use eda_model::schematic::PortFacing::Left;
+    for handles in [1, 2, 3] {
+        let mut s = sheet();
+        let id = port(&mut s, p(24, 4), Left);
+        wire(&mut s, p(0, 0), p(16, 0));
+        s.schematic.wires[0].vertices.extend([p(16, 4), p(24, 4)]);
+        wire(&mut s, p(8, -6), p(8, 8));
+        for i in 0..2 {
+            if handles & (1 << i) != 0 {
+                s.schematic.wires[i].vertices.insert(1, p(8, 0));
+            }
+        }
+        let mut e = Engine::new(s.clone());
+        e.execute(e.revision(), move_port(id, p(28, 0))).unwrap();
+        assert_eq!(
+            e.snapshot().schematic.wires[0].vertices,
+            [p(0, 0), p(28, 0)]
+        );
+        assert_eq!(e.snapshot().schematic.wires[1], s.schematic.wires[1]);
+    }
+}
+
+#[test]
+fn collapsing_leg_keeps_multiple_labels_clear_of_an_unjoined_crossing() {
+    use eda_model::schematic::PortFacing::{Left, Right};
+    let mut s = sheet();
+    let a = port(&mut s, p(0, 0), Right);
+    port(&mut s, p(24, 8), Left);
+    wire(&mut s, p(0, 0), p(10, 0));
+    s.schematic.wires[0].vertices.extend([p(10, 8), p(24, 8)]);
+    wire(&mut s, p(12, 5), p(12, 11));
+    let ids = [2, 6].map(|y| label(&mut s, p(10, y)));
+    let mut e = Engine::new(s);
+    e.execute(e.revision(), drag(&[a], 0, 8)).unwrap();
+    let sch = &e.snapshot().schematic;
+    assert_eq!(sch.wires[0].vertices, [p(0, 8), p(24, 8)]);
+    assert_ne!(sch.labels[0].position, sch.labels[1].position);
+    for (l, id) in sch.labels.iter().zip(ids) {
+        assert_eq!(l.id, id);
+        assert_eq!(l.position.y, p(0, 8).y);
+        assert_ne!(l.position, p(12, 8));
+    }
+}
+
+#[test]
+fn interior_reshape_rolls_back_label_and_geometry_on_same_name_short() {
+    let mut s = sheet();
+    let id = wire(&mut s, p(0, 0), p(10, 0));
+    s.schematic.wires[0].vertices.push(p(10, 10));
+    label(&mut s, p(10, 0));
+    wire(&mut s, p(14, 1), p(17, 1));
+    label(&mut s, p(17, 1));
+    s.schematic.labels[1].name = s.schematic.labels[0].name.clone();
+    let before = s.clone();
+    let path = eda_engine::commands::orthogonal_wire_vertex_path(
+        &s.schematic.wires[0].vertices,
+        1,
+        p(14, 3),
+    )
+    .unwrap();
+    assert_eq!(
+        eda_engine::schematic_selection::reshape_wire(&mut s, id, path),
+        Err(EngineError::ConnectivityChanged)
+    );
+    assert_eq!(s, before);
+}
+
+#[test]
+fn a_label_on_a_joined_seam_travels_only_when_the_seam_is_free() {
+    use eda_model::schematic::PortFacing::{Left, Right};
+    for seam in [p(8, 0), p(8, 4)] {
+        for mask in 0..4 {
+            let mut s = sheet();
+            let a = port(&mut s, p(0, 0), Right);
+            port(&mut s, p(24, 8), Left);
+            wire(&mut s, p(0, 0), p(8, 0));
+            if seam != p(8, 0) {
+                s.schematic.wires[0].vertices.push(seam);
+            }
+            wire(&mut s, seam, p(8, 8));
+            s.schematic.wires[1].vertices.push(p(24, 8));
+            for i in 0..2 {
+                if mask & (1 << i) != 0 {
+                    s.schematic.wires[i].vertices.reverse();
+                }
+            }
+            let id = label(&mut s, seam);
+            let mut fixed = s.clone();
+            port(&mut fixed, seam, Right);
+            let mut e = Engine::new(fixed);
+            e.execute(e.revision(), drag(&[a], 0, 8)).unwrap();
+            assert_eq!(e.snapshot().schematic.labels[0].position, seam);
+            let mut e = Engine::new(s);
+            e.execute(e.revision(), drag(&[a], 0, 8)).unwrap();
+            let sch = &e.snapshot().schematic;
+            assert_eq!(sch.wires.len(), 1);
+            assert_eq!(sch.wires[0].vertices.len(), 2);
+            assert_eq!(sch.labels[0].id, id);
+            assert_eq!(sch.labels[0].position, p(8, 8));
+        }
+    }
+}
+
+#[test]
+fn collapsing_multiple_labels_avoids_crossings_and_prior_riders() {
+    use eda_model::schematic::PortFacing::{Left, Right};
+    for n in [2, 5] {
+        let mut s = sheet();
+        let a = port(&mut s, p(0, 0), Right);
+        port(&mut s, p(24, 8), Left);
+        wire(&mut s, p(0, 0), p(12, 0));
+        s.schematic.wires[0].vertices.extend([p(12, 8), p(24, 8)]);
+        for i in 1..=n {
+            label(&mut s, p(12, i));
+            s.schematic.labels.last_mut().unwrap().name = "SIG".into();
+        }
+        if n == 2 {
+            for x in [6, 18] {
+                wire(&mut s, p(x, 6), p(x, 11));
+            }
+        }
+        let mut e = Engine::new(s);
+        e.execute(e.revision(), drag(&[a], 0, 8)).unwrap();
+        let sch = &e.snapshot().schematic;
+        assert_eq!(sch.wires[0].vertices, [p(0, 8), p(24, 8)]);
+        let mut used = HashSet::new();
+        for l in &sch.labels {
+            assert!(used.insert(l.position));
+            assert_eq!(l.position.y, p(0, 8).y);
+            assert!(n != 2 || ![p(6, 8), p(18, 8)].contains(&l.position));
+        }
+        assert_eq!(used.len(), n as usize);
+    }
 }

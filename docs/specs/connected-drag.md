@@ -57,3 +57,9 @@ Reviewed 2026-12-15. Altium [schematic preferences](https://www.altium.com/docum
 [U03 references and decisions](retro-u03-connected.md). Use the Active Bar Select menu for selection and deselection. The Move menu includes selection movement and numeric offset. Enter mm or mil on either axis, or omit units for the current unit. Ctrl at direct pickup inverts Always Drag. Release Ctrl to restore snapping while retaining the picked mode. Alt holds the initial axis. A canceled pickup leaves the revision and Redo intact.
 
 A sheet symbol carries its entries exactly once even if the selection also lists them. Unlock locked components before moving a group. A selected hierarchy interface limits the group to translation. A free net label on a wire lead can follow the adjusted lead across records of equal style up to the next fixed contact. Width changes remain boundaries. Test physical membership even when separate branches already share a logical net name.
+
+## Individual pickup and refitting · 2026-12-22
+
+[Movement commands](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques) and [V01 checks](retro-v01-leads.md). Use Edit → Move → Drag or Active Bar → Move → Drag to pick up a component, port, power port or whole wire even with Always Drag off. Click to pick up, preview, click to place and Esc to leave the command. For direct dragging, Ctrl inverts Always Drag.
+
+Treat an ordinary label exactly at an unbranched, compatible join as part of the continuous lead. A real terminal, junction, power object or change of style remains a boundary. Keep free labels distinct when a leg collapses. Reject a connected change that creates or removes physical connections, including an extra direct tap on an already connected bus member. Existing bus diagnostics can move with their objects. An intentional disconnected Move is a separate operation.
