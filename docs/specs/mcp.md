@@ -167,6 +167,8 @@ See the [physical rules contract](physical-rules.md#shared-interface-and-limits)
 
 Both route commit tools accept optional boolean `auto_neck`. A leg can produce multiple tracks without adding vias. For slide, supply `hug_at` at pickup with `push_obstacles` and `push_first` true to match desktop Push fallback. Both new switches default to false. Explicit commands never substitute an earlier pointer position. See [routing](pcb-routing.md#local-routing-assistance--2026-12-17).
 
+2026-12-22 · [Connected route editing](retro-v10-revise.md). With automatic narrowing, compare the resulting individual track widths and clearances. For protected detour behavior request `walkaround`. Do not assume a manual commit without obstacle handling guarantees clearance. Always inspect DRC. Generated terminal regions reference their track and land in the board. Re-read after either host changes. An imported region has no inferred owner.
+
 See [swap groups](pcb-signals.md#mcp-swap-workflow) for signal_tools configuration and revision-bound swap_suggestions.
 
 ### Selected routing · 2026-12-17

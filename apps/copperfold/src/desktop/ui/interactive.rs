@@ -35,6 +35,9 @@ pub(super) struct Options {
     pub terminate: bool,
     pub protect_locked: bool,
     pub lookahead: bool,
+    pub center: bool,
+    pub center_slides: bool,
+    pub center_ratio: u8,
     pub gloss: u8,
     pub neighbor: u8,
     pub move_free: bool,
@@ -50,6 +53,9 @@ impl Default for Options {
             terminate: true,
             protect_locked: false,
             lookahead: true,
+            center: false,
+            center_slides: true,
+            center_ratio: 2,
             gloss: 0,
             neighbor: 0,
             move_free: false,
@@ -131,8 +137,9 @@ impl DesktopApp {
                 layer: self.layer,
                 vertices: self.route_vertices(path),
                 width: self.width.clone(),
-                radius_um: (self.corner_style.curved() && path.len() > 2)
-                    .then(|| (self.radius_mm * 1000.).round() as u32),
+                radius_um: None,
+                radius_native: (self.corner_style.curved() && path.len() > 2)
+                    .then(|| (self.radius_mm / 0.00000254).round() as i64),
                 transition,
                 origin: first,
                 prior: pending
@@ -146,6 +153,11 @@ impl DesktopApp {
                 push_vias: self.push_vias,
                 ignore: self.routing_mode == ConflictMode::Ignore,
                 auto_neck: self.auto_neck,
+                center_ratio: if self.preferences.routing.center {
+                    self.preferences.routing.center_ratio
+                } else {
+                    0
+                },
                 gloss: self.preferences.routing.gloss,
                 neighbor_gloss: self.preferences.routing.neighbor,
             }),
@@ -559,7 +571,7 @@ impl DesktopApp {
                         .any(|e| matches!(e,egui::Event::Text(t) if t=="<"||t==">"))
             })
         {
-            let step = ui.input(|i| if i.modifiers.shift { 0.254 } else { 0.025 });
+            let step = ui.input(|i| if i.modifiers.shift { 0.254 } else { 0.0254 });
             self.radius_mm = (self.radius_mm
                 + if ui.input(|i| {
                     i.key_pressed(Comma)
@@ -572,7 +584,7 @@ impl DesktopApp {
                     step
                 })
             .clamp(0.001, 1000.);
-            self.status = format!("Arc radius {:.3} mm", self.radius_mm)
+            self.status = format!("Arc radius {:.4} mm", self.radius_mm)
         } else {
             return false;
         }
@@ -591,6 +603,13 @@ impl DesktopApp {
     pub(super) fn drag_options(&self) -> eda_engine::commands::interactive::Drag {
         eda_engine::commands::interactive::Drag {
             free: self.drag_free,
+            center_ratio: if self.preferences.routing.center
+                && self.preferences.routing.center_slides
+            {
+                self.preferences.routing.center_ratio
+            } else {
+                0
+            },
             ignore: self.slide_mode == ConflictMode::Ignore,
             walk: self.slide_mode == ConflictMode::Walkaround,
             vertex: self.vertex_action,
@@ -603,6 +622,14 @@ impl DesktopApp {
         let mut draft = self.preferences.clone();
         let o = &mut draft.routing;
         ui.collapsing("Interactive routing and sliding", |ui| {
+            ui.checkbox(&mut o.center, "Track centering (beta)");
+            if o.center {
+                ui.horizontal(|ui| {
+                    ui.label("Extra clearance ×");
+                    ui.add(egui::DragValue::new(&mut o.center_ratio).range(1..=10));
+                });
+                ui.checkbox(&mut o.center_slides, "Center during sliding");
+            }
             if self.tool != Tool::Route {
                 ui.label("Hugging style (Shift+Space)");
                 ui.horizontal(|ui| {

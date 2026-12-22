@@ -1565,6 +1565,9 @@ impl DesktopApp {
     }
 
     fn execute_result(&mut self, command: Command) -> bool {
+        self.execute_with_report(command, None)
+    }
+    fn execute_with_report(&mut self, command: Command, report: Option<&mut Vec<String>>) -> bool {
         if !self.edit_targets_allowed(&command) {
             self.status = "Edit canceled · target excluded by selection filter".into();
             return false;
@@ -1604,6 +1607,15 @@ impl DesktopApp {
             ) {
                 Ok(response) => {
                     succeeded = response.error_code.is_none();
+                    if let Some(rows) = report
+                        && let Some(receipt) = response
+                            .result
+                            .as_ref()
+                            .and_then(|v| v.get("teardrop_report"))
+                        && let Ok(saved) = serde_json::from_value(receipt.clone())
+                    {
+                        *rows = saved;
+                    }
                     if applied_eco && response.error_code.is_none() {
                         self.eco_done =
                             response.result.and_then(|v| serde_json::from_value(v).ok());
@@ -6360,7 +6372,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && response.clicked()
             && let Some(at) = response.interact_pointer_pos()
         {
-            self.unwind = route_edit::Front {
+            let mut front = route_edit::Front {
                 revision: self.revision,
                 edges: track_hits(
                     &state,
@@ -6378,6 +6390,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 })
                 .collect(),
             };
+            if ui.input(|i| i.modifiers.shift) && self.unwind.revision == self.revision {
+                front
+                    .edges
+                    .retain(|p| !self.selection.contains(p.object_id));
+                front.edges.extend(
+                    self.unwind
+                        .edges
+                        .iter()
+                        .filter(|p| self.selection.contains(p.object_id))
+                        .copied(),
+                );
+            }
+            self.unwind = front;
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
@@ -7673,7 +7698,19 @@ impl DesktopApp {
             && self.tab == Tab::Pcb
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::R))
         {
-            self.cycle_conflict_mode();
+            if self.tool == Tool::Select
+                && self.dragging
+                && self.route_drag.is_none()
+                && self.selection.single().is_some_and(|id| {
+                    self.state
+                        .as_ref()
+                        .is_some_and(|s| s.pcb.components.iter().any(|c| c.id == id))
+                })
+            {
+                self.pcb_ui.pickup.connected ^= true;
+            } else {
+                self.cycle_conflict_mode();
+            }
         }
         if editor_shortcuts
             && self.tool == Tool::Select

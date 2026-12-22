@@ -776,6 +776,7 @@ impl Command {
             | Self::MovePcbComponent { .. }
             | Self::GlossTracks
             | Self::UnwindRoutes { .. }
+            | Self::Teardrops { .. }
             | Self::EditRoutes { .. }
             | Self::DeformRouteCorner { .. }
             | Self::DragRouteJunction { .. }

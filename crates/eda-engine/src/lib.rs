@@ -33,6 +33,7 @@ pub mod hierarchy;
 mod hug;
 mod neck;
 mod route_edit;
+mod teardrops;
 pub use gloss::slide_vertices;
 pub use route_edit::RouteAction;
 mod copper_lock;

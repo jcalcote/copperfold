@@ -426,3 +426,7 @@ path back to the source directory.
 ## U04 net color transfer settings · 2026-12-22
 
 The optional manifest section `[extension.net_colors]` stores `compare` and `generate`. An omitted setting is enabled for compatibility. The string `"false"` disables the corresponding step. Only when both steps are enabled can a forward ECO transfer or clear a stored net color. Toggling visibility in a view leaves the manifest unchanged. See [schematic colors](schematic-colors.md).
+
+### Generated terminal copper · 2026-12-22
+
+[ADR 0140](../adr/0140-generated-terminal-copper.md) adds Board/Data record 40 field 19 (wire 5, UTF-8 JSON, required when present). The fixed region remains the copper geometry. The extension holds board teardrop settings and associations from generated region ID to track ID, terminal ID, land geometry, component and pad references where applicable, and original region snapshot. Project validation checks placed terminal data against library geometry on load and save. Omission means default settings and no known owners. Loading an older project does not infer provenance from geometry.

@@ -144,7 +144,7 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(state: &ProjectState, track: &Track, push_vias: bool) -> Self {
+    fn new(state: &ProjectState, track: &Track, push_vias: bool, ratio: f64) -> Self {
         let rules = checks::constraints(state);
         let rad = track.width as f64 / 2.;
         let layer = track.layer.bit();
@@ -164,15 +164,23 @@ impl Scene {
             )
             .collect();
         let mut obstacles = Vec::new();
-        for Copper {
-            clearance,
-            object_id,
-            net_id,
-            layers,
-            shape,
-            drill,
-        } in copper(state)
-        {
+        let moving = Copper {
+            object_id: track.id,
+            net_id: Some(track.net_id),
+            layers: layer,
+            shape: Shape::Circle(track.vertices[0].into(), rad),
+            drill: None,
+            clearance: 0,
+        };
+        for obstacle in copper(state) {
+            let Copper {
+                object_id,
+                net_id,
+                layers,
+                shape,
+                drill,
+                clearance,
+            } = obstacle;
             if object_id == track.id || net_id == Some(track.net_id) || layers & layer == 0 {
                 continue;
             }
@@ -180,14 +188,13 @@ impl Scene {
                 id: object_id,
                 shape,
                 gap: rad
-                    + crate::checks::physical::gap(
-                        &state.pcb,
-                        Some(track.net_id),
-                        net_id,
-                        layer,
-                        rules.copper_clearance.max(clearance),
-                    )
-                    .0 as f64,
+                    + (1. + ratio)
+                        * checks::physical::between(
+                            &state.pcb,
+                            &moving,
+                            &obstacle,
+                            rules.copper_clearance.max(clearance),
+                        ) as f64,
                 movable: movable.contains(&object_id),
             });
             if let Some((p, r)) = drill {
@@ -211,14 +218,15 @@ impl Scene {
                     id: f.id,
                     shape: Shape::Capsule(a.into(), b.into(), 0.),
                     gap: rad
-                        + crate::checks::physical::gap(
-                            &state.pcb,
-                            Some(track.net_id),
-                            f.net_id,
-                            layer,
-                            rules.copper_clearance,
-                        )
-                        .0 as f64,
+                        + (1. + ratio)
+                            * crate::checks::physical::gap(
+                                &state.pcb,
+                                Some(track.net_id),
+                                f.net_id,
+                                layer,
+                                rules.copper_clearance,
+                            )
+                            .0 as f64,
                     movable: false,
                 });
             }
@@ -409,7 +417,54 @@ pub(super) fn route(
     fixed_only: bool,
     push_vias: bool,
 ) -> Result<Vec<Point>> {
-    let scene = Scene::new(state, track, push_vias);
+    route_with_margin(state, track, fixed_only, push_vias, 0.)
+}
+
+// Keep the ordinary clearance solver authoritative. Try a larger envelope
+// only on this run and back off if either bank or endpoint limits the gap.
+pub(crate) fn center(s: &mut ProjectState, ids: &[Id], ratio: u8) {
+    if ratio == 0 {
+        return;
+    }
+    for i in 0..s.pcb.tracks.len() {
+        let track = &s.pcb.tracks[i];
+        if !ids.contains(&track.id) {
+            continue;
+        }
+        let limit = i64::from(ratio.min(10)) * 1024;
+        let mut candidate = None;
+        let mut attempt = |units: i64| {
+            let Ok(path) = route_with_margin(s, track, false, false, units as f64 / 1024.) else {
+                return false;
+            };
+            candidate = Some(path);
+            true
+        };
+        if !attempt(limit) {
+            crate::neck::widest(0, limit - 1, attempt);
+        }
+        if let Some(path) = candidate
+            && path != track.vertices
+        {
+            let mut trial = s.clone();
+            trial.pcb.tracks[i].vertices = path;
+            if crate::route_nodes::validate(s, &trial, &[track.id]).is_ok()
+                && checks::physical::guard(&trial, &[track.id]).is_ok()
+            {
+                *s = trial
+            }
+        }
+    }
+}
+
+fn route_with_margin(
+    state: &ProjectState,
+    track: &Track,
+    fixed_only: bool,
+    push_vias: bool,
+    ratio: f64,
+) -> Result<Vec<Point>> {
+    let scene = Scene::new(state, track, push_vias, ratio);
     let mut path = vec![track.vertices[0]];
     for edge in track.vertices.windows(2) {
         let (a, b) = (edge[0], edge[1]);
@@ -436,7 +491,7 @@ pub(super) fn route(
             scene: &scene,
             frame,
             target: 0,
-            old: None,
+            old: (ratio > 0.).then_some(edge),
             grab: None,
             fixed_only,
             budget: 64,
@@ -482,7 +537,7 @@ pub(super) fn slide(
     if delta == 0 {
         return Ok(Vec::new());
     }
-    let scene = Scene::new(state, track, push_vias);
+    let scene = Scene::new(state, track, push_vias, 0.);
     let mut span = index..=index + 1;
     let mut frame = local;
     // Re-grab a previously hugged span only if rebuilding its envelope exactly

@@ -349,3 +349,306 @@ fn unwinding_cannot_skip_a_short_fillet_with_overlapping_caps() {
         );
     }
 }
+
+#[test]
+fn generated_hosts_retire_after_reopen_without_adopting_an_identical_region() {
+    let mut e = Engine::new(board());
+    let id = e.snapshot().pcb.tracks[0].id;
+    e.execute(e.revision(), edit(id, Teardrops, None)).unwrap();
+    let mut s = e.snapshot().clone();
+    assert_eq!(s.pcb.board.drops.owners.len(), 2);
+    let mut independent = s.pcb.board.fixed_copper[0].clone();
+    independent.id = Id::new_v4();
+    s.pcb.board.fixed_copper.push(independent.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("design.edaproj");
+    save_all(&path, &s).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    let result = e
+        .execute(e.revision(), edit(id, UnrouteSegment, Some(0)))
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.board.fixed_copper, [independent.clone()]);
+    assert!(e.snapshot().pcb.board.drops.owners.is_empty());
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: result.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().pcb.board, s.pcb.board);
+    e.execute(e.revision(), edit(id, RemoveTeardrops, None))
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.board.fixed_copper, [independent]);
+}
+
+#[test]
+fn terminal_delimiters_revise_mixed_arcs_but_never_a_fork() {
+    let mut e = Engine::new(bent());
+    let t = e.snapshot().pcb.tracks[0].clone();
+    let ids: Vec<_> = eda_engine::geometry::lands(e.snapshot())
+        .iter()
+        .filter(|l| l.net_id == Some(t.net_id) && t.vertices.contains(&l.shape.center()))
+        .map(|l| l.object_id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    e.execute(e.revision(), edit(t.id, Round, None)).unwrap();
+    let mut s = e.snapshot().clone();
+    for tr in s.pcb.tracks.iter_mut().filter(|r| r.net_id == t.net_id) {
+        tr.width = 100000
+    }
+    for a in s.pcb.board.primitives.iter_mut().filter(|o| o.routed) {
+        a.width = 100000
+    }
+    let cmd = Command::ReviseRouting {
+        ids,
+        vias: false,
+        effort: None,
+    };
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), cmd.clone()).unwrap();
+    assert!(
+        e.snapshot()
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .all(|o| !o.routed || o.width == t.width)
+    );
+    assert!(
+        e.snapshot()
+            .pcb
+            .tracks
+            .iter()
+            .all(|r| r.net_id != t.net_id || r.width == t.width)
+    );
+    let mut spur = s.pcb.tracks[1].clone();
+    spur.id = Id::new_v4();
+    spur.vertices[1].x += 400000;
+    s.pcb.tracks.push(spur);
+    let mut e = Engine::new(s.clone());
+    assert!(e.execute(e.revision(), cmd).is_err());
+    assert_eq!(s.pcb, e.snapshot().pcb);
+}
+
+#[test]
+fn free_pad_requires_explicit_pick_and_protected_mixture_rolls_back() {
+    use eda_engine::unwind::{Pick, Removed};
+    let mut s = board();
+    let track = &s.pcb.tracks[0];
+    let pad = eda_model::primitive::Primitive {
+        id: Id::new_v4(),
+        kind: Kind::Pad,
+        face: eda_model::primitive::Face::Top,
+        points: vec![track.vertices[0]],
+        net_id: Some(track.net_id),
+        width: 400000,
+        height: 400000,
+        ..Default::default()
+    };
+    let pick = |id| Pick {
+        object_id: id,
+        segment_index: 0,
+    };
+    let p = pick(pad.id);
+    let routed = pick(track.id);
+    s.pcb.board.primitives.push(pad);
+    let mut e = Engine::new(s.clone());
+    let unwind = |picks| Command::UnwindRoutes {
+        picks,
+        both_directions: true,
+    };
+    assert!(
+        e.execute(e.revision(), unwind(vec![p, pick(s.pcb.pads[0].id)]))
+            .is_err()
+    );
+    assert_eq!(s.pcb, e.snapshot().pcb);
+    let removed = Removed::capture(&s, &[p]);
+    e.execute(e.revision(), unwind(vec![p])).unwrap();
+    assert_eq!(removed.next(e.snapshot()), [routed]);
+    assert!(e.snapshot().pcb.board.primitives.is_empty());
+}
+
+#[test]
+fn selected_pad_scope_and_host_motion_leave_other_drops_intact() {
+    let mut e = Engine::new(board());
+    let land = eda_engine::geometry::lands(e.snapshot())
+        .into_iter()
+        .find(|l| l.shape.center() == e.snapshot().pcb.tracks[0].vertices[0])
+        .unwrap();
+    let settings = eda_model::pcb::DropSettings {
+        round_percent: [35, 75],
+        ..Default::default()
+    };
+    e.execute(
+        e.revision(),
+        Command::Teardrops {
+            ids: Some(vec![land.object_id]),
+            remove: false,
+            settings,
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().pcb.board.drops.owners.len(), 1);
+    reopen(e.snapshot());
+    let independent = e.snapshot().pcb.board.fixed_copper[0].clone();
+    e.execute(
+        e.revision(),
+        Command::Teardrops {
+            ids: None,
+            remove: false,
+            settings,
+        },
+    )
+    .unwrap();
+    let led = e
+        .snapshot()
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "D1")
+        .unwrap()
+        .id;
+    let count = e.snapshot().pcb.board.drops.owners.len();
+    e.execute(
+        e.revision(),
+        Command::DragPcbComponent {
+            component_id: led,
+            position: eda_engine::Coordinate {
+                x: "18".into(),
+                y: "13.5".into(),
+                unit: eda_model::Unit::Millimeter,
+            },
+        },
+    )
+    .unwrap();
+    assert!(e.snapshot().pcb.board.drops.owners.len() < count);
+    assert!(e.snapshot().pcb.board.fixed_copper.contains(&independent));
+    reopen(e.snapshot());
+}
+
+#[test]
+fn overlapping_end_caps_preserve_a_contact_when_no_arc_intervenes() {
+    use eda_engine::unwind::{Pick, Removed};
+    let mut s = board();
+    let left = &mut s.pcb.tracks[0];
+    let mut right = left.clone();
+    right.id = Id::new_v4();
+    let mid = left.vertices[0].x.midpoint(left.vertices[1].x);
+    left.vertices[1].x = mid;
+    right.vertices[0].x = mid + left.width / 2;
+    let pick = |id| Pick {
+        object_id: id,
+        segment_index: 0,
+    };
+    let p = pick(left.id);
+    s.pcb.tracks.push(right.clone());
+    assert!(checks::drc(&s).is_empty());
+    let removed = Removed::capture(&s, &[p]);
+    let mut e = Engine::new(s.clone());
+    let unwind = |both_directions| Command::UnwindRoutes {
+        picks: vec![p],
+        both_directions,
+    };
+    assert!(e.execute(e.revision(), unwind(false)).is_err());
+    assert_eq!(e.snapshot().pcb, s.pcb);
+    e.execute(e.revision(), unwind(true)).unwrap();
+    assert_eq!(removed.next(e.snapshot()), [pick(right.id)]);
+}
+
+#[test]
+fn net_and_all_preserve_persisted_testpoint_via_even_when_including_locks() {
+    let mut s = board();
+    let t = s.pcb.tracks[0].clone();
+    let id = Id::new_v4();
+    s.pcb.vias.push(eda_model::Via {
+        micro: None,
+        locked: false,
+        testpoints: [true, false, false, false],
+        tented: [false; 2],
+        id,
+        net_id: t.net_id,
+        position: Point::new(9000000, 8000000),
+        diameter: 236220,
+        drill: 118110,
+        layer_mask: 3,
+    });
+    reopen(&s);
+    for cmd in [
+        Command::UnrouteAll {
+            include_locked: false,
+        },
+        Command::UnrouteAll {
+            include_locked: true,
+        },
+        Command::UnrouteNet {
+            net_id: t.net_id,
+            include_locked: None,
+        },
+        Command::UnrouteNet {
+            net_id: t.net_id,
+            include_locked: Some(true),
+        },
+    ] {
+        let mut e = Engine::new(s.clone());
+        let result = e.execute(e.revision(), cmd).unwrap();
+        assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+        assert!(result.changed_object_ids.contains(&t.id));
+        assert!(!result.changed_object_ids.contains(&id));
+    }
+    let mut e = Engine::new(s.clone());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::DeleteRoutedCopper {
+                object_ids: vec![t.id, id]
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.snapshot().pcb, s.pcb);
+}
+
+#[test]
+fn generated_drop_requires_the_exact_placed_pad_and_source_geometry() {
+    let mut e = Engine::new(board());
+    let id = e.snapshot().pcb.tracks[0].id;
+    e.execute(e.revision(), edit(id, Teardrops, None)).unwrap();
+    let good = e.snapshot();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.edaproj");
+    save_all(&path, good).unwrap();
+    let mut s = good.clone();
+    let owners = &mut s.pcb.board.drops.owners;
+    let wrong = owners.values().next().unwrap().land;
+    owners.values_mut().last().unwrap().land = wrong;
+    assert!(!s.pcb.valid_fixed_copper());
+    assert!(save_all(&path, &s).is_err());
+    let mut corrupt = Engine::new(s.clone());
+    assert!(
+        corrupt
+            .execute(corrupt.revision(), edit(id, RemoveTeardrops, None))
+            .is_err()
+    );
+    assert_eq!(corrupt.snapshot().pcb, s.pcb);
+    for change in 0..3 {
+        let mut s = good.clone();
+        let owner = s.pcb.board.drops.owners.values().next().unwrap();
+        let pad = owner.pad.as_ref().unwrap();
+        let source = s
+            .footprints
+            .footprints
+            .iter_mut()
+            .flat_map(|f| f.pads.iter_mut())
+            .find(|p| p.id == pad.source)
+            .unwrap();
+        match change {
+            0 => source.width += 1,
+            1 => source.layer_mask = 2,
+            _ => source.position.x += 1,
+        }
+        assert!(!s.valid_drop_hosts());
+        assert!(save_all(&path, &s).is_err());
+    }
+    assert_eq!(load_project(&path).unwrap().pcb, good.pcb);
+}

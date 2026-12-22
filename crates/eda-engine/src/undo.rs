@@ -171,7 +171,7 @@ impl Command {
             Self::SetOutputJob { .. } => "Set output job",
             Self::DragPcbComponent { .. } => "Drag PCB component",
             Self::MovePcbComponent { .. } => "Move PCB component",
-            Self::EditRoutes { .. } => "Edit selected routing",
+            Self::Teardrops { .. } | Self::EditRoutes { .. } => "Edit selected routing",
             Self::UnwindRoutes { .. } => "Unwind routing",
             Self::GlossTracks => "Gloss tracks",
             Self::DeformRouteCorner { .. } => "Deform route corner",

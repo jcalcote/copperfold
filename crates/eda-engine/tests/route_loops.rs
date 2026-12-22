@@ -306,6 +306,8 @@ fn click(s: &ProjectState, vertices: &[Point], prior: Vec<Id>, width: &str) -> C
             auto_neck: false,
             gloss: 0,
             neighbor_gloss: 0,
+            center_ratio: 0,
+            radius_native: None,
         }),
     }
 }
@@ -506,6 +508,8 @@ fn no_net_only_exempts_exact_authored_joints_across_save_and_delete() {
             auto_neck: false,
             gloss: 0,
             neighbor_gloss: 0,
+            center_ratio: 0,
+            radius_native: None,
         }),
     };
 
@@ -649,4 +653,196 @@ fn interactive_antenna_cleanup_waits_for_rejoin_and_undo_restores_waypoint() {
     )
     .unwrap();
     assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+}
+
+#[test]
+fn optional_centering_stays_between_vias_and_respects_the_gap() {
+    use eda_engine::{checks, geometry};
+    let mut s = board();
+    s.pcb.tracks.clear();
+    let other = Id::new_v4();
+    s.pcb.nets.push(eda_model::pcb::Net {
+        id: other,
+        name: "Other".into(),
+        color: None,
+        preserve_loops: false,
+        member_pad_ids: vec![],
+    });
+    let clearance = checks::constraints(&s).copper_clearance;
+    for y in [4300000, 3550000] {
+        s.pcb.vias.push(Via {
+            id: Id::new_v4(),
+            net_id: other,
+            position: Point::new(6000000, y),
+            diameter: 240000,
+            drill: 120000,
+            layer_mask: 3,
+            micro: None,
+            locked: false,
+            tented: [false; 2],
+            testpoints: [false; 4],
+        });
+    }
+    for ratio in [0, 2] {
+        let mut cmd = click(&s, &[point(8, 10), point(22, 10)], vec![], "0.254");
+        if let Command::RouteStep { step } = &mut cmd {
+            step.center_ratio = ratio;
+            step.walk = true;
+        }
+        let mut e = Engine::new(s.clone());
+        e.execute(e.revision(), cmd).unwrap();
+        let result = e.snapshot();
+        assert_eq!(result.pcb.vias, s.pcb.vias);
+        let t = &result.pcb.tracks[0];
+        if ratio == 0 {
+            assert_eq!(t.vertices.len(), 2)
+        } else {
+            let shapes = geometry::copper(result);
+            let gaps: Vec<_> = shapes
+                .iter()
+                .filter(|l| l.net_id == Some(other))
+                .map(|l| {
+                    shapes
+                        .iter()
+                        .filter(|a| a.object_id == t.id)
+                        .map(|a| geometry::separation(a.shape, l.shape))
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .collect();
+            assert!(gaps.iter().all(|&g| g >= clearance as f64));
+            assert!((gaps[0] - gaps[1]).abs() < 500., "{gaps:?}");
+        }
+    }
+}
+
+#[test]
+fn via_drop_survives_lock_and_failed_edit_then_retires_on_resize() {
+    let mut s = board();
+    let t = s.pcb.tracks[0].clone();
+    let via_id = Id::new_v4();
+    s.pcb.vias.push(Via {
+        id: via_id,
+        net_id: t.net_id,
+        position: t.vertices[0],
+        diameter: 300000,
+        drill: 120000,
+        layer_mask: 3,
+        micro: None,
+        locked: false,
+        tented: [false; 2],
+        testpoints: [false; 4],
+    });
+    let mut e = Engine::new(s);
+    let apply = |vias| Command::Teardrops {
+        ids: Some(vec![via_id]),
+        remove: false,
+        settings: eda_model::pcb::DropSettings {
+            vias,
+            ..Default::default()
+        },
+    };
+    e.execute(e.revision(), apply(false)).unwrap();
+    assert!(e.snapshot().pcb.board.fixed_copper.is_empty());
+    let receipt = e.execute(e.revision(), apply(true)).unwrap();
+    assert_eq!(receipt.teardrop_report.len(), 1);
+    assert!(
+        receipt.teardrop_report[0].contains("added"),
+        "{:?}",
+        receipt.teardrop_report
+    );
+    let owner = e
+        .snapshot()
+        .pcb
+        .board
+        .drops
+        .owners
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(owner.land, via_id);
+    let p = &owner.shape.vertices;
+    assert_eq!(p[2].x - p[0].x, 240000);
+    assert_eq!(p[4].y - p[1].y, 210000);
+    for enabled in [true, false] {
+        e.execute(
+            e.revision(),
+            Command::SetCopperLocked {
+                object_ids: vec![t.id],
+                enabled,
+            },
+        )
+        .unwrap();
+        assert!(e.snapshot().pcb.board.drops.owns(&owner.shape));
+    }
+    let resize = |diameter: &str| Command::SetViaDimensions {
+        via_id,
+        diameter: diameter.into(),
+        drill: "120000".into(),
+        unit: Unit::Native,
+    };
+    assert!(e.execute(e.revision(), resize("100000")).is_err());
+    assert!(e.snapshot().pcb.board.drops.owns(&owner.shape));
+    e.execute(e.revision(), resize("340000")).unwrap();
+    assert!(e.snapshot().pcb.board.fixed_copper.is_empty());
+}
+
+#[test]
+fn centering_ratio_two_adds_two_clearances_without_shoving() {
+    use eda_engine::geometry;
+    let mut s = board();
+    s.pcb.tracks.clear();
+    let other = Id::new_v4();
+    s.pcb.nets.push(eda_model::pcb::Net {
+        id: other,
+        name: "Other".into(),
+        color: None,
+        preserve_loops: false,
+        member_pad_ids: vec![],
+    });
+    s.pcb.vias.push(Via {
+        id: Id::new_v4(),
+        net_id: other,
+        position: Point::new(6000000, 4270000),
+        diameter: 240000,
+        drill: 120000,
+        layer_mask: 3,
+        micro: None,
+        locked: false,
+        tented: [false; 2],
+        testpoints: [false; 4],
+    });
+    s.pcb
+        .applied_constraints
+        .push(eda_model::project::Constraint {
+            id: Id::new_v4(),
+            rule_id: "DRC_CLEARANCE".into(),
+            scope_kind: "project".into(),
+            scope_id: s.manifest.id,
+            value: "0.15".into(),
+            unit: "mm".into(),
+        });
+    assert_eq!(
+        eda_engine::checks::constraints(&s).copper_clearance,
+        eda_model::stack::native_um(150)
+    );
+    let mut cmd = click(&s, &[point(8, 10), point(22, 10)], vec![], "0.254");
+    if let Command::RouteStep { step } = &mut cmd {
+        step.center_ratio = 2;
+        step.walk = true;
+    }
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), cmd).unwrap();
+    assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    let shapes = geometry::copper(e.snapshot());
+    let via = shapes.iter().find(|c| c.net_id == Some(other)).unwrap();
+    let gap = shapes
+        .iter()
+        .filter(|c| c.net_id == Some(s.pcb.nets[0].id))
+        .map(|c| geometry::separation(c.shape, via.shape))
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        (gap - 3. * eda_model::stack::native_um(150) as f64).abs() < 5.,
+        "{gap}"
+    );
 }

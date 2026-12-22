@@ -8,10 +8,22 @@ pub(super) struct Edit {
     segment: Option<usize>,
     radius: f64,
     action: RouteAction,
+    all: bool,
+    settings: eda_model::pcb::DropSettings,
+    report: Vec<String>,
 }
 impl DesktopApp {
     pub(super) fn gloss_selection(&mut self) {
-        self.change_routes(self.selected_routes(), Gloss, None, None)
+        self.change_routes(self.revision_scope(), Gloss, None, None)
+    }
+    fn revision_scope(&self) -> Vec<Id> {
+        let mut ids = self.selection.ids.clone();
+        if let Some(id) = self.primitive.route_object()
+            && !ids.contains(&id)
+        {
+            ids.push(id)
+        }
+        ids
     }
     fn selected_routes(&self) -> Vec<Id> {
         self.state
@@ -42,7 +54,7 @@ impl DesktopApp {
             Command::ReviseRouting {
                 ids,
                 vias: false,
-                effort: Some(self.preferences.routing.gloss.max(1)),
+                effort: Some(2),
             }
         } else if action == Retrace && segment.is_none() {
             Command::ReviseRouting {
@@ -64,10 +76,10 @@ impl DesktopApp {
             } else {
                 match action {
                     Gloss => "Selected tracks glossed",
-                    Retrace => "Applied preferred widths to selected routing",
+                    Retrace => "Retraced selection within applicable width and clearance limits",
                     UnrouteSegment => "Segment removed · Ctrl+Z restores the connection",
                     Round => "Tangent arcs placed · select an arc to edit",
-                    Teardrops => "Teardrops added as fixed copper · review after rerouting",
+                    Teardrops => "Generated terminal teardrops",
                     RemoveTeardrops => "Terminal teardrops removed",
                 }
             }
@@ -134,24 +146,11 @@ impl DesktopApp {
             if action == UnrouteSegment && hit.is_none() {
                 continue;
             }
-            let mut ids = ids.clone();
-            if action == Retrace
-                && hit.is_none()
-                && let Some(s) = &self.state
-            {
-                ids.extend(
-                    s.pcb
-                        .board
-                        .primitives
-                        .iter()
-                        .filter(|o| {
-                            o.routed
-                                && (self.selection.contains(o.id)
-                                    || self.primitive.selected_arc() == Some(o.id))
-                        })
-                        .map(|o| o.id),
-                );
-            }
+            let ids = if hit.is_none() && matches!(action, Retrace | Gloss) {
+                self.revision_scope()
+            } else {
+                ids.clone()
+            };
             let enabled = !ids.is_empty()
                 && (action != Round
                     || self.state.as_ref().is_some_and(|s| {
@@ -166,6 +165,9 @@ impl DesktopApp {
                         ids,
                         segment,
                         radius: 0.5,
+                        all: false,
+                        settings: Default::default(),
+                        report: vec![],
                         action,
                     });
                 } else {
@@ -177,7 +179,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn teardrop_menu(&mut self, ui: &mut egui::Ui) {
-        let ids = self.selected_routes();
+        let ids = self.revision_scope();
         if ui.button("Teardrops…").clicked() {
             self.route_edit = Some(Edit {
                 revision: self.revision,
@@ -185,6 +187,13 @@ impl DesktopApp {
                 segment: None,
                 radius: 0.5,
                 action: Teardrops,
+                all: false,
+                settings: self
+                    .state
+                    .as_ref()
+                    .map(|s| s.pcb.board.drops.settings)
+                    .unwrap_or_default(),
+                report: vec![],
             });
             ui.close();
         }
@@ -201,6 +210,12 @@ impl DesktopApp {
         let mut cancel = false;
         let modal=surface::dialog(ctx,"edit tracks").show(ctx,|ui|{
             ui.set_width(350.);
+            if !edit.report.is_empty(){
+                ui.heading("Teardrop report");
+                egui::ScrollArea::vertical().max_height(340.).show(ui,|ui|{for row in &edit.report{ui.label(row);}});
+                cancel=ui.button("Close").clicked();
+                return;
+            }
             if edit.action==Round{
                 ui.heading("Round Corners");
                 ui.horizontal(|ui|{ui.label("Radius");ui.add(egui::DragValue::new(&mut edit.radius).range(0.001..=1000.).speed(0.01).suffix(" mm"));});
@@ -211,18 +226,49 @@ impl DesktopApp {
                     ui.selectable_value(&mut edit.action,Teardrops,"Add");
                     ui.selectable_value(&mut edit.action,RemoveTeardrops,"Remove");
                 });
-                ui.label("Centered pad and via ends · straight edges. Fixed regions stay in place when routes change.");
-                if edit.ids.is_empty() && ui.button("Use all unlocked tracks").clicked() && let Some(s)=&self.state{
-                    edit.ids=s.pcb.tracks.iter().filter(|t|!t.locked).map(|t|t.id).collect();
+                ui.horizontal(|ui|{
+                    ui.selectable_value(&mut edit.all,false,format!("Selected ({})",edit.ids.len()));
+                    ui.selectable_value(&mut edit.all,true,"All");
+                });
+                let o=&mut edit.settings;
+                ui.horizontal(|ui|{
+                    ui.checkbox(&mut o.vias,"Vias");
+                    ui.checkbox(&mut o.through,"Through pads");
+                    ui.checkbox(&mut o.smd,"SMD pads");
+                });
+                if edit.action==Teardrops{
+                    ui.label("Length beyond edge / full base width");
+                    for (label,values) in [("Via / TH % diameter",&mut o.round_percent),("SMD % track width",&mut o.smd_percent)]{
+                       ui.horizontal(|ui|{ui.label(label);for v in values{ui.add(egui::DragValue::new(v).range(1..=1000).suffix("%"));}});
+                    }
+                    ui.checkbox(&mut o.adjust,"Adjust to fit");
                 }
+                ui.weak("Only generated copper follows host edits. Imported and manually edited regions remain independent.");
             }
-            ui.label(format!("Tracks in scope · {}",edit.ids.len()));
             ui.horizontal(|ui|{
-                accept=ui.add_enabled(!edit.ids.is_empty(),egui::Button::new("Apply")).clicked();
+                accept=ui.add_enabled(edit.all||!edit.ids.is_empty(),egui::Button::new("Apply")).clicked();
                 cancel=ui.button("Cancel").clicked();
             });
         });
-        if accept {
+        if accept && edit.action != Round {
+            let ids = (!edit.all).then(|| edit.ids.clone());
+            let settings = edit.settings;
+            let remove = edit.action == RemoveTeardrops;
+            if self.execute_with_report(
+                Command::Teardrops {
+                    ids,
+                    settings,
+                    remove,
+                },
+                Some(&mut edit.report),
+            ) {
+                edit.revision = self.revision;
+                if edit.report.is_empty() {
+                    edit.report.push("No teardrop report returned".into());
+                }
+                self.route_edit = Some(edit);
+            }
+        } else if accept {
             self.change_routes(
                 edit.ids,
                 edit.action,
@@ -277,7 +323,7 @@ impl DesktopApp {
             || self.tool != Tool::Select
             || self.dragging
             || ui.ctx().egui_wants_keyboard_input()
-            || (self.selection.ids.is_empty() && self.primitive.selected_arc().is_none())
+            || (self.selection.ids.is_empty() && self.primitive.route_object().is_none())
             || self.drc_dialog
             || self.net_status_open
         {
@@ -290,7 +336,7 @@ impl DesktopApp {
         let Some(s) = &self.state else { return true };
         let mut picks = Vec::new();
         if self.selection.ids.is_empty()
-            && let Some(id) = self.primitive.selected_arc()
+            && let Some(id) = self.primitive.route_object()
         {
             picks.push(Pick {
                 object_id: id,

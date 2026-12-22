@@ -236,7 +236,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -1734,6 +1734,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             .routing
             .validate(model)
             .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.drops.empty() {
+            fields.push(field(
+                19,
+                5,
+                serde_json::to_vec(&model.board.drops)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if !model.board.timing.empty() {
             appearance(&mut fields, 14, &model.board.timing)?;
         }
@@ -2065,7 +2073,13 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     }
     let boards = stream(doc, "Board/Data")?;
     let board_rows: Vec<_> = boards.iter().filter(|row| row.tag == 40).collect();
-    if board_rows.len() != 1 || read_small(board_rows[0], 2)? != 1 {
+    if board_rows.len() != 1
+        || read_small(board_rows[0], 2)? != 1
+        || board_rows[0]
+            .fields
+            .iter()
+            .any(|f| f.id == 19 && !f.required)
+    {
         return Err(FormatError::Invalid("board record".into()));
     }
     let mut mounting_holes = Vec::new();
@@ -2146,6 +2160,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .transpose()
             .map_err(|e| FormatError::Invalid(e.to_string()))?
             .unwrap_or_default(),
+        drops: read_appearance(board_rows[0], 19)?,
         timing: read_appearance(board_rows[0], 14)?,
         signals: read_appearance(board_rows[0], 13)?,
         placement: optional(board_rows[0], 12, 5)?

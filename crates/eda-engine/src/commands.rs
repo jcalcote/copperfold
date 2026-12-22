@@ -184,6 +184,11 @@ pub enum Command {
         edit: Box<Command>,
         options: interactive::Drag,
     },
+    Teardrops {
+        ids: Option<Vec<Id>>,
+        remove: bool,
+        settings: eda_model::pcb::DropSettings,
+    },
     ReviseRouting {
         ids: Vec<Id>,
         vias: bool,
@@ -967,6 +972,8 @@ pub enum Command {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teardrop_report: Vec<String>,
     pub transaction_id: Option<Id>,
     pub previous_revision: ProjectRevision,
     pub new_revision: ProjectRevision,
@@ -1721,6 +1728,7 @@ impl Engine {
             self.update_dirty(&changed_document_ids);
             self.revision = self.revision.next();
             return Ok(CommandResult {
+                teardrop_report: Vec::new(),
                 transaction_id: Some(Id::new_v4()),
                 previous_revision: before,
                 new_revision: self.revision,
@@ -1834,13 +1842,23 @@ impl Engine {
                 | Command::PlaceWire { .. }
                 | Command::SetWireVertices { .. }
         );
+        let mut teardrop_report = vec![];
         let (mut objects, mut documents, pending_eco_row_ids) =
             if let Some((original, changed)) = inverse {
                 next.schematic.clone_from(original);
                 (changed.clone(), vec![next.schematic.id], Vec::new())
             } else {
-                apply_with_options(&mut next, command, optimize_wires)?
+                apply_reporting(
+                    &mut next,
+                    command,
+                    optimize_wires,
+                    true,
+                    &mut teardrop_report,
+                )?
             };
+        if documents.contains(&next.pcb.id) {
+            crate::teardrops::retire(&self.state, &mut next, &mut objects);
+        }
         if converting.is_some()
             && crate::connectivity::membership(&self.state)
                 != crate::connectivity::membership(&next)
@@ -1985,6 +2003,7 @@ impl Engine {
         }
         if next == self.state {
             return Ok(CommandResult {
+                teardrop_report,
                 transaction_id: None,
                 previous_revision: before,
                 new_revision: before,
@@ -2042,6 +2061,7 @@ impl Engine {
         self.update_dirty(&documents);
         self.revision = self.revision.next();
         Ok(CommandResult {
+            teardrop_report,
             transaction_id: Some(transaction_id),
             previous_revision: before,
             new_revision: self.revision,
@@ -3141,6 +3161,15 @@ fn apply_with_binding(
     command: Command,
     optimize_wires: bool,
     bind: bool,
+) -> Result<ApplyEffects, EngineError> {
+    apply_reporting(state, command, optimize_wires, bind, &mut vec![])
+}
+fn apply_reporting(
+    state: &mut ProjectState,
+    command: Command,
+    optimize_wires: bool,
+    bind: bool,
+    teardrop_report: &mut Vec<String>,
 ) -> Result<ApplyEffects, EngineError> {
     let targets: &[Id] = match &command {
         Command::DeleteSchematicSelection { object_ids }
@@ -4427,7 +4456,7 @@ fn apply_with_binding(
                     .pcb
                     .vias
                     .iter()
-                    .filter(|v| ids.contains(&v.id))
+                    .filter(|v| ids.contains(&v.id) && !v.testpoints.contains(&true))
                     .count();
             if ids.is_empty() || count != object_ids.len() {
                 return Err(EngineError::InvalidCopperSelection);
@@ -6235,6 +6264,20 @@ fn apply_with_binding(
             vec![state.pcb.id],
             vec![],
         )),
+        Command::Teardrops {
+            ids,
+            remove,
+            settings,
+        } => {
+            let changed =
+                crate::teardrops::apply(state, ids.as_deref(), remove, settings, teardrop_report)?;
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.pcb.id]
+            };
+            Ok((changed, docs, vec![]))
+        }
         Command::ReviseRouting { ids, vias, effort } => {
             let changed = interactive::revise(state, &ids, vias, effort)?;
             let docs = if changed.is_empty() {
@@ -6293,14 +6336,19 @@ fn apply_with_binding(
                 vertices: points,
             });
             let mut changed = vec![id];
-            if auto_neck {
+            if auto_neck && (push_obstacles || walkaround) {
                 crate::neck::apply(state, &mut changed)?;
             }
             let removed = crate::unroute::replace_if_wide(state, plan, &changed, &[]);
             let created = changed.len();
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             if let Some(radius) = radius_um {
-                crate::route_edit::round_route(state, &mut changed, created, radius)?;
+                crate::route_edit::round_route(
+                    state,
+                    &mut changed,
+                    created,
+                    eda_model::stack::native_um(radius),
+                )?;
             }
             crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);
@@ -6450,14 +6498,19 @@ fn apply_with_binding(
                     changed.push(id);
                 }
             }
-            if auto_neck {
+            if auto_neck && (push_obstacles || walkaround) {
                 crate::neck::apply(state, &mut changed)?;
             }
             let removed = crate::unroute::replace_if_wide(state, plan, &changed, &[]);
             let created = changed.len();
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             if let Some(radius) = radius_um {
-                crate::route_edit::round_route(state, &mut changed, created, radius)?;
+                crate::route_edit::round_route(
+                    state,
+                    &mut changed,
+                    created,
+                    eda_model::stack::native_um(radius),
+                )?;
             }
             crate::checks::physical::guard(state, &changed)?;
             changed.extend(removed);

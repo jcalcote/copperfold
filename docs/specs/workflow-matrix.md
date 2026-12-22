@@ -403,6 +403,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On disposable catalog_power_io the J1–J2 slide bent around fixed pads, displaced LED_A and passed attached MCP DRC. Undo restored all PCB fields except revision. Two D1 drags refitted the tracks with clean DRC. Save All and reopen reproduced identical PCB data. hug_routing verifies wide/narrow/wide draft and commit, undo, a four-via cascade and locked-tail rejection. connected_component_drag covers repeated moves, offset entries and via retention.
 - **Interaction.** Dragged the rail down in default Push, released, Ctrl+Z, Ctrl+W, opened Properties, enabled Auto neck-down and saved 0.25 / 0.6 / 0.3 mm in Routing favorites. Escape, dragged D1 by its body twice and clicked Save All. Favorite recall after restart, narrow channel and via row gestures, blocked release and alternate entries remain unverified on desktop. KiCad stores resulting tracks and vias, with no desktop gesture state imported.
 
+**V10 · Linux X11 · 2026-12-22** · [References and scope](retro-v10-revise.md) · [Evidence](../verification/retro-v10-revise.md) · [DC-223–226](../plans/deferred-capabilities.md)
+
+- **Design result.** Reopened 0.80 → 0.62 → 0.80 mm through two vias with 0.20 mm clearance. Repeated D1 pickup refitted both arms cleanly. Blocked slide stopped at the last clear preview.
+- **Interaction.** Route → Interactive Routing and Ctrl+W, Properties → Auto Shrinking, Shift+W/V, favorite across restart, Shift+R during body drag, release and undo. Rule changes during favorite recall and beta slide centering unverified in X11.
+
 ### W08-33
 
 **Edit and unwind selected copper** · Linux X11 (Xvfb), 2026-12-17. [Altium interactive routing, gloss and unwind](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive).
@@ -414,6 +419,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 - **Design result.** Saved a 0.5 mm fillet on LED_A and one generated teardrop. Reopened the PCB unchanged with clean DRC. In a separate catalog copy, replacing the +5V rail produced three straight runs and two routed arcs. Engine tests reject overlapping trims, locked edits and lost branches. Un-Route Net preserves independent artwork. MCP smoke unwinds, replaces, rounds four corners and adds a teardrop with clean DRC. The KiCad wizard imported the Dual fixture with one saved teardrop, the original arc, matched VCC and identical reopened PCB. Independent CAM parsing sampled the taper beyond the pad and trace. KiCad CLI reported no opens, two library warnings and a legacy zone-fill notice. The complex_hierarchy demo advanced past P102 teardrops to a U101 offset drill.
 - **Interaction.** Route → Round Selected Corners → Apply and Tools → Teardrops → Add → Apply. Deleted the J1–J2 track, Ctrl+W, clicked J1, Shift+Space for 45° with arc, clicked waypoint, Space to reverse the next bend, clicked J2, Escape and Save All. Saw the rounded draft, then reopened with matching geometry. File → Import Wizard → Next → Finish and double-click PCB1 showed the imported taper at D1. Radius entry, 90° with arc, context rounding, Remove via dialog, Windows and macOS remain unverified. [Routing limits](pcb-routing.md#selected-routing-and-curved-tracks--2026-12-17) include fixed teardrops, sampled CAM arcs and incomplete traversal across arcs. No licensed Altium comparison.
+
+**V10 · Linux X11 · 2026-12-22** · [References and scope](retro-v10-revise.md) · [Evidence](../verification/retro-v10-revise.md) · [DC-223–226](../plans/deferred-capabilities.md)
+
+- **Design result.** Middle-edge removal kept two stubs through restart. The selected corner produced one tangent arc. Two selected terminal sites produced two owned regions. Independent plot measurements and legacy retention checks passed.
+- **Interaction.** Right-click Un-Route Segment and Round Following Corner, Ctrl+Delete, Backspace refusal, Ctrl+Alt+G, Shift+Space, Space, radius steps and Tools → Teardrops with location report. Wizard import, complete arc and via keyboard traversal and .REP comparison unverified here.
 
 ### W08-34
 

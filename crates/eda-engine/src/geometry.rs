@@ -1,7 +1,7 @@
 use eda_model::{Id, PadShape, Point, ProjectState};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct P {
     pub x: f64,
     pub y: f64,
@@ -15,7 +15,7 @@ impl From<Point> for P {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Circle(P, f64),
     Rect(P, P),
@@ -36,7 +36,7 @@ impl Shape {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Copper {
     pub clearance: i64,
     pub object_id: Id,

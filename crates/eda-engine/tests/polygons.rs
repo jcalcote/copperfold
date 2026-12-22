@@ -324,6 +324,8 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
             auto_neck: false,
             gloss: 0,
             neighbor_gloss: 0,
+            center_ratio: 0,
+            radius_native: None,
         }),
     };
     let mut e = Engine::new(saved.clone());

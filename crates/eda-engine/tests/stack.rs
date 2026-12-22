@@ -627,6 +627,8 @@ fn manual_and_interactive_checks_cover_every_land_and_net() {
             auto_neck: false,
             gloss: 0,
             neighbor_gloss: 0,
+            center_ratio: 0,
+            radius_native: None,
         }),
     };
     assert!(eda_engine::commands::preview_route_copper(e.snapshot(), route.clone()).is_err());

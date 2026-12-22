@@ -950,6 +950,7 @@ mod tests {
         };
         let revision = ProjectRevision::new_session();
         let mut receipt = eda_engine::CommandResult {
+            teardrop_report: vec![],
             transaction_id: None,
             previous_revision: revision,
             new_revision: revision,

@@ -1,11 +1,7 @@
 //! Local edits on explicit PCB track selections. Replacements retain the first run's identity.
-use crate::{
-    EngineError, checks,
-    geometry::{self, Shape},
-};
+use crate::{EngineError, checks, geometry};
 use eda_model::{
     Id, Layer, Point, ProjectState, Track,
-    pcb::{CopperKind, FixedCopper},
     primitive::{Face, Kind, Primitive},
 };
 use serde::{Deserialize, Serialize};
@@ -98,14 +94,14 @@ pub(crate) fn stroke_bend(
     Ok(Some(arc))
 }
 
-fn round(t: &Track, radius: u32, at: Option<usize>) -> Result<(Vec<Track>, Vec<Primitive>)> {
+fn round(t: &Track, radius: i64, at: Option<usize>) -> Result<(Vec<Track>, Vec<Primitive>)> {
     let mut arcs = Vec::new();
     let mut runs = Vec::new();
     let mut points = vec![t.vertices[0]];
     let mut next = t.id;
     for (i, p) in t.vertices.windows(3).enumerate() {
         if at.is_none_or(|j| j == i)
-            && let Some(arc) = bend(t, p, eda_model::stack::native_um(radius) as f64)?
+            && let Some(arc) = bend(t, p, radius as f64)?
         {
             let a = arc.points[1];
             let q = *points.last().unwrap();
@@ -138,46 +134,6 @@ fn round(t: &Track, radius: u32, at: Option<usize>) -> Result<(Vec<Track>, Vec<P
         ..*t
     });
     Ok((runs, arcs))
-}
-
-fn drop_at(t: &Track, a: Point, b: Point, lands: &[geometry::Copper]) -> Option<FixedCopper> {
-    let land = lands.iter().find(|p| {
-        p.net_id == Some(t.net_id) && p.layers & t.layer.bit() != 0 && p.shape.center() == a
-    })?;
-    let r = match land.shape {
-        Shape::Circle(_, r) | Shape::Capsule(_, _, r) => r,
-        Shape::Rect(p, q) | Shape::RoundedRect(p, q, _) => {
-            (q.x - p.x).abs().min((q.y - p.y).abs()) / 2.
-        }
-    };
-    let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
-    let length = dx.hypot(dy);
-    let half = t.width as f64 / 2.;
-    let reach = (2. * r).min(length / 2.);
-    if half >= r * 0.8 || reach <= r {
-        return None;
-    }
-    let point = |x: f64, y: f64| {
-        Point::new(
-            (a.x as f64 + (dx * x - dy * y) / length).round() as i64,
-            (a.y as f64 + (dy * x + dx * y) / length).round() as i64,
-        )
-    };
-    let region = FixedCopper {
-        id: Id::new_v4(),
-        kind: CopperKind::Teardrop,
-        locked: false,
-        layer: t.layer,
-        net_id: Some(t.net_id),
-        vertices: vec![
-            a,
-            point(0.35 * r, -0.9 * r),
-            point(reach, -half),
-            point(reach, half),
-            point(0.35 * r, 0.9 * r),
-        ],
-    };
-    region.valid_geometry().then_some(region)
 }
 
 // Track splits change object IDs. Map all children back to their parent for
@@ -224,9 +180,9 @@ pub(super) fn round_route(
     s: &mut ProjectState,
     changed: &mut Vec<Id>,
     created: usize,
-    radius: u32,
+    radius: i64,
 ) -> Result<()> {
-    if radius == 0 {
+    if radius <= 0 {
         return Err(BAD);
     }
     // A waypoint along a straight bearing is not a corner. Remove it
@@ -255,7 +211,7 @@ pub(super) fn round_route(
         .map(|t| t.id)
         .collect::<Vec<_>>();
     if !ids.is_empty() {
-        for id in edit(s, ids, RouteAction::Round, None, Some(radius))? {
+        for id in edit_native(s, ids, RouteAction::Round, None, Some(radius))? {
             if !changed.contains(&id) {
                 changed.push(id);
             }
@@ -270,6 +226,21 @@ pub(crate) fn edit(
     segment: Option<usize>,
     radius: Option<u32>,
 ) -> Result<Vec<Id>> {
+    edit_native(
+        s,
+        ids,
+        action,
+        segment,
+        radius.map(eda_model::stack::native_um),
+    )
+}
+fn edit_native(
+    s: &mut ProjectState,
+    ids: Vec<Id>,
+    action: RouteAction,
+    segment: Option<usize>,
+    radius: Option<i64>,
+) -> Result<Vec<Id>> {
     use RouteAction::*;
     let selected: HashSet<_> = ids.iter().copied().collect();
     if ids.is_empty()
@@ -278,6 +249,36 @@ pub(crate) fn edit(
             && (ids.len() != 1 || !matches!(action, Round | Retrace | UnrouteSegment))
     {
         return Err(BAD);
+    }
+    if matches!(action, Teardrops | RemoveTeardrops) {
+        if s.pcb
+            .tracks
+            .iter()
+            .any(|t| selected.contains(&t.id) && t.locked)
+        {
+            return Err(crate::copper_lock::LOCKED);
+        }
+        if ids.iter().any(|id| {
+            !s.pcb.tracks.iter().any(|t| t.id == *id)
+                && !geometry::lands(s).iter().any(|l| l.object_id == *id)
+        }) {
+            return Err(EngineError::UnknownId);
+        }
+        return crate::teardrops::apply(
+            s,
+            Some(&ids),
+            action == RemoveTeardrops,
+            s.pcb.board.drops.settings,
+            &mut vec![],
+        );
+    }
+    if segment.is_none() && matches!(action, Gloss | Retrace) {
+        return crate::commands::interactive::revise(
+            s,
+            &ids,
+            false,
+            (action == Gloss).then_some(2),
+        );
     }
     let tracks: Vec<_> = s
         .pcb
@@ -313,132 +314,72 @@ pub(crate) fn edit(
     let mut trial = s.clone();
     let mut changed = Vec::new();
     let mut parent = HashMap::new();
-    if action == Gloss {
-        changed = crate::gloss::selected(&mut trial, Some(&selected));
-    } else if matches!(action, Teardrops | RemoveTeardrops) {
-        let lands = geometry::lands(s);
-        let fixed = &mut trial.pcb.board.fixed_copper;
-        for t in &tracks {
-            let n = t.vertices.len();
-            for (a, b) in [
-                (t.vertices[0], t.vertices[1]),
-                (t.vertices[n - 1], t.vertices[n - 2]),
+    for t in &tracks {
+        let i = trial
+            .pcb
+            .tracks
+            .iter()
+            .position(|r| r.id == t.id)
+            .ok_or(BAD)?;
+        let runs = if action == Round {
+            let (runs, arcs) = round(t, radius.filter(|v| *v > 0).ok_or(BAD)?, segment)?;
+            if arcs.is_empty() {
+                continue;
+            }
+            for a in arcs {
+                changed.push(a.id);
+                parent.insert(a.id, t.id);
+                trial.pcb.board.primitives.push(a);
+            }
+            runs
+        } else {
+            let mut isolated = s.clone();
+            let j = segment.ok_or(BAD)?;
+            isolated.pcb.tracks[i].vertices = t.vertices[j..=j + 1].to_vec();
+            let width = crate::commands::interactive::retrace_width(
+                &isolated,
+                t.id,
+                t.net_id,
+                t.layer.bit(),
+            )?;
+            if action == Retrace && width == t.width {
+                continue;
+            }
+            let mut runs = Vec::new();
+            for (points, w) in [
+                (&t.vertices[..=j], t.width),
+                (&t.vertices[j..=j + 1], width),
+                (&t.vertices[j + 1..], t.width),
             ] {
-                let same = |f: &FixedCopper| {
-                    f.kind == CopperKind::Teardrop
-                        && f.net_id == Some(t.net_id)
-                        && f.layer == t.layer
-                        && f.vertices.first() == Some(&a)
-                        && f.vertices.len() == 5
-                        && {
-                            let q = f.vertices[2];
-                            let r = f.vertices[3];
-                            let tip = Point::new(q.x.midpoint(r.x), q.y.midpoint(r.y));
-                            geometry::separation(
-                                Shape::Circle(tip.into(), 0.),
-                                Shape::Capsule(a.into(), b.into(), 0.),
-                            ) < 2.
-                        }
-                };
-                if let Some(i) = fixed.iter().position(same) {
-                    if action == RemoveTeardrops {
-                        if fixed[i].locked {
-                            return Err(crate::copper_lock::LOCKED);
-                        }
-                        changed.push(fixed.remove(i).id);
-                    }
-                } else if action == Teardrops
-                    && let Some(region) = drop_at(t, a, b, &lands)
-                {
-                    changed.push(region.id);
-                    fixed.push(region);
+                if points.len() > 1 {
+                    runs.push(Track {
+                        id: if runs.is_empty() { t.id } else { Id::new_v4() },
+                        vertices: points.to_vec(),
+                        width: w,
+                        ..*t
+                    });
                 }
             }
+            runs
+        };
+        changed.push(t.id);
+        for r in runs.iter().skip(1) {
+            changed.push(r.id);
+            parent.insert(r.id, t.id);
         }
-    } else {
-        for t in &tracks {
-            let i = trial
-                .pcb
-                .tracks
-                .iter()
-                .position(|r| r.id == t.id)
-                .ok_or(BAD)?;
-            let runs = if action == Round {
-                let (runs, arcs) = round(t, radius.filter(|v| *v > 0).ok_or(BAD)?, segment)?;
-                if arcs.is_empty() {
-                    continue;
-                }
-                for a in arcs {
-                    changed.push(a.id);
-                    parent.insert(a.id, t.id);
-                    trial.pcb.board.primitives.push(a);
-                }
-                runs
-            } else {
-                let policy = checks::physical::settings(s, t.net_id, t.layer.bit());
-                let width = policy
-                    .preferred_track_width
-                    .unwrap_or(policy.default_track_width)
-                    .max(policy.default_track_width);
-                if action == Retrace && width == t.width {
-                    continue;
-                }
-                if let Some(j) = segment {
-                    if j >= t.vertices.len() - 1 {
-                        return Err(BAD);
-                    }
-                    let mut runs = Vec::new();
-                    for (points, w) in [
-                        (&t.vertices[..=j], t.width),
-                        (&t.vertices[j..=j + 1], width),
-                        (&t.vertices[j + 1..], t.width),
-                    ] {
-                        if points.len() > 1 {
-                            runs.push(Track {
-                                id: if runs.is_empty() { t.id } else { Id::new_v4() },
-                                vertices: points.to_vec(),
-                                width: w,
-                                ..*t
-                            });
-                        }
-                    }
-                    runs
-                } else if action == Retrace {
-                    vec![Track { width, ..t.clone() }]
-                } else {
-                    return Err(BAD);
-                }
-            };
-            changed.push(t.id);
-            for r in runs.iter().skip(1) {
-                changed.push(r.id);
-                parent.insert(r.id, t.id);
-            }
-            trial.pcb.tracks.splice(i..=i, runs);
-        }
+        trial.pcb.tracks.splice(i..=i, runs);
     }
     if changed.is_empty() {
         return Ok(changed);
     }
-    if action != RemoveTeardrops {
-        checks::physical::guard(&trial, &changed)?;
-        if parent.is_empty() && action != Teardrops {
-            crate::route_nodes::validate(s, &trial, &changed)?
-        } else if action != Teardrops {
-            preserve(s, &trial, &ids, &parent)?;
-            // Parent IDs were normalized above. Check only local geometry here,
-            // keeping a full-board pour and DRC out of the interactive preview.
-            crate::route_nodes::validate(&trial, &trial, &changed)?;
-        } else if let Some(f) = checks::drc(&trial).into_iter().find(|f| {
-            f.severity != eda_model::Severity::Warning
-                && f.rule_id != "DRC_UNROUTED"
-                && f.object_ids.iter().any(|id| changed.contains(id))
-        }) {
-            return Err(EngineError::RouteEdit(format!(
-                "Route edit blocked by {} · {}",
-                f.rule_id, f.explanation
-            )));
-        }
+    checks::physical::guard(&trial, &changed)?;
+    if parent.is_empty() {
+        crate::route_nodes::validate(s, &trial, &changed)?
+    } else {
+        preserve(s, &trial, &ids, &parent)?;
+        // Parent IDs were normalized above. Check only local geometry here,
+        // keeping a full-board pour and DRC out of the interactive preview.
+        crate::route_nodes::validate(&trial, &trial, &changed)?;
     }
     *s = trial;
     Ok(changed)

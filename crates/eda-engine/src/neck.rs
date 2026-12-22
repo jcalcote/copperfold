@@ -68,9 +68,15 @@ impl Corridor<'_> {
                 self.split(t, a, mid, runs)?;
                 return self.split(t, mid, b, runs);
             }
-            width = min;
+            width = widest(min, t.width, |w| self.clear(t, a, b, w));
         }
-        if let Some(last) = runs.last_mut().filter(|r| r.width == width) {
+        if let Some(last) = runs
+            .last_mut()
+            .filter(|r| r.width == width || (width < t.width && r.width < t.width))
+        {
+            // One contiguous neck takes the largest width that clears
+            // its tightest section, without staircase transitions.
+            last.width = last.width.min(width);
             let p = last.vertices[last.vertices.len() - 2];
             if (p.x == a.x && a.x == b.x && (p.y < a.y) == (a.y < b.y))
                 || (p.y == a.y && a.y == b.y && (p.x < a.x) == (a.x < b.x))
@@ -119,4 +125,13 @@ pub(super) fn apply(s: &mut ProjectState, ids: &mut Vec<Id>) -> Result<(), Engin
         s.pcb.tracks.splice(index..=index, runs);
     }
     Ok(())
+}
+
+/// Monotonic clearance search in native units. The caller checks the lower bound.
+pub(crate) fn widest(mut lo: i64, mut hi: i64, mut fits: impl FnMut(i64) -> bool) -> i64 {
+    while lo < hi {
+        let mid = hi - (hi - lo) / 2;
+        if fits(mid) { lo = mid } else { hi = mid - 1 }
+    }
+    lo
 }

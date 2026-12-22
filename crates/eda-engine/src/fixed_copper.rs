@@ -184,7 +184,7 @@ pub(crate) fn attached(s: &ProjectState, shapes: &[Copper]) -> HashSet<(Id, Id)>
         .board
         .fixed_copper
         .iter()
-        .filter(|f| f.net_id.is_some())
+        .filter(|f| f.net_id.is_some() && !s.pcb.board.drops.owns(f))
     {
         let ring = outline(item);
         for c in shapes

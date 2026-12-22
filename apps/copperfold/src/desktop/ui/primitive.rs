@@ -50,10 +50,10 @@ impl Editor {
     }
 }
 impl Editor {
-    pub(super) fn selected_arc(&self) -> Option<Id> {
+    pub(super) fn route_object(&self) -> Option<Id> {
         self.original
             .as_ref()
-            .filter(|o| o.routed && self.drag.is_none())
+            .filter(|o| (o.routed || o.land()) && !self.pending_edit())
             .map(|o| o.id)
     }
 }

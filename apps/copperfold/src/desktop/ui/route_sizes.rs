@@ -146,9 +146,9 @@ impl DesktopApp {
     }
 
     pub(super) fn routing_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
-        ui.checkbox(&mut self.auto_neck, "Auto neck-down")
+        ui.checkbox(&mut self.auto_neck, "Auto Shrinking")
             .on_hover_text(
-                "Use the minimum track width where the selected width cannot clear nearby copper.",
+                "Use the widest legal narrower width where the selected width cannot clear nearby copper.",
             );
         ui.collapsing("Routing favorites", |ui| {
             let mut favorites = self.preferences.route_favorites.clone();
@@ -291,6 +291,7 @@ impl DesktopApp {
                 ui.label("Bend radius");
                 ui.add(
                     egui::DragValue::new(&mut self.radius_mm)
+                        .fixed_decimals(4)
                         .range(0.001..=1000.)
                         .speed(0.01)
                         .suffix(" mm"),

@@ -292,7 +292,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active` |
 | `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net` |
@@ -345,6 +345,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 
 2026-12-22 · T11 review of changed inputs since the previous inventory.
 
+- `Board.drops` records settings and ownership for generated terminal copper. DRC still checks the actual fixed region once. Project validation rejects stale host references. [V10 controls](../../crates/eda-engine/tests/route_edit.rs) cover changed land geometry and retirement without adopting unrelated regions.
 - `Board.stack_details` stores symmetry, mask construction, foil and gap metadata. Stack editing validates these fields. Layer assignments and the applied stack still determine electrical layers, via spans and plane checks. Mask material and thickness do not define lateral aperture expansion.
 - `PcbPad.faces` changes mask and paste geometry. [Local face resolution](../../crates/eda-engine/src/solder_mask.rs) accounts for a flipped component, inherited margins, tenting and disabled paste. [Process controls](../../crates/eda-engine/tests/fabrication_rules.rs) verify that intentional closure clears the corresponding aperture finding while the other process is still checked.
 - `FootprintDetails.view` holds editor display settings. `step_before_override` keeps the previous 3D body for restoration. Neither field changes the placed electrical or fabrication geometry. A clean board check gives no assurance of 3D fit.

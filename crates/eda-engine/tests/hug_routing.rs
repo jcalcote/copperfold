@@ -520,11 +520,14 @@ fn neck_down_preserves_full_width_either_side_and_undo() {
     if let Command::CommitRoute { auto_neck, .. } = &mut cmd {
         *auto_neck = true
     }
-    let min = checks::physical::settings(&s, t.net_id, t.layer.bit()).default_track_width;
     let (_, planned) = preview_route_tracks(&s, cmd.clone()).unwrap();
     assert_eq!(
         planned.iter().map(|t| t.width).collect::<Vec<_>>(),
-        [t.width, min, t.width]
+        [
+            t.width,
+            440_000 - 2 * checks::constraints(&s).copper_clearance,
+            t.width
+        ]
     );
     assert!(
         planned
@@ -698,4 +701,34 @@ fn automatic_neck_keeps_the_wider_bypassed_connection() {
         e.execute(e.revision(), cmd).unwrap();
         assert_eq!(e.snapshot().pcb.tracks.contains(&old), neck);
     }
+}
+
+#[test]
+fn retrace_finds_widest_clear_size_and_rejects_impossible_minimum() {
+    let (mut s, mut t) = corridor(1);
+    t.width = 110000;
+    s.pcb.tracks.push(t.clone());
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Resize".into(),
+        net: Some(t.net_id),
+        width: Some([Some(250), Some(950), Some(1100)]),
+        ..Default::default()
+    });
+    let cmd = Command::ReviseRouting {
+        ids: vec![t.id],
+        vias: false,
+        effort: None,
+    };
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), cmd.clone()).unwrap();
+    assert_eq!(
+        e.snapshot().pcb.tracks[0].width,
+        440000 - 2 * checks::constraints(&s).copper_clearance
+    );
+    assert_eq!(e.snapshot().pcb.tracks[0].vertices, t.vertices);
+    assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    s.pcb.board.routing.rules[0].width = Some([Some(800), Some(950), Some(1100)]);
+    let mut e = Engine::new(s.clone());
+    assert!(e.execute(e.revision(), cmd).is_err());
+    assert_eq!(e.snapshot().pcb, s.pcb);
 }

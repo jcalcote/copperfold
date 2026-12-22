@@ -416,7 +416,9 @@ fn trace(
                     fixed.contains(&e.track)
                         || layer_bit(e.layer) & poured != 0
                         || state.pcb.board.fixed_copper.iter().any(|f| {
-                            f.net_id == Some(track.net_id) && f.bit() & layer_bit(e.layer) != 0
+                            !state.pcb.board.drops.owns(f)
+                                && f.net_id == Some(track.net_id)
+                                && f.bit() & layer_bit(e.layer) != 0
                         })
                 },
             ));
@@ -553,6 +555,7 @@ fn trace(
     }
     let vias: Vec<_> = vias
         .iter()
+        .filter(|v| terminals.is_some() || !v.testpoints.contains(&true))
         .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
         .filter(|v| {
             neighbors
@@ -792,7 +795,12 @@ pub fn routing(pcb: &eda_model::Pcb, net: Option<Id>, include_locked: bool) -> R
         .tracks
         .iter()
         .map(|t| (t.id, t.net_id, t.locked, true))
-        .chain(pcb.vias.iter().map(|v| (v.id, v.net_id, v.locked, false)))
+        .chain(
+            pcb.vias
+                .iter()
+                .filter(|v| !v.testpoints.contains(&true))
+                .map(|v| (v.id, v.net_id, v.locked, false)),
+        )
         .chain(
             pcb.board
                 .primitives
@@ -953,6 +961,7 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
             .extend(surviving_runs(&graph.pieces, &removed, touched));
         plan.vias.extend(
             vias.iter()
+                .filter(|v| !v.testpoints.contains(&true))
                 .filter(|v| {
                     let site = (v.position, state.pcb.board.expand(v.layer_mask));
                     !stops.contains(&site)
@@ -972,4 +981,79 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
         return Err(crate::EngineError::InvalidCopperSelection);
     }
     Ok(plan)
+}
+
+// Resolve a pair of delimiters against the same layer-aware graph as loop
+// replacement. A branch, a second path, or a partially traversed object
+// must never implicitly extend a selection.
+pub(crate) fn revision_span(s: &ProjectState, ids: &[Id]) -> Result<Vec<Id>, crate::EngineError> {
+    let [first, last] = ids else {
+        return Ok(ids.to_vec());
+    };
+    let bad =
+        || crate::EngineError::RouteEdit("Select a unique, unbranched span on one net".into());
+    let lands = lands(s);
+    let arcs: Vec<_> = routed_arcs(&s.pcb).collect();
+    let mut routes = s.pcb.tracks.iter().chain(&arcs);
+    let net = routes
+        .clone()
+        .find(|t| t.id == *first)
+        .map(|t| t.net_id)
+        .or_else(|| lands.iter().find(|c| c.object_id == *first)?.net_id)
+        .ok_or_else(bad)?;
+    let tracks: Vec<_> = routes.by_ref().filter(|t| t.net_id == net).collect();
+    let terminals = lands.iter().filter(|l| l.net_id == Some(net));
+    let via_sites = terminals
+        .clone()
+        .map(|l| (l.shape.center(), l.layers))
+        .collect();
+    let graph = Network::build(&tracks, terminals, via_sites, None);
+    let node = |p, l| graph.site(p, l);
+    let sites = |id: Id| {
+        if let Some(t) = tracks.iter().find(|t| t.id == id) {
+            vec![
+                node(t.vertices[0], t.layer),
+                node(*t.vertices.last().unwrap(), t.layer),
+            ]
+        } else {
+            lands
+                .iter()
+                .filter(|c| c.object_id == id && c.net_id == Some(net))
+                .map(|c| (c.shape.center(), c.layers))
+                .collect()
+        }
+    };
+    let mut selected = None;
+    for a in sites(*first) {
+        for b in sites(*last) {
+            if a == b {
+                continue;
+            }
+            let Some(path) = span(a, b, &graph.pieces, &graph.neighbors, node, |_| false) else {
+                continue;
+            };
+            let group: HashSet<_> = path.iter().map(|&i| graph.pieces[i].track).collect();
+            if tracks
+                .iter()
+                .any(|t| ids.contains(&t.id) && !group.contains(&t.id))
+                || graph
+                    .pieces
+                    .iter()
+                    .enumerate()
+                    .any(|(i, e)| group.contains(&e.track) && !path.contains(&i))
+            {
+                continue;
+            }
+            if selected.as_ref().is_some_and(|v| v != &group) {
+                return Err(bad());
+            }
+            selected = Some(group);
+        }
+    }
+    let group = selected.ok_or_else(bad)?;
+    Ok(tracks
+        .into_iter()
+        .filter(|t| group.contains(&t.id))
+        .map(|t| t.id)
+        .collect())
 }

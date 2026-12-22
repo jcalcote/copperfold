@@ -142,3 +142,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0137](0137-pcb-dimension-references.md) | Resolve PCB measurements in the same transaction as their owners. |
 | [0138](0138-occupied-drill-pairs.md) | Preserve occupied drill pairs and land geometry when publishing a stack. |
 | [0139](0139-effective-routing-limits.md) | Compose routing limits before fitting preferred sizes to the actual drill process. |
+| [0140](0140-generated-terminal-copper.md) | Retire only generated terminal copper with established host links. |

@@ -185,11 +185,11 @@ impl DesktopApp {
         if key(Key::N) {
             pick.lines = (pick.lines + 1) % 3;
         }
-        if !pick.connected && key(Key::R) {
+        if !pick.connected && !ui.input(|i| i.modifiers.shift) && key(Key::R) {
             pick.collision = (pick.collision + 1) % 3;
         }
         self.status = format!(
-            "{} · N {} · Tab Properties · Esc cancel",
+            "{} · Shift+R toggle tracks · N {} · Tab Properties · Esc cancel",
             if pick.connected {
                 "Drag Connected Tracks · rotation, flip and push disabled"
             } else {

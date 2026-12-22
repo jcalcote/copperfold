@@ -167,7 +167,12 @@ impl DesktopApp {
             .into()
         } else if self.tab == Tab::Pcb && self.dragging && self.route_drag.is_none() {
             format!(
-                "Move Component · {} to place · Tab for properties · Esc cancels",
+                "{} · Shift+R toggle tracks · {} to place · Esc cancels",
+                if self.pcb_ui.pickup.connected {
+                    "Drag Connected Tracks"
+                } else {
+                    "Move · tracks stay"
+                },
                 if self.pcb_ui.click_to_place {
                     "click"
                 } else {

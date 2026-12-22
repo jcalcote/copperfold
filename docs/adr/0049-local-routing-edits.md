@@ -11,3 +11,5 @@ Reference reviewed 2026-12-17 · [Interactive Routing](https://www.altium.com/do
 Preserve each tangent corner as a circular copper primitive marked as routed. Keep separate track records on its two sides. This makes net-wide removal and length reporting possible while protecting independent copper drawings. An ambiguous older arc remains independent. For local rewrites, map new segments back to their former owner for checking electrical attachments. Control+Delete unwinds one edge at a time, including through a routed arc or via. Generated terminal teardrops are a distinct fixed region type so removal never guesses from an arbitrary region's appearance. They require review after track edits.
 
 Additional reference reviewed 2026-12-17 · [Altium teardrops](https://www.altium.com/documentation/altium-designer/pcb/removing-unused-pads-adding-teardrops).
+
+2026-12-22 · [ADR 0140](0140-generated-terminal-copper.md) supersedes the handling of generated teardrops after host edits. Legacy shapes without provenance still require manual review.

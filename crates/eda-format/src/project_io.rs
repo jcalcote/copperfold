@@ -389,6 +389,11 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             "Unresolved PCB dimension reference".into(),
         ));
     }
+    if !state.valid_drop_hosts() {
+        return Err(FormatError::Invalid(
+            "Invalid teardrop host geometry".into(),
+        ));
+    }
     eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     if !state.manifest.valid_workflow() {
         return Err(FormatError::Invalid("Unknown constraint workflow".into()));
@@ -1630,6 +1635,11 @@ fn replace_group(
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
     fs::create_dir_all(root)?;
+    if !state.valid_drop_hosts() {
+        return Err(FormatError::Invalid(
+            "Invalid teardrop host geometry".into(),
+        ));
+    }
     eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     let mut pending = Vec::new();
     for reference in &state.manifest.documents {
@@ -1871,6 +1881,11 @@ pub fn save_one(
     state: &ProjectState,
     document_id: Id,
 ) -> Result<(), FormatError> {
+    if !state.valid_drop_hosts() {
+        return Err(FormatError::Invalid(
+            "Invalid teardrop host geometry".into(),
+        ));
+    }
     eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     prepare_save(manifest_path)?;
     let root = manifest_path

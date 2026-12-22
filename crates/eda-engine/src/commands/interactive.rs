@@ -14,6 +14,8 @@ pub struct Step {
     pub vertices: Vec<Coordinate>,
     pub width: String,
     pub radius_um: Option<u32>,
+    #[serde(default)]
+    pub radius_native: Option<i64>,
     pub transition: Option<(Layer, RouteVia, u64)>,
     pub origin: (Point, Layer),
     pub prior: Vec<Id>,
@@ -26,6 +28,8 @@ pub struct Step {
     pub auto_neck: bool,
     pub gloss: u8,
     pub neighbor_gloss: u8,
+    #[serde(default)]
+    pub center_ratio: u8,
 }
 
 /// A rejoin ends the current bypass, even if loop removal was disabled
@@ -218,7 +222,8 @@ impl Step {
         let end = *points.last().unwrap();
         let mut ids = Vec::new();
         let Some(net) = self.net else {
-            if self.transition.is_some() || self.radius_um.is_some() {
+            if self.transition.is_some() || self.radius_um.is_some() || self.radius_native.is_some()
+            {
                 return Err(EngineError::SlideBlocked(
                     "No Net supports single-layer straight tracks only",
                 ));
@@ -314,7 +319,7 @@ impl Step {
             });
             ids.push(id);
         }
-        if self.auto_neck {
+        if self.auto_neck && !self.ignore && (self.push || self.walk) {
             crate::neck::apply(s, &mut ids)?
         }
         let removed = replacement
@@ -334,7 +339,13 @@ impl Step {
                 }
             }
         }
-        if let Some(radius) = self.radius_um {
+        if !self.ignore && (self.push || self.walk) {
+            crate::hug::center(s, &ids[..created], self.center_ratio);
+        }
+        if let Some(radius) = self
+            .radius_native
+            .or_else(|| self.radius_um.map(eda_model::stack::native_um))
+        {
             crate::route_edit::round_route(s, &mut ids, created, radius)?
         }
         crate::checks::physical::guard(s, &ids)?;
@@ -346,16 +357,41 @@ impl Step {
     }
 }
 
-pub(super) fn revise(
+pub(crate) fn revise(
     s: &mut ProjectState,
     ids: &[Id],
     vias: bool,
     effort: Option<u8>,
 ) -> Result<Vec<Id>, EngineError> {
+    let scope = if vias {
+        ids.to_vec()
+    } else {
+        crate::unroute::revision_span(s, ids)?
+    };
+    let ids = &scope[..];
+    if s.pcb.tracks.iter().any(|t| ids.contains(&t.id) && t.locked)
+        || s.pcb
+            .board
+            .primitives
+            .iter()
+            .any(|o| ids.contains(&o.id) && o.locked)
+    {
+        return Err(crate::copper_lock::LOCKED);
+    }
     let mut trial = s.clone();
     let mut changed = Vec::new();
     if let Some(level) = effort {
-        let selected: HashSet<_> = ids.iter().copied().collect();
+        let selected: HashSet<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                !s.pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .any(|o| o.id == *id && o.routed)
+            })
+            .collect();
         if s.pcb
             .tracks
             .iter()
@@ -416,11 +452,7 @@ pub(super) fn revise(
                 if locked {
                     return Err(crate::copper_lock::LOCKED);
                 }
-                let rules = crate::checks::physical::settings(s, net, layer);
-                let w = rules
-                    .preferred_track_width
-                    .unwrap_or(rules.default_track_width)
-                    .max(rules.default_track_width);
+                let w = retrace_width(s, id, net, layer)?;
                 if w != *width {
                     *width = w;
                     changed.push(id)
@@ -445,6 +477,8 @@ pub struct Drag {
     pub middle: bool,
     pub hugging: u8,
     pub neighbor: u8,
+    #[serde(default)]
+    pub center_ratio: u8,
 }
 impl Drag {
     pub(super) fn apply(self, s: &mut ProjectState, cmd: &Command) -> Result<Vec<Id>, EngineError> {
@@ -632,6 +666,19 @@ impl Drag {
         };
         let mut ids = ids;
         if !self.free
+            && !self.ignore
+            && matches!(
+                cmd,
+                Command::SlideTrackSegment {
+                    hug_at: Some(_),
+                    ..
+                }
+            )
+            && ids.contains(&id)
+        {
+            crate::hug::center(&mut trial, &[id], self.center_ratio);
+        }
+        if !self.free
             && self.hugging != 0
             && matches!(cmd, Command::SlideTrackSegment { .. })
             && ids.contains(&id)
@@ -667,4 +714,54 @@ impl Drag {
         *s = trial;
         Ok(ids)
     }
+}
+
+pub(crate) fn retrace_width(
+    s: &ProjectState,
+    id: Id,
+    net: Id,
+    mask: u64,
+) -> Result<i64, EngineError> {
+    let settings = crate::checks::physical::settings(s, net, mask);
+    let min = settings.default_track_width;
+    let target = settings
+        .preferred_track_width
+        .unwrap_or(min)
+        .max(min)
+        .min(settings.maximum_track_width.unwrap_or(i64::MAX));
+    if min <= 0 || target < min {
+        return Err(EngineError::RouteEdit(
+            "No valid routing width rule for this layer and net".into(),
+        ));
+    }
+    let mut trial = s.clone();
+    let mut fits = |w| {
+        if let Some(t) = trial.pcb.tracks.iter_mut().find(|t| t.id == id) {
+            t.width = w
+        } else if let Some(a) = trial
+            .pcb
+            .board
+            .primitives
+            .iter_mut()
+            .find(|o| o.id == id && o.arc() && o.routed)
+        {
+            a.width = w;
+            if !a.valid() {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        crate::checks::physical::guard(&trial, &[id]).is_ok()
+            && crate::route_nodes::validate(&trial, &trial, &[id]).is_ok()
+    };
+    if fits(target) {
+        return Ok(target);
+    }
+    if !fits(min) {
+        return Err(EngineError::RouteEdit(
+            "Retrace blocked even at the minimum rule width".into(),
+        ));
+    }
+    Ok(crate::neck::widest(min, target - 1, fits))
 }

@@ -49,6 +49,8 @@ impl BoardGraphic {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "Drops::empty")]
+    pub drops: Drops,
     #[serde(default, skip_serializing_if = "crate::timing::Plan::empty")]
     pub timing: crate::timing::Plan,
     #[serde(default, skip_serializing_if = "crate::signals::Plan::empty")]
@@ -546,6 +548,53 @@ impl FixedCopper {
 }
 impl Pcb {
     pub fn valid_fixed_copper(&self) -> bool {
+        let settings = self.board.drops.settings;
+        if settings
+            .round_percent
+            .into_iter()
+            .chain(settings.smd_percent)
+            .any(|n| !(1..=1000).contains(&n))
+            || !self.board.drops.owners.iter().all(|(id, o)| {
+                let f = &o.shape;
+                if *id != f.id
+                    || f.vertices.len() != 5
+                    || !self.board.fixed_copper.contains(f)
+                    || !self.board.drops.owns(f)
+                {
+                    return false;
+                }
+                let a = f.vertices[0];
+                self.tracks.iter().any(|t| {
+                    t.id == o.track
+                        && Some(t.net_id) == f.net_id
+                        && t.layer == f.layer
+                        && (t.vertices.first() == Some(&a) || t.vertices.last() == Some(&a))
+                }) && if let Some(pad) = &o.pad {
+                    self.pads.iter().any(|p| {
+                        p.id == o.land
+                            && p.net_id == f.net_id
+                            && p.component_id == pad.component
+                            && p.footprint_pad_id == pad.source
+                    }) && pad.center == a
+                        && pad.layers & f.bit() != 0
+                } else {
+                    self.vias.iter().any(|v| {
+                        v.id == o.land
+                            && Some(v.net_id) == f.net_id
+                            && v.position == a
+                            && self.board.expand(v.layer_mask) & f.bit() != 0
+                    }) || self.board.primitives.iter().any(|p| {
+                        p.land()
+                            && p.id == o.land
+                            && p.net_id == f.net_id
+                            && p.points.first() == Some(&a)
+                            && self.board.expand(p.layers()) & f.bit() != 0
+                    })
+                }
+            })
+        {
+            return false;
+        }
         if self.board.fixed_copper.is_empty() {
             return true;
         }
@@ -615,5 +664,127 @@ impl Board {
             rings.push(ring)
         }
         true
+    }
+}
+
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drops {
+    pub settings: DropSettings,
+    pub owners: std::collections::BTreeMap<Id, DropOwner>,
+}
+impl Drops {
+    pub fn empty(&self) -> bool {
+        self.owners.is_empty() && self.settings == DropSettings::default()
+    }
+    pub fn owns(&self, f: &FixedCopper) -> bool {
+        f.kind == CopperKind::Teardrop
+            && !f.locked
+            && self.owners.get(&f.id).is_some_and(|o| o.shape == *f)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropOwner {
+    pub track: Id,
+    pub land: Id,
+    pub pad: Option<DropPad>,
+    pub shape: FixedCopper,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropSettings {
+    pub vias: bool,
+    pub through: bool,
+    pub smd: bool,
+    pub adjust: bool,
+    pub round_percent: [u16; 2],
+    pub smd_percent: [u16; 2],
+}
+impl Default for DropSettings {
+    fn default() -> Self {
+        Self {
+            vias: true,
+            through: true,
+            smd: true,
+            adjust: true,
+            round_percent: [30, 70],
+            smd_percent: [100, 200],
+        }
+    }
+}
+
+/// A component land references external footprint geometry. Keep the placed
+/// geometry used at generation so PCB-only reads can check the host binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropPad {
+    pub component: Id,
+    pub source: Id,
+    pub center: Point,
+    pub layers: u64,
+    pub size: [i64; 2],
+    pub drill: i64,
+    pub shape: crate::PadShape,
+    pub corner_radius: Option<i64>,
+}
+impl DropPad {
+    pub fn capture(state: &crate::ProjectState, id: Id) -> Option<Self> {
+        let p = state.pcb.pads.iter().find(|p| p.id == id)?;
+        let c = state
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.id == p.component_id)?;
+        let pad = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)?
+            .pads
+            .iter()
+            .find(|pad| pad.id == p.footprint_pad_id)?;
+        let (mut x, y) = (pad.position.x, pad.position.y);
+        if c.bottom {
+            x = x.checked_neg()?
+        }
+        let (dx, dy) = match c.rotation {
+            0 => (x, y),
+            90 => (y.checked_neg()?, x),
+            180 => (x.checked_neg()?, y.checked_neg()?),
+            270 => (y, x.checked_neg()?),
+            _ => return None,
+        };
+        let center = Point::new(c.position.x.checked_add(dx)?, c.position.y.checked_add(dy)?);
+        let mask = pad.layer_mask & 3;
+        let layers = state.pcb.board.expand(if c.bottom {
+            (mask & 1) << 1 | (mask & 2) >> 1
+        } else {
+            mask
+        });
+        let size = if matches!(c.rotation, 90 | 270) {
+            [pad.height, pad.width]
+        } else {
+            [pad.width, pad.height]
+        };
+        Some(Self {
+            component: c.id,
+            source: pad.id,
+            center,
+            layers,
+            size,
+            drill: pad.drill,
+            shape: pad.shape,
+            corner_radius: pad.corner_radius,
+        })
+    }
+}
+impl crate::ProjectState {
+    pub fn valid_drop_hosts(&self) -> bool {
+        self.pcb.board.drops.owners.is_empty()
+            || self.pcb.valid_fixed_copper()
+                && self
+                    .pcb
+                    .board
+                    .drops
+                    .owners
+                    .values()
+                    .all(|o| o.pad == DropPad::capture(self, o.land))
     }
 }
