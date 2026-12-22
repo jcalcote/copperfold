@@ -725,6 +725,7 @@ impl Command {
             | Self::EditVariant { .. }
             | Self::DeleteVariant { .. }
             | Self::SetVariantPaste { .. }
+            | Self::SetProjectOptions { .. }
             | Self::SetProjectParameters { .. }
             | Self::SetErcMode { .. }
             | Self::RemoveConstraint { .. }

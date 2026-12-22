@@ -183,3 +183,15 @@ Pair checks compare via layer spans even at equal via counts. Parallel portions 
 - **Save** in the project tab writes the manifest, including any grouped documents. Double-click **Settings → Constraints** to reopen it. The manifest replaces the separate Constraints.xml file. **Save to PCB** applies the PCB working copy to the session. Save the PCB or use **Save All** to persist board changes. A stale editor requires **Refresh** and review. Unsaved working copies block forward ECO proposal, validation and execution across attached clients. Discarding a draft also invalidates previous proposals.
 
 See [physical rules](physical-rules.md#source-and-board-editors--r01e) for the precedence, transfer and automation contract.
+
+## Validation and source editing · 2026-12-21
+
+[R08](retro-08-validation.md) and [ADR 0122](../adr/0122-validation-targets.md). Project Options → Error Reporting supports grouped selection, Ctrl and Shift, selected and page-wide changes, installation reset and explicit personal defaults. Connection Matrix uses the same four report modes. Click to cycle or right-click to inherit. The additional Unconnected row has keys such as `pair_Passive_Unconnected`. Existing intentional no-connects retain their own check. Apply the complete draft with OK, then save the project.
+
+An error or fatal result opens Messages. A warning alone leaves the panel available through View and Panels. Select a message to inspect its affected objects. Double-click the message for the first target or a detail for its own target. Coordinates in the display use mm and report JSON uses native units. Copy, clear, group, sort and export operate on displayed results. The JSON export requires a new file. Revalidate after edits to enable navigation again.
+
+For [Constraint Manager](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager) source cells, the local context clipboard preserves the numerical value through unit changes. A pasted value or removal only edits the selected cell in the draft. The PCB table has a separate local clipboard at whole micrometre precision for net and layer overrides. Clear the filter to show all rows. Saving source changes includes other pending manifest edits. Check the ECO before routing or evaluating new requirements.
+
+A shared footprint pad identifies each conflicting pin on the placed part. One terminal may still use multiple distinct lands. When several diagnoses have the same drawing anchor, the highest severity supplies the visible squiggle and hover. The complete list remains available in Messages.
+
+The source command checks minimum, preferred and maximum width together after resolving each field at the net, class and project levels, including fallback values in legacy projects. Removing a field exposes the inherited value to the same check. ECO validation evaluates the selected rows together against the existing PCB. An invalid subset leaves the original PCB intact even if the complete proposal would have been valid. Select the missing override or revise the limits and compare again.

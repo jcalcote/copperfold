@@ -811,7 +811,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_move_junction","Move an explicit schematic junction.",vec!["expected_revision","junction_id","position"]),
         ("eda.schematic_delete_junction","Remove an explicit schematic junction.",vec!["expected_revision","junction_id"]),
         ("eda.project_set_parameters","Replace local project parameters in order. Unique names, case insensitive, no surrounding whitespace. Read current parameters via eda.project_get.",vec!["expected_revision","parameters"]),
-        ("eda.project_set_erc_mode","Set ERC rule or pair_Input_Output (alphabetical electrical type names) to no_report, warning, error, fatal or inherit.",vec!["expected_revision","rule_id","mode"]),
+        ("eda.project_set_erc_mode","Set ERC rule or pair_Input_Output (alphabetical electrical type names) or pair_Passive_Unconnected to no_report, warning, error, fatal or inherit.",vec!["expected_revision","rule_id","mode"]),
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),

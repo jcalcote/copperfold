@@ -55,6 +55,9 @@ pub(super) fn connections(
                 ),
                 left[0].position,
             );
+            for pin in left.iter().chain(right.iter().filter(|_| a != b)) {
+                f.targets.push(pin_target(s, pin));
+            }
             f.severity = severity;
             out.push(f)
         }
@@ -384,5 +387,138 @@ fn structure(s: &ProjectState, out: &mut Vec<Finding>) {
             break;
         }
         group.push(c);
+    }
+}
+
+use eda_model::rules::FindingTarget;
+pub(super) fn pin_target(s: &ProjectState, p: &crate::connectivity::CompiledPin) -> FindingTarget {
+    let c = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == p.component_id)
+        .unwrap();
+    let sheet = s
+        .schematic
+        .sheets
+        .iter()
+        .find(|sheet| sheet.id == c.sheet_id);
+    FindingTarget {
+        object_id: c.id,
+        sheet_id: c.sheet_id,
+        document_id: sheet.map_or(s.schematic.id, |sheet| s.schematic.file_id(sheet)),
+        pin_id: Some(p.symbol_pin_id),
+        position: p.position,
+        name: format!("{} pin {}", c.designator, p.number),
+    }
+}
+
+// Resolve targets in the complete compiled project. The desktop normally has
+// only one sheet projected into the active editor.
+pub(super) fn targets(s: &ProjectState, findings: &mut [Finding]) {
+    if findings.is_empty() {
+        return;
+    }
+    let sch = &s.schematic;
+    let pages: HashMap<_, _> = sch.sheets.iter().map(|p| (p.id, p)).collect();
+    let mut objects = HashMap::new();
+    let mut add = |sheet_id, object_id, position, name| {
+        objects.insert(
+            object_id,
+            FindingTarget {
+                sheet_id,
+                document_id: pages.get(&sheet_id).map_or(sch.id, |p| sch.file_id(p)),
+                object_id,
+                position,
+                name,
+                pin_id: None,
+            },
+        );
+    };
+    for page in &sch.sheets {
+        add(page.id, page.id, Point::new(0, 0), page.name.clone());
+        for t in &page.ports {
+            add(page.id, t.id, t.position, format!("Port {}", t.name))
+        }
+        for sym in &page.symbols {
+            add(page.id, sym.id, sym.position, "Sheet symbol".into());
+            for t in &sym.entries {
+                add(page.id, t.id, t.position, format!("Sheet entry {}", t.name))
+            }
+        }
+        for b in &page.buses {
+            if let Some(&at) = b.vertices.first() {
+                add(page.id, b.id, at, "Bus".into())
+            }
+        }
+    }
+    for w in &sch.wires {
+        if let Some(&at) = w.vertices.first() {
+            add(w.sheet_id, w.id, at, "Wire".into())
+        }
+    }
+    for l in &sch.labels {
+        add(
+            l.sheet_id,
+            l.id,
+            l.position,
+            format!("{} {}", l.kind(), l.name),
+        )
+    }
+    for j in &sch.junctions {
+        add(j.sheet_id, j.id, j.position, "Junction".into())
+    }
+    let parts: HashMap<_, _> = sch.components.iter().map(|c| (c.id, c)).collect();
+    let symbols: HashMap<_, _> = s.symbols.symbols.iter().map(|d| (d.id, d)).collect();
+    for c in &sch.components {
+        add(
+            c.sheet_id,
+            c.id,
+            c.position,
+            symbols.get(&c.symbol_id).map_or_else(
+                || c.designator.clone(),
+                |d| d.part_designator(&c.designator),
+            ),
+        );
+    }
+    for f in findings {
+        if f.targets.is_empty() {
+            for id in &f.object_ids {
+                let Some(mut t) = objects.get(id).cloned() else {
+                    continue;
+                };
+                if let Some(c) = parts.get(id)
+                    && let Some(d) = symbols.get(&c.symbol_id)
+                {
+                    let mut found = false;
+                    for pin in d.pins.iter().filter(|p| f.object_ids.contains(&p.id)) {
+                        let mut target = t.clone();
+                        target.pin_id = Some(pin.id);
+                        target.position = crate::connectivity::pin_position(c, pin.position);
+                        target.name.push_str(&format!(" pin {}", pin.number));
+                        f.targets.push(target);
+                        found = true;
+                    }
+                    if found {
+                        continue;
+                    }
+                }
+                if f.object_ids.len() == 1
+                    && let Some(at) = f.position
+                {
+                    t.position = at;
+                }
+                f.targets.push(t);
+            }
+        }
+        for t in &mut f.targets {
+            if let Some(page) = pages.get(&t.sheet_id) {
+                t.name = format!("{} · {}", page.name, t.name)
+            }
+        }
+        if let Some(first) = f.targets.first() {
+            f.document_id = first.document_id;
+            f.position = Some(first.position);
+        }
     }
 }

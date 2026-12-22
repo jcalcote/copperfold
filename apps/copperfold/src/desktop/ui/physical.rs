@@ -12,6 +12,7 @@ pub(super) struct Editor {
     pub(super) row: usize,
     class: usize,
     filter: String,
+    copied: Option<u32>,
     net: Option<Id>,
     layer: Option<Layer>,
 }
@@ -209,6 +210,9 @@ impl Editor {
                 .clicked();
             ui.label("Filter");
             ui.text_edit_singleline(&mut self.filter);
+            if ui.button("Clear").clicked() {
+                self.filter.clear()
+            }
         });
         if remove {
             p.classes.remove(self.class);
@@ -717,7 +721,7 @@ impl Editor {
             ui.text_edit_singleline(&mut self.filter);
         });
         self.layer = Some(layer);
-        ui.small("Effective values · Drag or click a value to override this net on this layer. Right-click a local value to inherit. Select a net for details.");
+        ui.small("Effective values · Drag or click a value to override this net on this layer. Right-click for Copy, Paste and Remove. Select a net for details.");
         let base = eda_engine::checks::constraints(s);
         let query = self.filter.to_lowercase();
         let mut nets: Vec<_> = s
@@ -782,9 +786,33 @@ impl Editor {
                         {
                             edit = Some((n.id, col, src, Some(um.clamp(1, 100000))));
                         }
-                        if response.secondary_clicked() {
-                            edit = Some((n.id, col, src, None));
-                        }
+                        response.context_menu(|ui| {
+                            if cell.is_some() && ui.button("Copy (whole µm)").clicked() {
+                                self.copied = Some(um);
+                                ui.ctx().copy_text(display(um, self.mm));
+                                ui.close();
+                            }
+                            if let Some(v) = self.copied
+                                && (1..=100000).contains(&v)
+                                && ui.button("Paste copied cell").clicked()
+                            {
+                                edit = Some((n.id, col, src, Some(v)));
+                                ui.close();
+                            }
+                            if let Some(i) = src {
+                                let r = &p.rules[i];
+                                if r.net == Some(n.id)
+                                    && r.layer == Some(layer)
+                                    && r.class.is_none()
+                                    && r.component.is_none()
+                                    && r.laser.is_none()
+                                    && ui.button("Remove rule for this cell").clicked()
+                                {
+                                    edit = Some((n.id, col, src, None));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                     if !values[..3].iter().flatten().is_sorted() {
                         ui.colored_label(Color32::ORANGE, "Conflict");

@@ -754,3 +754,215 @@ fn pad_extension_needs_continuous_copper_to_the_land() {
     s.pcb.tracks[0].layer = eda_model::Layer::BottomCopper;
     assert!(open(&s));
 }
+
+#[test]
+fn passive_unconnected_counts_contactless_stubs_and_respects_no_connect() {
+    let mut s = contacts(&[Passive, Passive, Passive]);
+    let key = reporting::unconnected_key(Passive);
+    mode(&mut s, &key, ReportMode::Error);
+    assert!(checks::erc(&s).is_empty());
+    s.schematic.wires[0].vertices.truncate(2);
+    s.schematic.wires[0].vertices[1].x -= 200_000;
+    let f = checks::erc(&s);
+    let disconnected = |f: &Vec<eda_model::Finding>| {
+        f.iter()
+            .filter(|r| r.rule_id == "ERC_PIN_CONFLICT" && r.severity == Severity::Error)
+            .count()
+    };
+    assert_eq!(disconnected(&f), 3);
+    assert_eq!(
+        f.iter()
+            .filter(|r| r.rule_id == "ERC_SINGLE_PIN_NET")
+            .count(),
+        1
+    );
+    s.schematic.components[1]
+        .part_options
+        .no_connect
+        .push(s.symbols.symbols[1].pins[0].number.clone());
+    assert_eq!(disconnected(&checks::erc(&s)), 2);
+    mode(&mut s, &key, ReportMode::Inherit);
+    assert_eq!(checks::erc(&s).len(), 1);
+}
+
+#[test]
+fn two_output_targets_retain_same_owner_and_transformed_pin_anchors() {
+    let mut s = contacts(&[Output]);
+    let c = &mut s.schematic.components[0];
+    c.rotation = 90;
+    c.mirrored = true;
+    let mut pin = s.symbols.symbols[0].pins[0].clone();
+    pin.id = Id::new_v4();
+    pin.number = "2".into();
+    pin.position = Point::new(500_000, 0);
+    let at = eda_engine::connectivity::pin_position(c, pin.position);
+    s.symbols.symbols[0].pins.push(pin);
+    s.schematic.wires.push(Wire {
+        width_um: None,
+        color: Default::default(),
+        id: Id::new_v4(),
+        sheet_id: c.sheet_id,
+        vertices: vec![c.position, at],
+    });
+    let f = checks::erc(&s)
+        .into_iter()
+        .find(|f| f.rule_id == "ERC_OUTPUT_CONFLICT")
+        .unwrap();
+    assert_eq!(f.targets.len(), 2);
+    assert_ne!(f.targets[0].pin_id, f.targets[1].pin_id);
+    assert_ne!(f.targets[0].position, f.targets[1].position);
+    assert!(f.targets.iter().any(|t| t.position == at));
+    assert!(
+        f.targets
+            .iter()
+            .all(|t| t.object_id == s.schematic.components[0].id)
+    );
+}
+
+#[test]
+fn project_options_invalid_pair_rolls_back_parameters_and_valid_rule() {
+    let s = fixture::power_io();
+    let mut engine = Engine::new(s.clone());
+    let rev = engine.revision();
+    let cmd = |key: &str| Command::SetProjectOptions {
+        parameters: Some(vec![eda_model::parameters::Parameter {
+            name: "Engineer".into(),
+            value: "Test".into(),
+        }]),
+        modes: [
+            ("ERC_MULTIPLE_NET_NAMES".into(), ReportMode::Warning),
+            (key.into(), ReportMode::Error),
+        ]
+        .into(),
+    };
+    assert!(
+        engine
+            .execute(rev, cmd("pair_Invalid_Unconnected"))
+            .is_err()
+    );
+    assert_eq!(engine.revision(), rev);
+    assert_eq!(engine.snapshot().manifest, s.manifest);
+    engine
+        .execute(rev, cmd("pair_Passive_Unconnected"))
+        .unwrap();
+    assert_eq!(engine.revision().sequence, rev.sequence + 1);
+    assert_eq!(
+        engine.snapshot().manifest.parameters().unwrap()[0].value,
+        "Test"
+    );
+    assert_eq!(
+        reporting::unconnected(&engine.snapshot().manifest, Passive),
+        (ReportMode::Error, true)
+    );
+    assert!(engine.execute(rev, cmd("pair_Input_Unconnected")).is_err());
+}
+
+#[test]
+fn matching_labels_join_distinct_stubs_and_repeated_symbol_targets_keep_owners() {
+    let mut s = contacts(&[Passive, Passive]);
+    let key = reporting::unconnected_key(Passive);
+    mode(&mut s, &key, ReportMode::Error);
+    s.schematic.wires.clear();
+    let mut child = s.schematic.sheets[0].clone();
+    child.id = Id::new_v4();
+    child.name = "Second".into();
+    let doc = Id::new_v4();
+    child.file = Some((doc, 1));
+    s.schematic.components[1].sheet_id = child.id;
+    s.schematic.components[1].symbol_id = s.schematic.components[0].symbol_id;
+    s.schematic.sheets.push(child);
+    for c in &s.schematic.components {
+        let mut end = c.position;
+        end.y += 100_000;
+        s.schematic.wires.push(Wire {
+            width_um: None,
+            color: Default::default(),
+            id: Id::new_v4(),
+            sheet_id: c.sheet_id,
+            vertices: vec![c.position, end],
+        });
+        s.schematic.labels.push(eda_model::schematic::NetLabel {
+            style: Default::default(),
+            color: None,
+            power: None,
+            global: true,
+            id: Id::new_v4(),
+            sheet_id: c.sheet_id,
+            position: end,
+            name: c.designator.clone(),
+        });
+    }
+    let f = checks::erc(&s);
+    let targets: Vec<_> = f
+        .iter()
+        .filter(|r| r.rule_id == "ERC_PIN_CONFLICT")
+        .map(|r| &r.targets[0])
+        .collect();
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].pin_id, targets[1].pin_id);
+    assert_ne!(targets[0].object_id, targets[1].object_id);
+    assert_ne!(targets[0].document_id, targets[1].document_id);
+    assert!(targets.iter().any(|t| t.document_id == doc));
+    s.schematic.labels[1].name = s.schematic.labels[0].name.clone();
+    assert!(checks::erc(&s).is_empty());
+}
+
+#[test]
+fn duplicate_pad_identifies_both_pin_targets_and_accepts_multiple_lands() {
+    let mut s = fixture::power_io();
+    let c = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "U2")
+        .unwrap();
+    let d = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|d| d.id == c.symbol_id)
+        .unwrap();
+    let mut pins = d.pins.iter();
+    let first = pins.next().unwrap();
+    let second = pins.next().unwrap();
+    let fp = s
+        .footprints
+        .footprints
+        .iter()
+        .find(|fp| Some(fp.id) == c.footprint_id)
+        .unwrap();
+    let pad = fp.pads.iter().find(|p| p.number == first.number).unwrap();
+    let binding = |pin| eda_model::schematic::PinBinding {
+        id: Id::new_v4(),
+        component_id: c.id,
+        symbol_pin_id: pin,
+        footprint_pad_id: pad.id,
+    };
+    s.schematic.bindings.retain(|b| b.component_id != c.id);
+    s.schematic.bindings.push(binding(second.id));
+    let f = checks::erc(&s)
+        .into_iter()
+        .find(|f| f.rule_id == "ERC_UNMAPPED_PIN")
+        .unwrap();
+    assert_eq!(f.targets.len(), 2);
+    for pin in [first, second] {
+        assert!(f.targets.iter().any(|t| t.pin_id == Some(pin.id)
+            && t.object_id == c.id
+            && t.position == eda_engine::connectivity::pin_position(c, pin.position)));
+    }
+    s.schematic.bindings.pop();
+    let mut extra = pad.clone();
+    extra.id = Id::new_v4();
+    s.footprints
+        .footprints
+        .iter_mut()
+        .find(|fp| Some(fp.id) == c.footprint_id)
+        .unwrap()
+        .pads
+        .push(extra);
+    assert!(
+        !checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_UNMAPPED_PIN")
+    );
+}

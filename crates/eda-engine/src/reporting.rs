@@ -100,16 +100,17 @@ pub fn mode(manifest: &Manifest, rule: &str) -> ReportMode {
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_else(|| default_mode(rule))
 }
-pub(crate) fn set(
+pub fn set(
     manifest: &mut Manifest,
     rule: &str,
     mode: ReportMode,
 ) -> Result<(), crate::EngineError> {
-    let pair = rule.starts_with("pair_")
-        && PIN_TYPES
-            .iter()
-            .enumerate()
-            .any(|(i, &a)| PIN_TYPES[i..].iter().any(|&b| pair_key(a, b) == rule));
+    let pair = PIN_TYPES.iter().any(|a| unconnected_key(*a) == rule)
+        || rule.starts_with("pair_")
+            && PIN_TYPES
+                .iter()
+                .enumerate()
+                .any(|(i, &a)| PIN_TYPES[i..].iter().any(|&b| pair_key(a, b) == rule));
     if !pair && !ERC_RULES.iter().any(|(key, _)| *key == rule) {
         return Err(crate::EngineError::UnknownId);
     }
@@ -212,6 +213,16 @@ pub const PIN_TYPES: &[PinType] = &[
     PinType::Free,
     PinType::Unspecified,
 ];
+pub fn unconnected_key(a: PinType) -> String {
+    format!("pair_{a:?}_Unconnected")
+}
+pub fn unconnected(m: &Manifest, a: PinType) -> (ReportMode, bool) {
+    m.extensions
+        .get("extension.erc")
+        .and_then(|s| s.get(&unconnected_key(a)))
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .map_or((ReportMode::NoReport, false), |mode| (mode, true))
+}
 pub fn pair_key(a: PinType, b: PinType) -> String {
     let mut names = [format!("{a:?}"), format!("{b:?}")];
     names.sort();

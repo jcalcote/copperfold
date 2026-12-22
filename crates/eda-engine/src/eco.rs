@@ -689,11 +689,11 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
     let first_rule = rows.len();
     let mut sources = state.manifest.constraints.clone();
     let mut members = HashMap::new();
+    if let Err(msg) = crate::requirements::validate_source(state) {
+        proposal.unavailable = Some(msg);
+        return proposal;
+    }
     if state.manifest.managed().is_some() {
-        if let Err(msg) = crate::requirements::validate_source(state) {
-            proposal.unavailable = Some(msg);
-            return proposal;
-        }
         let names = crate::requirements::nets(state);
         for row in &mut sources {
             let Some(mut g) = crate::requirements::group(row) else {
@@ -942,13 +942,35 @@ fn seed_lengths(state: &mut ProjectState, footprint: Id, pads: &[PcbPad]) {
 }
 
 pub fn execute(state: &mut ProjectState, proposal: &EcoProposal, enabled: &[Id]) -> EcoExecution {
-    if verify(state, proposal).is_err() {
-        return EcoExecution {
+    match preview(state, proposal, enabled) {
+        Ok((trial, result)) => {
+            *state = trial;
+            result
+        }
+        Err(_) => EcoExecution {
             executed: vec![],
             pending: enabled.to_vec(),
-        };
+        },
     }
-    execute_verified(state, proposal, enabled)
+}
+
+/// Check the final selection together. Intermediate row order cannot determine
+/// whether a project limit is safe after net overrides are added or removed.
+pub fn preview(
+    state: &ProjectState,
+    proposal: &EcoProposal,
+    enabled: &[Id],
+) -> Result<(ProjectState, EcoExecution), String> {
+    verify(state, proposal)?;
+    let mut trial = state.clone();
+    let result = execute_verified(&mut trial, proposal, enabled);
+    if trial.manifest.managed().is_some()
+        || trial.pcb.applied_constraints != state.pcb.applied_constraints
+        || trial.pcb.nets != state.pcb.nets
+    {
+        crate::requirements::board(&trial)?;
+    }
+    Ok((trial, result))
 }
 pub(crate) fn execute_verified(
     state: &mut ProjectState,

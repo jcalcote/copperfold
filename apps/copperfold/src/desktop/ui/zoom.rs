@@ -448,9 +448,11 @@ impl DesktopApp {
         if let Some((tab, p)) = self.focused
             && tab == self.tab
         {
-            if self.diagnostics.marker.is_some_and(|(drawing, pos, rev)| {
-                drawing == tab && p == pos && Some(rev) == self.revision
-            }) {
+            if (pcb || self.preferences.probe_zoom)
+                && self.diagnostics.marker.is_some_and(|(drawing, pos, rev)| {
+                    drawing == tab && p == pos && Some(rev) == self.revision
+                })
+            {
                 camera.scale = camera.scale.max(if pcb { 55. } else { 12. });
             }
             let jump = self.jump_marker == Some((tab, p));

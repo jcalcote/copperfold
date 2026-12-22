@@ -413,6 +413,7 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                             None => format!("has no matching sheet entry/port on {peer}"),
                         };
                         result.push(Finding {
+                            targets: vec![],
                             rule_id: "ERC_SHEET_INTERFACE".into(),
                             severity: Severity::Error,
                             document_id: s.schematic.file_id(sheet),

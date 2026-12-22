@@ -1,0 +1,9 @@
+# 0122 · Keep validation settings and targets tied to a project revision
+
+2026-12-21 · [R08](../specs/retro-08-validation.md) · [Project Options](https://www.altium.com/documentation/altium-designer/accessing-defining-managing-project-options) and [validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) reviewed 2026-12-21.
+
+Project Options stages ERC and parameter changes together. One revision-checked command applies both to the project manifest. Cancel or a rejected command leaves the project unchanged. This supersedes the immediate ERC behavior in R01b B3. Saving personal defaults explicitly writes that user's preferences. Restoring them changes the open draft only. Existing projects keep their own settings and the native default of No Report for unused subparts.
+
+Use an optional Connection Matrix entry for each supported electrical type against Unconnected. A lone visible physical contact without a sheet terminal or intentional no-connect counts even when it has a wire stub. Count contacts after joining labeled networks. Preserve the independent single-pin, required-pin and floating-input checks. The new cells inherit No Report to avoid new diagnostics on existing projects. They share the existing matrix result code and command. Older readers that lack the axis cannot enforce it.
+
+A list of object IDs alone cannot distinguish two pins of one part or identify a specific placement of a reused symbol. Emit ordered targets with the owning file, sheet, placed object, optional symbol pin and transformed native coordinates. The first target supplies the summary position and document. This additive result field requires no design file conversion. Only a matching session and sequence permits locating a target. Clearing a message affects the current display and exported list only. A new run recreates all active findings.

@@ -10,7 +10,19 @@ pub enum Severity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingTarget {
+    pub document_id: Id,
+    pub sheet_id: Id,
+    pub object_id: Id,
+    pub pin_id: Option<Id>,
+    pub name: String,
+    pub position: Point,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<FindingTarget>,
     pub rule_id: String,
     pub severity: Severity,
     pub document_id: Id,

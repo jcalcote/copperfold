@@ -1593,14 +1593,10 @@ fn dispatch_editor(
                     return Response::error(request.request_id, revision, "StaleEco", reason);
                 }
                 let mut rows = eco::validate_rows(&proposal, &enabled_row_ids);
-                if engine.snapshot().manifest.managed().is_some() {
-                    let mut trial = engine.snapshot().clone();
-                    eco::execute(&mut trial, &proposal, &enabled_row_ids);
-                    if let Err(reason) = eda_engine::requirements::board(&trial) {
-                        for check in rows.iter_mut().filter(|r| r.enabled && r.valid) {
-                            check.valid = false;
-                            check.reason = Some(reason.clone());
-                        }
+                if let Err(reason) = eco::preview(engine.snapshot(), &proposal, &enabled_row_ids) {
+                    for check in rows.iter_mut().filter(|r| r.enabled && r.valid) {
+                        check.valid = false;
+                        check.reason = Some(reason.clone());
                     }
                 }
                 Response::ok(

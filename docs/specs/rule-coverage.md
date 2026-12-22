@@ -138,7 +138,7 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH58 | Conflicting net aliases | Partial | ERC_MULTIPLE_NET_NAMES for compiled labels |
 | SCH59 | Missing source | Partial | ERC_UNDRIVEN_NET opt-in. See policy below |
 | SCH60 | Single contact | Partial | ERC_SINGLE_PIN_NET for attached pins |
-| SCH61 | Incompatible connections | Partial | ERC_PIN_CONFLICT · Pin type matrix with separate output and no-connect rules. Port cells pending |
+| SCH61 | Incompatible connections | Partial | ERC_PIN_CONFLICT · Pin type and Unconnected matrix with separate output and no-connect rules. Port cells pending |
 | SCH62 | Port matching | Partial | Parent-child interfaces only |
 | SCH63 | Reused differential member | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
 | SCH64 | Repeated port identifier | Covered | ERC_DUPLICATE_TERMINAL per sheet |

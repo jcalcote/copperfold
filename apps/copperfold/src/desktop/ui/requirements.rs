@@ -56,6 +56,9 @@ impl<T: Default + Clone + PartialEq> Draft<T> {
 }
 #[derive(Default)]
 struct Source {
+    filter: String,
+    copied: Option<i64>,
+    apply_cell: bool,
     page: u8,
     mm: bool,
     defaults: bool,
@@ -208,30 +211,63 @@ impl Source {
             });
         let text = explicit.map(|v| length(v, self.mm)).unwrap_or_else(|| {
             if self.defaults {
-                fallback.map_or("—".into(), |(v, _)| format!("({})", length(v, self.mm)))
+                fallback
+                    .as_ref()
+                    .map_or("—".into(), |(v, _)| format!("({})", length(*v, self.mm)))
             } else {
                 "—".into()
             }
         });
-        if ui
+        let effective = explicit.or_else(|| fallback.as_ref().map(|v| v.0));
+        let cell = ui
             .add_sized([86., 21.], egui::Button::new(text))
             .on_hover_text(if explicit.is_some() {
-                "Explicit · clear to inherit".into()
+                "Custom · clear to inherit".into()
             } else {
                 hint
-            })
-            .clicked()
-            && self.edit.as_ref().is_none_or(|c| c.text == c.initial)
-        {
+            });
+        let mut start = cell.clicked() || cell.double_clicked();
+        let mut replacement = None;
+        let unlocked = self.edit.as_ref().is_none_or(|c| c.text == c.initial);
+        cell.context_menu(|ui| {
+            if let Some(v) = effective
+                && ui.button("Copy").clicked()
+            {
+                self.copied = Some(v);
+                ui.ctx().copy_text(length(v, self.mm));
+                ui.close();
+            }
+            if !unlocked {
+                ui.label("Set or cancel your pending edit first.");
+                return;
+            }
+            if let Some(v) = self.copied
+                && ui.button("Paste copied cell").clicked()
+            {
+                replacement = Some(length(v, self.mm));
+                ui.close();
+            }
+            if explicit.is_some() && ui.button("Remove rule for this cell").clicked() {
+                replacement = Some(String::new());
+                ui.close();
+            }
+            if ui.button("Edit…").clicked() {
+                start = true;
+                ui.close();
+            }
+        });
+        if (start || replacement.is_some()) && unlocked {
+            let initial = explicit.map(|v| length(v, self.mm)).unwrap_or_default();
+            self.apply_cell = replacement.is_some();
             self.edit = Some(Cell {
                 scope: id,
                 rule: key.into(),
-                initial: explicit.map(|v| length(v, self.mm)).unwrap_or_default(),
-                text: explicit.map(|v| length(v, self.mm)).unwrap_or_default(),
+                text: replacement.unwrap_or_else(|| initial.clone()),
+                initial,
                 mm: self.mm,
                 focus: true,
                 error: String::new(),
-            })
+            });
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, d: &mut Draft<Vec<Constraint>>) {
@@ -248,6 +284,16 @@ impl Source {
             ui.label(if self.mm { "mm" } else { "mil" });
         });
         ui.small("Explicit cells override (inherited values). Click to edit below, Enter to set, clear to inherit.");
+        if self.page == 1 {
+            ui.horizontal(|ui| {
+                ui.label("Filter nets and classes");
+                ui.text_edit_singleline(&mut self.filter);
+                if ui.button("Clear").clicked() {
+                    self.filter.clear()
+                }
+            });
+        }
+        let query = self.filter.trim().to_lowercase();
         let defaults = eda_model::RuleSettings::default();
         let project_value = |key: &str| {
             rows.iter()
@@ -303,7 +349,9 @@ impl Source {
                             }
                             ui.end_row();
                             for c in rows.iter().filter(|c| c.scope_kind == "class") {
-                                if let Some(g) = req::group(c) {
+                                if let Some(g) = req::group(c)
+                                    && g.name.to_lowercase().contains(&query)
+                                {
                                     ui.horizontal(|ui| {
                                         if ui
                                             .small_button(format!(
@@ -354,6 +402,9 @@ impl Source {
                             let mut sorted = nets.iter().collect::<Vec<_>>();
                             sorted.sort_by_key(|(_, v)| *v);
                             for (&id, name) in sorted {
+                                if !name.to_lowercase().contains(&query) {
+                                    continue;
+                                }
                                 let r = ui.selectable_label(self.selected.contains(&id), name);
                                 if r.clicked() {
                                     if !ui.input(|i| i.modifiers.command) {
@@ -487,12 +538,35 @@ impl Source {
         {
             rows.retain(|c| c.scope_kind != "source_net" || nets.contains_key(&c.scope_id));
         }
+        if std::mem::take(&mut self.apply_cell) {
+            self.commit(rows, project, nets);
+        }
         if let Some(c) = &mut self.edit {
+            if c.mm != self.mm {
+                let convert = |s: &str| {
+                    if s.is_empty() {
+                        Some(String::new())
+                    } else {
+                        parse_length(s, if c.mm { Unit::Millimeter } else { Unit::Mil })
+                            .ok()
+                            .map(|v| length(v, self.mm))
+                    }
+                };
+                if let (Some(text), Some(initial)) = (convert(&c.text), convert(&c.initial)) {
+                    c.initial = initial;
+                    c.text = text;
+                    c.mm = self.mm;
+                }
+            }
             let mut apply = false;
             let mut cancel = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label(&c.rule);
-                let r = ui.add(egui::TextEdit::singleline(&mut c.text).desired_width(128.));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut c.text)
+                        .id_salt((c.scope, &c.rule, c.mm))
+                        .desired_width(128.),
+                );
                 if c.focus {
                     r.request_focus();
                     let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();

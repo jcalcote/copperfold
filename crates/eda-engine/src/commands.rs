@@ -339,6 +339,10 @@ pub enum Command {
         reason: String,
         enabled: bool,
     },
+    SetProjectOptions {
+        parameters: Option<Vec<eda_model::parameters::Parameter>>,
+        modes: std::collections::BTreeMap<String, crate::reporting::ReportMode>,
+    },
     SetProjectParameters {
         parameters: Vec<eda_model::parameters::Parameter>,
     },
@@ -1640,18 +1644,17 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
-        if next.manifest.managed().is_some() {
-            if next.manifest.constraints != self.state.manifest.constraints {
-                crate::requirements::validate_source(&next).map_err(EngineError::Signal)?;
-            }
-            if next.pcb.applied_constraints != self.state.pcb.applied_constraints
-                || next.pcb.board.routing != self.state.pcb.board.routing
-                || next.pcb.nets != self.state.pcb.nets
-                || next.pcb.tracks != self.state.pcb.tracks
-                || next.pcb.vias != self.state.pcb.vias
-            {
-                crate::requirements::board(&next).map_err(EngineError::Signal)?;
-            }
+        if next.manifest.constraints != self.state.manifest.constraints {
+            crate::requirements::validate_source(&next).map_err(EngineError::Signal)?;
+        }
+        if next.pcb.applied_constraints != self.state.pcb.applied_constraints
+            || next.pcb.nets != self.state.pcb.nets
+            || next.manifest.managed().is_some()
+                && (next.pcb.board.routing != self.state.pcb.board.routing
+                    || next.pcb.tracks != self.state.pcb.tracks
+                    || next.pcb.vias != self.state.pcb.vias)
+        {
+            crate::requirements::board(&next).map_err(EngineError::Signal)?;
         }
         if documents.contains(&Id::nil()) {
             return Err(EngineError::Hierarchy(
@@ -3609,6 +3612,18 @@ fn apply_with_binding(
             enabled,
         } => {
             crate::reporting::set_waiver(state, key, reason, enabled)?;
+            Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
+        }
+        Command::SetProjectOptions { parameters, modes } => {
+            let mut next = state.manifest.clone();
+            if let Some(rows) = parameters {
+                next.set_parameters(&rows)
+                    .map_err(EngineError::InvalidParameters)?;
+            }
+            for (key, mode) in modes {
+                crate::reporting::set(&mut next, &key, mode)?;
+            }
+            state.manifest = next;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::SetProjectParameters { parameters } => {

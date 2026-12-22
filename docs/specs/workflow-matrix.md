@@ -2068,3 +2068,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Tagged Power IO transferred TP4 and U2, retaining all 17 component identities, 35 bindings and PCB bytes. Parent and child reopened after interface repair and rename with clean ERC, DRC and empty ECO. First link to a saved independent sheet preserved its bytes. A standalone port caused one interface error and a matching entry cleared it. Two undos restored the prior drawings. All seven original hierarchy MCP operations exercised.
 - Interaction. Linux X11. Project child creation, Edit → Refactor, destination placement, child save confirmation, Active Bar two-corner symbol, Tab and repeat entries, Design population, Sheet Symbol Actions comparison, unmatched filter, Ctrl/Shift pairing, Enter and Escape, navigation, reciprocal pin focus and child rename. New paired symbols have an immediate native child. See DC-009, DC-025 and DC-059–065 for separate capabilities. DC-055 remains partial for compiled multi-channel focus.
+
+### 2026-12-21 · W04 and W05 · Validate, navigate and repair
+
+[Validation contract and public references](retro-08-validation.md) · [Evidence and limitations](../verification/retro-08-validation.md) · [Project settings and targets](../adr/0122-validation-targets.md)
+
+- Design result. Tagged Power IO returned three distinct Passive × Unconnected findings after deleting a shared return wire. Undo restored clean ERC. Removed 12V_INPUT while preserving VIN12 and original schematic objects. Transferred +5V minimum 0.60 mm, seven narrow tracks, inherited reset, clean DRC and empty comparison. Rejected conflicting inherited widths through edit, removal and selective ECO. Independent duplicate-pad engine test returned both pins.
+- Interaction. Linux X11 Project and Projects validation, Options, Connection Matrix, error vs warning display, Panels → Messages, row and detail navigation, stale state, correction, rerun, Source Rules and ECO. Independent managed unit conversion and cell menu checks. See review for unobserved entries. DC-066–068 remain open.

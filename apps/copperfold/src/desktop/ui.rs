@@ -1466,6 +1466,7 @@ impl DesktopApp {
                 command,
                 Command::ApplyEco { .. }
                     | Command::SetDocumentation { .. }
+                    | Command::SetProjectOptions { .. }
                     | Command::SetProjectParameters { .. }
             )
             && !matches!(&command,Command::SetSchematicAppearance{edits} if edits.iter().all(|e|matches!(e,eda_engine::appearance::Edit::Net{..}|eda_engine::appearance::Edit::ClearNets)))
@@ -2532,7 +2533,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.show_owner();
                     }
                 });
-                if ui.button("Validate Project").clicked() {
+                if ui.button("Validate PCB Project").clicked() {
+                    self.show_owner();
                     self.check(Operation::ErcRun);
                     ui.close();
                 }
@@ -4033,7 +4035,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn constraint_editor(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
-        ui.label("Source rules transfer to the board through Update PCB.");
+        ui.label("Save includes other project manifest edits. Source rules transfer to the board through Update PCB.");
         ui.horizontal(|ui| {
             if ui.button("Save Source Rules").clicked() {
                 self.request(Operation::SaveDocument {
@@ -5630,12 +5632,34 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let at = view.screen(p);
             painter.circle_stroke(at, 9., Stroke::new(1.5, Color32::from_rgb(218, 109, 24)));
         }
+        if response.clicked() {
+            self.diagnostics.marker = None;
+        }
+        self.erc_markers(ui, &view, &painter);
         if let Some((tab, position, revision)) = self.diagnostics.marker
             && self.revision == Some(revision)
             && self.tab == tab
             && self.free.docks.opened(PanelTab::Messages)
         {
             let center = view.screen(position);
+            if self.preferences.probe_dim && tab.is_schematic() {
+                let r = painter.clip_rect();
+                let p = r.clamp(center);
+                for (min, max) in [
+                    (r.min, egui::pos2(r.max.x, p.y - 16.)),
+                    (egui::pos2(r.min.x, p.y + 16.), r.max),
+                    (egui::pos2(r.min.x, p.y - 16.), p + egui::vec2(-16., 16.)),
+                    (p + egui::vec2(16., -16.), egui::pos2(r.max.x, p.y + 16.)),
+                ] {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(min, max),
+                        0.,
+                        Color32::from_black_alpha(
+                            self.preferences.navigation_dim.saturating_mul(2),
+                        ),
+                    );
+                }
+            }
             for (radius, color) in [(10., Color32::BLACK), (8., Color32::from_rgb(255, 144, 32))] {
                 painter.circle_stroke(center, radius, Stroke::new(2., color));
             }

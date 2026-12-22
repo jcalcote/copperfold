@@ -248,7 +248,7 @@ impl Grid {
             self.actions(ui, &mut action);
             refresh = ui.button("Refresh").clicked();
         });
-        ui.small("Refresh reloads all rows and discards unapplied changes.");
+        ui.small("Refresh reloads all rows and discards unapplied parameter and ERC changes.");
         if matches!(action, Some(Action::Add | Action::Edit)) {
             self.properties_session = Default::default();
             self.message.clear();
@@ -331,6 +331,10 @@ impl Grid {
 }
 
 pub(super) struct Draft {
+    pub manifest: eda_model::Manifest,
+    pub modes: std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>,
+    pub selected: BTreeSet<usize>,
+    pub anchor: usize,
     pub revision: ProjectRevision,
     original: Vec<Parameter>,
     pub grid: Grid,
@@ -342,6 +346,10 @@ impl Draft {
         let rows = manifest.parameters().expect("validated project parameters");
         Self {
             revision,
+            manifest: manifest.clone(),
+            modes: Default::default(),
+            selected: Default::default(),
+            anchor: 0,
             original: rows.clone(),
             grid: Grid {
                 rows,

@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: String) -> Finding {
     Finding {
+        targets: vec![],
         rule_id: rule_id.into(),
         severity: Severity::Error,
         document_id,
@@ -107,7 +108,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             continue;
         }
         if let Some(symbol) = symbol {
-            let mut used_pads = HashSet::new();
+            let mut used_pads = HashMap::new();
             for pin in &symbol.pins {
                 let pads =
                     crate::eco::mapped_footprint_pads(state, component.id, pin.id, &pin.number);
@@ -123,12 +124,14 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     )
                 };
                 for &pad in &pads {
-                    if !used_pads.insert(pad) {
+                    if let Some(previous) = used_pads.insert(pad, pin.id)
+                        && previous != pin.id
+                    {
                         findings.push(located(
                             finding(
                                 "ERC_UNMAPPED_PIN",
                                 document_id,
-                                vec![component.id, pin.id, pad],
+                                vec![component.id, previous, pin.id, pad],
                                 format!("{} pins share a footprint pad", component.designator),
                             ),
                             pin_position(),
@@ -341,6 +344,26 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             && p.electrical_type != ElectricalType::NoConnect
             && !intentional.contains(&(p.component_id, p.number.as_str()))
         {
+            if let Some(severity) =
+                crate::reporting::unconnected(&state.manifest, p.electrical_type)
+                    .0
+                    .severity()
+            {
+                let mut item = located(
+                    finding(
+                        "ERC_PIN_CONFLICT",
+                        document_id,
+                        vec![p.component_id, p.symbol_pin_id],
+                        format!(
+                            "Connection Matrix · {:?} pin {} × Unconnected",
+                            p.electrical_type, p.number
+                        ),
+                    ),
+                    p.position,
+                );
+                item.severity = severity;
+                pairs.push(item);
+            }
             if net.wired || !net.names.is_empty() {
                 findings.push(located(
                     finding(
@@ -382,7 +405,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 )
             })
         {
-            findings.push(located(
+            let mut undriven = located(
                 finding(
                     "ERC_UNDRIVEN_NET",
                     document_id,
@@ -390,7 +413,12 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     "No explicit source on net. Check external or passive drive".into(),
                 ),
                 contacts[0].position,
-            ));
+            );
+            undriven.targets = contacts
+                .iter()
+                .map(|p| electrical::pin_target(state, p))
+                .collect();
+            findings.push(undriven);
         }
 
         if net.names.len() > 1 {
@@ -474,31 +502,6 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             ));
         }
     }
-    if state.schematic.sheets.iter().any(|s| s.file.is_some()) {
-        let docs: HashMap<_, _> = state
-            .schematic
-            .sheets
-            .iter()
-            .map(|s| (s.id, state.schematic.file_id(s)))
-            .collect();
-        let objects: HashMap<_, _> = state
-            .schematic
-            .components
-            .iter()
-            .map(|c| (c.id, c.sheet_id))
-            .chain(state.schematic.labels.iter().map(|l| (l.id, l.sheet_id)))
-            .chain(state.schematic.wires.iter().map(|w| (w.id, w.sheet_id)))
-            .collect();
-        for f in &mut findings {
-            if let Some(id) = f
-                .object_ids
-                .iter()
-                .find_map(|id| objects.get(id).and_then(|sheet| docs.get(sheet)))
-            {
-                f.document_id = *id;
-            }
-        }
-    }
     for sheet in &state.schematic.sheets {
         for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
             let mut names = HashMap::new();
@@ -544,11 +547,13 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         }
     });
     findings.extend(pairs);
+    electrical::targets(state, &mut findings);
     findings.sort_by(|a, b| {
         a.rule_id
             .cmp(&b.rule_id)
             .then(a.document_id.cmp(&b.document_id))
             .then(a.object_ids.cmp(&b.object_ids))
+            .then(a.explanation.cmp(&b.explanation))
     });
     #[cfg(feature = "rule-audit")]
     audit_results("ERC", &findings);

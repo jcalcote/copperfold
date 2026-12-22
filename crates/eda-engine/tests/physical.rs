@@ -369,3 +369,79 @@ fn tightening_preferred_width_requires_relaxing_the_old_maximum() {
         Some(native_um(800))
     );
 }
+
+#[test]
+fn project_and_net_limits_validate_together_on_edit_removal_and_partial_transfer() {
+    use eda_engine::{eco, requirements::WIDTH};
+    for mode in [None, Some(false), Some(true)] {
+        let mut s = board().snapshot().clone();
+        s.manifest.extensions.remove("extension.constraint_flow");
+        if let Some(mode) = mode {
+            s.manifest.set_workflow(mode)
+        }
+        let net = s.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
+        let project = s.manifest.id;
+        let mut e = Engine::new(s);
+        let set = |id, key: usize, value: &str| Command::SetConstraint {
+            scope_kind: if id == project { "project" } else { "net" }.into(),
+            scope_id: id,
+            rule_id: WIDTH[key].into(),
+            value: value.into(),
+            unit: eda_model::Unit::Millimeter,
+        };
+        e.execute(e.revision(), set(project, 2, "0.55")).unwrap();
+        assert!(e.execute(e.revision(), set(net, 0, "0.60")).is_err());
+        e.execute(e.revision(), set(net, 2, "0.70")).unwrap();
+        e.execute(e.revision(), set(net, 0, "0.60")).unwrap();
+        let rev = e.revision();
+        assert!(e.execute(rev, set(project, 1, "0.54")).is_err());
+        let constraint_id = e
+            .snapshot()
+            .manifest
+            .constraints
+            .iter()
+            .find(|r| r.scope_id == net && r.rule_id == WIDTH[2])
+            .unwrap()
+            .id;
+        assert!(
+            e.execute(rev, Command::RemoveConstraint { constraint_id })
+                .is_err()
+        );
+        let proposal = eco::propose(e.snapshot(), rev);
+        let subset: Vec<_>=proposal.rows.iter().filter(|r|!matches!(&r.operation,eco::EcoOperation::UpsertConstraint{constraint} if constraint.scope_id == net && constraint.rule_id == WIDTH[2])).map(|r|r.id).collect();
+        let before = e.snapshot().clone();
+        let mut trial = before.clone();
+        assert_eq!(subset.len(), 2);
+        assert!(
+            eco::execute(&mut trial, &proposal, &subset)
+                .executed
+                .is_empty()
+        );
+        assert_eq!(trial, before);
+        assert!(
+            e.execute(
+                rev,
+                Command::ApplyEco {
+                    proposal: proposal.clone(),
+                    enabled_row_ids: subset
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(e.revision(), rev);
+        assert_eq!(e.snapshot(), &before);
+        let enabled_row_ids = proposal.rows.iter().rev().map(|r| r.id).collect();
+        e.execute(
+            rev,
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+        e.execute(e.revision(), set(project, 2, "0.75")).unwrap();
+        e.execute(e.revision(), Command::RemoveConstraint { constraint_id })
+            .unwrap();
+        assert!(e.execute(e.revision(), set(project, 2, "0.55")).is_err());
+    }
+}

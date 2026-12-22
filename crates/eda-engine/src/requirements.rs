@@ -58,9 +58,20 @@ pub fn inherited_minimum(s: &ProjectState, name: &str, project: Option<i64>) -> 
 fn validate_groups(s: &ProjectState, board: bool) -> Result<(), String> {
     eda_model::requirements::native(s)?;
     if board {
-        return Ok(());
+        return width_ranges(
+            s,
+            &s.pcb.applied_constraints,
+            s.pcb.nets.iter().map(|n| (n.id, n.name.clone())),
+        );
     }
-    let map = nets(s);
+    let mut map = nets(s);
+    // A PCB net can have a legacy width even when its source has no single
+    // compiled name. Keep it in the inheritance check under its PCB identity.
+    for net in &s.pcb.nets {
+        if !map.values().any(|name| name == &net.name) {
+            map.insert(net.id, net.name.clone());
+        }
+    }
     // Legacy net cells refer to PCB ids. Project them into the same namespace
     // as compiled cells before checking duplicate ownership and inherited limits.
     let mut rows = s.manifest.constraints.clone();
@@ -77,13 +88,55 @@ fn validate_groups(s: &ProjectState, board: bool) -> Result<(), String> {
         }
     }
     eda_model::requirements::validate(&rows, s.manifest.managed(), None, Some(map.clone()))?;
+    width_ranges(s, &rows, map)
+}
+
+// Keep ordinary decimal entries readable, adding digits until the displayed
+// millimetres resolve to the exact native width (one step is 0.00000254 mm).
+fn width_mm(width: i64) -> String {
+    let exact = i128::from(width).abs() * 254;
+    for digits in 2..=6 {
+        let factor = 10_i128.pow(8 - digits);
+        let rounded = (exact + factor / 2) / factor;
+        let scale = 10_i128.pow(digits);
+        let sign = if width < 0 { "-" } else { "" };
+        let text = format!(
+            "{sign}{}.{:0precision$}",
+            rounded / scale,
+            rounded % scale,
+            precision = digits as usize
+        );
+        if eda_model::units::parse_length(&text, Unit::Millimeter) == Ok(width) {
+            return text;
+        }
+    }
+    unreachable!("Six decimal places distinguish adjacent native widths")
+}
+
+#[test]
+fn width_display_preserves_neighbouring_values() {
+    assert_eq!(width_mm(236220), "0.60");
+    assert_eq!(width_mm(216535), "0.55");
+    for value in [1, 236219, 236220, 236221, i64::MAX] {
+        assert_eq!(
+            eda_model::units::parse_length(&width_mm(value), Unit::Millimeter),
+            Ok(value)
+        );
+    }
+}
+
+fn width_ranges(
+    s: &ProjectState,
+    rows: &[Constraint],
+    map: impl IntoIterator<Item = (Id, String)>,
+) -> Result<(), String> {
     let defaults = WIDTH.map(|key| {
         rows.iter()
             .find(|c| c.scope_kind == "project" && c.rule_id == key)
             .and_then(number)
     });
     for (id, name) in map.into_iter().chain([(Id::nil(), "All Nets".into())]) {
-        let cells = scoped(&rows, id)?;
+        let cells = scoped(rows, id)?;
         let mut limits = [0, 1, 2].map(|i| cells[i].as_ref().map(|v| v.0).or(defaults[i]));
         limits[0] = Some(
             cells[0]
@@ -91,9 +144,13 @@ fn validate_groups(s: &ProjectState, board: bool) -> Result<(), String> {
                 .map_or_else(|| inherited_minimum(s, &name, defaults[0]), |v| v.0),
         );
         if !limits.into_iter().flatten().is_sorted() {
-            return Err(format!(
-                "{name}: minimum, preferred and maximum widths conflict {limits:?}"
-            ));
+            let values = ["minimum", "preferred", "maximum"]
+                .into_iter()
+                .zip(limits)
+                .filter_map(|(label, width)| width.map(|v| format!("{label} {} mm", width_mm(v))))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("{name} width conflict · {values}"));
         }
     }
     Ok(())
@@ -162,6 +219,14 @@ pub fn board(s: &ProjectState) -> Result<(), String> {
     Ok(())
 }
 pub fn validate_source(s: &ProjectState) -> Result<(), String> {
+    if s.manifest.managed().is_none() {
+        return width_ranges(
+            s,
+            &s.manifest.constraints,
+            s.pcb.nets.iter().map(|n| (n.id, n.name.clone())),
+        );
+    }
+
     validate_groups(s, false)?;
     let mut trial = s.clone();
     trial.manifest.constraints.clear();

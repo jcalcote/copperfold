@@ -128,6 +128,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-07-hierarchy.md) and [review](../verification/retro-07-hierarchy.md). Baseline d6e2991. Design approved at 9a59c60d after D1–6 on d249fe2b. IR1–8 closed on independent retests through b4742b61. Combined gates passed. Reconcile unobserved interactions at R15. DC-055 transferred to 0.2.0 for physical channels. Next R08.
 
+## R08 · Validation and constraints
+
+[Contract](../specs/retro-08-validation.md) and [review](../verification/retro-08-validation.md). Baseline 636677e. Design approved at c93afe59 after D1–7 on 00a0e0f8 and D6 correction on 04e16d18. IR1–5 closed through c0114491. Combined gates passed. Reconcile unobserved controls at R15. DC-066–068 remain open. Next R09.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

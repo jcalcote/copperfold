@@ -74,6 +74,7 @@ impl Command {
             Self::MoveJunction { .. } => "Move junction",
             Self::DeleteJunction { .. } => "Delete junction",
             Self::SetDrcWaiver { .. } => "Edit DRC waiver",
+            Self::SetProjectOptions { .. } => "Set project options",
             Self::SetProjectParameters { .. } => "Set project parameters",
             Self::SetErcMode { .. } => "Set ERC mode",
             Self::PlaceWithCaptions { .. } => "Place component",
