@@ -203,6 +203,90 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             .rows
             .is_empty()
     );
+    // A fresh component uses generated names alongside imported overrides.
+    let mut more = Engine::new(edit.snapshot().clone());
+    let part = &edit.snapshot().schematic.components[0];
+    let symbol = edit
+        .snapshot()
+        .schematic
+        .instances(part.sheet_id)
+        .find(|s| s.channel.is_some())
+        .unwrap();
+    let added = more
+        .execute(
+            more.revision(),
+            Command::AddComponent {
+                catalog_part: None,
+                package_id: None,
+                mirrored: false,
+                cut_wire: None,
+                footprint_id: part.footprint_id,
+                sheet_id: part.sheet_id,
+                symbol_id: part.symbol_id,
+                position: eda_engine::Coordinate {
+                    x: "75".into(),
+                    y: "75".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                designator: "D3".into(),
+                value: part.value.clone(),
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    let link = eda_engine::channels::scoped(symbol.id, added);
+    for rename in [false, true] {
+        if rename {
+            more.execute(
+                more.revision(),
+                Command::Hierarchy {
+                    edit: Box::new(eda_engine::hierarchy::Edit::Symbol {
+                        symbol: symbol.id,
+                        designator: "NewChannel".into(),
+                        at: symbol.position,
+                        size: symbol.dimensions(),
+                    }),
+                },
+            )
+            .unwrap();
+        }
+        let proposal = eda_engine::eco::propose(more.snapshot(), more.revision());
+        assert!(proposal.rows.iter().all(|r| r.valid), "{:?}", proposal.rows);
+        more.execute(
+            more.revision(),
+            Command::ApplyEco {
+                enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+                proposal,
+            },
+        )
+        .unwrap();
+        for old in &edit.snapshot().pcb.components {
+            assert!(more.snapshot().pcb.components.contains(old));
+        }
+        let suffix = if rename {
+            "NewChannel"
+        } else {
+            symbol.channel.as_deref().unwrap()
+        };
+        assert!(
+            more.snapshot()
+                .pcb
+                .components
+                .iter()
+                .any(|p| p.source_component_id == link && p.designator == format!("D3_{suffix}"))
+        );
+    }
+    let out = at("repeated/Dual.edaproj");
+    eda_format::project_io::save_all(&out, more.snapshot()).unwrap();
+    let opened = eda_format::project_io::load_project(&out).unwrap();
+    assert_eq!(opened.pcb.components.len(), 4);
+    assert!(
+        eda_engine::eco::propose(&opened, more.revision())
+            .rows
+            .is_empty()
+    );
+
     let mut changed = edit.snapshot().clone();
     let sheet_id = changed.schematic.components[0].sheet_id;
     changed.schematic.labels.clear();

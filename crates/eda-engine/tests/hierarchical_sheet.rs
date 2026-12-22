@@ -1449,3 +1449,315 @@ fn entry_drag_expands_top_and_left_but_never_detaches_another_entry() {
         assert_eq!(before, e.snapshot().schematic);
     }
 }
+
+#[test]
+fn channel_name_collisions_are_safe_on_creation_and_rename() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let mut state = load_project(&path).unwrap();
+    let root = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.file.is_none())
+        .unwrap();
+    let parent = root.id;
+    let child = root.symbols[0].child;
+    let insert = |name: &str| Command::PlaceSheetInstance {
+        parent,
+        child,
+        name: name.into(),
+        position: mm(60, 150),
+    };
+    let taken = state
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.sheet_id == parent)
+        .unwrap();
+    taken.designator = "u2_io2".into();
+    let mut e = Engine::new(state.clone());
+    let previous = e.revision();
+    let error = e.execute(previous, insert("IO2")).unwrap_err();
+    assert!(
+        error.to_string().contains("Duplicate physical designator"),
+        "{error}"
+    );
+    assert_eq!(e.revision(), previous);
+    run(&mut e, insert("Spare"));
+    let symbol = e
+        .snapshot()
+        .schematic
+        .instances(child)
+        .find(|s| s.channel.is_some())
+        .unwrap();
+    let rename = Command::Hierarchy {
+        edit: Box::new(eda_engine::hierarchy::Edit::Symbol {
+            symbol: symbol.id,
+            designator: "IO2".into(),
+            at: symbol.position,
+            size: symbol.dimensions(),
+        }),
+    };
+    let previous = e.revision();
+    assert!(
+        e.execute(previous, rename)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate physical designator")
+    );
+    assert_eq!(e.revision(), previous);
+
+    let mut state = load_project(&path).unwrap();
+    for l in &mut state.schematic.labels {
+        if l.sheet_id == parent && l.name == "IO_IN" {
+            l.name = "IO_IN_IO2".into();
+        }
+    }
+    let mut e = Engine::new(state);
+    run(&mut e, insert("IO2"));
+    let nets = connectivity::compile(e.snapshot());
+    let matches: Vec<_> = nets.iter().filter(|n| n.names == ["IO_IN_IO2"]).collect();
+    assert_eq!(matches.len(), 2);
+    assert!(matches.iter().all(|n| !n.pins.is_empty()));
+    assert!(
+        eco::propose(e.snapshot(), e.revision())
+            .rows
+            .iter()
+            .any(|row| !row.valid
+                && row
+                    .reason
+                    .as_ref()
+                    .is_some_and(|r| r.contains("Separate schematic nets")))
+    );
+}
+
+#[test]
+fn channel_sync_individual_and_all_preserve_contacts_and_history() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let state = load_project(&path).unwrap();
+    let root = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.file.is_none())
+        .unwrap();
+    let parent = root.id;
+    let child = root.symbols[0].child;
+    let mut e = Engine::new(state.clone());
+    let insert = |parent, name: &str| Command::PlaceSheetInstance {
+        parent,
+        child,
+        name: name.into(),
+        position: mm(60, 150),
+    };
+    let second = run(&mut e, insert(parent, "IO2")).changed_object_ids[0];
+    let last = e.undo_tip();
+    let rev = e.revision();
+    for invalid in [
+        insert(parent, "iO2"),
+        insert(child, "Self"),
+        Command::DeleteSchematicSelection {
+            object_ids: vec![second],
+        },
+    ] {
+        assert!(e.execute(rev, invalid).is_err());
+    }
+    for (source, target, id) in [
+        (parent, child, second),
+        (
+            parent,
+            child,
+            state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.sheet_id == parent)
+                .unwrap()
+                .id,
+        ),
+        (
+            child,
+            parent,
+            state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.sheet_id == child)
+                .unwrap()
+                .id,
+        ),
+    ] {
+        assert!(
+            e.execute(
+                rev,
+                Command::RefactorToSheet {
+                    source,
+                    target,
+                    objects: vec![id],
+                    position: mm(100, 100)
+                }
+            )
+            .is_err()
+        );
+    }
+    assert_eq!((e.revision(), e.undo_tip()), (rev, last));
+    let page = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.id == child)
+        .unwrap();
+    let port = &page.ports[0];
+    let entries: Vec<_> = e
+        .snapshot()
+        .schematic
+        .instances(child)
+        .map(|s| {
+            s.entries
+                .iter()
+                .find(|t| t.named(&port.name))
+                .unwrap()
+                .clone()
+        })
+        .collect();
+    let io = if port.io == PortDirection::Input {
+        PortDirection::Output
+    } else {
+        PortDirection::Input
+    };
+    let edit = |name: String| Command::EditSheetTerminal {
+        terminal: port.id,
+        name,
+        io,
+        facing: None,
+    };
+    let findings = |e: &Engine| eda_engine::hierarchy::interface_findings(e.snapshot()).len();
+    run(&mut e, edit(port.name.clone()));
+    assert_eq!(findings(&e), 4);
+    for (entry, count) in [(&entries[1], 2), (&entries[0], 0)] {
+        run(
+            &mut e,
+            Command::SynchronizeSheetTerminals {
+                source: port.id,
+                target: entry.id,
+            },
+        );
+        assert_eq!(findings(&e), count);
+    }
+    run(&mut e, edit("SharedPort".into()));
+    run(
+        &mut e,
+        Command::SynchronizeChannelEntries {
+            source: port.id,
+            target: entries[1].id,
+        },
+    );
+    assert_eq!(findings(&e), 0);
+    for (sym, before) in e.snapshot().schematic.instances(child).zip(entries) {
+        assert!(
+            sym.entries.iter().any(|t| t.id == before.id
+                && t.name == "SharedPort"
+                && t.position == before.position)
+        );
+    }
+    let added = run(
+        &mut e,
+        Command::PlaceSheetTerminal {
+            owner: child,
+            position: mm(80, 130),
+            io,
+            name: "Extra".into(),
+            facing: None,
+        },
+    )
+    .changed_object_ids[0];
+    assert_eq!(findings(&e), 2);
+    run(
+        &mut e,
+        Command::DeleteSchematicSelection {
+            object_ids: vec![added],
+        },
+    );
+    assert_eq!(findings(&e), 0);
+    assert_eq!(e.snapshot().schematic.wires, state.schematic.wires);
+}
+
+#[test]
+fn partial_save_cannot_publish_duplicate_channel_references() {
+    use eda_engine::{assembly, export};
+    use eda_model::outputs::Generator;
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let state = load_project(&src).unwrap();
+    let root = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.file.is_none())
+        .unwrap();
+    let mut e = Engine::new(state.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("power_io.edaproj");
+    save_all(&manifest, &state).unwrap();
+    run(
+        &mut e,
+        Command::PlaceSheetInstance {
+            parent: root.id,
+            child: root.symbols[0].child,
+            name: "IO2".into(),
+            position: mm(60, 150),
+        },
+    );
+    let rename = |old: &str, new: &str| Command::SetComponent {
+        component_id: state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == old)
+            .unwrap()
+            .id,
+        designator: Some(new.into()),
+        value: None,
+        footprint_id: None,
+    };
+    run(&mut e, rename("U2", "U4"));
+    run(&mut e, rename("J1", "U2_IO2"));
+    assert!(assembly::review(e.snapshot(), Generator::Bom).is_ok());
+    save_documents(&manifest, e.snapshot(), Some(&[state.schematic.id])).unwrap();
+    let mut reopened = Engine::new(load_project(&manifest).unwrap());
+    let dir = dir.path().join("reports");
+    let report = export::DirectReport {
+        generator: Generator::Bom,
+        report: Default::default(),
+        flags: vec![],
+        variant: None,
+    };
+    for g in [
+        Generator::Bom,
+        Generator::Consolidated,
+        Generator::PickPlace,
+    ] {
+        let error = assembly::review(reopened.snapshot(), g).unwrap_err();
+        assert!(
+            error.contains("Duplicate physical designator U2_IO2"),
+            "{error}"
+        );
+    }
+    let error = report
+        .generate(reopened.snapshot(), reopened.revision(), &dir)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("Duplicate physical designator U2_IO2"),
+        "{error}"
+    );
+    assert!(!dir.exists());
+    run(&mut reopened, rename("U2", "U4"));
+    report
+        .generate(reopened.snapshot(), reopened.revision(), &dir)
+        .unwrap();
+}

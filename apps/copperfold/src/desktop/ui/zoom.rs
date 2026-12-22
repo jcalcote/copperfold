@@ -459,16 +459,16 @@ impl DesktopApp {
             if jump && !pcb && self.selection.single().is_some() {
                 camera.scale = camera.scale.max(10.);
             }
-            if !jump
-                || !pcb
-                || !rect.contains(
-                    View {
-                        rect,
-                        camera: *camera,
-                    }
-                    .screen(p),
-                )
-            {
+            let screen = View {
+                rect,
+                camera: *camera,
+            }
+            .screen(p);
+            // Auto-hide panels overlay the canvas without shrinking its rect.
+            let covered_pad = self.selection.single().is_some_and(|id| {
+                self.free.docks.covers(screen) && state.pcb.pads.iter().any(|pad| pad.id == id)
+            });
+            if !jump || !pcb || !rect.contains(screen) || covered_pad {
                 camera.center_on(p);
             }
             self.focused = None;

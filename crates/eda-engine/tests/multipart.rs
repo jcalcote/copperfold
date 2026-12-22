@@ -73,6 +73,28 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
         footprint_id: None,
         cut_wire: None,
     };
+    // Keeping every unit inside the repeated definition yields two packages.
+    let mut repeated = Engine::new(eng.snapshot().clone());
+    apply(&mut repeated, make(1, None, child, "U1"));
+    let package = repeated.snapshot().schematic.components[0].package_id;
+    for unit in 2..=5 {
+        apply(&mut repeated, make(unit, package, child, "U1"));
+    }
+    apply(
+        &mut repeated,
+        Command::PlaceSheetInstance {
+            parent: root,
+            child,
+            name: "Supply2".into(),
+            position: at(23000000, 1000000),
+        },
+    );
+    transfer(&mut repeated);
+    assert_eq!(repeated.snapshot().pcb.components.len(), 2);
+    assert_eq!(
+        assembly::bill_of_materials(repeated.snapshot())[0].designators,
+        ["U1", "U1_Supply2"]
+    );
     apply(&mut eng, make(1, None, root, "U1"));
     let a = eng.snapshot().schematic.components[0].clone();
     let old = eng.revision();

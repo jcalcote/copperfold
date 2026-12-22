@@ -7,6 +7,7 @@ fn counterparts(
     full: &eda_model::Schematic,
     from: Tab,
     ids: &[Id],
+    compiled: Option<Id>,
 ) -> Vec<Id> {
     if ids.is_empty() {
         return Vec::new();
@@ -18,10 +19,13 @@ fn counterparts(
         .iter()
         .map(|b| (b.source_component_id, b))
         .collect();
-    let mut matched: Vec<_> = eda_engine::channels::occurrences(full)
-        .filter_map(|(part, physical, _)| {
+    let mut matched: Vec<_> = eda_engine::channels::physical_occurrences(full)
+        .filter_map(|(part, physical, channel, _)| {
             let b = board.get(&physical)?;
-            if from.is_schematic() && picked.contains(&part.id) {
+            if from.is_schematic()
+                && compiled.is_none_or(|tab| Some(tab) == channel)
+                && picked.contains(&part.id)
+            {
                 Some(b.id)
             } else if from == Tab::Pcb && picked.contains(&b.id) {
                 Some(part.id)
@@ -61,8 +65,28 @@ impl DesktopApp {
                     .unwrap_or(&s.schematic),
                 self.tab,
                 &self.selection.ids,
+                self.documents.hierarchy.compiled,
             )
         })
+    }
+    pub(super) fn selected_board_channel(&self, target: Tab) -> Option<Id> {
+        if self.tab != Tab::Pcb || !target.is_schematic() {
+            return None;
+        }
+        let state = self.state.as_ref()?;
+        let full = self.documents.full_schematic.as_ref()?;
+        let selected: HashSet<_> = state
+            .pcb
+            .components
+            .iter()
+            .filter(|p| self.selection.ids.contains(&p.id))
+            .map(|p| p.source_component_id)
+            .collect();
+        let mut tabs = eda_engine::channels::physical_occurrences(full)
+            .filter(|(c, p, _, _)| selected.contains(p) && self.tab_for_object(c.id) == target)
+            .map(|(_, _, tab, _)| tab);
+        let tab = tabs.next()?;
+        tabs.all(|other| other == tab).then_some(tab).flatten()
     }
     pub(super) fn jump_to_counterparts(&mut self) {
         let ids = self.matching_components();
@@ -89,10 +113,12 @@ impl DesktopApp {
                 .or_default()
                 .push(id);
         }
+        let channel = self.selected_board_channel(target);
         self.select_tab(target);
         if self.tab != target {
             return;
         }
+        self.documents.hierarchy.compiled = channel;
         self.selection.ids = groups.remove(&target).unwrap_or_default();
         self.documents.selections.extend(groups);
         self.refresh_selection();
@@ -176,9 +202,16 @@ impl DesktopApp {
             .full_schematic
             .as_ref()
             .unwrap_or(&state.schematic);
-        let mut links = eda_engine::channels::occurrences(full)
-            .filter(|(part, _, _)| part.id == component.id)
-            .filter_map(|(_, physical, _)| {
+        let mut links = eda_engine::channels::physical_occurrences(full)
+            .filter(|(part, _, tab, _)| {
+                part.id == component.id
+                    && self
+                        .documents
+                        .hierarchy
+                        .compiled
+                        .is_none_or(|id| Some(id) == *tab)
+            })
+            .filter_map(|(_, physical, _, _)| {
                 state.pcb.components.iter().find(|b| {
                     b.source_component_id == physical
                         && Some(b.footprint_id) == component.footprint_id
@@ -258,13 +291,13 @@ impl DesktopApp {
             .full_schematic
             .as_ref()
             .unwrap_or(&state.schematic);
-        let owners: Vec<_> = eda_engine::channels::occurrences(full)
-            .filter(|(c, id, _)| {
+        let owners: Vec<_> = eda_engine::channels::physical_occurrences(full)
+            .filter(|(c, id, _, _)| {
                 *id == board.source_component_id && c.footprint_id == Some(board.footprint_id)
             })
-            .map(|(c, _, _)| c.clone())
+            .map(|(c, _, tab, name)| (c.clone(), tab, name))
             .collect();
-        for component in owners {
+        for (component, channel, name) in owners {
             let Some(symbol) = state
                 .symbols
                 .symbols
@@ -294,7 +327,7 @@ impl DesktopApp {
                     && ui
                         .button(format!(
                             "Cross Probe Pin {}-{}",
-                            symbol.part_designator(&component.designator),
+                            symbol.part_designator(&name),
                             pin.number
                         ))
                         .clicked()
@@ -312,8 +345,11 @@ impl DesktopApp {
                         Tab::Schematic,
                         component.id,
                         at,
-                        format!("schematic pin {}-{}", component.designator, pin.number),
+                        format!("schematic pin {}-{}", name, pin.number),
                     );
+                    if self.tab.is_schematic() {
+                        self.documents.hierarchy.compiled = channel;
+                    }
                 }
             }
         }
@@ -338,8 +374,14 @@ impl DesktopApp {
             .as_ref()
             .unwrap_or(&s.schematic);
         let sheet: HashSet<_> = s.schematic.components.iter().map(|c| c.id).collect();
-        for (c, physical, designator) in eda_engine::channels::occurrences(full) {
-            if !sheet.contains(&c.id) {
+        for (c, physical, channel, designator) in eda_engine::channels::physical_occurrences(full) {
+            if !sheet.contains(&c.id)
+                || self
+                    .documents
+                    .hierarchy
+                    .compiled
+                    .is_some_and(|id| channel != Some(id))
+            {
                 continue;
             }
             let Some(symbol) = s.symbols.symbols.iter().find(|sym| sym.id == c.symbol_id) else {
@@ -391,13 +433,13 @@ impl DesktopApp {
                     };
                     if closest
                         .as_ref()
-                        .is_some_and(|(best, _, _, _, _)| hit == *best)
+                        .is_some_and(|(best, _, _, _, _, _)| hit == *best)
                     {
                         ambiguous = true;
                     }
                     if closest
                         .as_ref()
-                        .is_none_or(|(best, _, _, _, _)| hit < *best)
+                        .is_none_or(|(best, _, _, _, _, _)| hit < *best)
                     {
                         ambiguous = duplicate;
                         let (tab, id, at) = if is_sheet {
@@ -407,6 +449,7 @@ impl DesktopApp {
                         };
                         closest = Some((
                             hit,
+                            channel,
                             tab,
                             id,
                             at,
@@ -420,11 +463,14 @@ impl DesktopApp {
             self.status = "Cross Probe · ambiguous pin or pad mapping".into();
             return;
         }
-        if let Some((_, tab, id, at, label)) = closest {
+        if let Some((_, channel, tab, id, at, label)) = closest {
             if jump {
                 self.tool = Tool::Select;
             }
             self.show_probe_target(tab, id, at, label);
+            if tab == Tab::Schematic && self.tab.is_schematic() {
+                self.documents.hierarchy.compiled = channel;
+            }
         } else {
             self.status = "Cross Probe · choose a mapped schematic pin or PCB pad".into();
         }

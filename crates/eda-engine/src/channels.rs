@@ -99,16 +99,101 @@ pub fn views(s: &Schematic, child: Id) -> Vec<(Id, String)> {
 }
 /// Logical parts paired with each applied physical identity and designator.
 pub fn occurrences(s: &Schematic) -> impl Iterator<Item = (&Component, Id, String)> {
+    physical_occurrences(s).map(|(part, package, _, name)| (part, package, name))
+}
+
+/// Include the compiled tab identity, even for the original occurrence.
+pub fn physical_occurrences(
+    s: &Schematic,
+) -> impl Iterator<Item = (&Component, Id, Option<Id>, String)> {
     let paths = paths(s);
+    let originals: std::collections::HashMap<_, _> = paths
+        .iter()
+        .filter_map(|p| {
+            let child = p.symbol.child;
+            Some((
+                child,
+                s.instances(child).find(|sym| sym.channel.is_none())?.id,
+            ))
+        })
+        .collect();
     s.components.iter().flat_map(move |c| {
-        std::iter::once((c, c.physical_id(), c.designator.clone())).chain(
+        std::iter::once((
+            c,
+            c.physical_id(),
+            originals.get(&c.sheet_id).copied(),
+            c.designator.clone(),
+        ))
+        .chain(
             paths
                 .iter()
                 .filter(|p| p.symbol.child == c.sheet_id)
-                .map(|p| (c, scoped(p.instance, c.physical_id()), p.designator(c)))
+                .map(|p| {
+                    (
+                        c,
+                        scoped(p.instance, c.physical_id()),
+                        Some(p.instance),
+                        p.designator(c),
+                    )
+                })
                 .collect::<Vec<_>>(),
         )
     })
+}
+
+/// Original occurrences keep their source object IDs.
+pub fn drawing_scope(s: &Schematic, tab: Option<Id>) -> Option<Id> {
+    tab.filter(|id| {
+        !s.sheets
+            .iter()
+            .flat_map(|p| &p.symbols)
+            .any(|sym| sym.channel.is_none() && sym.id == *id)
+    })
+}
+
+pub(crate) fn check_references(
+    before: Option<&Schematic>,
+    s: &Schematic,
+) -> Result<(), crate::EngineError> {
+    if !s
+        .sheets
+        .iter()
+        .flat_map(|p| &p.symbols)
+        .any(|sym| sym.channel.is_some())
+    {
+        return Ok(());
+    }
+    // Permit incremental repair of legacy collisions without introducing new ones.
+    let mut previous = None;
+    let mut names = std::collections::HashMap::new();
+    for (part, package, _, name) in physical_occurrences(s) {
+        if part.designator.ends_with('?') || part.part_options.mechanical.is_some() {
+            continue;
+        }
+        let generated = part.physical_id() != package;
+        let (other, channel) = *names
+            .entry(name.trim().to_lowercase())
+            .or_insert((package, generated));
+        if other != package && (channel || generated) {
+            let old = previous.get_or_insert_with(|| {
+                before
+                    .into_iter()
+                    .flat_map(occurrences)
+                    .map(|(_, id, name)| (id, name.trim().to_lowercase()))
+                    .collect::<std::collections::HashMap<_, _>>()
+            });
+            if [other, package].iter().all(|id| {
+                old.get(id)
+                    .is_some_and(|v| *v == name.trim().to_lowercase())
+            }) {
+                continue;
+            }
+            return Err(crate::EngineError::Hierarchy(format!(
+                "Duplicate physical designator {name}. Change the sheet designator or component annotation."
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {

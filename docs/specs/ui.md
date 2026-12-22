@@ -450,11 +450,18 @@ See [connected selection drag](connected-drag.md) for routing, feedback and reco
 
 Public references reviewed 2026-12-13. [Creating a multi-channel design](https://www.altium.com/documentation/altium-designer/schematic/creating-multi-channel-design) and [hierarchical sheet commands](https://www.altium.com/documentation/altium-designer/schematic/multi-sheet-hierarchical-designs).
 
-1. Open a parent containing a child with no subsheets. Choose **Design → Create Sheet Symbol From Sheet…** or right-click free space and use **Sheet Actions → Create Sheet Symbol From Sheet…**.
+1. Open a parent containing a child sheet. Choose **Design → Create Sheet Symbol From Sheet…** or right-click free space and use **Sheet Actions → Create Sheet Symbol From Sheet…**.
 2. In **Choose Document to Place**, select the existing child and set a distinct designator. Copperfold asks for the designator here. **Place Sheet Symbol** starts a preview. Click to place, or cancel with Escape or right-click. Undo and Redo operate on the entire instance.
 3. Wire the matching entries independently on each symbol. Connect common supplies explicitly on the parent. Synchronize Sheet Entries and Ports selects the channel by designator. Changing source ports later can require synchronizing several symbols.
 4. Ctrl+click a repeated symbol or entry to inspect its physical channel. Ctrl+click a compiled port to return to that symbol. The bottom **Editor** tab edits the shared sheet. The other tabs show physical references and resolved net labels. Copperfold currently makes those views read-only.
 5. Validate and use **Design → Update PCB Document**. New packages stage outside the board for independent placement. Original references remain unchanged. Additional components and local nets use an underscore followed by the designator. Parent labels take precedence over local aliases on connected ports. Conflicting local labels on the same sheet remain visible to ERC.
+
+The [Q03 channel review](retro-q03-channels.md) checked [Navigator](https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel) and [board-level annotation](https://www.altium.com/documentation/altium-designer/schematic/board-level-annotation) on 2026-12-22. Copperfold uses the following interactions and safeguards.
+
+- In Navigator, choose a compiled row in Full Tree, Flattened or Individual to filter nets and components to that occurrence. Alt+click a wire or label in a compiled view to highlight its physical net. Shared nets show pins across channels. Choose a pin or component to focus its physical tab. Double-click a source row to return to Editor.
+- Compiled Properties identifies the physical component and offers Cross Probe Pins. Cross-selection from a physical tab targets the corresponding board package. A single unambiguous board occurrence opens its compiled tab on return. Editor continues to represent all occurrences. A direct pad jump recenters the board if an open auto-hide panel covers the target.
+- Sheet Symbol Actions scopes synchronization to the chosen instance. Use Design to apply a port change to all entries that share the previous name. A repair of one instance can leave sibling mismatches for validation.
+- Inserting or renaming an instance cannot introduce a duplicate physical component reference. If independently saved sheets reopen with a duplicate channel reference, assembly review and publication identify the conflict and require correction. Separate groups with the same PCB net name require disambiguation before transfer. Use Undo for a newly inserted instance. Direct deletion of repeated symbols is refused to preserve physical links.
 
 [Channel identity](../adr/0014-explicit-sheet-channels.md) and [acceptance evidence](workflow-matrix.md#w03-03).
 

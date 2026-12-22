@@ -2129,3 +2129,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Result. Linux Dual copies. Checked pad and slot output, local variants, both transfers, channel marks, family paper sizes, moved board and opt-in repair against [translation evidence](../verification/retro-q02-translation.md).
 - Interaction. Components → Import from File, chooser cancel, search, preview, hover, placement and repeat, Space, undo/redo, Properties, channel tabs, ECO and Design → Move Board. [Public references, scope and differences](retro-q02-translation.md). Per-reference acquisition and repair are Copperfold alternatives. No untested alternate commands or platform behavior inferred.
+
+### Q03 · W03-03 repeated sheet retest · 2026-12-22
+
+- Design result. [Linux copies and checks](../verification/retro-q03-channels.md). Reused IO on routed Power IO through a six-row transfer. Checked five physical packages per shared part, independent signal groups, physical report positions, original routing, isolated interface repair, unsafe partial-save BOM refusal and recovery.
+- Interaction. [Public reference inventory and boundaries](retro-q03-channels.md). Design and Sheet Actions chooser, Escape and right-click cancellation, parent save, Ctrl+click navigation, compiled tabs, Navigator → pin → PCB → back, context and project-wide synchronization, Project and project-context validation, ECO, dragging staged TP4_IO2, read-only feedback and Undo. Retiring saved channels and configurable physical naming remain separate work.

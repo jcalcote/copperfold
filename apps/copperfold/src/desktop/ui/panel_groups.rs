@@ -171,6 +171,7 @@ impl Editor {
 }
 #[derive(Default)]
 struct Popup {
+    area: Option<Rect>,
     open: bool,
     latched: bool,
     hover: Option<(PanelTab, f64)>,
@@ -253,6 +254,14 @@ impl DockState {
             surface::panel_id(host.id)
         };
         self.focused && self.last == Some(Storage) && self.showing(Storage) && window == viewport
+    }
+    pub(super) fn covers(&self, pos: Pos2) -> bool {
+        !self.full
+            && self.popups.iter().enumerate().any(|(i, popup)| {
+                popup.open
+                    && !self.layout.hosts[i].pinned
+                    && popup.area.is_some_and(|area| area.contains(pos))
+            })
     }
     pub fn projects_floating(&self) -> bool {
         self.layout.index(Projects) >= 4
@@ -563,21 +572,30 @@ impl DesktopApp {
                         .as_ref()
                         .unwrap_or(&state.schematic);
                     let mut chosen = None;
-                    for c in sch
-                        .components
-                        .iter()
-                        .filter(|c| self.sch_nets.page.is_none_or(|p| p == c.sheet_id))
+                    for (c, _, channel, name) in eda_engine::channels::physical_occurrences(sch)
+                        .filter(|(c, _, tab, _)| {
+                            self.sch_nets.page.is_none_or(|p| p == c.sheet_id)
+                                && self.sch_nets.channel.is_none_or(|id| *tab == Some(id))
+                        })
                     {
                         if ui
-                            .selectable_label(self.selection.ids.contains(&c.id), &c.designator)
+                            .selectable_label(
+                                self.selection.ids.contains(&c.id)
+                                    && self.documents.hierarchy.compiled == channel,
+                                name,
+                            )
                             .clicked()
                         {
-                            chosen = Some((c.id, c.position))
+                            chosen = Some((c.id, c.position, channel))
                         }
                     }
-                    if let Some((id, p)) = chosen {
+                    if let Some((id, p, channel)) = chosen {
                         let tab = self.tab_for_object(id);
                         self.select_tab(tab);
+                        if self.tab != tab {
+                            return;
+                        }
+                        self.documents.hierarchy.compiled = channel;
                         self.selection.replace(Some(id));
                         self.focused = Some((tab, p))
                     }
@@ -590,6 +608,60 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_pad_jump_centers_only_when_an_overlay_covers_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.edaproj");
+        let state = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap();
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.select_tab(Tab::Pcb);
+        let pad = state.pcb.pads[0].id;
+        let point = object_position(&state, Tab::Pcb, pad).unwrap();
+        let mut camera = Camera {
+            scale: 10.,
+            vertical: -1.,
+            center: Vec2::ZERO,
+        };
+        camera.center_on(point);
+        camera.center.x -= 50.;
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 800.));
+        let docks = &mut app.free.docks;
+        docks.layout.hosts[1].pinned = false;
+        docks.popups[1].area = Some(Rect::from_min_max(Pos2::new(980., 0.), rect.max));
+        let ctx = egui::Context::default();
+        for open in [false, true] {
+            app.free.docks.popups[1].open = open;
+            app.pcb_camera = Some(camera);
+            app.selection.replace(Some(pad));
+            app.focused = Some((Tab::Pcb, point));
+            app.jump_marker = app.focused;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(rect, Sense::hover());
+                    let (view, _, _) = app.navigate_canvas(ui, &response, &state);
+                    let expected = if open {
+                        rect.center()
+                    } else {
+                        rect.center() + Vec2::new(500., 0.)
+                    };
+                    assert!(view.screen(point).distance(expected) < 1.);
+                },
+            )
+            .textures_delta
+            .clear();
+            assert_eq!(app.selection.single(), Some(pad));
+        }
+    }
     #[test]
     fn overflow_separates_label_click_and_drag_from_scrollbar_on_both_axes() {
         use egui::{Event, PointerButton};

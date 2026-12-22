@@ -1,4 +1,5 @@
 use super::*;
+use eda_engine::channels;
 use eda_engine::connectivity::{CompiledNet, compile};
 
 #[derive(Default)]
@@ -8,6 +9,10 @@ pub(super) struct NetNavigator {
     selected: Option<Id>,
     scope: u8,
     pub(super) page: Option<Id>,
+    pub(super) channel: Option<Id>,
+    // Compiled drawing ID -> source ID, sheet and compiled tab.
+    drawings: HashMap<Id, (Id, Id, Option<Id>)>,
+    parts: HashMap<Id, (Id, Option<Id>, String)>,
     pub(super) interactive: bool,
 }
 impl NetNavigator {
@@ -18,6 +23,70 @@ impl NetNavigator {
         revision: Option<ProjectRevision>,
     ) {
         if self.revision != revision {
+            let source = full.unwrap_or(&state.schematic);
+            self.drawings.clear();
+            self.parts.clear();
+            for page in &source.sheets {
+                let views = channels::views(source, page.id);
+                let tabs = if views.len() > 1 {
+                    views.into_iter().map(|v| Some(v.0)).collect()
+                } else {
+                    vec![None]
+                };
+                for tab in tabs {
+                    let scope = channels::drawing_scope(source, tab);
+                    let ids = source
+                        .wires
+                        .iter()
+                        .filter(|w| w.sheet_id == page.id)
+                        .map(|w| w.id)
+                        .chain(
+                            source
+                                .labels
+                                .iter()
+                                .filter(|l| l.sheet_id == page.id)
+                                .map(|l| l.id),
+                        )
+                        .chain(
+                            source
+                                .junctions
+                                .iter()
+                                .filter(|j| j.sheet_id == page.id)
+                                .map(|j| j.id),
+                        )
+                        .chain(
+                            page.ports
+                                .iter()
+                                .chain(page.symbols.iter().flat_map(|s| &s.entries))
+                                .map(|t| t.id),
+                        );
+                    for id in ids {
+                        self.drawings.insert(
+                            scope.map_or(id, |i| channels::scoped(i, id)),
+                            (id, page.id, tab),
+                        );
+                    }
+                }
+            }
+            for (part, package, tab, name) in channels::physical_occurrences(source) {
+                let id = if part.physical_id() == package {
+                    part.id
+                } else {
+                    channels::scoped(tab.unwrap(), part.id)
+                };
+                self.parts.insert(id, (part.id, tab, name));
+            }
+            if let Some(page) = self.page
+                && (!source.sheets.iter().any(|p| p.id == page)
+                    || self.channel.is_some_and(|id| {
+                        !source.repeated(page)
+                            || !channels::views(source, page).iter().any(|v| v.0 == id)
+                    }))
+            {
+                self.page = None;
+                self.channel = None;
+                self.selected = None;
+            }
             self.nets = if let Some(full) = full {
                 let mut project = state.clone();
                 project.schematic = full.clone();
@@ -32,18 +101,38 @@ impl NetNavigator {
     }
 }
 impl DesktopApp {
+    fn compiled_drawing(&self, id: Id) -> Id {
+        self.documents
+            .full_schematic
+            .as_ref()
+            .and_then(|s| channels::drawing_scope(s, self.documents.hierarchy.compiled))
+            .map_or(id, |i| channels::scoped(i, id))
+    }
+    fn net_selection(&self, net: &CompiledNet) -> Vec<Id> {
+        let tab = self.documents.hierarchy.compiled;
+        net.drawing_ids
+            .iter()
+            .filter_map(|id| {
+                let &(source, _, channel) = self.sch_nets.drawings.get(id)?;
+                (tab == channel || (tab.is_none() && source == *id)).then_some(source)
+            })
+            .collect()
+    }
     pub(super) fn navigate_wire(&mut self, state: &ProjectState, id: Id) {
         self.sch_nets
             .update(state, self.documents.full_schematic.as_ref(), self.revision);
+        let physical = self.compiled_drawing(id);
         if let Some(net) = self
             .sch_nets
             .nets
             .iter()
-            .find(|n| n.drawing_ids.contains(&id))
+            .find(|n| n.drawing_ids.contains(&physical))
         {
-            self.sch_nets.selected = Some(id);
+            self.sch_nets.selected = Some(physical);
+            self.sch_nets.channel = self.documents.hierarchy.compiled;
+            self.sch_nets.page = state.schematic.sheets.first().map(|p| p.id);
             self.selection.replace(None);
-            self.selection.ids = net.drawing_ids.clone();
+            self.selection.ids = self.net_selection(net);
             if let Some(active) = &self.state {
                 selection::retain_present(&mut self.selection.ids, active, self.tab);
             }
@@ -78,6 +167,8 @@ impl DesktopApp {
                     .selectable_value(&mut self.sch_nets.scope, i as u8, *name)
                     .clicked()
                 {
+                    self.sch_nets.channel = None;
+                    self.sch_nets.selected = None;
                     self.sch_nets.page = None;
                 }
             }
@@ -111,20 +202,30 @@ impl DesktopApp {
             };
             let row = ui
                 .selectable_label(
-                    self.sch_nets.page == Some(page.id),
+                    self.sch_nets.page == Some(page.id) && self.sch_nets.channel.is_none(),
                     format!("{pad}{}", page.name),
                 )
                 .on_hover_text("Click to filter compiled objects · double-click for source");
             if row.clicked() {
                 self.sch_nets.page = Some(page.id);
+                self.sch_nets.channel = None;
                 self.sch_nets.selected = None;
             }
             if row.double_clicked() {
                 open = Some((tab, None));
             }
-            if self.sch_nets.scope == 0 && full.repeated(page.id) {
+            if full.repeated(page.id) {
                 for (id, name) in eda_engine::channels::views(full, page.id) {
-                    if ui.link(format!("{pad}   {name} · compiled")).clicked() {
+                    if ui
+                        .selectable_label(
+                            self.sch_nets.channel == Some(id),
+                            format!("{pad}   {name} · compiled"),
+                        )
+                        .clicked()
+                    {
+                        self.sch_nets.page = Some(page.id);
+                        self.sch_nets.channel = Some(id);
+                        self.sch_nets.selected = None;
                         open = Some((tab, Some(id)));
                     }
                 }
@@ -132,28 +233,44 @@ impl DesktopApp {
         }
         if let Some((tab, compiled)) = open {
             self.select_tab(tab);
+            if self.tab != tab {
+                return;
+            }
+            self.selection.replace(None);
             self.documents.hierarchy.compiled = compiled;
             return;
         }
         if self.sch_nets.scope == 2 && self.sch_nets.page.is_none() {
             self.sch_nets.page = state.schematic.sheets.first().map(|p| p.id);
+            self.sch_nets.channel = self.documents.hierarchy.compiled;
         }
         if self.sch_nets.scope != 2 && ui.link("All documents").clicked() {
+            self.sch_nets.channel = None;
+            self.sch_nets.selected = None;
             self.sch_nets.page = None;
         }
         ui.strong("Nets");
         for net in &self.sch_nets.nets {
             if let Some(page) = self.sch_nets.page
                 && !net.pins.iter().any(|pin| {
-                    eda_engine::channels::locate(full, pin.component_id)
-                        .is_some_and(|(c, _, _)| c.sheet_id == page)
+                    self.sch_nets
+                        .parts
+                        .get(&pin.component_id)
+                        .is_some_and(|(id, tab, _)| {
+                            self.sch_nets.channel.is_none_or(|t| *tab == Some(t))
+                                && full
+                                    .components
+                                    .iter()
+                                    .any(|part| part.id == *id && part.sheet_id == page)
+                        })
                 })
                 && !net.drawing_ids.iter().any(|id| {
-                    full.sheets.iter().any(|p| {
-                        p.id == page
-                            && self.tab_for_object(*id)
-                                == p.file.map_or(Tab::Schematic, |f| Tab::Child(f.0))
-                    })
+                    self.sch_nets
+                        .drawings
+                        .get(id)
+                        .is_some_and(|(_, sheet, tab)| {
+                            *sheet == page && self.sch_nets.channel.is_none_or(|t| *tab == Some(t))
+                        })
                 })
             {
                 continue;
@@ -173,7 +290,7 @@ impl DesktopApp {
             if ui.selectable_label(selected, name).clicked() {
                 self.sch_nets.selected = Some(id);
                 self.selection.replace(None);
-                self.selection.ids = net.drawing_ids.clone();
+                self.selection.ids = self.net_selection(net);
                 if let Some(active) = &self.state {
                     selection::retain_present(&mut self.selection.ids, active, self.tab);
                 }
@@ -189,21 +306,17 @@ impl DesktopApp {
                 .pins
                 .iter()
                 .filter_map(|pin| {
-                    eda_engine::channels::locate(
-                        self.documents
-                            .full_schematic
-                            .as_ref()
-                            .unwrap_or(&state.schematic),
-                        pin.component_id,
-                    )
-                    .map(|(part, instance, name)| {
-                        (
-                            format!("{}-{}", name, pin.number),
-                            part.id,
-                            instance,
-                            pin.position,
-                        )
-                    })
+                    self.sch_nets
+                        .parts
+                        .get(&pin.component_id)
+                        .map(|(part, instance, name)| {
+                            (
+                                format!("{}-{}", name, pin.number),
+                                *part,
+                                *instance,
+                                pin.position,
+                            )
+                        })
                 })
                 .collect();
             rows.sort_by(|a, b| a.0.cmp(&b.0));
@@ -216,6 +329,9 @@ impl DesktopApp {
             if let Some((id, instance, at)) = jump {
                 let tab = self.tab_for_object(id);
                 self.select_tab(tab);
+                if self.tab != tab {
+                    return;
+                }
                 self.documents.hierarchy.compiled = instance;
                 self.selection.replace(Some(id));
                 self.focused = Some((tab, at));
@@ -229,11 +345,12 @@ impl DesktopApp {
     pub(super) fn net_tooltip(&mut self, ui: &mut egui::Ui, state: &ProjectState, id: Id) {
         self.sch_nets
             .update(state, self.documents.full_schematic.as_ref(), self.revision);
+        let physical = self.compiled_drawing(id);
         if let Some(net) = self
             .sch_nets
             .nets
             .iter()
-            .find(|n| n.drawing_ids.contains(&id))
+            .find(|n| n.drawing_ids.contains(&physical))
         {
             ui.strong(if net.names.is_empty() {
                 "Unnamed".into()
@@ -251,5 +368,131 @@ impl DesktopApp {
             ));
             ui.weak("Alt+click to highlight in Navigator");
         }
+    }
+}
+
+#[test]
+fn navigator_preserves_channel_across_net_selection_and_board_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_hierarchical/power_io.edaproj"),
+    )
+    .unwrap();
+    let root = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.file.is_none())
+        .unwrap();
+    let child = root.symbols[0].child;
+    let original = root.symbols[0].id;
+    let parent = root.id;
+    let mut e = eda_engine::Engine::new(state);
+    let second = e
+        .execute(
+            e.revision(),
+            Command::PlaceSheetInstance {
+                parent,
+                child,
+                name: "IO2".into(),
+                position: eda_engine::Coordinate {
+                    x: "60".into(),
+                    y: "150".into(),
+                    unit: eda_model::Unit::Millimeter,
+                },
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    let proposal = eda_engine::eco::propose(e.snapshot(), e.revision());
+    assert_eq!(proposal.rows.len(), 6);
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+            proposal,
+        },
+    )
+    .unwrap();
+    let state = e.snapshot();
+    eda_format::project_io::save_all(&path, state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.preferences = Default::default();
+    let label = state
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.sheet_id == child && l.name == "IO_IN")
+        .unwrap();
+    let part = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "U2")
+        .unwrap();
+    for (tab, name, package) in [
+        (
+            second,
+            "IO_IN_IO2",
+            channels::scoped(second, part.physical_id()),
+        ),
+        (original, "IO_IN", part.physical_id()),
+    ] {
+        app.select_tab(app.tab_for_object(part.id));
+        app.documents.hierarchy.compiled = Some(tab);
+        app.navigate_wire(state, label.id);
+        assert!(app.selection.ids.contains(&label.id));
+        let net = app
+            .sch_nets
+            .nets
+            .iter()
+            .find(|n| n.drawing_ids.contains(&app.sch_nets.selected.unwrap()))
+            .unwrap();
+        assert_eq!(net.names, [name]);
+        assert!(net.pins.iter().any(|p| {
+            app.sch_nets
+                .parts
+                .get(&p.component_id)
+                .is_some_and(|(id, channel, _)| *id == part.id && *channel == Some(tab))
+        }));
+        let pcb = state
+            .pcb
+            .components
+            .iter()
+            .find(|p| p.source_component_id == package)
+            .unwrap();
+        let pad = state
+            .pcb
+            .pads
+            .iter()
+            .find(|p| p.component_id == pcb.id && p.number == "2")
+            .unwrap();
+        let (_, _, at) =
+            eda_engine::eco::reference_target(state, package, Some(pad.footprint_pad_id)).unwrap();
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
+            camera: Camera {
+                scale: 25.,
+                vertical: 1.,
+                center: Vec2::ZERO,
+            },
+        };
+        app.probe_at(state, &view, view.screen(at), true);
+        assert_eq!(app.tab, Tab::Pcb, "{}", app.status);
+        assert_eq!(app.selection.single(), Some(pad.id));
+        assert!(app.documents.hierarchy.compiled.is_none());
+        assert!(app.status.contains(&format!("{}-2", pcb.designator)));
+        app.select_tab(app.tab_for_object(part.id));
+        app.documents.hierarchy.compiled = Some(tab);
+        app.selection.replace(Some(part.id));
+        app.jump_to_counterparts();
+        assert_eq!(app.tab, Tab::Pcb);
+        assert_eq!(app.selection.single(), Some(pcb.id));
+        app.jump_to_counterparts();
+        assert_eq!(app.selection.single(), Some(part.id));
+        assert_eq!(app.documents.hierarchy.compiled, Some(tab));
     }
 }

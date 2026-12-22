@@ -303,7 +303,8 @@ impl DesktopApp {
                                 }));
                             }
                         }
-                        if let [(entry, port)] = selected.as_slice()
+                        if !review.focused
+                            && let [(entry, port)] = selected.as_slice()
                             && let Ok(ids) =
                                 eda_engine::hierarchy::matching_entries(full, *port, *entry)
                             && ids.len() > 1

@@ -1776,6 +1776,9 @@ impl Engine {
                 "Place all parts of a repeated package on its source sheet".into(),
             ));
         }
+        if documents.contains(&next.schematic.id) {
+            crate::channels::check_references(Some(&self.state.schematic), &next.schematic)?;
+        }
         if next.pcb.board != self.state.pcb.board
             && !crate::board_shape::valid_cuts(&next.pcb.board)
         {
@@ -5209,6 +5212,15 @@ fn apply_with_binding(
             Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
         }
         Command::DeleteSchematicSelection { mut object_ids } => {
+            if state
+                .schematic
+                .sheets
+                .iter()
+                .flat_map(|p| &p.symbols)
+                .any(|sym| object_ids.contains(&sym.id) && state.schematic.repeated(sym.child))
+            {
+                return Err(EngineError::Hierarchy("Cannot delete a repeated sheet symbol here. Undo placement to remove a newly added occurrence.".into()));
+            }
             let mut drawings = object_ids.clone();
             for sheet in &mut state.schematic.sheets {
                 for group in std::iter::once(&mut sheet.ports)

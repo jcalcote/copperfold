@@ -820,6 +820,14 @@ pub struct Population {
 }
 pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
     use crate::active_bom::*;
+    // Independent document saves can recombine older and newer annotations.
+    // Review the actual publication snapshot even when no PCB transfer is requested.
+    if matches!(
+        g,
+        G::Bom | G::Consolidated | G::PickPlace | G::Drawings | G::Variants | G::Draftsman
+    ) {
+        crate::channels::check_references(None, &s.schematic).map_err(|e| e.to_string())?;
+    }
     let j = &s.output_job;
     let requested = j.population(g);
     let mut warnings = vec![];

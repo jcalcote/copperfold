@@ -1401,9 +1401,6 @@ impl DesktopApp {
         self.free.active = None;
         self.free.focus = None;
         self.flow.active = None;
-        if self.tab != tab {
-            self.documents.hierarchy.compiled = None;
-        }
         if self.tab == Tab::Pcb {
             self.pcb_grid = self.grid;
         }
@@ -1413,6 +1410,11 @@ impl DesktopApp {
                 && tab.is_design()
                 && self.tab.is_schematic() != tab.is_schematic())
             .then(|| self.counterparts_on(tab));
+            if self.tab != tab {
+                self.documents.hierarchy.compiled = linked
+                    .as_ref()
+                    .and_then(|_| self.selected_board_channel(tab));
+            }
             if self.documents.tabs.contains(&self.tab) {
                 self.documents
                     .selections
@@ -3158,6 +3160,28 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tab.is_schematic()
+            && let Some(tab) = self.documents.hierarchy.compiled
+        {
+            ui.strong("Compiled channel · Read only");
+            ui.label("Select Editor to change the shared source.");
+            let physical = self.documents.full_schematic.as_ref().and_then(|full| {
+                let id = self.selection.single()?;
+                let (part, _, _, name) = eda_engine::channels::physical_occurrences(full)
+                    .find(|(part, _, channel, _)| part.id == id && *channel == Some(tab))?;
+                let mut physical = part.clone();
+                physical.designator = name;
+                Some(physical)
+            });
+            if let Some(physical) = physical
+                && let Some(state) = self.state.clone()
+            {
+                ui.heading(&physical.designator);
+                ui.label(&physical.value);
+                self.probe_component_pins(ui, &state, &physical);
+            }
+            return;
+        }
+        if self.tab.is_schematic()
             && self.tool == Tool::Select
             && let Some(s) = self.state.clone()
             && self.bus_properties(ui, &s)
@@ -4587,7 +4611,34 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 {
                     return;
                 }
-                self.paint_sheet(&ui.painter_at(rect), &state, &view, &Selection::default());
+                let hits = self.paint_sheet(&ui.painter_at(rect), &state, &view, &self.selection);
+                if let Some(pos) = response.hover_pos() {
+                    if self.tool == Tool::Probe && response.clicked() {
+                        self.probe_at(&state, &view, pos, ui.input(|i| i.modifiers.ctrl));
+                        return;
+                    }
+                    if let Some(id) = hits
+                        .labels
+                        .iter()
+                        .rev()
+                        .find(|(_, r)| r.contains(pos))
+                        .map(|(id, _)| *id)
+                        .or_else(|| wire_at(&state, &view, pos))
+                    {
+                        if response.clicked() && ui.input(|i| i.modifiers.alt) {
+                            self.navigate_wire(&state, id);
+                            return;
+                        }
+                        response
+                            .clone()
+                            .on_hover_ui(|ui| self.net_tooltip(ui, &state, id));
+                    }
+                    if self.tool == Tool::Select && response.clicked() {
+                        self.selection
+                            .replace(schematic_component_at(&state, &view, pos, 8.));
+                        self.refresh_selection();
+                    }
+                }
                 self.simulation_markers(&ui.painter_at(rect), &response, &view, &state);
                 return;
             }
@@ -10049,10 +10100,30 @@ mod workspace_tests {
             designator,
             value: "LED".into(),
         };
-        let mut duplicate = Engine::new(state.clone());
-        duplicate
-            .execute(duplicate.revision(), place("D2".into(), 40_000_000))
+        let revision = engine.revision();
+        let error = engine
+            .execute(revision, place("D2".into(), 40_000_000))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Duplicate physical designator D2")
+        );
+        assert_eq!(engine.revision(), revision);
+        engine
+            .execute(revision, place(first.clone(), 40_000_000))
             .unwrap();
+
+        // Legacy snapshots can already contain the collision now rejected at placement.
+        let mut legacy = engine.snapshot().clone();
+        legacy
+            .schematic
+            .components
+            .iter_mut()
+            .find(|c| c.sheet_id == root && c.designator == first)
+            .unwrap()
+            .designator = "D2".into();
+        let duplicate = Engine::new(legacy);
         let proposal = eco::propose(duplicate.snapshot(), duplicate.revision());
         assert!(proposal.rows.iter().any(|r| {
             !r.valid
@@ -10061,9 +10132,6 @@ mod workspace_tests {
                     .is_some_and(|r| r.contains("Duplicate physical designator D2"))
         }));
 
-        engine
-            .execute(engine.revision(), place(first.clone(), 40_000_000))
-            .unwrap();
         let repeat = super::repeat_reference(&engine.snapshot().schematic, &first).unwrap();
         assert_eq!(repeat, "D4");
         engine

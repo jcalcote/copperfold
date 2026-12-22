@@ -802,6 +802,7 @@ impl DockState {
             area.min[a] = area.max[a] - size
         }
         let tree = self.visible(i).unwrap_or(tree);
+        self.popups[i].area = Some(area);
         egui::Area::new(egui::Id::unique(("panel_popup", i)))
             .fixed_pos(area.min)
             .default_size(area.size())
