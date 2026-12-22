@@ -199,6 +199,18 @@ impl DesktopApp {
                 self.open_parts();
             }
             let sheet = self.tab.is_schematic();
+            if sheet {
+                ui.menu_button("Move", |ui| {
+                    for (name, keep) in [("Move", false), ("Drag", true)] {
+                        if ui.button(name).clicked() {
+                            self.bar_tool(Tool::Select);
+                            self.next_drag_mode = Some(keep);
+                            self.status = format!("{name} · click a component");
+                            ui.close();
+                        }
+                    }
+                });
+            }
             let tools: &[_] = if sheet {
                 &[
                     (Tool::Wire, Icon::Wire, "Wire"),

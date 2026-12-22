@@ -31,6 +31,41 @@ fn label(axis: Axis, x: bool, pcb: bool) -> &'static str {
     }
 }
 impl DesktopApp {
+    pub(super) fn align_key(&mut self, ui: &mut egui::Ui) -> bool {
+        use Axis::*;
+        use egui::Key::{B, D, H, L, R, T, V};
+        let (Some(s), Some(revision)) = (&self.state, self.revision) else {
+            return false;
+        };
+        for (key, horizontal, vertical) in [
+            (L, Minimum, Unchanged),
+            (R, Maximum, Unchanged),
+            (T, Unchanged, Minimum),
+            (B, Unchanged, Maximum),
+            (H, Space, Unchanged),
+            (V, Unchanged, Space),
+            (D, Grid, Grid),
+        ] {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, key))
+            {
+                self.arrangement = Some(Draft {
+                    revision,
+                    message: String::new(),
+                    plan: Arrangement {
+                        document_id: s.schematic.id,
+                        component_ids: self.selection.ids.clone(),
+                        reference: self.selection.ids.first().copied(),
+                        horizontal,
+                        vertical,
+                        grid: grid_native_step(self.grid),
+                        drag_copper: false,
+                    },
+                });
+                return true;
+            }
+        }
+        false
+    }
     pub(super) fn align_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Align", |ui| {
             let Some(s) = &self.state else {
@@ -111,6 +146,9 @@ impl DesktopApp {
         let mut apply = false;
         let modal = surface::dialog(ctx, "placement_alignment").show(ctx, |ui| {
             surface::title(ui, "Align Objects", surface::Size::Form);
+            if !pcb {
+                ui.label("Move leaves wires in place and may disconnect pins.");
+            }
             ui.horizontal(|ui| {
                 for (x, mode) in [
                     (true, &mut d.plan.horizontal),

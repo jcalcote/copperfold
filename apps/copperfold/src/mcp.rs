@@ -548,7 +548,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.schematic_transform_component" {
         properties.insert(
             "wiring".into(),
-            json!({"enum":["move","drag","alternate_bend"]}),
+            json!({"enum":["move","drag","alternate_bend","free_drag"]}),
         );
     }
     if required.contains(&"transform") {
@@ -822,7 +822,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_synchronize_channel_entries","Apply the source port name and direction to all sibling entries matching the target entry’s current name. Requires a match in every instance.",vec!["expected_revision","source","target"]),
         ("eda.schematic_synchronize_sheet_terminals","Use one terminal name and I/O type for its counterpart.",vec!["expected_revision","source","target"]),
         ("eda.library_update_units","Update a complete native unit family, preserving used pin identities and footprint mapping.",vec!["expected_revision","family_id","units"]),
-        ("eda.schematic_set_part_options","Set a unit lock, package designator lock, and common PartId matching value.",vec!["expected_revision","component_id","options"]),
+        ("eda.schematic_set_part_options","Update component and unit locks, designator lock, caption options or PartId. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
         ("eda.schematic_pack_components","Pack compatible unannotated units into existing allocated packages.",vec!["expected_revision","strict_matching"]),
         ("eda.pcb_stage_gate_swap","Exchange pad nets and their attached copper on two interchangeable gates. Save or review the pending back-annotation.",vec!["expected_revision","first","second"]),
         ("eda.pcb_resolve_gate_swap","Apply a pending board gate swap to the schematic, or discard its back-annotation request.",vec!["expected_revision","board_component_id","back_annotate"]),
@@ -845,11 +845,11 @@ fn definitions() -> Vec<Tool> {
  ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
  ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
-        ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, connected drag or the alternate orthogonal bend.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
+        ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, orthogonal drag, alternate bend or free drag.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
         ("eda.schematic_set_appearance","Set colors atomically. Each edit has kind component (id, colors {fill,lines,pins}), primitive (wire or label id, color), graphic (symbol stroke id, filled, ink {background,line,fill}), frame (symbol_id, filled, ink for a closed multi-stroke body), net (physical wire_id, color) or clear_nets. Colors are [r,g,b] bytes or null for inheritance.",vec!["expected_revision","edits"]),
         ("eda.schematic_reposition_selection","Move or rotate sheet objects together about an anchor in native coordinates.",vec!["expected_revision","object_ids","transform","keep_connections"]),
         ("eda.schematic_copy_selection","Capture components, wires, labels, junctions and component pin bindings for paste.",vec!["object_ids"]),
-        ("eda.schematic_paste_selection","Place a captured schematic block with fresh identities on a sheet with compatible libraries.",vec!["expected_revision","sheet_id","block","transform","reset_designators"]),
+        ("eda.schematic_paste_selection","Place a captured block in its project with fresh identities. Use a portable snippet to cross projects.",vec!["expected_revision","sheet_id","block","transform","reset_designators"]),
         ("eda.schematic_move_component", "Move or rotate a placed schematic component and stretch attached wire vertices.", vec!["expected_revision", "component_id", "position", "rotation"]),
         ("eda.schematic_set_drawing","Replace the complete notes and graphics lists on one sheet. Read both by document_get first. Graphics take kind line, rectangle or ellipse, start and end native points, width_um and RGB color. No electrical connections.",vec!["expected_revision","sheet_id","notes","graphics"]),
         ("eda.schematic_set_page", "Set a sheet’s physical size in native units and its page style. Read the sheet with document_get and edit its page object.", vec!["expected_revision","sheet_id","width_native","height_native","page"]),
@@ -1485,6 +1485,20 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     _ => return Err(format!("unknown tool {name}")),
                 };
                 let expected_revision = arg_revision(&mut args)?;
+                if name == "eda.schematic_set_part_options" {
+                    // Older clients only send package locks and PartId. Keep the
+                    // rest of the occurrence properties at the guarded revision.
+                    let id = arg_id(&args, "component_id")?;
+                    let state = self.client.snapshot().map_err(|e| e.to_string())?;
+                    if let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
+                        && let Some(patch) = args.get_mut("options").and_then(Value::as_object_mut)
+                        && let Value::Object(existing) = json!(c.part_options)
+                    {
+                        for (key, value) in existing {
+                            patch.entry(key).or_insert(value);
+                        }
+                    }
+                }
                 let command: Command = serde_json::from_value(json!({"operation":command_name,"args":args})).map_err(|error| error.to_string())?;
                 self.client.execute(expected_revision, command)
             }
@@ -1580,6 +1594,38 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn legacy_options_preserve_lock_and_captions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Power.edaproj");
+        let mut state = eda_engine::fixture::power_io();
+        let c = &mut state.schematic.components[0];
+        c.part_options.locked = true;
+        c.part_options.comment = Some("test".into());
+        c.part_options.hide_value = true;
+        let id = c.id;
+        let mut expected = c.part_options.clone();
+        expected.lock_designator = true;
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let client = Client::attach(&path)?;
+        let rev = client.request(Operation::DocumentStatus)?.project_revision;
+        let mcp = EdaMcp {
+            client,
+            routing: Default::default(),
+        };
+        invoke(
+            &mcp,
+            "eda.schematic_set_part_options",
+            json!({"expected_revision":rev,"component_id":id,"options":{"lock_part":false,"lock_designator":true,"matching_id":""}}),
+        );
+        assert_eq!(
+            mcp.client.snapshot()?.schematic.components[0].part_options,
+            expected
+        );
+        Ok(())
     }
 
     #[test]

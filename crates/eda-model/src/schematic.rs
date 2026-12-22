@@ -487,6 +487,16 @@ impl SymbolMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_designator: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_value: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_comment: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_revision: Option<Box<crate::sourcing::RevisionRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,6 +555,9 @@ impl GenericRatings {
     }
 }
 impl PartOptions {
+    pub fn visible_comment(&self) -> Option<&str> {
+        self.comment.as_deref().filter(|_| !self.hide_comment)
+    }
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
@@ -843,6 +856,22 @@ impl SymbolUnit {
 impl Component {
     pub fn physical_id(&self) -> Id {
         self.package_id.unwrap_or(self.id)
+    }
+}
+impl SymbolLibrary {
+    pub fn displayed_reference(&self, sym: &Symbol, base: &str, numeric: bool) -> String {
+        if let Some(unit) = sym.unit
+            && self.symbols.iter().all(|s| {
+                s.pins.is_empty()
+                    || s.unit.is_none_or(|u| {
+                        u.family != unit.family || u.style != 1 || sym.overlaps_unit(s)
+                    })
+            })
+        {
+            base.to_owned()
+        } else {
+            sym.shown_designator(base, numeric)
+        }
     }
 }
 impl Symbol {

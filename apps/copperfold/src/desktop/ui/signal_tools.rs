@@ -770,6 +770,25 @@ impl DesktopApp {
             self.open_signal_tool(PairRoute, Some(pair))
         }
     }
+    pub(super) fn configure_part_swap(&mut self, id: Id, pcb: bool) {
+        self.open_signal_tool(Swap, None);
+        if let Some(edit) = &mut self.signal_edit {
+            edit.groups.tab = if pcb { 3 } else { 2 };
+            edit.groups.target = id;
+            if let Some(s) = &self.state {
+                if pcb {
+                    edit.groups.enabled = s
+                        .pcb
+                        .components
+                        .iter()
+                        .any(|c| c.id == id && c.swap_enabled == Some(true));
+                } else if let Some(c) = s.schematic.components.iter().find(|c| c.id == id) {
+                    edit.groups.inherit = c.part_options.swap_groups.is_none();
+                    edit.groups.data = signals::groups(s, c).cloned().unwrap_or_default();
+                }
+            }
+        }
+    }
     fn open_signal_tool(&mut self, page: Page, source: Option<Pair>) {
         let selected = self.selection.ids.clone();
         self.reset_editor_interaction();

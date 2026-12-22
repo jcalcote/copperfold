@@ -515,18 +515,37 @@ impl Page {
                 })
                 .unwrap_or(default)
         };
-        self.text(
-            pos(c.part_options.designator_offset, [x, y - 1.]),
-            &c.designator,
-            2.5,
-            INK,
-        );
-        self.text(
-            pos(c.part_options.value_offset, [x, y1 + 2.4]),
-            value,
-            2.1,
-            INK,
-        );
+        if !c.part_options.hide_designator {
+            self.text(
+                pos(c.part_options.designator_offset, [x, y - 1.]),
+                &s.symbols
+                    .symbols
+                    .iter()
+                    .find(|v| v.id == c.symbol_id)
+                    .map_or_else(
+                        || c.designator.clone(),
+                        |v| s.symbols.displayed_reference(v, &c.designator, false),
+                    ),
+                2.5,
+                INK,
+            );
+        }
+        if !c.part_options.hide_value {
+            self.text(
+                pos(c.part_options.value_offset, [x, y1 + 2.4]),
+                value,
+                2.1,
+                INK,
+            );
+        }
+        if let Some(comment) = c.part_options.visible_comment() {
+            self.text(
+                [x, y1 + if c.part_options.hide_value { 2.4 } else { 5.0 }],
+                comment,
+                2.1,
+                INK,
+            );
+        }
         if !fit {
             self.line([x, y], [x1, y1], RED, 0.5);
             self.line([x, y1], [x1, y], RED, 0.5);

@@ -90,6 +90,7 @@ mod timing;
 mod windows;
 use documents::Documents;
 mod alignment;
+mod annotation;
 mod drawing;
 mod drill_plots;
 mod exchange;
@@ -501,15 +502,17 @@ pub struct DesktopApp {
     block_editor: schematic_blocks::BlockEditor,
     next_drag_mode: Option<bool>,
     placement_paused: bool,
+    placement_options: eda_model::schematic::PartOptions,
+    focus_designator: bool,
+    repeat_move: bool,
     focus_label_name: bool,
     pause_position: Point,
     symbol: Option<Id>,
     unit_editor: Option<library_units::UnitEditor>,
+    manual_swap: Option<multipart::ManualSwap>,
     gate_swap: Option<(Id, Id, ProjectRevision)>,
     review_back_annotation: bool,
-    pack_sheet_only: bool,
-    numbering: eda_engine::annotation::Numbering,
-    pack_strict: bool,
+
     part_change: Option<(Id, Id, ProjectRevision)>,
     foreign: Option<project_library::Foreign>,
     foreign_history: HashMap<Id, eda_model::Symbol>,
@@ -598,7 +601,7 @@ pub struct DesktopApp {
     polygons: polygons::Manager,
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
-    annotate: Option<bool>,
+    annotate: Option<annotation::Draft>,
     git: source_control::Panel,
     releaser: Option<releaser::Panel>,
     comparator: history::compare::Options,
@@ -807,15 +810,17 @@ impl DesktopApp {
             block_editor: Default::default(),
             next_drag_mode: None,
             placement_paused: false,
+            placement_options: Default::default(),
+            focus_designator: false,
+            repeat_move: false,
             focus_label_name: false,
             pause_position: Point::default(),
             symbol: None,
             unit_editor: None,
+            manual_swap: None,
             gate_swap: None,
             review_back_annotation: false,
-            pack_sheet_only: false,
-            numbering: Default::default(),
-            pack_strict: false,
+
             part_change: None,
             foreign: None,
             foreign_history: Default::default(),
@@ -1195,6 +1200,8 @@ impl DesktopApp {
         use eda_engine::commands::SchematicWiring::*;
         if !self.drag_keep_connections {
             Move
+        } else if !self.preferences.drag_orthogonal && !self.alternate_bend {
+            FreeDrag
         } else if self.alternate_bend {
             AlternateBend
         } else {
@@ -1395,6 +1402,7 @@ impl DesktopApp {
         self.batch = None;
         self.preflight = None;
         self.speed = None;
+        self.manual_swap = None;
         self.signal_edit = None;
         self.primitive = Default::default();
         self.fixed = Default::default();
@@ -1405,6 +1413,7 @@ impl DesktopApp {
         self.focus_label_name = false;
         self.documents.hierarchy.cancel_placement();
         self.next_drag_mode = None;
+        self.repeat_move = false;
         self.block_editor.cancel();
         self.primitive_pair.clear();
         self.original_outline.clear();
@@ -2246,7 +2255,13 @@ self.requirement_menu(ui,active);
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard);ui.close();}
- if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
+ if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){
+    self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");
+    ui.menu_button("Pin/Part Swapping",|ui|{
+        self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");
+        if self.tab==Tab::Pcb&&ui.button("Interactive Part Swapping").clicked(){self.begin_manual_swap();ui.close();}
+    });
+ }
  if active&&self.tab==Tab::Pcb{ui.menu_button("Via Stitching / Shielding",|ui|{
 self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
 self.copper_button(ui,copper::Mode::Shield,"Add Shielding to Net…",None);
@@ -2256,7 +2271,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
-                            self.numbering=Default::default();self.annotate = Some(false);
+                            self.open_annotation();
                             ui.close();
                         }
                     });
@@ -2915,6 +2930,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             None
                         };
                         self.preview_pin = None;
+                        self.placement_options = Default::default();
                         self.value =
                             eda_engine::library::datasheets::placement_value(symbol).to_owned();
                         self.designator = next_designator(
@@ -3166,6 +3182,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             return;
         }
+        if self.tab.is_schematic() && self.placement_paused && self.block_properties(ui) {
+            return;
+        }
+        if self.tab.is_schematic() && self.dragging && self.placement_paused {
+            ui.checkbox(&mut self.drag_keep_connections, "Drag attached wires");
+            ui.checkbox(&mut self.preview_mirrored, "Mirrored");
+            if ui.button("Rotate 90°").clicked() {
+                self.preview_rotation = (self.preview_rotation + 270) % 360;
+            }
+            if ui.button("Resume").clicked() {
+                self.resume_interaction();
+            }
+            return;
+        }
         if self.tab.is_schematic() && self.hierarchy_properties(ui, &state) {
             return;
         }
@@ -3315,6 +3345,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         captions::CaptionField::Value,
                         component.part_options.value_offset,
                     );
+                    let mut opts = component.part_options.clone();
+                    if ui.checkbox(&mut opts.locked, "Locked").changed()
+                        || (!opts.locked && caption_options(ui, &mut opts))
+                    {
+                        self.execute(Command::SetPartOptions {
+                            component_id: component.id,
+                            options: opts,
+                        });
+                        return;
+                    }
+                    if component.part_options.locked {
+                        ui.label("Unlock component before editing.");
+                        return;
+                    }
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
                         self.component_draft = Some(ComponentDraft {
                             id: component.id,
@@ -3333,9 +3377,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                     ui.label("Ctrl+Arrow nudges one grid; Ctrl+Shift+Arrow nudges ten");
                     ui.label("Designator");
-                    ui.text_edit_singleline(&mut draft.designator);
+                    let name = ui.text_edit_singleline(&mut draft.designator);
                     ui.label("Value");
-                    ui.text_edit_singleline(&mut draft.value);
+                    let value_edit = ui.text_edit_singleline(&mut draft.value);
                     ui.label("Footprint");
                     egui::ComboBox::from_id_salt("component_footprint")
                         .selected_text(
@@ -3379,15 +3423,34 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 ui.selectable_value(&mut draft.footprint_id, Some(f.id), &f.name);
                             }
                         });
-                    if ui.button("Apply Properties").clicked() {
+                    if (name.lost_focus() || value_edit.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        self.component_draft = None;
+                        return;
+                    }
+                    if ui.button("Apply Properties").clicked()
+                        || ((name.lost_focus() || value_edit.lost_focus())
+                            && !draft.conflicted
+                            && (component.value != draft.value
+                                || component.designator != draft.designator))
+                    {
+                        if draft.designator.trim().is_empty()
+                            || draft.designator.contains(char::is_control)
+                        {
+                            self.status = "Enter a valid designator".into();
+                            return;
+                        }
                         let command = Command::SetComponent {
                             component_id: component.id,
                             designator: Some(draft.designator.clone()),
                             value: Some(draft.value.clone()),
                             footprint_id: Some(draft.footprint_id),
                         };
-                        self.component_draft = None;
-                        self.execute(command);
+                        if self.execute_result(command) {
+                            self.component_draft = None;
+                        }
+                        return;
                     }
                     let mut rotation = component.rotation;
                     egui::ComboBox::from_label("Rotation")
@@ -3505,6 +3568,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             .find(|s| Some(s.id) == self.symbol)
                         {
                             self.package_picker(ui, &state, s);
+                            if let Some(origin) = &s.import
+                                && self.placement_package.is_none()
+                            {
+                                ui.label("Footprint");
+                                for fp in state.footprints.footprints.iter().filter(|f| {
+                                    f.id == origin.footprint_id
+                                        || origin.alternate_footprint_ids.contains(&f.id)
+                                }) {
+                                    ui.selectable_value(
+                                        &mut self.placement_footprint,
+                                        Some(fp.id),
+                                        &fp.name,
+                                    );
+                                }
+                            }
                         }
                         if self.placement_paused {
                             ui.label("Placement paused while you edit these fields.");
@@ -3526,15 +3604,26 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.reveal(PanelTab::Components);
                     }
                     ui.label("Designator");
-                    ui.add_enabled(
-                        self.placement_package.is_none(),
-                        egui::TextEdit::singleline(&mut self.designator),
-                    );
+                    ui.add_enabled_ui(self.placement_package.is_none(), |ui| {
+                        let mut edit = egui::TextEdit::singleline(&mut self.designator).show(ui);
+                        if std::mem::take(&mut self.focus_designator) {
+                            edit.response.request_focus();
+                            edit.response.scroll_to_me(None);
+                            edit.state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(self.designator.chars().count()),
+                                )));
+                            edit.state.store(ui.ctx(), edit.response.id);
+                        }
+                    });
                     ui.label("Value");
                     ui.add_enabled(
                         self.placement_package.is_none(),
                         egui::TextEdit::singleline(&mut self.value),
                     );
+                    caption_options(ui, &mut self.placement_options);
                 }
             }
             Tab::Pcb => {
@@ -4083,6 +4172,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn place_component_at(&mut self, state: &ProjectState, point: Point) {
+        if !self.can_resume() {
+            self.status = "Enter a valid designator".into();
+            return;
+        }
         if self.placement_paused {
             return;
         }
@@ -4139,6 +4232,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     return;
                 }
             };
+            let opts = &self.placement_options;
+            let cmd = if opts.hide_designator || opts.hide_value || opts.comment.is_some() {
+                Command::PlaceWithCaptions {
+                    placement: Box::new(cmd),
+                    hide_designator: opts.hide_designator,
+                    hide_value: opts.hide_value,
+                    hide_comment: opts.hide_comment,
+                    comment: opts.comment.clone(),
+                }
+            } else {
+                cmd
+            };
             if !self.execute_result(cmd) {
                 return;
             }
@@ -4149,18 +4254,36 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if symbol.unit.is_some() {
                 self.advance_placement(symbol);
             } else if let Some(state) = &self.state {
-                self.designator = next_designator(
-                    state,
-                    self.documents
-                        .full_schematic
-                        .as_ref()
-                        .unwrap_or(&state.schematic),
-                    symbol_id,
-                );
+                let sheet = self
+                    .documents
+                    .full_schematic
+                    .as_ref()
+                    .unwrap_or(&state.schematic);
+                self.designator = repeat_reference(sheet, &self.designator)
+                    .unwrap_or_else(|| next_designator(state, sheet, symbol_id));
             }
         }
     }
 
+    fn drag_position(&self, p: Point, axis: bool) -> Point {
+        let mut dest = Point::new(p.x + self.drag_offset.x, p.y + self.drag_offset.y);
+        if axis
+            && self.tab.is_schematic()
+            && let Some(c) = self.state.as_ref().and_then(|s| {
+                s.schematic
+                    .components
+                    .iter()
+                    .find(|c| Some(c.id) == self.selection.single())
+            })
+        {
+            if dest.x.abs_diff(c.position.x) >= dest.y.abs_diff(c.position.y) {
+                dest.y = c.position.y;
+            } else {
+                dest.x = c.position.x;
+            }
+        }
+        dest
+    }
     fn editor(&mut self, ui: &mut egui::Ui) {
         if self.tab == Tab::Stackup {
             return self.stack_editor(ui, false);
@@ -4264,6 +4387,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         let virtual_cursor = self.virtual_cursor(ui, &view);
+        if self.tab.is_schematic() && ui.input(|i| i.pointer.secondary_pressed()) {
+            self.repeat_move = false;
+            self.next_drag_mode = None;
+        }
         if let Some(p) = virtual_cursor
             && response.interact_pointer_pos().is_some()
         {
@@ -4326,10 +4453,22 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 if response.secondary_clicked() {
                     self.selection.wire_context = response.interact_pointer_pos();
+                    if let Some(point) = self.selection.wire_context
+                        && let Some(id) = schematic_component_at(&state, &view, point, 8.)
+                        && self.sch_filter.components
+                        && self.allows(id)
+                        && !self.selection.contains(id)
+                    {
+                        self.selection.replace(Some(id));
+                    }
                 }
                 response.context_menu(|ui| {
                     self.clear_validated(ui);
                     self.selection_context(ui, &state, &view);
+                    if self.documents.hierarchy.compiled.is_none() {
+                        self.schematic_edit_menu(ui);
+                        self.align_menu(ui);
+                    }
                     self.wire_menu(ui, &state, &view);
                     if self.documents.hierarchy.compiled.is_none()
                         && let Some(pos) = self.selection.wire_context
@@ -4497,7 +4636,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 % 360;
         }
         if (self.tab.is_schematic()
-            && matches!(self.tool, Tool::Component | Tool::Label | Tool::Wire)
+            && (matches!(self.tool, Tool::Component | Tool::Label | Tool::Wire) || self.dragging)
             || self.tab == Tab::Pcb && (self.tool == Tool::Route || self.dragging))
             && !self.placement_paused
             && !self.command_help
@@ -4540,10 +4679,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && let Some(pointer) = slide_pointer
         {
             let pointer = self.vertex_target(&state, &view, pointer);
-            let position = Point::new(
-                pointer.x + self.drag_offset.x,
-                pointer.y + self.drag_offset.y,
-            );
+            let position = self.drag_position(pointer, ui.input(|i| i.modifiers.alt));
             if self.tab.is_schematic() {
                 if let Some((wire_id, vertex)) = self.wire_vertex_drag {
                     if let Some(wire) = state.schematic.wires.iter().find(|wire| wire.id == wire_id)
@@ -4828,6 +4964,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.dragging,
             );
             self.paint_rooms(&painter, &state, &view);
+            if self.manual_swap.is_some() {
+                draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
+                self.manual_swap_canvas(ui, &response, &painter, &view);
+                return;
+            }
             if self.timing_canvas(ui, &response, &painter, &state, &view) {
                 return;
             }
@@ -5012,7 +5153,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         position,
                         (self.preview_rotation, self.preview_mirrored),
                         (
-                            &symbol.shown_designator(
+                            &state.symbols.displayed_reference(
+                                symbol,
                                 &self.designator,
                                 self.preferences.numeric_unit_suffix,
                             ),
@@ -5023,9 +5165,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 .filter(|(_, s)| s.id == symbol.id)
                                 .map(|(spec, _)| eda_model::schematic::PartOptions {
                                     symbol_mode: spec.mode,
-                                    ..Default::default()
+                                    ..self.placement_options.clone()
                                 })
-                                .as_ref(),
+                                .as_ref()
+                                .or(Some(&self.placement_options)),
                         ),
                         None,
                     );
@@ -5497,7 +5640,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         let wire_enter = !self.command_help
             && !self.closing()
-            && self.tool == Tool::Wire
+            && (matches!(self.tool, Tool::Wire | Tool::Component)
+                || self.pcb_ui.click_to_place
+                || self.next_drag_mode.is_some())
+            && !self.placement_paused
             && self.tab.is_schematic()
             && preview_pointer.is_some()
             && !ui.ctx().egui_wants_keyboard_input()
@@ -5662,13 +5808,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.drag_offset = if self.tab == Tab::Pcb {
                         pad_pickup.map_or(Point::default(), |(offset, _)| offset)
                     } else {
-                        Point::new(position.x - pointer.x, position.y - pointer.y)
+                        if self.preferences.center_pickup {
+                            Point::default()
+                        } else {
+                            Point::new(position.x - pointer.x, position.y - pointer.y)
+                        }
                     };
                     self.dragging = true;
                 }
             }
             if self.tab.is_schematic()
-                && response.clicked()
+                && (response.clicked() || wire_enter)
                 && let Some(keep) = self.next_drag_mode
             {
                 if let Some(id) = schematic_component_at(&state, &view, pointer, 8.)
@@ -5676,11 +5826,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     && let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
                 {
                     self.next_drag_mode = None;
+                    self.repeat_move = true;
                     self.selection.replace(Some(id));
-                    self.drag_offset = Point::new(c.position.x - point.x, c.position.y - point.y);
+                    self.drag_offset = if self.preferences.center_pickup {
+                        Point::default()
+                    } else {
+                        Point::new(c.position.x - point.x, c.position.y - point.y)
+                    };
                     self.preview_rotation = c.rotation;
                     self.preview_mirrored = c.mirrored;
-                    self.drag_keep_connections = keep;
+                    self.drag_keep_connections = keep ^ ui.input(|i| i.modifiers.ctrl);
                     self.alternate_bend = false;
                     self.dragging = true;
                     self.pcb_ui.click_to_place = true;
@@ -5856,7 +6011,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             let ids = &self.selection.ids;
                             self.selection.segments.retain(|s| ids.contains(&s.wire));
                         }
-                        if hit.is_some() && response.double_clicked() {
+                        if hit.is_some()
+                            && (response.double_clicked() || self.selection.single() == hit)
+                        {
                             self.reveal(PanelTab::Properties);
                         }
                     }
@@ -5886,12 +6043,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && self.dragging
                 && ((!self.pcb_ui.click_to_place
                     && response.drag_stopped_by(egui::PointerButton::Primary))
-                    || (self.pcb_ui.click_to_place && response.clicked()))
+                    || (self.pcb_ui.click_to_place && (response.clicked() || wire_enter)))
             {
                 // The subsequent snapshot refresh is our own commit, not an interrupted drag.
                 self.dragging = false;
-                let position =
-                    Point::new(point.x + self.drag_offset.x, point.y + self.drag_offset.y);
+                let position = self.drag_position(point, ui.input(|i| i.modifiers.alt));
                 if self.tab.is_schematic() {
                     if let Some((wire_id, vertex)) = self.wire_vertex_drag {
                         if let Some(wire) = self
@@ -6006,6 +6162,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 {
                     self.status = format!("Placed {}", component.designator);
                 }
+                if self.tab.is_schematic() && std::mem::take(&mut self.repeat_move) {
+                    self.next_drag_mode = Some(self.drag_keep_connections);
+                }
                 self.pcb_ui.click_to_place = false;
                 self.wire_vertex_drag = None;
                 self.wire_segment_drag = None;
@@ -6115,8 +6274,9 @@ impl DesktopApp {
     }
     fn pause_properties(&mut self) {
         self.placement_paused = true;
+        self.focus_designator = self.tool == Tool::Component;
         self.focus_label_name = self.tool == Tool::Label;
-        if self.tab == Tab::Pcb && self.dragging {
+        if self.dragging {
             self.pcb_ui.click_to_place = true;
         }
         self.reveal(PanelTab::Properties);
@@ -6124,12 +6284,15 @@ impl DesktopApp {
     }
 
     fn can_resume(&self) -> bool {
-        self.tool != Tool::Label || !self.label.trim().is_empty()
+        (self.tool != Tool::Label || !self.label.trim().is_empty())
+            && (self.tool != Tool::Component
+                || (!self.designator.trim().is_empty()
+                    && !self.designator.contains(char::is_control)))
     }
 
     fn resume_interaction(&mut self) {
         if !self.can_resume() {
-            self.status = "Enter a net name before resuming placement".into();
+            self.status = "Enter a valid name before resuming placement".into();
             return;
         }
         self.placement_paused = false;
@@ -6165,6 +6328,13 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.manual_swap.is_some() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed()) {
+                self.manual_swap = None;
+                self.status = "Part swapping canceled".into();
+            }
+            return;
+        }
         self.refresh_selection();
         if self.tab == Tab::Stackup {
             return self.stack_keys(ui);
@@ -6359,7 +6529,7 @@ impl DesktopApp {
             if !egui::Popup::is_any_open(ui.ctx())
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
-                if self.can_resume() {
+                if self.can_resume() && self.tool != Tool::Component {
                     self.resume_interaction();
                 } else {
                     self.bar_tool(Tool::Select);
@@ -6386,6 +6556,7 @@ impl DesktopApp {
                 return;
             }
             self.next_drag_mode = None;
+            self.repeat_move = false;
             if self.block_editor.busy() {
                 self.status = "Selection operation canceled".into();
             }
@@ -6418,6 +6589,25 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
+        if editor_shortcuts
+            && self.tab.is_schematic()
+            && ui.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::G))
+        {
+            let values = [0.1, 0.25, 0.5, 1., 1.27, 2.54];
+            self.grid = if ui.input(|i| i.modifiers.shift) {
+                values
+                    .into_iter()
+                    .rev()
+                    .find(|v| *v < self.grid)
+                    .unwrap_or(2.54)
+            } else {
+                values.into_iter().find(|v| *v > self.grid).unwrap_or(0.1)
+            };
+            if !self.dragging && !self.block_editor.busy() {
+                self.commit_schematic_grid();
+            }
+            self.status = format!("Snap grid {} mm", self.grid);
+        }
         if editor_shortcuts
             && self.tool == Tool::Select
             && !self.dragging
@@ -6670,6 +6860,8 @@ impl DesktopApp {
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Delete))
             && self.tool == Tool::Select
+            && !self.block_editor.busy()
+            && !self.dragging
             && !self.selection.ids.is_empty()
             && self.execute_result(Command::DeleteSchematicSelection {
                 object_ids: self.selection.ids.clone(),
@@ -7099,6 +7291,25 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+fn repeat_reference(sheet: &eda_model::Schematic, current: &str) -> Option<String> {
+    if current.ends_with('?') {
+        return Some(current.to_owned());
+    }
+    let prefix = current.trim_end_matches(|c: char| c.is_ascii_digit());
+    let mut n = current[prefix.len()..].parse::<u64>().ok()?;
+    loop {
+        n = n.checked_add(1)?;
+        let candidate = format!("{prefix}{n}");
+        if !sheet
+            .components
+            .iter()
+            .any(|c| c.designator.eq_ignore_ascii_case(&candidate))
+        {
+            return Some(candidate);
+        }
+    }
+}
+
 fn next_designator(state: &ProjectState, sheet: &eda_model::Schematic, symbol_id: Id) -> String {
     let prefix: String = sheet
         .components
@@ -7135,8 +7346,7 @@ fn next_designator(state: &ProjectState, sheet: &eda_model::Schematic, symbol_id
                 .ok()
         })
         .max()
-        .unwrap_or(0)
-        + 1;
+        .map_or(1, |n| u64::from(n) + 1);
     format!("{prefix}{next}")
 }
 
@@ -7941,6 +8151,16 @@ fn draw_symbol(
     let mut numbers = Vec::new();
     let mut captions = [None; 2];
     let (designator, value, options) = labels;
+    let designator = if options.is_some_and(|o| o.hide_designator) {
+        ""
+    } else {
+        designator
+    };
+    let value = if options.is_some_and(|o| o.hide_value) {
+        ""
+    } else {
+        value
+    };
     let iec = options.map(|o| o.symbol_mode).unwrap_or_default().iec(
         painter
             .ctx()
@@ -8181,7 +8401,31 @@ fn draw_symbol(
         captions[idx] = Some(rect);
         shape.paint(painter, rect.min, 0.);
     }
+    if let Some(comment) = options.and_then(|o| o.visible_comment()) {
+        let origin = captions[1].map_or(label_bounds.left_bottom(), |r| r.left_bottom());
+        sheet_text(painter, comment, 2. * scale, ink.color(palette.value)).paint(
+            painter,
+            origin + Vec2::Y * scale * 0.5,
+            0.,
+        );
+    }
     (numbers, captions)
+}
+fn caption_options(ui: &mut egui::Ui, o: &mut eda_model::schematic::PartOptions) -> bool {
+    let mut designator = !o.hide_designator;
+    let mut value = !o.hide_value;
+    let mut comment = o.visible_comment().is_some();
+    let mut changed = ui.checkbox(&mut designator, "Show Designator").changed();
+    changed |= ui.checkbox(&mut value, "Show Value").changed();
+    changed |= ui.checkbox(&mut comment, "Show Comment").changed();
+    o.hide_designator = !designator;
+    o.hide_value = !value;
+    if comment {
+        let edit = ui.text_edit_singleline(o.comment.get_or_insert_with(|| "Comment".to_owned()));
+        changed |= edit.changed();
+    }
+    o.hide_comment = o.comment.is_some() && !comment;
+    changed
 }
 
 // Split the simple board outline at its vertex heights. Within each band the
@@ -8410,7 +8654,11 @@ fn draw_schematic(
                 component.position,
                 (component.rotation, component.mirrored),
                 (
-                    &symbol.shown_designator(&component.designator, numeric_suffix),
+                    &state.symbols.displayed_reference(
+                        symbol,
+                        &component.designator,
+                        numeric_suffix,
+                    ),
                     eda_engine::variants::effective(
                         variant,
                         component.physical_id(),
@@ -9252,6 +9500,18 @@ mod workspace_tests {
     #[test]
     fn repeated_component_placement_advances_prefix_number() {
         let state = eda_engine::fixture::power_io();
+        assert_eq!(
+            super::repeat_reference(&state.schematic, "Q1").as_deref(),
+            Some("Q2")
+        );
+        assert_eq!(
+            super::repeat_reference(&state.schematic, "J1").as_deref(),
+            Some("J4")
+        );
+        assert_eq!(
+            super::repeat_reference(&state.schematic, "U?").as_deref(),
+            Some("U?")
+        );
         let connector = state
             .schematic
             .components

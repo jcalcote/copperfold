@@ -584,7 +584,7 @@ pub(super) fn reflow(
     target: &mut Schematic,
     sheet: Id,
     contacts: &[Contact],
-    t: Transform,
+    t: OrientedTransform,
     changed: &mut Vec<Id>,
     options: DragOptions,
 ) -> Result<(HashSet<Id>, HashSet<Id>), EngineError> {
@@ -734,7 +734,11 @@ pub(super) fn reflow(
         occupied.points.insert(run.points[0]);
         occupied.points.insert(*run.points.last().unwrap());
     }
-    let mut planned = parallel_bends(&runs, &mut occupied, target, sheet, step, &riders);
+    let mut planned = if t.alternate_bend {
+        HashMap::new()
+    } else {
+        parallel_bends(&runs, &mut occupied, target, sheet, step, &riders)
+    };
     // Short spans have fewer possible lanes. Reserve them first. Break ties
     // geometrically, independently of random UUIDs and selection order.
     runs.sort_by_key(|r| {
@@ -754,7 +758,14 @@ pub(super) fn reflow(
                 .filter(|l| !l.corner)
                 .map(|l| (target.labels[l.index].position, l.horizontal)),
         );
-        let mut route = |a, b, axes| {
+        let mut route = |a, b, axes: Option<[bool; 2]>| {
+            let axes = if t.alternate_bend {
+                // Prefer the opposite departure and arrival axes. Retain
+                // obstacle avoidance and the final connectivity comparison.
+                Some(axes.unwrap_or([true, false]).map(|axis| !axis))
+            } else {
+                axes
+            };
             planned
                 .remove(&run.index)
                 .unwrap_or_else(|| occupied.route(a, b, axes, step))

@@ -526,11 +526,19 @@ impl DesktopApp {
                         | Tool::Route
                         | Tool::Junction
                         | Tool::Measure
-                ) || self.dragging)
+                ) || self.dragging
+                    || self.block_editor.busy())
             {
                 let edge = rect.shrink(14.);
                 if edge.is_positive() && !edge.contains(p) {
-                    camera.pan((edge.clamp(p) - p) * ui.input(|i| i.stable_dt.min(0.05)) * 24.);
+                    camera.pan(
+                        (edge.clamp(p) - p)
+                            * ui.input(|i| {
+                                i.stable_dt.min(0.05)
+                                    * if !pcb && i.modifiers.shift { 4. } else { 1. }
+                            })
+                            * 24.,
+                    );
                     ui.ctx().request_repaint();
                 }
             }
@@ -615,6 +623,93 @@ mod tests {
             modifiers: Modifiers::NONE,
         }
     }
+    #[test]
+    fn drag_selection_shortcuts_preserve_pose_on_bend_change_and_pause() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Schematic);
+        let ctx = egui::Context::default();
+        let at = Pos2::new(450., 385.);
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        let net = eda_engine::connectivity::compile(app.state.as_ref().unwrap())
+            .into_iter()
+            .find(|n| n.names == ["LED_A"])
+            .unwrap();
+        app.selection.ids = net
+            .drawing_ids
+            .into_iter()
+            .chain(net.pins.iter().map(|p| p.component_id))
+            .collect();
+        app.begin_selection_move(true);
+        let before = app.revision;
+        let mut ctrl_space = key(Key::Space);
+        if let egui::Event::Key { modifiers, .. } = &mut ctrl_space {
+            *modifiers = Modifiers::CTRL;
+        }
+        canvas_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::ModifiersChanged(Modifiers::CTRL), ctrl_space],
+        );
+        assert!(app.status.contains("alternate bend · 0°"), "{}", app.status);
+        canvas_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::ModifiersChanged(Modifiers::NONE), key(Key::X)],
+        );
+        assert!(app.status.contains("mirrored · 0°"), "{}", app.status);
+        canvas_frame(&ctx, &mut app, vec![key(Key::Y)]);
+        assert!(
+            !app.status.contains("mirrored") && app.status.contains("180°"),
+            "{}",
+            app.status
+        );
+        canvas_frame(&ctx, &mut app, vec![key(Key::Tab)]);
+        assert!(app.placement_paused, "{}", app.status);
+        canvas_frame(&ctx, &mut app, vec![button(at, true)]);
+        canvas_frame(&ctx, &mut app, vec![button(at, false)]);
+        assert!(app.block_editor.busy());
+        app.resume_interaction();
+        canvas_frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert!(!app.block_editor.busy());
+        assert_eq!(app.revision, before);
+    }
+
+    #[test]
+    fn cut_reference_cancel_and_reusable_paste_on_power_io() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Schematic);
+        app.preferences.clipboard_reference = true;
+        let ctx = egui::Context::default();
+        let at = Pos2::new(450., 385.);
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        let state = app.state.as_ref().unwrap();
+        let id = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "D2")
+            .unwrap()
+            .id;
+        let before = state.schematic.components.clone();
+        app.selection.replace(Some(id));
+        canvas_frame(&ctx, &mut app, vec![egui::Event::Cut]);
+        assert!(app.block_editor.busy(), "{}", app.status);
+        canvas_frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert_eq!(app.state.as_ref().unwrap().schematic.components, before);
+        app.selection.replace(Some(id));
+        canvas_frame(&ctx, &mut app, vec![egui::Event::Cut]);
+        canvas_frame(&ctx, &mut app, vec![button(at, true)]);
+        canvas_frame(&ctx, &mut app, vec![button(at, false)]);
+        assert_eq!(
+            app.state.as_ref().unwrap().schematic.components.len() + 1,
+            before.len(),
+            "{}",
+            app.status
+        );
+        app.change_history(false);
+        assert_eq!(app.state.as_ref().unwrap().schematic.components, before);
+    }
+
     #[test]
     fn selection_excluded_wire_rejects_context_edits_break_and_delete() {
         let (_dir, mut app) = routed();

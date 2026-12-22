@@ -102,6 +102,45 @@ impl DesktopApp {
         };
     }
     pub(super) fn virtual_cursor(&mut self, ui: &egui::Ui, view: &View) -> Option<Pos2> {
+        if self.tab.is_schematic()
+            && !self.placement_paused
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            let arrow = ui.input(|i| {
+                if i.modifiers.ctrl || i.modifiers.alt {
+                    return None;
+                }
+                let step = grid_native_step(self.grid) * if i.modifiers.shift { 10 } else { 1 };
+                use egui::Key::*;
+                [
+                    (ArrowLeft, -step, 0),
+                    (ArrowRight, step, 0),
+                    (ArrowUp, 0, -step),
+                    (ArrowDown, 0, step),
+                ]
+                .into_iter()
+                .find(|(k, ..)| i.key_pressed(*k))
+            });
+            if let Some((_, x, y)) = arrow
+                && let Some(p) = self
+                    .jump_marker
+                    .filter(|(tab, _)| *tab == self.tab)
+                    .map(|(_, p)| p)
+                    .or_else(|| {
+                        ui.input(|i| i.pointer.hover_pos())
+                            .filter(|p| view.rect.contains(*p))
+                            .map(|p| view.native(p, self.grid))
+                    })
+            {
+                let next = Point::new(p.x.saturating_add(x), p.y.saturating_add(y));
+                self.jump_marker = Some((self.tab, next));
+                if !view.rect.contains(view.screen(next)) {
+                    self.focused = self.jump_marker;
+                }
+                return Some(view.screen(next));
+            }
+        }
         let (tab, p) = self.jump_marker?;
         if tab != self.tab {
             return None;
@@ -162,12 +201,26 @@ impl DesktopApp {
                 .or_insert_with(Vec::new)
                 .push((order, part.id));
         }
+        let mut rows = Vec::new();
+        for c in &sch.components {
+            if let Some(sym) = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id && s.unit.is_some())
+            {
+                for numeric in [false, true] {
+                    rows.push((sym.shown_designator(&c.designator, numeric), vec![c.id]));
+                }
+            }
+        }
         packages
             .into_iter()
             .map(|((name, _), mut parts)| {
                 parts.sort();
                 (name, parts.into_iter().map(|(_, id)| id).collect())
             })
+            .chain(rows)
             .collect()
     }
     fn jump_to(

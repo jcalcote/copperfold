@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dependencies: Option<Box<snippets::Dependencies>>,
     pub components: Vec<Component>,
     #[serde(default)]
@@ -53,6 +55,38 @@ impl Translation {
     pub fn reverses(&self, other: &Self) -> bool {
         self.dx == -other.dx && self.dy == -other.dy && self.ids == other.ids
     }
+}
+
+/// Additional interactive choices. Preserve the plain transform used by
+/// existing clients and by the exact inverse translation cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrientedTransform {
+    pub transform: Transform,
+    pub mirrored: bool,
+    pub alternate_bend: bool,
+}
+impl From<Transform> for OrientedTransform {
+    fn from(transform: Transform) -> Self {
+        Self {
+            transform,
+            mirrored: false,
+            alternate_bend: false,
+        }
+    }
+}
+impl OrientedTransform {
+    fn point(self, mut p: Point) -> Result<Point, EngineError> {
+        if self.mirrored {
+            reflect(&mut p, self.transform.anchor)?;
+        }
+        self.transform.point(p)
+    }
+}
+fn reflect(p: &mut Point, anchor: Point) -> Result<(), EngineError> {
+    p.x = (i128::from(anchor.x) * 2 - i128::from(p.x))
+        .try_into()
+        .map_err(|_| EngineError::InvalidGeometry)?;
+    Ok(())
 }
 
 impl Transform {
@@ -105,6 +139,7 @@ impl Block {
             })
             .collect();
         let b = Self {
+            project_id: Some(s.manifest.id),
             dependencies: None,
             components: sch
                 .components
@@ -195,6 +230,30 @@ impl Block {
             .chain(self.junctions.iter().map(|j| j.position))
             .min_by_key(|p| (p.x, p.y))
     }
+    /// Reflect the whole captured drawing before rotation and translation.
+    pub fn mirror(&mut self, anchor: Point) -> Result<(), EngineError> {
+        for c in &mut self.components {
+            reflect(&mut c.position, anchor)?;
+            c.rotation = (360 - c.rotation % 360) % 360;
+            c.mirrored = !c.mirrored;
+        }
+        for label in &mut self.labels {
+            if let Some(power) = &mut label.power {
+                power.rotation = (360 - power.rotation % 360) % 360;
+            }
+        }
+        for p in self
+            .wires
+            .iter_mut()
+            .flat_map(|w| &mut w.vertices)
+            .chain(self.buses.iter_mut().flat_map(|w| &mut w.vertices))
+            .chain(self.labels.iter_mut().map(|l| &mut l.position))
+            .chain(self.junctions.iter_mut().map(|j| &mut j.position))
+        {
+            reflect(p, anchor)?;
+        }
+        Ok(())
+    }
     pub fn transform(&mut self, t: Transform, state: &ProjectState) -> Result<(), EngineError> {
         for c in &mut self.components {
             c.position = t.point(c.position)?;
@@ -236,7 +295,10 @@ impl Block {
         if self.portable() {
             return self.paste_portable(s, sheet, t, reset_designators);
         }
-        if self.anchor().is_none() || !s.schematic.sheets.iter().any(|x| x.id == sheet) {
+        if self.project_id != Some(s.manifest.id)
+            || self.anchor().is_none()
+            || !s.schematic.sheets.iter().any(|x| x.id == sheet)
+        {
             return Err(EngineError::UnknownId);
         }
         if self
@@ -247,6 +309,41 @@ impl Block {
             || self.wires.iter().any(|w| !valid_wire(&w.vertices))
         {
             return Err(EngineError::InvalidGeometry);
+        }
+        for c in &self.components {
+            let Some(footprint) = c.footprint_id else {
+                continue;
+            };
+            let sym = s
+                .symbols
+                .symbols
+                .iter()
+                .find(|v| v.id == c.symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let fp = s
+                .footprints
+                .footprints
+                .iter()
+                .find(|v| v.id == footprint)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let bindings: Vec<_> = self
+                .bindings
+                .iter()
+                .filter(|b| b.component_id == c.id)
+                .collect();
+            if sym
+                .pins
+                .iter()
+                .any(|pin| !bindings.iter().any(|b| b.symbol_pin_id == pin.id))
+                || bindings.iter().any(|b| {
+                    !sym.pins.iter().any(|p| p.id == b.symbol_pin_id)
+                        || !fp.pads.iter().any(|p| p.id == b.footprint_pad_id)
+                })
+            {
+                return Err(EngineError::LibraryImport(
+                    "Clipboard pin mapping is incomplete or no longer available".into(),
+                ));
+            }
         }
         self.transform(t, s)?;
         let mut ids = vec![];
@@ -504,7 +601,7 @@ pub(crate) fn reposition_with_options(
     keep: bool,
     options: DragOptions,
 ) -> Result<Vec<Id>, EngineError> {
-    plan(s, ids, t, keep, options, None)
+    plan(s, ids, t.into(), keep, options, None)
 }
 
 /// Draw a trial on a disposable projected sheet. A rejected trial may
@@ -522,7 +619,7 @@ pub fn preview(
 pub fn preview_with_options(
     s: &mut ProjectState,
     ids: &[Id],
-    t: Transform,
+    t: impl Into<OrientedTransform>,
     keep: bool,
     optimize: bool,
     conflicts: &mut HashSet<Id>,
@@ -531,7 +628,7 @@ pub fn preview_with_options(
     plan(
         s,
         ids,
-        t,
+        t.into(),
         keep,
         DragOptions::on_sheet(optimize),
         Some(conflicts),
@@ -539,10 +636,10 @@ pub fn preview_with_options(
     .map(|_| ())
 }
 
-fn plan(
+pub(crate) fn plan(
     s: &mut ProjectState,
     ids: &[Id],
-    t: Transform,
+    t: OrientedTransform,
     keep: bool,
     options: DragOptions,
     feedback: Option<&mut HashSet<Id>>,
@@ -564,7 +661,10 @@ fn plan(
             block.labels.push(label);
         }
     }
-    block.transform(t, s)?;
+    if t.mirrored {
+        block.mirror(t.transform.anchor)?;
+    }
+    block.transform(t.transform, s)?;
     let boundary = if keep {
         contacts(s, &selected, sheet)
     } else {
@@ -603,14 +703,18 @@ fn plan(
     }
     for port in page.ports.iter_mut().filter(|p| selected.contains(&p.id)) {
         port.position = t.point(port.position)?;
-        port.facing = port.facing.rotated(t.rotation);
+        use eda_model::schematic::PortFacing;
+        if t.mirrored && matches!(port.facing, PortFacing::Left | PortFacing::Right) {
+            port.facing = port.facing.rotated(180);
+        }
+        port.facing = port.facing.rotated(t.transform.rotation);
     }
     for symbol in page
         .symbols
         .iter_mut()
         .filter(|sym| selected.contains(&sym.id))
     {
-        if t.rotation != 0 {
+        if t.transform.rotation != 0 || t.mirrored {
             return Err(EngineError::InvalidRotation);
         }
         symbol.position = t.point(symbol.position)?;

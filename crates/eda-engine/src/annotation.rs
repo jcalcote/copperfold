@@ -1,5 +1,168 @@
 use eda_model::{Id, ProjectState};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Review {
+    pub numbering: Numbering,
+    pub duplicates: bool,
+    pub upward: bool,
+    pub designator: bool,
+    pub starts: BTreeMap<Id, u32>,
+    pub selected: Option<BTreeSet<Id>>,
+    pub locks: BTreeMap<Id, (bool, bool)>,
+    pub pack: bool,
+    pub per_sheet: bool,
+    pub replace: bool,
+    pub strict: bool,
+}
+impl Review {
+    pub fn includes(&self, c: &eda_model::Component) -> bool {
+        self.starts.contains_key(&c.sheet_id)
+            && self.selected.as_ref().is_none_or(|ids| ids.contains(&c.id))
+    }
+    pub fn eligible(&self, s: &ProjectState) -> HashSet<Id> {
+        let blocked: HashSet<_> = s
+            .schematic
+            .components
+            .iter()
+            .filter(|c| !self.includes(c) || c.part_options.locked)
+            .map(|c| c.physical_id())
+            .collect();
+        s.schematic
+            .components
+            .iter()
+            .map(|c| c.physical_id())
+            .filter(|id| !blocked.contains(id))
+            .collect()
+    }
+    pub fn reference(&self, s: &ProjectState, c: &eda_model::Component) -> (i128, i128) {
+        let pos = |p: eda_model::Point| {
+            let q = crate::geometry::rotate(p, c.rotation, c.mirrored);
+            (
+                i128::from(q.x) + i128::from(c.position.x),
+                i128::from(q.y) + i128::from(c.position.y),
+            )
+        };
+        if self.designator
+            && let Some(offset) = c.part_options.designator_offset
+        {
+            return pos(offset);
+        }
+        let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == c.symbol_id) else {
+            return pos(Default::default());
+        };
+        let corners = crate::alignment::symbol_body_corners(sym).map(pos);
+        let xs = corners.map(|p| p.0);
+        let ys = corners.map(|p| p.1);
+        let x = *xs.iter().min().unwrap();
+        let y = *ys.iter().min().unwrap();
+        if self.designator {
+            (x, y)
+        } else {
+            (
+                (x + xs.iter().max().unwrap()) / 2,
+                (y + ys.iter().max().unwrap()) / 2,
+            )
+        }
+    }
+    pub fn preview(&self, s: &ProjectState) -> Result<ProjectState, crate::EngineError> {
+        let mut next = s.clone();
+        self.apply(&mut next)?;
+        Ok(next)
+    }
+    pub(crate) fn apply(&self, s: &mut ProjectState) -> Result<Vec<Id>, crate::EngineError> {
+        use crate::EngineError;
+        if self.starts.is_empty()
+            || self
+                .starts
+                .iter()
+                .any(|(id, start)| *start == 0 || !s.schematic.sheets.iter().any(|v| v.id == *id))
+        {
+            return Err(EngineError::InvalidGeometry);
+        }
+        let eligible = self.eligible(s);
+        let mut package_locks = HashMap::new();
+        for (&id, &(reference, part)) in &self.locks {
+            let c = s
+                .schematic
+                .components
+                .iter_mut()
+                .find(|c| c.id == id)
+                .ok_or(EngineError::UnknownId)?;
+            if !eligible.contains(&c.physical_id())
+                || package_locks
+                    .insert(c.physical_id(), reference)
+                    .is_some_and(|old| old != reference)
+            {
+                return Err(EngineError::LibraryImport(
+                    "Conflicting or excluded lock change".into(),
+                ));
+            }
+            c.part_options.lock_part = part;
+        }
+        let mut ids = Vec::new();
+        for c in &mut s.schematic.components {
+            if let Some(&lock) = package_locks.get(&c.physical_id()) {
+                c.part_options.lock_designator = lock;
+                ids.push(c.id);
+            }
+        }
+        if self.pack {
+            let rows = crate::multipart::packing_review(s, self);
+            if rows.is_empty() {
+                return Err(EngineError::LibraryImport("No safe package completion. Check excluded siblings, locks, supply pins, PartId and available units.".into()));
+            }
+            ids.extend(crate::multipart::apply_packing(s, rows)?);
+        } else {
+            let names: HashMap<_, _> = plan_review(s, self)
+                .into_iter()
+                .map(|r| {
+                    (
+                        s.schematic
+                            .components
+                            .iter()
+                            .find(|c| c.id == r.component_id)
+                            .unwrap()
+                            .physical_id(),
+                        r.proposed,
+                    )
+                })
+                .collect();
+            for c in &mut s.schematic.components {
+                if let Some(name) = names.get(&c.physical_id()) {
+                    c.designator.clone_from(name);
+                    ids.push(c.id);
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+    pub fn validate(&self, s: &ProjectState) -> Result<(), crate::EngineError> {
+        let next = self.preview(s)?;
+        eda_format::project_io::validate_project(&next)
+            .map_err(|e| crate::EngineError::LibraryImport(e.to_string()))?;
+        if !self.pack {
+            let mut names = HashMap::new();
+            for c in &next.schematic.components {
+                let name = c.designator.trim().to_lowercase();
+                if !name.is_empty()
+                    && !name.ends_with('?')
+                    && names
+                        .insert(name, c.physical_id())
+                        .is_some_and(|old| old != c.physical_id())
+                {
+                    return Err(crate::EngineError::LibraryImport(format!(
+                        "Duplicate {} · reset duplicates or revise scope and locks",
+                        c.designator
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 pub struct Annotation<'a> {
     pub component_id: Id,
@@ -40,20 +203,29 @@ pub fn plan(
     sheet: Option<Id>,
     options: Numbering,
 ) -> Vec<Annotation<'_>> {
-    let locked: HashSet<_> = state
-        .schematic
-        .components
-        .iter()
-        .filter(|c| c.part_options.lock_designator)
-        .map(|c| c.physical_id())
-        .collect();
-    let eligible: HashSet<_> = state
-        .schematic
-        .components
-        .iter()
-        .filter(|c| !locked.contains(&c.physical_id()) && sheet.is_none_or(|s| s == c.sheet_id))
-        .map(|c| c.physical_id())
-        .collect();
+    let review = Review {
+        numbering: options,
+        duplicates: reset_duplicates,
+        starts: state
+            .schematic
+            .sheets
+            .iter()
+            .filter(|s| sheet.is_none_or(|id| id == s.id))
+            .map(|s| (s.id, options.start))
+            .collect(),
+        ..Default::default()
+    };
+    plan_review(state, &review)
+}
+fn plan_review<'a>(state: &'a ProjectState, review: &Review) -> Vec<Annotation<'a>> {
+    let options = review.numbering;
+    let reset_duplicates = review.duplicates;
+    let mut eligible = review.eligible(state);
+    for c in &state.schematic.components {
+        if c.part_options.lock_designator {
+            eligible.remove(&c.physical_id());
+        }
+    }
     let mut components: Vec<_> = state.schematic.components.iter().collect();
     let pages: HashMap<_, _> = state
         .schematic
@@ -63,13 +235,14 @@ pub fn plan(
         .map(|(i, s)| (s.id, i))
         .collect();
     components.sort_by_key(|c| {
-        let p = c.position;
+        let (x, y) = review.reference(state, c);
+        let y = if review.upward { -y } else { y };
         (
             pages.get(&c.sheet_id).copied(),
             if options.columns_first {
-                (p.x, p.y)
+                (x, y)
             } else {
-                (p.y, p.x)
+                (y, x)
             },
             c.id,
         )
@@ -123,8 +296,8 @@ pub fn plan(
             prefix
         };
         let number = counters
-            .entry(prefix.to_lowercase())
-            .or_insert(u64::from(options.start.max(1)) - 1);
+            .entry((c.sheet_id, prefix.to_lowercase()))
+            .or_insert(u64::from(review.starts[&c.sheet_id].max(1)) - 1);
         let proposed = loop {
             *number += 1;
             let name = format!("{prefix}{number}");

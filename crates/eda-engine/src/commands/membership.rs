@@ -610,6 +610,8 @@ impl Command {
             | Self::VaryComponents { .. }
             | Self::MoveJunction { .. }
             | Self::DeleteJunction { .. }
+            | Self::PlaceWithCaptions { .. }
+            | Self::ReviewAnnotation { .. }
             | Self::AnnotateSchematic { .. }
             | Self::BreakWire { .. }
             | Self::SetComponentValues { .. }
@@ -624,6 +626,7 @@ impl Command {
             | Self::SwapPackageUnits { .. }
             | Self::SetComponentUnit { .. }
             | Self::SetComponent { .. }
+            | Self::OrientSchematicSelection { .. }
             | Self::RepositionSchematicSelection { .. }
             | Self::PasteSchematicSelection { .. }
             | Self::TransformSchematicComponent { .. }
@@ -734,7 +737,8 @@ impl Command {
             | Self::PutGeneric { .. }
             | Self::ImportLibraryPart { .. }
             | Self::UpdateLibraryUnits { .. } => &[SymbolLibrary],
-            Self::StageBoardGateSwap { .. }
+            Self::InteractiveGateSwap { .. }
+            | Self::StageBoardGateSwap { .. }
             | Self::ResolveBoardGateSwap { .. }
             | Self::ApplyEco { .. } => &[Schematic, Pcb],
         })

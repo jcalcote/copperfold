@@ -327,3 +327,260 @@ fn wired_sheet_interfaces_follow_the_selected_sheet_only() {
     assert_eq!(sym.entries[0].position, Point::new(5_000_000, 8_000_000));
     assert!(joined(engine.snapshot()));
 }
+#[test]
+fn locked_cut_is_atomic_and_caption_settings_survive_native_save() {
+    let s = project();
+    let ids = branch(&s);
+    let block = Block::capture(&s, &ids).unwrap();
+    assert_eq!(
+        (
+            block.components.len(),
+            block.labels.len(),
+            block.wires.len(),
+            block.bindings.len()
+        ),
+        (2, 1, 1, 4)
+    );
+    let c = &block.components[0];
+    let mut options = c.part_options.clone();
+    options.locked = true;
+    options.hide_value = true;
+    options.comment = Some("review".into());
+    options.hide_comment = true;
+    options.lock_designator = true;
+    let mut e = Engine::new(s);
+    let tx = e
+        .execute(
+            e.revision(),
+            Command::SetPartOptions {
+                component_id: c.id,
+                options: options.clone(),
+            },
+        )
+        .unwrap();
+    let old = e.snapshot().clone();
+    let doc = eda_format::model_codec::encode_schematic(&old.schematic).unwrap();
+    let read = eda_format::model_codec::decode_schematic(&doc).unwrap();
+    assert_eq!(
+        read.components
+            .iter()
+            .find(|p| p.id == c.id)
+            .unwrap()
+            .part_options,
+        options
+    );
+    let mut reopened = read
+        .components
+        .iter()
+        .find(|p| p.id == c.id)
+        .unwrap()
+        .part_options
+        .clone();
+    assert_eq!(reopened.visible_comment(), None);
+    reopened.hide_comment = false;
+    assert_eq!(reopened.visible_comment(), Some("review"));
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::DeleteSchematicSelection {
+                object_ids: ids.clone()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.snapshot(), &old);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: tx.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    let tx = e
+        .execute(
+            e.revision(),
+            Command::DeleteSchematicSelection {
+                object_ids: ids.clone(),
+            },
+        )
+        .unwrap();
+    assert!(Block::capture(e.snapshot(), &ids).is_err());
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: tx.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(Block::capture(e.snapshot(), &ids).unwrap(), block);
+}
+#[test]
+fn align_does_not_drag_wire_endpoints() {
+    use eda_engine::alignment::{Arrangement, Axis};
+    let s = project();
+    let parts = Block::capture(&s, &branch(&s)).unwrap().components;
+    let arrangement = Arrangement {
+        document_id: s.schematic.id,
+        component_ids: parts.iter().map(|c| c.id).collect(),
+        reference: Some(parts[0].id),
+        horizontal: Axis::Minimum,
+        vertical: Axis::Minimum,
+        grid: 100,
+        drag_copper: false,
+    };
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), Command::ArrangeComponents { arrangement })
+        .unwrap();
+    assert_ne!(e.snapshot().schematic.components, s.schematic.components);
+    assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+}
+
+#[test]
+fn review_changes_reference_order_and_rejects_duplicate_and_stale_lists() {
+    use eda_engine::annotation::{Numbering, Review};
+    let mut s = project();
+    let mut caps = s
+        .schematic
+        .components
+        .iter_mut()
+        .filter(|p| p.designator.starts_with('C'));
+    let first = caps.next().unwrap();
+    let second = caps.next().unwrap();
+    let third = caps.next().unwrap();
+    first.designator = "C1".into();
+    second.designator = "C1".into();
+    third.designator = "C?".into();
+    first.position = Point::new(1_000_000, 0);
+    second.position = Point::new(2_000_000, 1_000_000);
+    third.position = Point::new(3_000_000, 2_000_000);
+    first.mirrored = true;
+    first.rotation = 0;
+    first.part_options.designator_offset = Some(Point::new(-10_000_000, 10_000_000));
+    let id = first.id;
+    let mut r = Review {
+        starts: [(first.sheet_id, 1)].into(),
+        ..Default::default()
+    };
+    assert!(r.validate(&s).is_err());
+    r.duplicates = true;
+    r.validate(&s).unwrap();
+    let mut preview = r
+        .preview(&s)
+        .unwrap()
+        .schematic
+        .components
+        .into_iter()
+        .filter(|p| p.designator.starts_with('C'))
+        .map(|p| p.designator)
+        .collect::<Vec<_>>();
+    preview.sort();
+    assert_eq!(preview, ["C1", "C2", "C3"]);
+    r.numbering = Numbering {
+        renumber: true,
+        ..Default::default()
+    };
+    r.designator = true;
+    let get = |r: &Review| {
+        r.preview(&s)
+            .unwrap()
+            .schematic
+            .components
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .designator
+    };
+    assert_eq!(get(&r), "C3");
+    r.upward = true;
+    assert_eq!(get(&r), "C1");
+    r.numbering.columns_first = true;
+    assert_eq!(get(&r), "C3");
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    let command = Command::ReviewAnnotation {
+        review: Box::new(r),
+    };
+    let tx = e.execute(rev, command.clone()).unwrap();
+    assert!(e.execute(rev, command).is_err());
+    assert_eq!(e.snapshot().pcb, s.pcb);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: tx.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().schematic.components, s.schematic.components);
+}
+
+#[test]
+fn only_portable_wire_copies_can_cross_projects() {
+    let s = project();
+    let ids = [s.schematic.wires[0].id];
+    let mut other = s.clone();
+    other.manifest.id = Id::new_v4();
+    let before = other.clone();
+    let sheet = other.schematic.sheets[0].id;
+    let b = Block::capture(&s, &ids).unwrap();
+    let t = Transform {
+        anchor: b.anchor().unwrap(),
+        destination: Point::new(200000, 200000),
+        rotation: 0,
+    };
+    assert!(b.paste(&mut other, sheet, t, true).is_err());
+    assert_eq!(other, before);
+    Block::snippet(&s, &ids)
+        .unwrap()
+        .paste(&mut other, sheet, t, true)
+        .unwrap();
+    assert_eq!(
+        other.schematic.wires.len(),
+        before.schematic.wires.len() + 1
+    );
+}
+
+#[test]
+fn mirror_drag_reflects_wired_branch_and_undo_restores_every_member() {
+    use eda_engine::schematic_selection::OrientedTransform;
+    let s = project();
+    let ids = branch(&s);
+    let b = Block::capture(&s, &ids).unwrap();
+    let anchor = b.anchor().unwrap();
+    let t = Transform {
+        anchor,
+        destination: Point::new(anchor.x + 3_149_600, anchor.y),
+        rotation: 0,
+    };
+    let mut engine = Engine::new(s.clone());
+    let result = engine
+        .execute(
+            engine.revision(),
+            Command::OrientSchematicSelection {
+                object_ids: ids.clone(),
+                transform: OrientedTransform {
+                    transform: t,
+                    mirrored: true,
+                    alternate_bend: true,
+                },
+                keep_connections: true,
+            },
+        )
+        .unwrap();
+    let after = Block::capture(engine.snapshot(), &ids).unwrap();
+    for (old, new) in b.components.iter().zip(&after.components) {
+        assert_ne!(new.mirrored, old.mirrored);
+        assert_eq!(new.position.x, t.destination.x + anchor.x - old.position.x);
+    }
+    assert_eq!(branch(engine.snapshot()), ids);
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    let mut restored = engine.snapshot().schematic.clone();
+    restored.revision = s.schematic.revision;
+    assert_eq!(s.schematic, restored);
+}

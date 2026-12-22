@@ -449,6 +449,9 @@ impl DesktopApp {
                 bus_id: Some(id), ..
             } => self.wire_allowed(*id),
             DeleteSchematicSelection { object_ids: ids }
+            | OrientSchematicSelection {
+                object_ids: ids, ..
+            }
             | RepositionSchematicSelection {
                 object_ids: ids, ..
             }

@@ -15,6 +15,7 @@ pub enum SchematicWiring {
     Move,
     Drag,
     AlternateBend,
+    FreeDrag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -52,6 +53,11 @@ pub fn set_text_position(
                 .iter_mut()
                 .find(|c| c.id == id)
                 .ok_or(EngineError::UnknownId)?;
+            if c.part_options.locked {
+                return Err(EngineError::LibraryImport(
+                    "Unlock component before editing captions".into(),
+                ));
+            }
             let slot = if field == CaptionField::Designator {
                 &mut c.part_options.designator_offset
             } else {
@@ -337,6 +343,17 @@ pub enum Command {
         rule_id: String,
         mode: crate::reporting::ReportMode,
     },
+    PlaceWithCaptions {
+        placement: Box<Command>,
+        hide_designator: bool,
+        hide_value: bool,
+        #[serde(default)]
+        hide_comment: bool,
+        comment: Option<String>,
+    },
+    ReviewAnnotation {
+        review: Box<crate::annotation::Review>,
+    },
     AnnotateSchematic {
         #[serde(default)]
         numbering: crate::annotation::Numbering,
@@ -540,6 +557,10 @@ pub enum Command {
         sheet_id: Option<Id>,
         strict_matching: bool,
     },
+    InteractiveGateSwap {
+        first: Id,
+        second: Id,
+    },
     StageBoardGateSwap {
         first: Id,
         second: Id,
@@ -566,6 +587,11 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         footprint_id: Option<Option<Id>>,
+    },
+    OrientSchematicSelection {
+        object_ids: Vec<Id>,
+        transform: crate::schematic_selection::OrientedTransform,
+        keep_connections: bool,
     },
     RepositionSchematicSelection {
         object_ids: Vec<Id>,
@@ -1547,7 +1573,8 @@ impl Engine {
         });
         let cleanup = matches!(
             &command,
-            Command::RepositionSchematicSelection { .. }
+            Command::OrientSchematicSelection { .. }
+                | Command::RepositionSchematicSelection { .. }
                 | Command::TransformSchematicComponent { .. }
                 | Command::MoveSchematicComponent { .. }
                 | Command::MoveJunction { .. }
@@ -2253,6 +2280,11 @@ pub fn transform_component_with_options(
         .iter()
         .find(|symbol| symbol.id == component.symbol_id)
         .ok_or(EngineError::MissingLibraryObject)?;
+    if component.part_options.locked {
+        return Err(EngineError::LibraryImport(
+            "Unlock component before moving".into(),
+        ));
+    }
     let mut moved_pins = std::collections::HashMap::new();
     for pin in &symbol.pins {
         let from = translated_pin(
@@ -2454,7 +2486,7 @@ fn refit_pins(
                 } else {
                     bend
                 };
-                if bend != a && bend != b {
+                if wiring != SchematicWiring::FreeDrag && bend != a && bend != b {
                     vertices.push(bend);
                 }
             }
@@ -2463,7 +2495,7 @@ fn refit_pins(
         wire.vertices = vertices;
         changed.push(wire.id);
     }
-    if wiring != SchematicWiring::AlternateBend {
+    if wiring == SchematicWiring::Drag {
         reflow_parallel_pin_wires(state, attachments, sheet_id, snap_grid_native);
     }
     // Moving a pin out and back can create collinear detours. Drop those only
@@ -2786,7 +2818,58 @@ fn apply_with_binding(
     optimize_wires: bool,
     bind: bool,
 ) -> Result<ApplyEffects, EngineError> {
+    let targets: &[Id] = match &command {
+        Command::DeleteSchematicSelection { object_ids }
+        | Command::OrientSchematicSelection { object_ids, .. }
+        | Command::RepositionSchematicSelection { object_ids, .. }
+        | Command::SetComponentValues {
+            component_ids: object_ids,
+            ..
+        } => object_ids,
+        Command::DeleteSchematicComponent { component_id }
+        | Command::SetComponentUnit { component_id, .. } => std::slice::from_ref(component_id),
+        _ => &[],
+    };
+    if !targets.is_empty()
+        && state
+            .schematic
+            .components
+            .iter()
+            .any(|c| c.part_options.locked && targets.contains(&c.id))
+    {
+        return Err(EngineError::LibraryImport(
+            "Unlock all selected components first".into(),
+        ));
+    }
     match command {
+        Command::PlaceWithCaptions {
+            placement,
+            hide_designator,
+            hide_value,
+            hide_comment,
+            comment,
+        } => {
+            if !matches!(
+                *placement,
+                Command::AddComponent { .. }
+                    | Command::PlaceLibrarySnapshot { .. }
+                    | Command::PutGeneric { .. }
+                    | Command::UseRevision { .. }
+            ) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let n = state.schematic.components.len();
+            let effects = apply_with_binding(state, *placement, optimize_wires, bind)?;
+            if state.schematic.components.len() != n + 1 {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let opts = &mut state.schematic.components[n].part_options;
+            opts.hide_designator = hide_designator;
+            opts.hide_value = hide_value;
+            opts.hide_comment = hide_comment;
+            opts.comment = comment;
+            Ok(effects)
+        }
         Command::PlaceSheetInstance {
             parent,
             child,
@@ -3450,11 +3533,25 @@ fn apply_with_binding(
             crate::reporting::set(&mut state.manifest, &rule_id, mode)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
+        Command::ReviewAnnotation { review } => {
+            review.validate(state)?;
+            let ids = review.apply(state)?;
+            if ids.is_empty() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            Ok((ids, vec![state.schematic.id], vec![]))
+        }
         Command::AnnotateSchematic {
             numbering,
             reset_duplicates,
             sheet_id,
         } => {
+            if sheet_id.is_some_and(|id| !state.schematic.sheets.iter().any(|s| s.id == id)) {
+                return Err(EngineError::UnknownId);
+            }
+            if numbering.start == 0 {
+                return Err(EngineError::InvalidGeometry);
+            }
             let edits: std::collections::HashMap<_, _> =
                 crate::annotation::plan(state, reset_duplicates, sheet_id, numbering)
                     .into_iter()
@@ -3850,6 +3947,16 @@ fn apply_with_binding(
                         .ok_or(EngineError::UnknownId)
                 })
                 .collect::<Result<_, _>>()?;
+            if state
+                .schematic
+                .components
+                .iter()
+                .any(|c| c.part_options.locked && packages.contains(&c.physical_id()))
+            {
+                return Err(EngineError::LibraryImport(
+                    "A package member is locked".into(),
+                ));
+            }
             let ids = state
                 .schematic
                 .components
@@ -4264,6 +4371,12 @@ fn apply_with_binding(
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
             part_options.no_connect.clear();
+            part_options.locked = false;
+            part_options.swap_groups = None;
+            part_options.comment = None;
+            part_options.hide_comment = false;
+            part_options.hide_designator = false;
+            part_options.hide_value = false;
             part_options.designator_offset = None;
             part_options.value_offset = None;
             part_options.lock_part = locked_by_default;
@@ -4371,6 +4484,12 @@ fn apply_with_binding(
             c.part_options
                 .no_connect
                 .retain(|n| options.no_connect.contains(n));
+            c.part_options.locked = options.locked;
+            c.part_options.hide_designator = options.hide_designator;
+            c.part_options.hide_value = options.hide_value;
+            c.part_options.comment = options.comment;
+            c.part_options.hide_comment = options.hide_comment;
+            c.part_options.lock_designator = options.lock_designator;
             if c.package_id.is_none() {
                 return Ok((vec![component_id], vec![state.schematic.id], vec![]));
             }
@@ -4393,22 +4512,17 @@ fn apply_with_binding(
             sheet_id,
             strict_matching,
         } => {
-            let rows = crate::multipart::packing(state, sheet_id, strict_matching);
-            let mut changed = vec![];
-            for row in rows {
-                let index = state
-                    .schematic
-                    .components
-                    .iter()
-                    .position(|p| p.id == row.component_id)
-                    .ok_or(EngineError::UnknownId)?;
-                // Rebind pins before linking the occurrence to the chosen package.
-                changed.extend(crate::multipart::rebind(state, index, row.symbol_id)?);
-                let c = &mut state.schematic.components[index];
-                c.package_id = Some(row.package_id);
-                c.designator = row.designator;
+            if sheet_id.is_some_and(|id| !state.schematic.sheets.iter().any(|s| s.id == id)) {
+                return Err(EngineError::UnknownId);
             }
+            let rows = crate::multipart::packing(state, sheet_id, strict_matching);
+            let changed = crate::multipart::apply_packing(state, rows)?;
             Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::InteractiveGateSwap { first, second } => {
+            crate::multipart::interactive_pads(state, first, second)?;
+            let changed = crate::multipart::stage_board_swap(state, first, second)?;
+            Ok((changed, vec![state.pcb.id], vec![]))
         }
         Command::StageBoardGateSwap { first, second } => {
             let changed = crate::multipart::stage_board_swap(state, first, second)?;
@@ -4474,6 +4588,8 @@ fn apply_with_binding(
             if a == b
                 || left.package_id.is_none()
                 || left.package_id != right.package_id
+                || left.part_options.locked
+                || right.part_options.locked
                 || left.part_options.lock_part
                 || right.part_options.lock_part
                 || !crate::multipart::interchangeable(state, left.symbol_id, right.symbol_id)
@@ -4506,6 +4622,7 @@ fn apply_with_binding(
                 .ok_or(EngineError::MissingLibraryObject)?;
             let unit = symbol.unit.ok_or(EngineError::InvalidGeometry)?;
             if source.package_id.is_none()
+                || symbol.pins.is_empty()
                 || !state.symbols.symbols.iter().any(|s| {
                     s.id == source.symbol_id && s.unit.is_some_and(|u| u.family == unit.family)
                 })
@@ -4569,6 +4686,11 @@ fn apply_with_binding(
                 .iter_mut()
                 .filter(|c| c.physical_id() == package)
             {
+                if component.part_options.locked {
+                    return Err(EngineError::LibraryImport(
+                        "Unlock component before editing".into(),
+                    ));
+                }
                 if component.part_options.mechanical.is_some() && footprint_id.flatten().is_some() {
                     return Err(EngineError::InvalidGeometry);
                 }
@@ -4650,6 +4772,22 @@ fn apply_with_binding(
             }
             Ok((changed, vec![state.schematic.id], vec![]))
         }
+        Command::OrientSchematicSelection {
+            object_ids,
+            transform,
+            keep_connections,
+        } => Ok((
+            crate::schematic_selection::plan(
+                state,
+                &object_ids,
+                transform,
+                keep_connections,
+                DragOptions::on_sheet(optimize_wires),
+                None,
+            )?,
+            vec![state.schematic.id],
+            vec![],
+        )),
         Command::RepositionSchematicSelection {
             object_ids,
             transform,

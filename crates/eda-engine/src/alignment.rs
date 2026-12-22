@@ -188,6 +188,11 @@ impl Arrangement {
                 {
                     return Err(EngineError::InvalidGeometry);
                 }
+                if c.part_options.locked {
+                    return Err(EngineError::LibraryImport(
+                        "Unlock selection before alignment".into(),
+                    ));
+                }
                 let sym = defs
                     .get(&c.symbol_id)
                     .ok_or(EngineError::MissingLibraryObject)?;
@@ -278,16 +283,14 @@ impl Arrangement {
         let mut changed = Vec::new();
         for m in self.preview(s)?.into_iter().filter(|m| m.before != m.after) {
             if self.document_id != s.pcb.id {
-                let rotation = s
+                let c = s
                     .schematic
                     .components
-                    .iter()
+                    .iter_mut()
                     .find(|c| c.id == m.id)
-                    .unwrap()
-                    .rotation;
-                changed.extend(crate::commands::move_schematic_component_with_grid(
-                    s, m.id, m.after, rotation, self.grid,
-                )?);
+                    .ok_or(EngineError::UnknownId)?;
+                c.position = m.after;
+                changed.push(c.id);
             } else if self.drag_copper {
                 changed.extend(crate::drag_component(s, m.id, m.after)?);
             } else {

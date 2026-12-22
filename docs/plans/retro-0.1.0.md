@@ -116,6 +116,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-04-parts.md) and [review](../verification/retro-04-parts.md). Baseline 2ccbe91. Design approved at 5911cb95 after D1–D6 on d15f7c3a. IR1–8 independently closed, batch 43619761 passed combined gates. DC-038–044 track adjacent work. R05 next.
 
+## R05 · Edit and reuse a wired selection
+
+[Contract](../specs/retro-05-editing.md) and [review](../verification/retro-05-editing.md). Baseline 3dbe737. Design approved at 84889b4e after D1–7. IR1–6 independently closed on 6456e4a9. Combined gates passed. R06 next. Carry D6 Components Cut Wires to R06 and PCB arrange_components to R10.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

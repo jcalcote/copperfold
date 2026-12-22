@@ -597,6 +597,43 @@ fn shared_pin_conflicts_and_declared_hidden_supplies_follow_the_physical_pad() {
             },
         );
     }
+    let mut separate = e.snapshot().clone();
+    let unit = separate
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == b.id)
+        .unwrap();
+    unit.package_id = Some(eda_model::Id::new_v4());
+    unit.designator = "U?".into();
+    let mut split = Engine::new(separate.clone());
+    let review = eda_engine::annotation::Review {
+        pack: true,
+        starts: [(a.sheet_id, 1)].into(),
+        ..Default::default()
+    };
+    assert!(
+        review
+            .validate(&separate)
+            .unwrap_err()
+            .to_string()
+            .contains("shared pin 7")
+    );
+    let rev = split.revision();
+    for command in [
+        Command::ReviewAnnotation {
+            review: Box::new(review),
+        },
+        Command::PackComponents {
+            sheet_id: None,
+            strict_matching: false,
+        },
+    ] {
+        assert!(split.execute(rev, command).is_err());
+        assert_eq!(split.snapshot(), &separate);
+        assert_eq!(split.revision(), rev);
+        assert!(split.undo_tip().is_none());
+    }
     let findings = checks::erc(e.snapshot());
     assert!(
         findings
@@ -857,4 +894,223 @@ fn editing_an_occupied_gate_cannot_change_pad_mapping_or_consume_redo() {
         assert_eq!(engine.redo_tip(), Some(transaction_id));
     }
     apply(&mut engine, Command::Redo { transaction_id });
+}
+
+#[test]
+fn manual_swapping_requires_configuration_and_unrouted_sibling_pins() {
+    use eda_engine::signals::Action;
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let b_symbol = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    let b = put(&mut e, b_symbol.id, a.package_id, "U1");
+    for (c, sym, net) in [(&a, &part.symbol, "OUT_A"), (&b, b_symbol, "OUT_B")] {
+        let p = sym
+            .pins
+            .iter()
+            .find(|p| p.number == "1" || p.number == "4")
+            .unwrap()
+            .position;
+        apply(
+            &mut e,
+            Command::PlaceNetLabel {
+                sheet_id: c.sheet_id,
+                position: at(c.position.x + p.x, c.position.y + p.y),
+                name: net.into(),
+            },
+        );
+    }
+    for (c, sym, pin, net) in [
+        (&a, &part.symbol, "2", "SAME"),
+        (&a, &part.symbol, "3", "SAME"),
+        (&b, b_symbol, "5", "TEST"),
+        (&b, b_symbol, "6", "OTHER"),
+    ] {
+        let p = sym.pins.iter().find(|p| p.number == pin).unwrap().position;
+        apply(
+            &mut e,
+            Command::PlaceNetLabel {
+                sheet_id: c.sheet_id,
+                position: at(c.position.x + p.x, c.position.y + p.y),
+                name: net.into(),
+            },
+        );
+    }
+    transfer(&mut e);
+    let board = e.snapshot().pcb.components[0].id;
+    let swap = || Command::InteractiveGateSwap {
+        first: a.id,
+        second: b.id,
+    };
+    assert!(e.execute(e.revision(), swap()).is_err());
+    for (c, sym) in [(&a, &part.symbol), (&b, b_symbol)] {
+        let mut g = eda_model::signals::SwapGroups {
+            part: "NOR".into(),
+            ..Default::default()
+        };
+        for p in &sym.pins {
+            g.pins.entry(p.id).or_default().sequence = format!("{}:{}", p.position.x, p.position.y);
+        }
+        apply(
+            &mut e,
+            Command::SignalTools {
+                spec: Action::SwapGroups {
+                    symbol: sym.id,
+                    instance: Some(c.id),
+                    groups: Some(g),
+                },
+            },
+        );
+    }
+    assert!(e.execute(e.revision(), swap()).is_err());
+    apply(
+        &mut e,
+        Command::SignalTools {
+            spec: Action::EnableSwapping {
+                component: board,
+                enabled: true,
+            },
+        },
+    );
+    let mut overlap = e.snapshot().clone();
+    let fp = overlap
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.pads.len() == 14)
+        .unwrap();
+    let p = fp.pads.iter().find(|p| p.number == "2").unwrap().position;
+    fp.pads
+        .iter_mut()
+        .find(|p| p.number == "3")
+        .unwrap()
+        .position = p;
+    let mut invalid = Engine::new(overlap.clone());
+    for cmd in [
+        swap(),
+        Command::StageBoardGateSwap {
+            first: a.id,
+            second: b.id,
+        },
+    ] {
+        let rev = invalid.revision();
+        assert!(invalid.execute(rev, cmd).is_err());
+        assert_eq!(invalid.snapshot(), &overlap);
+        assert_eq!(invalid.revision(), rev);
+    }
+    let mut routed = e.snapshot().clone();
+    let pad = routed.pcb.pads.iter().find(|p| p.number == "5").unwrap();
+    let center = eda_engine::geometry::lands(&routed)
+        .iter()
+        .find(|v| v.object_id == pad.id)
+        .unwrap()
+        .shape
+        .center();
+    routed.pcb.tracks.push(eda_model::Track {
+        id: eda_model::Id::new_v4(),
+        net_id: routed.pcb.nets[0].id,
+        layer: eda_model::Layer::TopCopper,
+        width: 50000,
+        locked: false,
+        vertices: vec![center, Point::new(center.x + 120000, center.y)],
+    });
+    let mut blocked = Engine::new(routed.clone());
+    assert!(blocked.execute(blocked.revision(), swap()).is_err());
+    assert_eq!(&routed, blocked.snapshot());
+    apply(&mut e, swap());
+    assert!(e.snapshot().pcb.components[0].pending_gate_swap.is_some());
+    apply(
+        &mut e,
+        Command::ResolveBoardGateSwap {
+            board_component_id: board,
+            back_annotate: true,
+        },
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+}
+
+#[test]
+fn reviewed_pack_preserves_excluded_siblings_and_part_locks() {
+    use eda_engine::annotation::Review;
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let copy = put(&mut e, part.symbol.id, None, "U?");
+    let mut r = Review {
+        pack: true,
+        starts: [(a.sheet_id, 1)].into(),
+        ..Default::default()
+    };
+    assert!(r.preview(e.snapshot()).is_err());
+    r.replace = true;
+    r.strict = true;
+    assert!(r.preview(e.snapshot()).is_err());
+    r.strict = false;
+    r.locks.insert(copy.id, (false, true));
+    assert!(r.preview(e.snapshot()).is_err());
+    r.locks.clear();
+    let packed = r.preview(e.snapshot()).unwrap();
+    assert_eq!(packed.schematic.components[1].package_id, a.package_id);
+    let stale = e.revision();
+    let cmd = || Command::ReviewAnnotation {
+        review: Box::new(r.clone()),
+    };
+    apply(&mut e, cmd());
+    assert!(e.execute(stale, cmd()).is_err());
+    let tx = e.undo_tip().unwrap();
+    apply(&mut e, Command::Undo { transaction_id: tx });
+    assert_eq!(
+        e.snapshot().schematic.components[1].package_id,
+        copy.package_id
+    );
+    let power = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.unwrap().number == 5)
+        .unwrap();
+    let supply = put(&mut e, power.id, a.package_id, "U1");
+    assert!(r.preview(e.snapshot()).is_err());
+    apply(
+        &mut e,
+        Command::AddChildSheet {
+            parent: a.sheet_id,
+            name: "Supply".into(),
+            position: at(0, 0),
+        },
+    );
+    let child = e.snapshot().schematic.sheets[1].id;
+    apply(
+        &mut e,
+        Command::TransferToSheet {
+            child,
+            objects: vec![supply.id],
+        },
+    );
+    assert!(r.preview(e.snapshot()).is_err());
+    r.pack = false;
+    r.numbering.renumber = true;
+    r.starts.insert(a.sheet_id, 5);
+    let preview = r.preview(e.snapshot()).unwrap();
+    assert_eq!(
+        preview
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == a.id)
+            .unwrap()
+            .designator,
+        "U1"
+    );
+    assert_eq!(
+        preview
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == copy.id)
+            .unwrap()
+            .designator,
+        "U5"
+    );
 }

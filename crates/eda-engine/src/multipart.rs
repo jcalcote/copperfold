@@ -100,6 +100,7 @@ pub fn interchangeable(s: &ProjectState, a: Id, b: Id) -> bool {
 }
 
 pub struct PackingChange {
+    pub lock_designator: bool,
     pub component_id: Id,
     pub package_id: Id,
     pub symbol_id: Id,
@@ -111,6 +112,25 @@ pub struct PackingChange {
 /// Fill numbered packages first. Keep intentionally grouped unannotated siblings
 /// together by treating each source package as one candidate for packing.
 pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<PackingChange> {
+    let review = crate::annotation::Review {
+        strict,
+        replace: true,
+        starts: state
+            .schematic
+            .sheets
+            .iter()
+            .filter(|s| sheet.is_none_or(|id| id == s.id))
+            .map(|s| (s.id, 1))
+            .collect(),
+        ..Default::default()
+    };
+    packing_review(state, &review)
+}
+pub fn packing_review(
+    state: &ProjectState,
+    review: &crate::annotation::Review,
+) -> Vec<PackingChange> {
+    let eligible = review.eligible(state);
     let symbols: HashMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
     let mut grouped = std::collections::BTreeMap::<_, Vec<_>>::new();
     for c in &state.schematic.components {
@@ -118,6 +138,10 @@ pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<Pac
             grouped.entry(id).or_default().push(c);
         }
     }
+    grouped.retain(|id, cs| {
+        eligible.contains(id)
+            && (!review.per_sheet || cs.iter().all(|p| p.sheet_id == cs[0].sheet_id))
+    });
     let mut dest: Vec<_> = grouped
         .iter()
         .filter(|(_, cs)| !cs[0].designator.ends_with('?') && !cs[0].designator.is_empty())
@@ -137,18 +161,18 @@ pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<Pac
         .values()
         .filter(|cs| cs[0].designator.ends_with('?') || cs[0].designator.is_empty())
     {
-        if members
-            .iter()
-            .any(|c| c.part_options.lock_designator || sheet.is_some_and(|s| s != c.sheet_id))
-        {
+        if members.iter().any(|c| c.part_options.lock_designator) {
             continue;
         }
         let first = members[0];
         for (target, owner, used) in &mut dest {
-            if owner.footprint_id != first.footprint_id
+            if review.per_sheet && owner.sheet_id != first.sheet_id
+                || owner.footprint_id != first.footprint_id
+                || owner.part_options.dnp != first.part_options.dnp
+                || owner.part_options.exclude_from_bom != first.part_options.exclude_from_bom
                 || owner.value != first.value
                 || owner.part_options.matching_id != first.part_options.matching_id
-                || strict && first.part_options.matching_id.is_empty()
+                || review.strict && first.part_options.matching_id.trim().is_empty()
             {
                 continue;
             }
@@ -158,6 +182,28 @@ pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<Pac
                 .values()
                 .any(|v| v.parts.get(&owner.physical_id()) != v.parts.get(&first.physical_id()))
             {
+                continue;
+            }
+            // A distinct power section may only be combined if its
+            // supply pins are actually connected or explicitly implicit.
+            let floating = grouped[target].iter().chain(members).any(|c| {
+                symbols.get(&c.symbol_id).is_some_and(|sym| {
+                    sym.pins.iter().any(|p| {
+                        matches!(
+                            p.electrical_type,
+                            eda_model::schematic::ElectricalType::PowerInput
+                                | eda_model::schematic::ElectricalType::PowerOutput
+                        ) && p.hidden_net.is_none()
+                            && !crate::connectivity::compile(state).iter().any(|n| {
+                                (!n.names.is_empty() || n.pins.len() > 1)
+                                    && n.pins
+                                        .iter()
+                                        .any(|v| v.component_id == c.id && v.symbol_pin_id == p.id)
+                            })
+                    })
+                })
+            });
+            if floating {
                 continue;
             }
             let mut slots = used.clone();
@@ -176,7 +222,7 @@ pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<Pac
                 }
                 let sym = if !slots.iter().any(|s| s.overlaps_unit(src)) {
                     Some(*src)
-                } else if c.part_options.lock_part {
+                } else if c.part_options.lock_part || !review.replace {
                     None
                 } else {
                     state
@@ -190,8 +236,23 @@ pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<Pac
                         .min_by_key(|s| s.unit.unwrap().number)
                 };
                 let Some(sym) = sym else { break };
+                // Never move a power terminal to a different physical pin.
+                if sym.id != src.id
+                    && src.pins.iter().any(|p| {
+                        p.shared
+                            || p.hidden_net.is_some()
+                            || matches!(
+                                p.electrical_type,
+                                eda_model::schematic::ElectricalType::PowerInput
+                                    | eda_model::schematic::ElectricalType::PowerOutput
+                            )
+                    })
+                {
+                    break;
+                }
                 slots.push(sym);
                 plan.push(PackingChange {
+                    lock_designator: owner.part_options.lock_designator,
                     component_id: c.id,
                     package_id: *target,
                     symbol_id: sym.id,
@@ -216,6 +277,84 @@ pub fn packing(state: &ProjectState, sheet: Option<Id>, strict: bool) -> Vec<Pac
         ));
     }
     changes
+}
+
+/// Compare the nets of physical pins before the compiler joins the new
+/// siblings. This also distinguishes two separately wired unnamed islands.
+pub(crate) fn apply_packing(
+    state: &mut ProjectState,
+    rows: Vec<PackingChange>,
+) -> Result<Vec<Id>, EngineError> {
+    let plans: HashMap<_, _> = rows.iter().map(|r| (r.component_id, r)).collect();
+    let affected: HashSet<_> = rows.iter().map(|r| r.package_id).collect();
+    let symbols: HashMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
+    let parts: HashMap<_, _> = state
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.id, c))
+        .collect();
+    let mut destinations = HashMap::new();
+    for (i, net) in crate::connectivity::compile_islands(state, true)
+        .iter()
+        .enumerate()
+    {
+        for pin in &net.pins {
+            let c = parts[&pin.component_id];
+            let plan = plans.get(&c.id);
+            let target = plan.map_or(c.physical_id(), |r| r.package_id);
+            if !affected.contains(&target) {
+                continue;
+            }
+            let sym = symbols
+                .get(&c.symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let old = sym
+                .pins
+                .iter()
+                .find(|p| p.id == pin.symbol_pin_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let new = if let Some(row) = plan.filter(|r| r.symbol_id != c.symbol_id) {
+                symbols
+                    .get(&row.symbol_id)
+                    .and_then(|s| {
+                        s.pins.iter().find(|p| {
+                            p.position == old.position
+                                && p.name == old.name
+                                && p.electrical_type == old.electrical_type
+                        })
+                    })
+                    .ok_or(EngineError::MissingLibraryObject)?
+            } else {
+                old
+            };
+            for number in new.pad_numbers() {
+                if destinations
+                    .insert((target, number), i)
+                    .is_some_and(|other| other != i)
+                {
+                    return Err(EngineError::LibraryImport(format!(
+                        "Packing would join separate nets on shared pin {number}. Review package connections."
+                    )));
+                }
+            }
+        }
+    }
+    let mut changed = vec![];
+    for row in rows {
+        let index = state
+            .schematic
+            .components
+            .iter()
+            .position(|p| p.id == row.component_id)
+            .ok_or(EngineError::UnknownId)?;
+        changed.extend(rebind(state, index, row.symbol_id)?);
+        let c = &mut state.schematic.components[index];
+        c.package_id = Some(row.package_id);
+        c.part_options.lock_designator = row.lock_designator;
+        c.designator = row.designator;
+    }
+    Ok(changed)
 }
 
 /// Replace the unit definitions together so a pin can move between units without
@@ -333,6 +472,8 @@ fn gate_occurrences(
     if a.id == b.id
         || a.package_id.is_none()
         || a.package_id != b.package_id
+        || a.part_options.locked
+        || b.part_options.locked
         || a.part_options.lock_part
         || b.part_options.lock_part
         || !interchangeable(state, a.symbol_id, b.symbol_id)
@@ -414,6 +555,85 @@ pub(crate) fn check_board_assignments(
     Ok(())
 }
 
+// Reject even unassigned copper or an already-shorted island. Net-based
+// routing groups alone miss those physical contacts.
+fn isolated(state: &ProjectState, ids: &HashSet<Id>, allow_stubs: bool) -> Result<(), EngineError> {
+    let all = crate::geometry::copper(state);
+    let selected: Vec<_> = all.iter().filter(|p| ids.contains(&p.object_id)).collect();
+    if selected
+        .iter()
+        .map(|p| p.object_id)
+        .collect::<HashSet<_>>()
+        .len()
+        != ids.len()
+    {
+        return Err(EngineError::MissingLibraryObject);
+    }
+    if selected.iter().any(|p| {
+        all.iter().any(|q| {
+            p.object_id != q.object_id
+                && (!allow_stubs || !ids.contains(&q.object_id) || p.net_id != q.net_id)
+                && p.layers & q.layers != 0
+                && crate::geometry::separation(p.shape, q.shape) == 0.
+        })
+    }) || crate::fixed_copper::contacts(state, &selected, None)
+        .iter()
+        .any(|group| !group.is_disjoint(ids))
+    {
+        return Err(EngineError::Signal(
+            "Unroute all involved gate pins first. Check vias, fixed copper, planes and pours."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+/// One click target for every physical land, including stacked and repeated pads.
+pub fn interactive_pads(
+    state: &ProjectState,
+    first: Id,
+    second: Id,
+) -> Result<[Vec<Id>; 2], EngineError> {
+    let [a, b] = gate_occurrences(state, first, second)?;
+    let board = state
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.source_component_id == a.physical_id())
+        .ok_or(EngineError::UnknownId)?;
+    if board.swap_enabled != Some(true)
+        || board.pending_gate_swap.is_some()
+        || crate::signals::groups(state, a).is_none()
+    {
+        return Err(EngineError::Signal(
+            "Configure both part groups, enable PCB swapping and resolve pending swaps first"
+                .into(),
+        ));
+    }
+    crate::signals::check_gates(state, a, b)?;
+    check_board_assignments(state, first, second)?;
+    let mut ids = HashSet::new();
+    let mut pads = [vec![], vec![]];
+    for (slot, c) in pads.iter_mut().zip([a, b]) {
+        let sym = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .ok_or(EngineError::MissingLibraryObject)?;
+        for pin in &sym.pins {
+            for pad in board_terminals(state, board.id, c.id, pin.id, &pin.number)? {
+                if !ids.insert(pad.id) {
+                    return Err(EngineError::Signal(
+                        "Shared terminals cannot be swapped interactively".into(),
+                    ));
+                }
+                slot.push(pad.id);
+            }
+        }
+    }
+    isolated(state, &ids, false)?;
+    Ok(pads)
+}
 pub(crate) fn stage_board_swap(
     state: &mut ProjectState,
     first: Id,
@@ -509,6 +729,8 @@ pub(crate) fn stage_board_swap(
                 .map(|id| (id, target)),
         );
     }
+    let ids = moves.keys().chain(copper.keys()).copied().collect();
+    isolated(state, &ids, true)?;
     let mut changed = vec![board_id];
     for p in &mut state.pcb.pads {
         if let Some(net) = moves.get(&p.id) {
@@ -543,6 +765,8 @@ pub(crate) fn stage_board_swap(
             changed.push(id);
         }
     }
+    // Even touching pads with identical source nets can diverge after swap.
+    isolated(state, &ids, true)?;
     state
         .pcb
         .components

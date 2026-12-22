@@ -33,6 +33,9 @@ pub(super) struct Preferences {
     pub palette: Palette,
     pub reset_designators_on_paste: bool,
     pub numeric_unit_suffix: bool,
+    pub clipboard_reference: bool,
+    pub center_pickup: bool,
+    pub drag_orthogonal: bool,
     pub always_drag: bool,
     #[serde(alias = "iec_resistors")]
     pub iec_symbols: bool,
@@ -70,6 +73,9 @@ impl Default for Preferences {
             palette: Palette::default(),
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,
+            clipboard_reference: false,
+            center_pickup: false,
+            drag_orthogonal: true,
             always_drag: true,
             iec_symbols: false,
             optimize_wires: true,
@@ -522,6 +528,9 @@ impl Preferences {
             PreferencePage::Sheet => self.new_sheet = defaults.new_sheet,
             PreferencePage::Graphical => {
                 self.reset_designators_on_paste = defaults.reset_designators_on_paste;
+                self.clipboard_reference = defaults.clipboard_reference;
+                self.center_pickup = defaults.center_pickup;
+                self.drag_orthogonal = defaults.drag_orthogonal;
                 self.always_drag = defaults.always_drag;
                 self.iec_symbols = defaults.iec_symbols;
             }
@@ -667,6 +676,9 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                 });
                                 ui.weak("Applies across schematics. Override individual generics in Properties → Mode. Imported and custom artwork keep their library style.");
                                 ui.checkbox(&mut draft.always_drag, "Always Drag");
+                                ui.checkbox(&mut draft.drag_orthogonal,"Drag Orthogonal");
+                                ui.checkbox(&mut draft.center_pickup,"Always pick up component at center");
+                                ui.checkbox(&mut draft.clipboard_reference,"Clipboard Reference");
                                 ui.checkbox(
                                     &mut draft.reset_designators_on_paste,
                                     "Reset Parts Designators on Paste",

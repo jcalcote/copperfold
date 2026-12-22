@@ -12,7 +12,7 @@ pub(super) struct Selection {
     pub all_captions: bool,
     pub rectangle: Option<bool>,
     pub menu: Option<(bool, Pos2)>,
-    narrowed: Option<(Vec<Id>, Vec<Id>)>,
+    pub(super) narrowed: Option<(Vec<Id>, Vec<Id>)>,
     pub origin: Option<Pos2>,
     geometry: Option<(GeometryKey, PickGeometry)>,
     draft: Option<PropertyDraft>,
@@ -835,7 +835,8 @@ impl DesktopApp {
                 }
             }
             ui.label(label);
-            let locked = track_width && tracks.iter().any(|t| t.locked);
+            let locked = track_width && tracks.iter().any(|t| t.locked)
+                || parts.iter().any(|p| p.part_options.locked);
             let response = ui.add_enabled(
                 !locked,
                 egui::TextEdit::singleline(&mut draft.text).hint_text(if mixed {
@@ -867,6 +868,14 @@ impl DesktopApp {
                     }),
                 )
                 .clicked()
+                || (!track_width
+                    && !legend_width
+                    && !locked
+                    && changed
+                    && valid
+                    && !draft.conflicted
+                    && response.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 let command = if track_width {
                     Command::SetTrackWidths {

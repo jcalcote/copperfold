@@ -171,6 +171,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     s.unit
                         .filter(|u| {
                             u.family == unit.family
+                                && !s.pins.is_empty()
                                 && u.style == 1
                                 && !state.schematic.components.iter().any(|p| {
                                     p.package_id == Some(id)

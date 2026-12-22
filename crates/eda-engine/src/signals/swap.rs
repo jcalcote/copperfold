@@ -290,6 +290,7 @@ pub(crate) fn check_gates(s: &ProjectState, a: &Component, b: &Component) -> Res
             .ok_or_else(err)
     };
     let right = sym(b.symbol_id)?;
+    let mut keys = HashSet::new();
     for p in &sym(a.symbol_id)?.pins {
         let q = right
             .pins
@@ -301,7 +302,10 @@ pub(crate) fn check_gates(s: &ProjectState, a: &Component, b: &Component) -> Res
             })
             .ok_or_else(err)?;
         let key = &ga.pins.get(&p.id).ok_or_else(err)?.sequence;
-        if key.is_empty() || *key != gb.pins.get(&q.id).ok_or_else(err)?.sequence {
+        if key.trim().is_empty()
+            || !keys.insert(key)
+            || *key != gb.pins.get(&q.id).ok_or_else(err)?.sequence
+        {
             return Err(err());
         }
     }

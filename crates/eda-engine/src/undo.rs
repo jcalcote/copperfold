@@ -75,7 +75,8 @@ impl Command {
             Self::SetDrcWaiver { .. } => "Edit DRC waiver",
             Self::SetProjectParameters { .. } => "Set project parameters",
             Self::SetErcMode { .. } => "Set ERC mode",
-            Self::AnnotateSchematic { .. } => "Annotate schematic",
+            Self::PlaceWithCaptions { .. } => "Place component",
+            Self::ReviewAnnotation { .. } | Self::AnnotateSchematic { .. } => "Annotate schematic",
             Self::BreakWire { .. } => "Break wire",
             Self::MoveBoardEdge { .. } => "Move board edge",
             Self::CopperTools { .. } => "Manage copper",
@@ -123,12 +124,14 @@ impl Command {
             Self::SetSymbolMode { .. } => "Change symbol mode",
             Self::SetPartOptions { .. } => "Edit package annotation options",
             Self::PackComponents { .. } => "Pack schematic components",
-            Self::StageBoardGateSwap { .. } => "Swap PCB gates",
+            Self::InteractiveGateSwap { .. } | Self::StageBoardGateSwap { .. } => "Swap PCB gates",
             Self::ResolveBoardGateSwap { .. } => "Resolve board gate swap",
             Self::SwapPackageUnits { .. } => "Swap package gates",
             Self::SetComponentUnit { .. } => "Change schematic part",
             Self::SetComponent { .. } => "Edit component properties",
-            Self::RepositionSchematicSelection { .. } => "Reposition schematic selection",
+            Self::OrientSchematicSelection { .. } | Self::RepositionSchematicSelection { .. } => {
+                "Reposition schematic selection"
+            }
             Self::PasteSchematicSelection { .. } => "Paste schematic selection",
             Self::TransformSchematicComponent { .. } => "Transform schematic component",
             Self::MoveSchematicComponent { .. } => "Move schematic component",

@@ -913,3 +913,38 @@ fn physical_selection_keeps_junction_but_excludes_crossing_and_remote_alias() {
         .unwrap();
     assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
 }
+
+#[test]
+fn alternate_bend_changes_the_lead_but_keeps_both_endpoints() {
+    let mut s = sheet();
+    wire(&mut s, p(0, 0), p(20, 0));
+    let id = label(&mut s, p(0, 0));
+    let routed = |alternate_bend| {
+        let mut e = Engine::new(s.clone());
+        e.execute(
+            e.revision(),
+            Command::OrientSchematicSelection {
+                object_ids: vec![id],
+                keep_connections: true,
+                transform: eda_engine::schematic_selection::OrientedTransform {
+                    transform: Transform {
+                        anchor: p(0, 0),
+                        destination: p(1, 8),
+                        rotation: 0,
+                    },
+                    mirrored: false,
+                    alternate_bend,
+                },
+            },
+        )
+        .unwrap();
+        e.snapshot().schematic.wires[0].vertices.clone()
+    };
+    let regular = routed(false);
+    let alternate = routed(true);
+    assert_ne!(regular, alternate);
+    for path in [regular, alternate] {
+        assert_eq!(path.first(), Some(&p(1, 8)));
+        assert_eq!(path.last(), Some(&p(20, 0)));
+    }
+}

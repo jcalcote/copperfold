@@ -124,6 +124,7 @@ impl Dependencies {
 impl Block {
     pub fn snippet(s: &ProjectState, ids: &[Id]) -> Result<Self, EngineError> {
         let mut block = Self::capture(s, ids)?;
+        block.project_id = None;
         block.dependencies = Some(Box::new(Dependencies::collect(s, &block)?));
         Ok(block)
     }
@@ -153,6 +154,7 @@ impl Block {
                 "Snippet dependencies are incomplete or inconsistent".into(),
             ));
         }
+        self.project_id = Some(trial.manifest.id);
         let ids = self.paste(&mut trial, sheet, t, reset)?;
         *s = trial;
         Ok(ids)
