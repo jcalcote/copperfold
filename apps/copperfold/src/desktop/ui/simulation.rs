@@ -1,8 +1,11 @@
 use super::*;
 
 mod analysis;
+mod fields;
+mod files;
 mod markers;
 mod models;
+mod sources;
 #[derive(Clone, Copy, PartialEq)]
 enum ProbeTool {
     Voltage,
@@ -30,11 +33,14 @@ pub(super) struct Dashboard {
     file: PathBuf,
     setup: Setup,
     saved_setup: Setup,
+    fields: fields::Fields,
+    add_source: Option<bool>,
     parts: Catalog,
     revision: Option<ProjectRevision>,
     search: String,
     page: usize,
     message: String,
+    load_error: Option<String>,
     worker: Option<std::thread::JoinHandle<anyhow::Result<Plot>>>,
     plot: Option<Plot>,
     pass: usize,
@@ -46,6 +52,21 @@ pub(super) struct Dashboard {
     measured: String,
 }
 impl DesktopApp {
+    pub(super) fn simulation_key(&self, ui: &egui::Ui) -> bool {
+        ui.is_enabled()
+            && !self.closing()
+            && self.group.review.is_none()
+            && !self.new_project_open
+            && !self.import_wizard.open
+            && !self.show_project_options
+            && self.preferences_dialog.draft.is_none()
+            && self.component_editor.is_none()
+            && !self.library_busy()
+            && !ui.ctx().text_edit_focused()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ui.ctx())
+            && free::exact_key(ui, egui::Key::F9, |m| m.is_none())
+    }
     pub(super) fn simulation_window(&mut self, _ctx: &egui::Context) {
         if self.simulation.reveal {
             self.reveal(PanelTab::Simulation);
@@ -61,13 +82,20 @@ impl DesktopApp {
             if d.open || d.requested.is_some() {
                 self.status = "Add a schematic before simulation.".into();
             }
-            *d = Default::default();
+            d.invalidate();
+            d.parts.clear();
+            d.revision = None;
+            d.run = false;
             return;
         }
         if !d.initialized {
             d.file = self.client.record.manifest_path.with_extension("edasim");
-            if d.file.exists() {
-                d.read(d.file.clone());
+            d.setup.sources.clear();
+            d.saved_setup = d.setup.clone();
+            if d.file.try_exists().unwrap_or(true) {
+                let run = d.run;
+                let loaded = d.read(d.file.clone());
+                d.run = run && loaded;
             }
             d.initialized = true;
         }
@@ -89,6 +117,9 @@ impl DesktopApp {
             return;
         }
         d.focus_model();
+        if let Some(current) = d.add_source.take() {
+            d.append_source(current);
+        }
         if let Some(label) = d.locate.take() {
             let full = self
                 .documents
@@ -153,7 +184,7 @@ fn number(ui: &mut egui::Ui, name: &str, v: &mut f64) {
     }
 }
 fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
-    ui.label("Forward diode estimate · two points from the same temperature curve");
+    ui.label("Forward diode estimate at 27 °C · two points from the same temperature curve");
     let old = f.clone();
     ui.horizontal(|ui| {
         ui.label("Source / figure");
@@ -207,6 +238,11 @@ impl Dashboard {
                 self.reveal = true;
                 ui.close();
             }
+            if let Some(current) = Self::add_buttons(ui) {
+                self.add_source = Some(current);
+                self.reveal = true;
+                ui.close();
+            }
             self.probe_menu(ui, "Place Probe");
             if ui
                 .button(if self.hidden {
@@ -236,20 +272,13 @@ impl Dashboard {
         self.trace = 0;
         self.phase = false;
     }
-    fn read(&mut self, path: PathBuf) {
-        match sim::load(&path) {
-            Ok(s) => {
-                self.saved_setup = s.clone();
-                self.setup = s;
-                self.file_models.clear();
-                self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
-                self.hidden = false;
-                self.file = path;
-                self.invalidate();
-                self.page = 0;
-                self.message = "Setup loaded. Review scope and sources.".into();
-            }
-            Err(e) => self.message = format!("Cannot load setup · {e:#}"),
+    fn add_buttons(ui: &mut egui::Ui) -> Option<bool> {
+        if ui.button("Add Voltage").clicked() {
+            Some(false)
+        } else if ui.button("Add Current").clicked() {
+            Some(true)
+        } else {
+            None
         }
     }
     pub(super) fn contents(&mut self, ui: &mut egui::Ui) {
@@ -324,7 +353,7 @@ impl Dashboard {
                         .button(path.file_stem().unwrap_or_default().to_string_lossy())
                         .clicked()
                     {
-                        self.read(path);
+                        self.open_setup(path);
                         ui.close();
                     }
                 }
@@ -339,32 +368,21 @@ impl Dashboard {
                     )
                     .pick_file()
             {
-                self.read(p);
+                self.open_setup(p);
             }
-            if ui.button("Save setup as…").clicked()
-                && let Some(p) = rfd::FileDialog::new()
-                    .set_directory(
-                        self.file
-                            .parent()
-                            .unwrap_or_else(|| std::path::Path::new(".")),
-                    )
-                    .add_filter("Simulation", &["edasim"])
-                    .set_file_name(self.file.file_name().unwrap_or_default().to_string_lossy())
-                    .save_file()
-            {
-                self.record_waveforms();
-                match sim::save(&p, &self.setup) {
-                    Ok(()) => {
-                        self.saved_setup = self.setup.clone();
-                        self.file = p;
-                        self.message = "Saved simulation setup".into();
-                    }
-                    Err(e) => self.message = e.to_string(),
-                }
+            if ui.button("Save setup as…").clicked() {
+                self.save_as();
+            }
+            if self.dirty() {
+                ui.strong("*");
             }
             ui.weak(self.file.file_name().unwrap_or_default().to_string_lossy())
                 .on_hover_text(self.file.display().to_string());
         });
+        if let Some(error) = &self.load_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.weak("Separate setup · Project Save and Undo do not apply");
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (i, name) in ["1  Models", "2  Sources & probes", "3  Results"]
@@ -378,7 +396,7 @@ impl Dashboard {
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("simulation_body")
-            .max_height((ui.available_height() - 140.).max(350.))
+            .max_height((ui.available_height() - 172.).max(120.))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 match self.page {
@@ -400,17 +418,29 @@ impl Dashboard {
         });
         ui.horizontal_wrapped(|ui| match self.setup.analysis {
             Analysis::Transient => {
-                number(ui, "Step (s)", &mut self.setup.step);
-                number(ui, "Stop (s)", &mut self.setup.stop);
+                self.fields.number(ui, 0, "Step (s)", &mut self.setup.step);
+                self.fields.number(ui, 0, "Stop (s)", &mut self.setup.stop);
             }
             Analysis::Ac => {
-                number(ui, "Start (Hz)", &mut self.setup.start_hz);
-                number(ui, "End (Hz)", &mut self.setup.end_hz);
-                ui.label("Points / decade");
-                ui.add(egui::DragValue::new(&mut self.setup.per_decade));
+                self.fields
+                    .number(ui, 0, "Start (Hz)", &mut self.setup.start_hz);
+                self.fields
+                    .number(ui, 0, "End (Hz)", &mut self.setup.end_hz);
+                let mut points = f64::from(self.setup.per_decade);
+                self.fields.number(ui, 0, "Points / decade", &mut points);
+                self.setup.per_decade = points as u16;
             }
             _ => {}
         });
+        ui.weak("SPICE numbers · m/M = milli, meg = mega · e.g. 60u or 6e-5");
+        if let Some(msg) = self.fields.error() {
+            self.invalidate();
+            self.message = msg;
+            if ui.button("Revert invalid fields").clicked() {
+                self.fields = Default::default();
+                self.message = "Verify before running".into();
+            }
+        }
         // A display change belongs to the setup, but doesn't invalidate samples.
         old.waveforms.clone_from(&self.setup.waveforms);
         if old != self.setup {
@@ -424,14 +454,17 @@ impl Dashboard {
                 ui.label("Running ngspice…");
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
             }
+            let requested = std::mem::take(&mut self.run);
             let run = ui
                 .add_enabled(
                     self.worker.is_none(),
                     egui::Button::new("Run Simulation   F9"),
                 )
                 .clicked()
-                || std::mem::take(&mut self.run);
-            if verify || run {
+                || (requested && self.worker.is_none());
+            if let Some(msg) = self.fields.error() {
+                self.message = msg;
+            } else if verify || run {
                 match sim::prepare(&self.parts, &self.setup) {
                     Ok(deck) if run => {
                         self.invalidate();
@@ -442,14 +475,17 @@ impl Dashboard {
                     Ok(_) => {
                         self.message = "Selected models, connections and sources verified".into()
                     }
-                    Err(e) => self.message = format!("{e:#}"),
+                    Err(e) => {
+                        self.invalidate();
+                        self.message = format!("{e:#}");
+                    }
                 }
             }
             ui.label(&self.message);
         });
     }
     fn models(&mut self, ui: &mut egui::Ui) {
-        ui.label("Only selected models participate. Other components and unused pins are open.");
+        ui.label("Compiled hierarchy · only selected models participate. Other components and unused pins are open.");
         ui.horizontal(|ui| {
             ui.label("Find by reference or value");
             ui.text_edit_singleline(&mut self.search);
@@ -468,6 +504,10 @@ impl Dashboard {
                         continue;
                     }
                     if part.pins.len() < 2 {
+                        ui.weak(format!(
+                            "{name}    {} · needs two connected pins",
+                            part.value
+                        ));
                         continue;
                     }
                     let mut use_part = self.setup.parts.iter().any(|b| &b.reference == name);
@@ -587,7 +627,7 @@ impl Dashboard {
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
         analysis::settings(ui, &mut self.setup);
-        if self.setup.analysis == Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
+        if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
             self.setup.dc_checks.retain_mut(|check| {
                 ui.horizontal_wrapped(|ui| {
@@ -611,33 +651,58 @@ impl Dashboard {
                 }
             }
         }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(current) = Self::add_buttons(ui) {
+                self.append_source(current);
+            }
+        });
+        ui.weak("Current flows from + to −. Voltage source current enters +.");
         if nets.is_empty() {
             ui.label("Select components in Models first.");
-            return;
         }
         ui.horizontal(|ui| {
             ui.label("Reference node");
             choose(ui, "ground", &mut self.setup.ground, &nets);
         });
         let mut remove = None;
-        for (i, s) in self.setup.sources.iter_mut().enumerate() {
+        let mut forget = None;
+        for i in 0..self.setup.sources.len() {
+            let dependency = sources::dependency(&self.setup, i);
+            let s = &mut self.setup.sources[i];
             ui.push_id(i, |ui| {
                 ui.group(|ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(format!("{}{}", if s.current { "I" } else { "V" }, i + 1));
-                        ui.selectable_value(&mut s.current, false, "Voltage");
-                        ui.selectable_value(&mut s.current, true, "Current");
+                        ui.add_enabled_ui(dependency.is_none() || !s.enabled, |ui| {
+                            ui.checkbox(&mut s.enabled, "Enabled");
+                        });
+                        ui.add_enabled_ui(dependency.is_none(), |ui| {
+                            ui.selectable_value(&mut s.current, false, "Voltage");
+                            ui.selectable_value(&mut s.current, true, "Current");
+                        });
                         ui.label("+");
                         choose(ui, "plus", &mut s.positive, &nets);
                         ui.label("−");
                         choose(ui, "minus", &mut s.negative, &nets);
-                        if ui.small_button("Remove").clicked() {
+                        if ui
+                            .add_enabled(dependency.is_none(), egui::Button::new("Remove").small())
+                            .clicked()
+                        {
                             remove = Some(i);
+                        }
+                        if let Some(reason) = dependency {
+                            ui.label(reason);
+                            if reason == sources::WAVEFORM
+                                && ui.small_button("Forget waveform").clicked()
+                            {
+                                forget = Some(i);
+                            }
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
-                        number(ui, if s.current { "DC (A)" } else { "DC (V)" }, &mut s.dc);
-                        number(ui, "AC magnitude", &mut s.ac);
+                        ui.label(if s.current { "A" } else { "V" });
+                        self.fields.number(ui, i + 1, "DC", &mut s.dc);
+                        self.fields.number(ui, i + 1, "AC magnitude", &mut s.ac);
                         let mode = if s.pulse {
                             1
                         } else if s.sine {
@@ -658,16 +723,9 @@ impl Dashboard {
                             }
                         }
                         if mode != 0 {
-                            number(ui, if s.sine { "Peak" } else { "High" }, &mut s.high);
-                            number(
-                                ui,
-                                if mode == 3 {
-                                    "Bit time (s)"
-                                } else {
-                                    "Period (s)"
-                                },
-                                &mut s.period,
-                            );
+                            self.fields.number(ui, i + 1, "High / peak", &mut s.high);
+                            self.fields
+                                .number(ui, i + 1, "Period / bit (s)", &mut s.period);
                         }
                         if mode == 3 {
                             ui.label("Bits · hold last");
@@ -684,15 +742,11 @@ impl Dashboard {
             });
         }
         if let Some(i) = remove {
-            self.setup.sources.remove(i);
+            self.remove_source(i);
+        } else if let Some(i) = forget {
+            self.forget_source_waveform(i);
         }
         analysis::buses(ui, &mut self.setup, &nets);
-        if ui.button("+ Add source").clicked() {
-            self.setup.sources.push(Source {
-                negative: self.setup.ground.clone(),
-                ..Default::default()
-            });
-        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Probes");
@@ -979,8 +1033,8 @@ fn empty_diode() -> Model {
 }
 
 impl Dashboard {
-    pub(super) fn copy_ready(&self) -> bool {
-        let current = self.waveforms().is_none_or(|selection| {
+    fn waveforms_saved(&self) -> bool {
+        self.waveforms().is_none_or(|selection| {
             if self.saved_setup.waveforms.is_empty() {
                 self.trace == self.default_trace && self.stacked.is_empty()
             } else {
@@ -988,11 +1042,10 @@ impl Dashboard {
                     && selection.iter().skip(1).collect::<BTreeSet<_>>()
                         == self.saved_setup.waveforms.iter().skip(1).collect()
             }
-        });
-        current
-            && self.setup == self.saved_setup
-            && self.placing.is_none()
-            && self.requested.is_none()
+        })
+    }
+    pub(super) fn copy_ready(&self) -> bool {
+        !self.dirty() && self.placing.is_none() && self.requested.is_none()
     }
 }
 
@@ -1020,6 +1073,7 @@ fn project_copy_checks_plotted_waveforms_before_saving() {
     };
     assert!(d.copy_ready());
     d.trace = 0;
+    assert!(d.dirty());
     assert!(!d.copy_ready());
     d.stacked.insert("B".into());
     d.record_waveforms();

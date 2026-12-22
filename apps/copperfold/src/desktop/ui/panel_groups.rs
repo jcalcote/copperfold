@@ -553,7 +553,12 @@ impl DesktopApp {
         match t {
             Messages => self.messages_panel(ui),
             Storage | Differences => self.history_body(ui, t, refresh),
-            Simulation => self.simulation.contents(ui),
+            Simulation => {
+                if ui.ctx().viewport_id() != egui::ViewportId::ROOT && self.simulation_key(ui) {
+                    self.simulation.run = true;
+                }
+                self.simulation.contents(ui);
+            }
             SchLibrary | PcbLibrary => self.library_list(ui, usize::from(t == PcbLibrary)),
             SchFilter | PcbFilter => self.filter_panel(ui),
             SchList | PcbList => self.list_panel(ui),

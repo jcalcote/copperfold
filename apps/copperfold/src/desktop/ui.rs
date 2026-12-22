@@ -7701,10 +7701,7 @@ impl eframe::App for DesktopApp {
         self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());
         self.hierarchy_dialog(ui.ctx());
-        if self.tab.is_schematic()
-            && !ui.ctx().text_edit_focused()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9))
-        {
+        if self.tab.is_schematic() && self.simulation_key(ui) {
             self.reveal(PanelTab::Simulation);
             self.simulation.open = true;
             self.simulation.run = true;

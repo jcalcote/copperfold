@@ -36,6 +36,8 @@ fn typed_models_and_untrusted_names() {
     save(&file, &s).unwrap();
     assert_eq!(load(&file).unwrap(), s);
     assert!(prepare(&c, &s).unwrap().text.contains(".op"));
+    c.get_mut("C1").unwrap().value = "100nH".into();
+    assert!(prepare(&c, &s).is_err());
     c.get_mut("C1").unwrap().value = "100n\n.end".into();
     assert!(prepare(&c, &s).is_err());
     s.ground = "UNKNOWN".into();
@@ -706,4 +708,91 @@ fn power_io_buffer_propagates_bits_with_hysteresis() {
     let p = run(&s);
     assert!(output(&p, 0.002) > 4.9);
     assert!(output(&p, 0.004) < 0.1);
+}
+
+#[test]
+fn analysis_fields_sources_and_failed_save() {
+    for (raw, expected) in [
+        ("60u", 6e-5),
+        ("100n", 1e-7),
+        ("100M", 0.1),
+        ("1meg", 1e6),
+        ("1e-3", 0.001),
+    ] {
+        assert!((spice::analysis_number(raw).unwrap() / expected - 1.).abs() < 1e-14);
+    }
+    for bad in ["1ns", "abc", "1e999", "1.2.3", "2e-", "NaN"] {
+        assert!(spice::analysis_number(bad).is_err());
+    }
+    let (c, mut s) = rc();
+    let mut second = s.sources[0].clone();
+    second.enabled = false;
+    s.sources.insert(0, second);
+    let text = prepare(&c, &s).unwrap().text;
+    assert!(text.contains("\nV1 ") && !text.contains("\nV0 "));
+    s.sources[0].enabled = true;
+    assert!(prepare(&c, &s).is_err());
+    s.sources[0].current = true;
+    assert!(prepare(&c, &s).unwrap().text.contains("\nI0 "));
+    s.sources[0].enabled = false;
+    s.sources[1].ac = 0.;
+    s.analysis = Analysis::Ac;
+    assert!(prepare(&c, &s).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.edasim");
+    save(&path, &s).unwrap();
+    let mut invalid = s.clone();
+    invalid.step = f64::NAN;
+    assert!(save(&path, &invalid).is_err());
+    assert_eq!(load(&path).unwrap(), s);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn revised_divider_and_subdecade() {
+    let (mut c, mut s) = rc();
+    c.get_mut("R1").unwrap().value = "3k".into();
+    c.get_mut("C1").unwrap().value = "1k".into();
+    s.parts[0].model = Model::Resistor;
+    s.sources[0].dc = 4.;
+    for (expected_v, expected_i) in [(1., -0.001), (2., -0.002)] {
+        let p = prepare(&c, &s).unwrap().run().unwrap();
+        let read = |name| p.traces.iter().find(|t| t.label == name).unwrap().values[0];
+        assert!((read("OUT [V]") - expected_v).abs() < 1e-9);
+        assert!((read("I(V1) [A]") - expected_i).abs() < 1e-9);
+        let b = &mut s.parts[1];
+        std::mem::swap(&mut b.positive, &mut b.negative);
+        c.get_mut("R1").unwrap().value = "1k".into();
+    }
+    s.analysis = Analysis::Ac;
+    s.start_hz = 10.;
+    s.end_hz = 50.;
+    s.per_decade = 10;
+    let p = prepare(&c, &s).unwrap().run().unwrap();
+    assert_eq!(p.axis.len(), 7);
+    assert!((p.axis[6] - 39.810717).abs() < 1e-5);
+}
+
+#[test]
+fn ideal_drive_cycle_fails_verification_even_when_voltages_sum_to_zero() {
+    let (c, mut s) = rc();
+    let source = |p: &str, n: &str, dc: f64| Source {
+        positive: p.into(),
+        negative: n.into(),
+        dc,
+        ..Default::default()
+    };
+    s.sources = vec![
+        source("OUT", "GND", 0.),
+        source("IN", "OUT", 3.),
+        source("IN", "GND", 4.),
+    ];
+    assert!(prepare(&c, &s).unwrap_err().to_string().contains("loop"));
+    s.sources[2].dc = 3.;
+    assert!(prepare(&c, &s).is_err());
+    s.sources[2].enabled = false;
+    assert!(prepare(&c, &s).is_ok());
+    s.sources[2].enabled = true;
+    s.sources[2].current = true;
+    assert!(prepare(&c, &s).is_ok());
 }

@@ -767,6 +767,21 @@ impl DesktopApp {
         if self.group.review.is_some() {
             return;
         }
+        // Sidecars are per project owner. Parking an editor preserves its draft.
+        // Never route ordinary document saves or tab closes through this prompt.
+        if scope.closes() {
+            let ids = self
+                .editors()
+                .map(Self::session)
+                .filter(|id| scope.includes(*id))
+                .collect::<Vec<_>>();
+            for id in ids {
+                if !self.owner_mut(id).unwrap().simulation.confirm_leave() {
+                    self.cancel_replacement();
+                    return;
+                }
+            }
+        }
         match Review::collect(self, scope) {
             Ok(mut review) => {
                 let show = review

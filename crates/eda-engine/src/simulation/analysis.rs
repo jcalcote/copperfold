@@ -58,7 +58,7 @@ pub fn targets(s: &Setup, mc: bool) -> BTreeSet<String> {
         set.insert("All passives".into());
     }
     for (i, src) in s.sources.iter().enumerate() {
-        if !src.pulse && !src.sine && src.pattern.is_empty() {
+        if src.enabled && !src.pulse && !src.sine && src.pattern.is_empty() {
             set.insert(format!("Source {} DC", i + 1));
         }
     }
@@ -127,8 +127,9 @@ pub(super) fn prepare_sweep(parts: &Catalog, s: &Setup, w: &Sweep) -> Result<Dec
                 {
                     continue;
                 }
-                let value = sample(passive(
+                let value = sample(passive_value(
                     &parts.get(&b.reference).context("Missing passive")?.value,
+                    Some(&b.model),
                 )?);
                 ensure!(
                     value.is_finite() && value > 0.,

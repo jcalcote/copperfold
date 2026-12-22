@@ -1,0 +1,91 @@
+use super::*;
+
+/// Keep incomplete edits outside the serializable setup. Block Verify, Run
+/// and Save until all fields are valid, including on other dashboard pages.
+#[derive(Default)]
+pub(super) struct Fields {
+    text: HashMap<(usize, &'static str), String>,
+    invalid: BTreeSet<(usize, &'static str)>,
+}
+fn display(value: f64) -> String {
+    let exact = value.to_string();
+    if exact.len() <= 8 {
+        return exact;
+    }
+    format!("{value:.3e}")
+}
+
+impl Fields {
+    pub(super) fn error(&self) -> Option<String> {
+        self.invalid.first().map(|(i, k)| {
+            if *i == 0 {
+                format!("Invalid {k} · check the analysis fields")
+            } else {
+                format!("Invalid {k} on source {i} · check Sources & probes")
+            }
+        })
+    }
+
+    pub(super) fn remove_source(&mut self, row: usize) {
+        let shift = |(i, k)| {
+            if i == row {
+                None
+            } else {
+                Some((if i > row { i - 1 } else { i }, k))
+            }
+        };
+        self.text = std::mem::take(&mut self.text)
+            .into_iter()
+            .filter_map(|(key, v)| Some((shift(key)?, v)))
+            .collect();
+        self.invalid = std::mem::take(&mut self.invalid)
+            .into_iter()
+            .filter_map(shift)
+            .collect();
+    }
+
+    pub(super) fn number(
+        &mut self,
+        ui: &mut egui::Ui,
+        row: usize,
+        name: &'static str,
+        value: &mut f64,
+    ) {
+        let key = (row, name);
+        let text = self.text.entry(key).or_insert_with(|| display(*value));
+        ui.label(name);
+        let response = ui.add(
+            egui::TextEdit::singleline(text)
+                .id_salt(key)
+                .desired_width(82.),
+        );
+        if response.changed() {
+            let valid = sim::spice::analysis_number(text).ok().filter(|v| {
+                name != "Points / decade" || (v.fract() == 0. && (1.0..=65535.).contains(v))
+            });
+            if let Some(v) = valid {
+                *value = v;
+                self.invalid.remove(&key);
+            } else {
+                self.invalid.insert(key);
+            }
+        } else if response.gained_focus() && !self.invalid.contains(&key) {
+            // Re-enter with the exact number. Never write the rounded display back.
+            *text = value.to_string();
+        }
+        if !self.invalid.contains(&key) {
+            if !response.has_focus() {
+                self.text.remove(&key);
+            }
+        } else {
+            ui.colored_label(Color32::RED, "Invalid");
+        }
+    }
+}
+
+#[test]
+fn small_committed_values_are_readable() {
+    for (raw, expected) in [("100n", "1.000e-7"), ("60u", "6.000e-5")] {
+        assert_eq!(display(sim::spice::analysis_number(raw).unwrap()), expected);
+    }
+}

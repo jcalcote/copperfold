@@ -163,6 +163,11 @@ fn ident(s: &str) -> Result<()> {
     Ok(())
 }
 
+/// Analysis fields follow SPICE suffix rules, unlike component markings.
+pub fn analysis_number(s: &str) -> Result<f64> {
+    numeric(&s.trim().replace(['µ', 'μ'], "U").to_ascii_uppercase())
+}
+
 fn numeric(s: &str) -> Result<f64> {
     let end = s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len();
     let multiplier = match &s[end..] {

@@ -2149,3 +2149,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-q06-zoom.md). Reconnected J1 and F1 independently in both editors with stationary pointer after zoom. Clean ERC and DRC on respective copies. Navigation alone left project revision unchanged. Imported four-layer Dual and child sheet retained anchors and reversible steps.
 - Interaction. [Reference and engineering choices](retro-q06-zoom.md). X11 Projects activation, View commands, plain and Shift Page presses, Ctrl+PgDn, wheel, right drag, Zoom Last, component overshoot and wire and route completion and cancellation. Physical input, other desktop systems and untested alternatives remain unverified.
+
+### Q07 · SIM-001–004 simulation dashboard · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-q07-simulation.md). Verified divider, AC, transient, channel identity, model fit, saved source references and invalid solver responses on disposable copies. Probe interaction continues in Q08.
+- Interaction. [Public references and controls](retro-q07-simulation.md). X11 Simulate menu, Panels, F9 on sheet and dashboard, model search, source editing, plot cursor, verification errors and unsaved experiment recovery. Alternate entries and other platforms remain unverified.

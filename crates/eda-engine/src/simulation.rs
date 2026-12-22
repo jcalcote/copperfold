@@ -187,6 +187,7 @@ impl Binding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Source {
+    pub enabled: bool,
     pub current: bool,
     pub positive: String,
     pub negative: String,
@@ -201,6 +202,7 @@ pub struct Source {
 impl Default for Source {
     fn default() -> Self {
         Self {
+            enabled: true,
             current: false,
             positive: String::new(),
             negative: "GND".into(),
@@ -222,6 +224,7 @@ pub enum Analysis {
     Ac,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PinProbe {
     pub reference: String,
     pub pin: String,
@@ -299,6 +302,9 @@ impl Default for Setup {
     }
 }
 pub fn passive(raw: &str) -> Result<f64> {
+    passive_value(raw, None)
+}
+fn passive_value(raw: &str, model: Option<&Model>) -> Result<f64> {
     let raw = raw.trim();
     ensure!(!raw.contains(['\n', '\r']), "Expected one value");
     let raw = if let Some((v, rating)) = raw.rsplit_once(' ')
@@ -310,12 +316,25 @@ pub fn passive(raw: &str) -> Result<f64> {
     } else {
         raw
     };
-    let value = raw.trim().replace(['µ', 'μ'], "u").replace('Ω', "");
-    let raw = value
-        .trim_end_matches("Ohm")
-        .trim_end_matches("ohm")
-        .trim_end_matches(['F', 'H'])
-        .trim();
+    let value = raw.trim().replace(['µ', 'μ'], "u");
+    let raw = if let Some((digits, kind)) = [
+        ("Ohm", Model::Resistor),
+        ("ohm", Model::Resistor),
+        ("Ω", Model::Resistor),
+        ("F", Model::Capacitor),
+        ("H", Model::Inductor),
+    ]
+    .into_iter()
+    .find_map(|(suffix, kind)| value.strip_suffix(suffix).map(|digits| (digits, kind)))
+    {
+        ensure!(
+            model.is_none_or(|selected| *selected == kind),
+            "Unit does not match selected model"
+        );
+        digits.trim()
+    } else {
+        &value
+    };
     if let Ok(v) = raw.parse::<f64>()
         && v > 0.
         && v.is_finite()
@@ -368,6 +387,8 @@ pub struct Deck {
     labels: BTreeMap<String, String>,
     pin_power: Vec<(String, Option<String>, String)>,
     analysis: Analysis,
+    start: f64,
+    intervals: f64,
     end: f64,
 }
 pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
@@ -390,8 +411,8 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         "Select 1–1000 models"
     );
     ensure!(
-        !s.sources.is_empty() && s.sources.len() <= 16,
-        "Add 1–16 sources"
+        s.sources.iter().any(|s| s.enabled) && s.sources.len() <= 16,
+        "Enable a source (maximum 16 sources)"
     );
     let mut nodes = BTreeSet::new();
     let mut refs = BTreeSet::new();
@@ -511,7 +532,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         let a = terminal(&b.positive, nets[0], "p");
         let z = terminal(&b.negative, nets[1], "n");
         let raw = &parts[&b.reference].value;
-        let v = || passive(raw).with_context(|| format!("{} value {raw}", b.reference));
+        let v = || {
+            passive_value(raw, Some(&b.model))
+                .with_context(|| format!("{} value {raw}", b.reference))
+        };
         text += &match &b.model {
             Model::Spice(_) => unreachable!("handled above"),
             Model::Resistor => format!("R{i} {a} {z} {:e}\n", v()?),
@@ -538,8 +562,13 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             pin.pin
         );
     }
-    let mut drives = BTreeSet::new();
+    // Only ideal voltage sources constrain node differences. A cycle of
+    // constraints has either inconsistent voltages or indeterminate currents.
+    let mut islands = BTreeMap::new();
     for (i, src) in s.sources.iter().enumerate() {
+        if !src.enabled {
+            continue;
+        }
         let p = names
             .get(&src.positive)
             .context("Source + must connect to the selected circuit")?;
@@ -547,18 +576,27 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             .get(&src.negative)
             .context("Source − must connect to the selected circuit")?;
         ensure!(
-            p != n && src.dc.is_finite() && src.ac.is_finite(),
-            "Invalid or shorted source"
+            p != n && src.dc.is_finite() && src.ac.is_finite() && src.ac >= 0.,
+            "Shorted source, invalid DC or negative AC magnitude"
         );
 
         let prefix = if src.current { "I" } else { "V" };
         if !src.current {
+            let a = *islands.entry(p).or_insert(p);
+            let b = *islands.entry(n).or_insert(n);
             ensure!(
-                drives.insert((p.min(n), p.max(n))),
-                "Parallel ideal voltage sources on {} and {}. Check bus and source assignments.",
+                a != b,
+                "V{} closes an ideal voltage source loop between {} and {}. Disable a drive or check its terminals.",
+                i + 1,
                 src.positive,
                 src.negative
             );
+            // At most sixteen sources, so relabeling one island is bounded.
+            for island in islands.values_mut() {
+                if *island == b {
+                    *island = a;
+                }
+            }
             dc_paths.push((&src.positive, &src.negative));
             labels.insert(format!("i(v{i})"), format!("I(V{}) [A]", i + 1));
         }
@@ -594,7 +632,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         if src.pulse {
             let t = src.period;
             ensure!(
-                t.is_finite() && t > 0. && src.high.is_finite(),
+                t.is_finite() && t / 1000. > 0. && src.high.is_finite(),
                 "Invalid pulse"
             );
             text += &format!(
@@ -636,6 +674,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         text += &format!("Ediff{i} diff{i} 0 {p} {n} 1\n");
         labels.insert(format!("v(diff{i})"), format!("{a} − {b} [V]"));
     }
+    ensure!(
+        s.probes.len() <= 32 && s.probes.iter().collect::<BTreeSet<_>>().len() == s.probes.len(),
+        "Duplicate or excessive voltage probes"
+    );
     for probe in &s.probes {
         let name = names
             .get(probe)
@@ -644,13 +686,16 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         labels.insert(format!("v({name})"), format!("{probe} [V]"));
     }
     ensure!(
-        !labels.is_empty() && labels.len() <= 32,
-        "Choose 1–32 outputs"
+        !labels.is_empty()
+            && labels.len() <= 32
+            && labels.values().collect::<BTreeSet<_>>().len() == labels.len(),
+        "Choose 1–32 unambiguous outputs"
     );
     text += &format!(
         ".save {}\n",
         labels.keys().cloned().collect::<Vec<_>>().join(" ")
     );
+    let mut intervals = 0.;
     let end = match s.analysis {
         Analysis::OperatingPoint => {
             text += ".op\n";
@@ -666,7 +711,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         }
         Analysis::Ac => {
             ensure!(
-                s.sources.iter().any(|v| v.ac != 0.),
+                s.sources.iter().any(|v| v.enabled && v.ac != 0.),
                 "AC requires non-zero excitation"
             );
             ensure!(
@@ -676,8 +721,18 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
                     && (s.end_hz / s.start_hz).log10() * f64::from(s.per_decade) <= 50000.,
                 "Invalid frequency range or too many samples"
             );
+            intervals = (s.end_hz / s.start_hz).log10() * f64::from(s.per_decade);
+            ensure!(
+                intervals >= 1.,
+                "Increase frequency span or points per decade"
+            );
             text += &format!(".ac dec {} {:e} {:e}\n", s.per_decade, s.start_hz, s.end_hz);
-            s.end_hz / 10f64.powf(1. / f64::from(s.per_decade))
+            // ngspice keeps the nominal ratio below one decade.
+            if s.end_hz / s.start_hz < 10. {
+                s.start_hz * 10f64.powf(intervals.floor() / f64::from(s.per_decade))
+            } else {
+                s.end_hz
+            }
         }
     };
     text += ".end\n";
@@ -723,6 +778,8 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         labels,
         pin_power,
         analysis: s.analysis,
+        start: s.start_hz,
+        intervals,
         end,
     })
 }
@@ -813,18 +870,76 @@ impl Deck {
         let (head, data) = raw
             .split_once("Values:")
             .context("Expected ASCII ngspice output")?;
-        let vars = head
-            .rsplit_once("Variables:")
-            .context("No simulation variables")?
-            .1
-            .lines()
-            .filter_map(|l| l.split_whitespace().nth(1))
-            .collect::<Vec<_>>();
-        let skip = usize::from(self.analysis != Analysis::OperatingPoint);
+        let (header, variables) = head
+            .split_once(
+                "
+Variables:",
+            )
+            .context("No simulation variables")?;
+        let field = |key: &str| -> Result<&str> {
+            let mut fields = header.lines().filter_map(|l| l.strip_prefix(key));
+            let value = fields.next().with_context(|| format!("Missing {key}"))?;
+            ensure!(fields.next().is_none(), "Duplicate {key}");
+            Ok(value.trim())
+        };
+        let (plot, flags, scale) = match self.analysis {
+            Analysis::Ac => ("AC Analysis", "complex", "frequency"),
+            Analysis::Transient => ("Transient Analysis", "real", "time"),
+            Analysis::OperatingPoint => ("Operating Point", "real", ""),
+        };
         ensure!(
-            vars.len() == self.labels.len() + skip,
+            field("Plotname:")? == plot && field("Flags:")? == flags,
+            "Expected {plot} with {flags} data"
+        );
+        let count = field("No. Points:")?.parse::<usize>()?;
+        match self.analysis {
+            Analysis::OperatingPoint => ensure!(count == 1, "Expected one operating point"),
+            Analysis::Transient => ensure!(count >= 2, "Missing transient samples"),
+            Analysis::Ac => {
+                // ngspice truncates the number of intervals and spans the requested endpoints.
+                let steps = count as f64 - 1.;
+                ensure!(
+                    steps >= 1.
+                        && (steps == self.intervals.floor()
+                            || (steps - self.intervals).abs() <= 1e-8),
+                    "Wrong AC sample count"
+                );
+            }
+        }
+        let skip = usize::from(!scale.is_empty());
+        let expected = self.labels.len() + skip;
+        ensure!(
+            field("No. Variables:")?.parse::<usize>()? == expected,
             "Unexpected output count"
         );
+        let mut vars = vec![];
+        let mut seen = BTreeSet::new();
+        for row in variables.lines().filter(|l| !l.trim().is_empty()) {
+            let mut fields = row.split_whitespace();
+            let index = fields.next().context("Missing index")?.parse::<usize>()?;
+            let name = fields.next().context("Missing name")?;
+            let unit = fields.next().context("Missing unit")?;
+            ensure!(
+                index == vars.len() && index < expected && seen.insert(name),
+                "Duplicate or unexpected simulation variable"
+            );
+            if index < skip {
+                ensure!(name == scale && unit == scale, "Expected {scale} axis");
+            } else {
+                ensure!(
+                    self.labels.contains_key(name)
+                        && unit
+                            == if name.starts_with("i(") {
+                                "current"
+                            } else {
+                                "voltage"
+                            },
+                    "Unexpected output or unit for {name}"
+                );
+            }
+            vars.push(name);
+        }
+        ensure!(vars.len() == expected, "Missing simulation variable");
         let mut traces = vars[skip..]
             .iter()
             .map(|&v| {
@@ -836,16 +951,10 @@ impl Deck {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut values = data.split_whitespace();
-        let count = head
-            .lines()
-            .find_map(|l| l.strip_prefix("No. Points:"))
-            .context("Missing sample count")?
-            .trim()
-            .parse::<usize>()?;
         let mut axis = vec![];
         while let Some(index) = values.next() {
             ensure!(
-                index.parse::<usize>()? == axis.len(),
+                axis.len() < count && index.parse::<usize>()? == axis.len(),
                 "Unexpected sample index"
             );
             if skip == 0 {
@@ -853,17 +962,42 @@ impl Deck {
             }
             for i in 0..vars.len() {
                 let sample = values.next().context("Truncated simulation")?;
-                let (re, im) = sample.split_once(',').unwrap_or((sample, "0"));
+                let (re, im) = if self.analysis == Analysis::Ac {
+                    sample
+                        .split_once(',')
+                        .context("Expected a complex sample")?
+                } else {
+                    (sample, "0")
+                };
                 let (x, y) = (re.parse::<f64>()?, im.parse::<f64>()?);
                 ensure!(x.is_finite(), "Invalid sample");
                 if i < skip {
+                    if self.analysis == Analysis::Ac {
+                        // ngspice 47's frequency imaginary slot is unused.
+                        let expected = self.start.ln()
+                            + (self.end / self.start).ln() * axis.len() as f64 / (count - 1) as f64;
+                        ensure!(
+                            x > 0. && (x.ln() - expected).abs() < 1e-7,
+                            "Incorrect AC frequency"
+                        );
+                    } else {
+                        ensure!(
+                            if axis.is_empty() {
+                                x == 0.
+                            } else {
+                                x <= self.end * 1.000001
+                            },
+                            "Invalid time axis"
+                        );
+                    }
                     axis.push(x);
                     continue;
                 }
                 let t = &mut traces[i - skip];
                 if self.analysis == Analysis::Ac {
-                    ensure!(y.is_finite(), "Invalid complex sample");
-                    t.values.push(x.hypot(y));
+                    let magnitude = x.hypot(y);
+                    ensure!(magnitude.is_finite(), "Invalid complex sample");
+                    t.values.push(magnitude);
                     t.phase_deg.push(y.atan2(x).to_degrees());
                 } else {
                     t.values.push(x);
@@ -933,6 +1067,63 @@ pub fn save(path: &Path, setup: &Setup) -> Result<()> {
         tempfile::NamedTempFile::new_in(path.parent().context("Missing project directory")?)?;
     serde_json::to_writer_pretty(f.as_file_mut(), setup)?;
     f.as_file().sync_all()?;
+    // JSON would silently encode non-finite floating point values as null.
+    load(f.path()).context("Setup contains invalid values")?;
     f.persist(path)?;
     Ok(())
+}
+
+#[test]
+fn raw_plot_requires_exact_channels_scale_and_finite_data() {
+    let deck = Deck {
+        more: vec![],
+        limits: vec![],
+        varied: Default::default(),
+        dc_checks: vec![],
+        text: String::new(),
+        labels: [
+            ("v(n1)".into(), "A [V]".into()),
+            ("i(v0)".into(), "I(V1) [A]".into()),
+        ]
+        .into(),
+        pin_power: vec![],
+        analysis: Analysis::Ac,
+        start: 10.,
+        end: 100.,
+        intervals: 1.,
+    };
+    let raw = "Plotname: AC Analysis
+Flags: complex
+No. Variables: 3
+No. Points: 2
+Variables:
+0 frequency frequency grid=3
+1 v(n1) voltage
+2 i(v0) current
+Values:
+0 10,0.0005 3,4 -1,0
+1 100,0 0,1 2,0";
+    let plot = deck.parse(raw).unwrap();
+    assert_eq!(plot.traces[0].values, [5., 1.]);
+    for (from, to) in [
+        ("AC Analysis", "Transient Analysis"),
+        ("complex", "real"),
+        ("Variables: 3", "Variables: 4"),
+        ("frequency frequency", "time time"),
+        ("2 i(v0)", "1 i(v0)"),
+        ("2 i(v0) current", "2 v(n1) voltage"),
+        ("current", "voltage"),
+        ("10,0.0005", "-10,0"),
+        ("100,0", "99,0"),
+        ("3,4", "3"),
+        ("3,4", "1.7e308,1.7e308"),
+        ("3,4", "3,NaN"),
+        ("1 100", "0 100"),
+        ("2,0", ""),
+    ] {
+        assert!(
+            deck.parse(&raw.replace(from, to)).is_err(),
+            "accepted {to} for {from}"
+        );
+    }
 }
