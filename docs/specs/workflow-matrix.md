@@ -2199,3 +2199,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t07-authoring.md). Checked linked pin and pad identities, ECO mapping, both mounting faces, drill and copper, portable copy, stale save and asymmetric SPICE results. Prior reader opened new libraries.
 - Interaction. [Reference and differences](retro-t07-authoring.md). X11 File → New → Component, pin and pad placement with Tab and Resume, invalid mapping feedback, Undo, Make a copy, rotated placement, ECO and exact pad editing at low zoom. Unlisted alternates and other platforms remain unverified.
+
+### T08 · MEC-001–004 and IO-004 mechanical assembly · 2026-12-22
+
+- Design result. [Linux checks](../verification/retro-t08-mechanical.md). Independent STEP readback, KiCad XY comparison, removable provider sources, output population, shared model edits, restored originals, protected export and 4 to 6 mm opposing faces after repositioning. Bounds screening and mesh distance do not certify enclosure fit.
+- Interaction. [Reference and substitutions](retro-t08-mechanical.md). X11 PCB → 3, 3D Body, Checks, Ctrl+Z/Y, Reports → Measure 3D Objects, Ctrl+Enter, Q, Ctrl+C, Shift+C, Messages, vertex measurement, hide bodies, viewer and File exports. See evidence for remaining gaps and unverified alternates.

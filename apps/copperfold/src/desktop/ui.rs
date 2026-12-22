@@ -2259,7 +2259,7 @@ self.requirement_menu(ui,active);
                     if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
                     if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.generate_net_status();self.net_status_open=true;ui.close();}
                     if self.mechanical.active{
-                        if ui.button("Measure 3D Objects · two points").clicked(){self.measure_3d();ui.close();}
+                        if ui.button("Measure 3D Objects").clicked(){self.measure_3d();ui.close();}
                         return;
                     }
                     if ui.add_enabled(!self.selection.ids.is_empty(),egui::Button::new("Measure Selected Objects")).clicked(){self.report_mils=self.pcb_grid_mils;self.measure_selection=true;ui.close();}
@@ -2272,6 +2272,7 @@ self.requirement_menu(ui,active);
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
             ui.menu_button("Tools", |ui| {if active&&self.tab.is_schematic()&&ui.button("Up/Down Hierarchy").clicked(){self.begin_hierarchy_navigation();ui.close();}
+                if active&&self.tab==Tab::Pcb&&self.mechanical.active {ui.menu_button("3D Body Placement",|ui|{if ui.button("Measure Distances").clicked(){self.vertex_3d();ui.close();}});}
                 if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui));return;}
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }

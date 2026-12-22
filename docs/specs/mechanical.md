@@ -26,13 +26,17 @@ Num 4/6 rotate horizontally and Num 8/2 vertically by 30°. Number-row 2 returns
 
 Click a body or use **Components** to select a reference. Missing bodies can be selected in **Checks**. The yellow marker shows the footprint origin. The assembly selector excludes parts marked not fitted. Visibility affects inspection only. The initial viewer uses the base design. CLI and MCP use the output job variant.
 
-**Reports → Measure 3D Objects** starts a two-point measurement. Click two visible surfaces for a line, distance and XYZ differences. A third click starts over. Right-click or Escape exits. Ctrl+M also enters this tool. Results depend on tessellation, pixel sampling and visual layer separation. Minimum object distances and exact face picking remain open.
+## Measure in 3D
+
+**Reports → Measure 3D Objects** finds the shortest distance between two rendered body surfaces. Hover, then click or press Enter. Hold Ctrl while picking to restrict either selection to one connected planar face. The first pick reports offsets relative to the mounting plane and perimeter. The second shows the shortest segment and axis distances. A pick selects a surface, so the witness can be far from your cursor. These are tessellated distances. A positive distance cannot rule out one solid enclosing another.
+
+Use **Tools → 3D Body Placement → Measure Distances** to nominate a model and pick highlighted mesh vertices. For arbitrary visible points use **Points** or Ctrl+M. Q switches overlay units, Ctrl+C copies the result in both units, Shift+C clears the active measurement and double-click in **Messages** restores a result. Right-click or Escape ends measurement. Changing the assembly invalidates old picks. See [T08](retro-t08-mechanical.md) for references and limits.
 
 ## Attach and align
 
-In **File → New → Component → 3D Body** or the selected PCB component's **3D Body** window, choose **Load STEP**. Choose a UTF-8 STEP or STP file. Inspect the preview, adjust XYZ offsets in millimetres and XYZ rotations in degrees. Gold crosses show pad centers. Pick a point on the surface to select the nearest mesh vertex and snap its XY to a numbered pad. Center XY aligns the model bounds to the footprint origin. Center on pads uses the midpoint of pad-center extremes. Seat lowest face moves the lowest vertex to the mounting plane. Check leads and standoffs manually, especially on through-hole parts.
+In **File → New → Component → 3D Body** or the selected PCB component's **3D Body** window, choose **Load STEP**. Choose a UTF-8 STEP or STP file. Inspect the preview, adjust XYZ offsets in millimetres and XYZ rotations in degrees. Gold crosses show pad centers. Pick a point on the surface to select the nearest mesh vertex and snap its XY to a numbered pad. Shift+click a second vertex for the midpoint. Seat vertex adjusts Z independently. Center XY aligns the model bounds to the footprint origin. Center on pads uses the midpoint of pad-center extremes. Seat lowest face moves the lowest vertex to the mounting plane. Check leads and standoffs manually, especially on through-hole parts.
 
-On the PCB, **Apply to Footprint** changes all instances of this footprint identity. **Revert to library body** clears the override on apply. Close or press Escape before applying to discard the draft. Project Undo reverses applied edits. Use **Save All**. In the Component Editor use the existing draft and copy rules. STEP takes precedence over primitive bodies. Imported KiCad package placement and a single associated LibrePCB STEP per footprint are consumed when available. Verify the package and orientation. Shared names alone never trigger automatic attachment.
+On the PCB, **Apply to Footprint** changes all instances of this footprint identity. **Revert to library body** restores the recorded source on apply. A source lost in an earlier build cannot be reconstructed automatically. Close or press Escape before applying to discard the draft. Project Undo reverses applied edits. Use **Save All**. In the Component Editor use the existing draft and copy rules. STEP takes precedence over primitive bodies. Imported KiCad package placement and a single associated LibrePCB STEP per footprint are consumed when available. Verify the package and orientation. Shared names alone never trigger automatic attachment.
 
 ## Check and export
 
@@ -40,7 +44,7 @@ In **Checks**, set substrate thickness (default 1.6 mm), maximum mounted height 
 
 Use **File → Export → STEP 3D** or **Export STEP** in the viewer. The board and successfully modeled fitted components are included. Copper, mask and silk are display layers. The board has polygonal drill boundaries. Eligible unscaled single-product STEP geometry is embedded with assembly placements. Nested and scaled models and custom primitives can produce faceted solids. Check missing and faceted counts before relying on the exchange. A successful export alone gives no guarantee of fit.
 
-Commands use the shared project session. Use a new destination path for CLI export. A CLI edit attached to a visible session remains dirty until saved.
+Commands use the shared project session. Choose a new filename for desktop and CLI export. Both refuse to replace existing files. The viewer exports its selected variant even when bodies are hidden. An unavailable alternate is reported as missing. Verify milled contours and blind bores separately. A CLI edit attached to a visible session remains dirty until saved.
 
 ```text
 copperfold cli project.edaproj step-attach R1 resistor.step

@@ -1245,9 +1245,18 @@ pub struct FootprintDetails {
     pub pad_arrays: Vec<PadArray>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<StepModel>,
+    /// Original embedded library asset while a PCB replacement is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_before_override: Option<OriginalBody>,
     pub slots: Vec<PlatedSlot>,
     pub copper: Vec<CopperRegion>,
     pub top_legend: Vec<SymbolStroke>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OriginalBody {
+    Inherited,
+    Embedded(Box<StepModel>),
 }
 
 impl FootprintDetails {
@@ -1261,6 +1270,7 @@ impl FootprintDetails {
             && self.courtyard.is_empty()
             && self.pad_arrays.is_empty()
             && self.step.is_none()
+            && self.step_before_override.is_none()
             && self.slots.is_empty()
             && self.copper.is_empty()
             && self.top_legend.is_empty()

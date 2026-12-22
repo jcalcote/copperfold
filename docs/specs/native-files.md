@@ -414,3 +414,7 @@ path back to the source directory.
 ### Custom terminal leads · 2026-12-22
 
 [Authoring](retro-t07-authoring.md) adds optional field 13 on symbol library Pins/Data record 21. The serialized point is a signed native vector from the electrical pin hotspot to the body. One axis must be zero and the other nonzero. A missing vector preserves automatic lead inference or supplied graphics. Changing orientation never relocates the hotspot. Preserve a backup when opening newer custom definitions with an older editor.
+
+### STEP overrides · 2026-12-22
+
+[T08](retro-t08-mechanical.md) retains the source alongside a PCB STEP override in the existing footprint details JSON, field 7. Optional `step_before_override` identifies an inherited fallback or holds the original embedded model and placement. The effective `step` remains readable without that metadata. Without a recorded override, Revert must preserve the current model. Older writers may drop the recovery information. An independent library copy starts its own override history.

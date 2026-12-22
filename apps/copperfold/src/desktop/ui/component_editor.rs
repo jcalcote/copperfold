@@ -1228,6 +1228,7 @@ impl Editor {
         let editor = self.step.as_mut().unwrap();
         editor.edit(ui, fp);
         if fp.details.step != editor.model {
+            fp.details.step_before_override = None;
             fp.details.step.clone_from(&editor.model)
         }
         if fp.details.step.is_some() {
@@ -1804,7 +1805,7 @@ impl DesktopApp {
                         e.make_copy(self.revision);
                     }
                     if ui.button("Export Part…").clicked(){
-                        e.message=match e.build().and_then(|p|Ok(serde_json::to_vec_pretty(&p)?)){
+                        e.message=match e.build().and_then(|mut p|{p.footprint.details.step_before_override=None; Ok(serde_json::to_vec_pretty(&p)?)}){
                             Ok(bytes)=>save_file("edapart",&bytes),
                             Err(err)=>err.to_string()
                         };

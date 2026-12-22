@@ -225,13 +225,14 @@ impl Frame {
         }
     }
     // Resolve a single sample on demand. Orbit never waits for a GPU readback.
-    fn hit(&self, x: f64, y: f64, surfaces: &[Surface]) -> (f64, Option<Id>) {
+    fn hit(&self, x: f64, y: f64, surfaces: &[Surface]) -> (f64, Option<(usize, usize)>) {
         let mut best = (f64::NEG_INFINITY, None);
-        for surf in surfaces
+        for (index, surf) in surfaces
             .iter()
-            .filter(|s| self.camera.show[s.layer as usize])
+            .enumerate()
+            .filter(|(_, s)| self.camera.show[s.layer as usize])
         {
-            for tri in &surf.triangles {
+            for (face, tri) in surf.triangles.iter().enumerate() {
                 let [a, b, c] = tri.map(|p| self.t.project(p));
                 let [bx, by, bz] = sub(b, a);
                 let [cx, cy, cz] = sub(c, a);
@@ -244,7 +245,7 @@ impl Frame {
                 if u >= 0. && v >= 0. && u + v <= 1. {
                     let z = a[2] + u * bz + v * cz;
                     if z > best.0 {
-                        best = (z, surf.owner)
+                        best = (z, Some((index, face)))
                     }
                 }
             }
@@ -259,6 +260,14 @@ impl Frame {
                 y as f32 * r.height() / self.size[1] as f32,
             )
     }
+    pub fn depth(&self, p: V) -> f64 {
+        self.t.project(p)[2]
+    }
+    pub fn triangle(&self, r: Rect, p: Pos2, surfaces: &[Surface]) -> Option<(usize, usize)> {
+        let x = (p.x - r.left()) / r.width() * self.size[0] as f32;
+        let y = (p.y - r.top()) / r.height() * self.size[1] as f32;
+        self.hit(x.into(), y.into(), surfaces).1
+    }
     pub fn pick(&self, r: Rect, p: Pos2, surfaces: &[Surface]) -> Option<(V, Option<Id>)> {
         let [w, h] = self.size;
         let x = ((p.x - r.left()) / r.width() * w as f32) as usize;
@@ -269,7 +278,10 @@ impl Frame {
         let idx = y * w + x;
         let (z, owner) = match &self.backend {
             Backend::Software { z, owners, .. } => (z[idx], owners[idx]),
-            Backend::Gpu(_) => self.hit(x as f64 + 0.5, y as f64 + 0.5, surfaces),
+            Backend::Gpu(_) => {
+                let (z, hit) = self.hit(x as f64 + 0.5, y as f64 + 0.5, surfaces);
+                (z, hit.and_then(|(i, _)| surfaces[i].owner))
+            }
         };
         z.is_finite()
             .then(|| (self.t.world([x as f64 + 0.5, y as f64 + 0.5, z]), owner))

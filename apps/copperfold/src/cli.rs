@@ -110,8 +110,8 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 bail!("Expected output STEP path")
             };
             let (data, approx) = scene.step(&s)?;
-            use std::io::Write;
-            std::fs::File::create_new(file)?.write_all(data.as_bytes())?;
+            eda_engine::mechanical::save_new(Path::new(file), &data)?;
+            eprintln!("{}", eda_engine::mechanical::STEP_LIMITS);
             eprintln!(
                 "{} missing, {} faceted components",
                 scene.missing(),

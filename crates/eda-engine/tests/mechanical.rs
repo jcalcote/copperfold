@@ -356,3 +356,275 @@ fn repeated_step_in_standalone_package() {
         .unwrap();
     assert_eq!(model.additional_placements, ["(offset (xyz 2 0 0))"]);
 }
+
+#[test]
+fn embedded_library_body_survives_two_overrides_and_reopen() {
+    use eda_engine::mechanical::linked;
+    let mut s = board();
+    let fp = s.pcb.components[0].footprint_id;
+    let original = sample();
+    let library = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == fp)
+        .unwrap();
+    library.details.step = Some(original.clone());
+    let name = library.name.clone();
+    let unrelated = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id != fp)
+        .unwrap();
+    unrelated.name = name;
+    unrelated.details.step = Some(original.clone());
+    let other = unrelated.id;
+    let mut engine = Engine::new(s);
+    let stale = engine.revision();
+    for z in [2, 3] {
+        let model = StepModel {
+            placement: format!("(offset (xyz 0 0 {z}))"),
+            ..original.clone()
+        };
+        engine
+            .execute(
+                engine.revision(),
+                Command::SetStepModel {
+                    footprint: fp,
+                    model: Some(model.clone()),
+                },
+            )
+            .unwrap();
+        assert_eq!(linked(engine.snapshot(), fp), Some(&model));
+        assert_eq!(linked(engine.snapshot(), other), Some(&original));
+    }
+    let revert = || Command::SetStepModel {
+        footprint: fp,
+        model: None,
+    };
+    assert!(engine.execute(stale, revert()).is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("power_io.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let mut engine = Engine::new(load_project(&path).unwrap());
+    assert_ne!(linked(engine.snapshot(), fp), Some(&original));
+    engine.execute(engine.revision(), revert()).unwrap();
+    assert_eq!(linked(engine.snapshot(), fp), Some(&original));
+    // A second Revert must not delete the restored asset.
+    let _ = engine.execute(engine.revision(), revert());
+    assert_eq!(linked(engine.snapshot(), fp), Some(&original));
+}
+
+#[test]
+fn unavailable_alternate_does_not_export_base_geometry() {
+    let mut s = board();
+    let c = &s.pcb.components[0];
+    let fp = c.footprint_id;
+    s.footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == fp)
+        .unwrap()
+        .details
+        .step = Some(sample());
+    let id = Id::new_v4();
+    s.manifest.variants.insert(
+        id,
+        AssemblyVariant {
+            name: "Alternate".into(),
+            description: String::new(),
+            vary_paste: false,
+            parts: [(
+                c.source_component_id,
+                PartVariation {
+                    alternate: Some(eda_model::project::Alternate {
+                        design: Id::new_v4(),
+                        manufacturer: "Example".into(),
+                        mpn: "ABC".into(),
+                        source: "test".into(),
+                    }),
+                    not_fitted: false,
+                    comment: None,
+                },
+            )]
+            .into(),
+        },
+    );
+    let scene = Scene::build(&s, Some(id)).unwrap();
+    assert!(scene.parts[0].fitted);
+    assert!(scene.parts[0].bounds.is_none());
+    assert!(scene.parts[0].model.contains("ABC"));
+    assert!(
+        !scene
+            .step(&s)
+            .unwrap()
+            .0
+            .contains(&format!("'{}'", c.designator))
+    );
+}
+
+#[test]
+fn step_output_never_replaces_files_or_leaves_temporary_siblings() {
+    use eda_engine::mechanical::save_new;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.step");
+    save_new(&path, "original").unwrap();
+    assert!(save_new(&path, "changed").is_err());
+    assert!(save_new(&dir.path().join("missing/test.stp"), "changed").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+#[test]
+fn repeat_revert_with_primitive() {
+    use eda_engine::{library::authoring as lib, mechanical::linked};
+    let mut part = lib::blank();
+    let fp = part.footprint.id;
+    part.symbol
+        .import
+        .as_mut()
+        .unwrap()
+        .bodies
+        .push(lib::body());
+    let initial = sample();
+    part.footprint.details.step = Some(initial.clone());
+    lib::validate(&part).unwrap();
+    let mut s = board();
+    s.symbols.symbols.push(part.symbol);
+    s.footprints.footprints.push(part.footprint);
+    let mut e = Engine::new(s);
+    let change = |model| Command::SetStepModel {
+        footprint: fp,
+        model,
+    };
+    e.execute(
+        e.revision(),
+        change(Some(StepModel {
+            placement: String::new(),
+            ..initial.clone()
+        })),
+    )
+    .unwrap();
+    e.execute(e.revision(), change(None)).unwrap();
+    assert!(linked(e.snapshot(), fp) == Some(&initial));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("power_io.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    assert!(linked(e.snapshot(), fp) == Some(&initial));
+    let _ = e.execute(e.revision(), change(None));
+    assert!(
+        linked(e.snapshot(), fp) == Some(&initial),
+        "second revert deleted embedded model"
+    );
+}
+#[test]
+fn copy_then_override() {
+    use eda_engine::{library::authoring as lib, mechanical::linked};
+    let mut part = lib::blank();
+    let fp = part.footprint.id;
+    let initial = sample();
+    part.footprint.details.step = Some(initial.clone());
+    let id = part.symbol.id;
+    let mut s = board();
+    s.symbols.symbols.push(part.symbol);
+    s.footprints.footprints.push(part.footprint);
+    let mut e = Engine::new(s);
+    let change = |footprint, model| Command::SetStepModel { footprint, model };
+    e.execute(
+        e.revision(),
+        change(
+            fp,
+            Some(StepModel {
+                placement: String::new(),
+                ..initial.clone()
+            }),
+        ),
+    )
+    .unwrap();
+    let mut copy = lib::owned(e.snapshot(), id).unwrap();
+    lib::duplicate(&mut copy);
+    assert!(copy.footprint.details.step_before_override.is_none());
+    copy.symbol.name = "NewCopy".into();
+    let new = copy.footprint.id;
+    let edited = StepModel {
+        placement: "(offset (xyz 3 0 0))".into(),
+        ..initial.clone()
+    };
+    copy.footprint.details.step = Some(edited.clone());
+    lib::check_save(e.snapshot(), &copy, None).unwrap();
+    e.execute(
+        e.revision(),
+        Command::SaveCustomPart {
+            part: Box::new(copy),
+            previous: None,
+        },
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        change(
+            new,
+            Some(StepModel {
+                placement: "(offset (xyz 4 0 0))".into(),
+                ..initial.clone()
+            }),
+        ),
+    )
+    .unwrap();
+    e.execute(e.revision(), change(new, None)).unwrap();
+    assert_eq!(
+        linked(e.snapshot(), new).unwrap().placement,
+        edited.placement
+    );
+}
+
+#[test]
+fn replacing_or_removing_an_authored_model_resets_its_override_history() {
+    use eda_engine::{library::authoring as lib, mechanical::linked};
+    let mut part = lib::blank();
+    let fp = part.footprint.id;
+    let id = part.symbol.id;
+    let model = sample();
+    part.footprint.details.step = Some(model.clone());
+    let mut s = board();
+    s.symbols.symbols.push(part.symbol);
+    s.footprints.footprints.push(part.footprint);
+    let mut e = Engine::new(s);
+    let change = |model| Command::SetStepModel {
+        footprint: fp,
+        model,
+    };
+    for replacement in [
+        Some(StepModel {
+            placement: "(offset (xyz 7 0 0))".into(),
+            ..model.clone()
+        }),
+        None,
+    ] {
+        e.execute(
+            e.revision(),
+            change(Some(StepModel {
+                placement: String::new(),
+                ..model.clone()
+            })),
+        )
+        .unwrap();
+        let mut part = lib::owned(e.snapshot(), id).unwrap();
+        let previous = part.symbol.import.as_ref().unwrap().revision.clone();
+        part.footprint.details.step = replacement.clone();
+        e.execute(
+            e.revision(),
+            Command::SaveCustomPart {
+                part: Box::new(part),
+                previous: Some(previous),
+            },
+        )
+        .unwrap();
+        assert!(e.execute(e.revision(), change(None)).is_err());
+        e.execute(e.revision(), change(Some(model.clone())))
+            .unwrap();
+        e.execute(e.revision(), change(None)).unwrap();
+        assert_eq!(linked(e.snapshot(), fp), replacement.as_ref());
+    }
+}

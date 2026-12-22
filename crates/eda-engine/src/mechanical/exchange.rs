@@ -1,6 +1,21 @@
 //! STEP AP214 assembly. Share each imported product across occurrences.
 use super::*;
 use std::fmt::Write;
+pub const STEP_LIMITS: &str =
+    "Polygonal drills · no blind bores, arbitrary milled cutouts or display layers";
+
+/// Stage next to the destination. Never truncate an existing file or leave
+/// a short write at the requested export path.
+pub fn save_new(path: &Path, data: &str) -> Result<()> {
+    use std::io::Write;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().context("Choose a STEP filename")?)?;
+    file.write_all(data.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)
+        .with_context(|| format!("Cannot save {} · choose a new file", path.display()))?;
+    Ok(())
+}
 type Product = (usize, usize);
 struct Writer {
     text: String,

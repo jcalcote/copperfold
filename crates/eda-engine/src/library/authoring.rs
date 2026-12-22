@@ -133,6 +133,7 @@ pub fn duplicate(part: &mut LibraryPart) {
     let sym = &mut part.symbol;
     sym.id = Id::new_v4();
     part.footprint.id = Id::new_v4();
+    part.footprint.details.step_before_override = None;
     for pin in &mut sym.pins {
         pin.id = Id::new_v4();
     }

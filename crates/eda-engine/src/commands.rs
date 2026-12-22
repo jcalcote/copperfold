@@ -4286,7 +4286,28 @@ fn apply_with_binding(
                 .iter_mut()
                 .find(|f| f.id == footprint)
                 .ok_or_else(|| EngineError::LibraryImport("Unknown footprint".into()))?;
-            fp.details.step = model;
+            use eda_model::schematic::OriginalBody;
+            let details = &mut fp.details;
+            if model.is_some() {
+                if details.step_before_override.is_none() {
+                    details.step_before_override = Some(match details.step.take() {
+                        Some(original) => OriginalBody::Embedded(Box::new(original)),
+                        None => OriginalBody::Inherited,
+                    });
+                }
+                details.step = model;
+            } else if let Some(original) = details.step_before_override.take() {
+                details.step = match original {
+                    OriginalBody::Inherited => None,
+                    OriginalBody::Embedded(original) => Some(*original),
+                };
+            } else {
+                // Older files do not distinguish an authored STEP alongside
+                // primitive bodies from a PCB override. Never guess and delete it.
+                return Err(EngineError::LibraryImport(
+                    "No recorded STEP override to revert. Library body preserved.".into(),
+                ));
+            }
             Ok((vec![footprint], vec![state.footprints.id], vec![]))
         }
         Command::MechanicalRules {
@@ -4318,6 +4339,19 @@ fn apply_with_binding(
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))
         }
         Command::SaveCustomPart { mut part, previous } => {
+            // PCB override history belongs only to the same unchanged model
+            // on the original footprint, never to a copy or a newly authored body.
+            part.footprint.details.step_before_override = previous
+                .as_ref()
+                .and_then(|_| {
+                    state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|fp| fp.id == part.footprint.id)
+                })
+                .filter(|fp| fp.details.step == part.footprint.details.step)
+                .and_then(|fp| fp.details.step_before_override.clone());
             if let Some(view) = part.footprint.details.view.take() {
                 let view = state
                     .footprints

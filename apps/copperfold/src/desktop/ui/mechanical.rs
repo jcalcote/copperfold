@@ -1,3 +1,4 @@
+mod measurement;
 use super::render3d::{Camera, Frame, canvas};
 use super::*;
 use crate::desktop::surface;
@@ -6,6 +7,7 @@ use eda_engine::{
     mechanical::{self as mech, Layer, Placement, Scene, Surface, V},
 };
 use eda_model::schematic::StepModel;
+use measurement::{Measurement, Mode};
 use std::sync::mpsc::Receiver;
 
 #[derive(Default)]
@@ -21,8 +23,8 @@ pub(super) struct View3d {
     rules: V,
     filter: String,
     only_missing: bool,
-    measure: bool,
-    points: Vec<V>,
+    measure: Measurement,
+    visible: [bool; 5],
     editor: Option<BodyEditor>,
     message: String,
 }
@@ -40,14 +42,15 @@ fn export(s: &ProjectState, scene: &Scene) -> String {
         return "Export cancelled".into();
     };
     match scene.step(s).and_then(|(data, approx)| {
-        std::fs::write(&path, data)?;
+        mech::save_new(&path, &data)?;
         Ok(approx)
     }) {
         Ok(a) => format!(
-            "Saved {} · {} missing · {} faceted bodies",
+            "Saved {} · {} missing · {} faceted components · {}",
             path.display(),
             scene.missing(),
-            a.len()
+            a.len(),
+            mech::STEP_LIMITS
         ),
         Err(e) => e.to_string(),
     }
@@ -62,7 +65,7 @@ impl DesktopApp {
             v.rules = mech::rules(s);
             v.frame = None;
             v.scene = None;
-            v.points.clear();
+            v.measure.invalidate();
             v.revision = Some(rev);
             if v.variant
                 .is_some_and(|id| !s.manifest.variants.contains_key(&id))
@@ -130,12 +133,7 @@ impl DesktopApp {
                 })
                 .response
                 .on_hover_text("Projection · independent of view orientation");
-            if ui
-                .toggle_value(&mut v.measure, "Measure   Ctrl+M")
-                .changed()
-            {
-                v.points.clear()
-            }
+            v.measure.toolbar(ui);
             ui.menu_button("Layers", |ui| {
                 for (flag, label) in v.camera.show.iter_mut().zip([
                     "Board",
@@ -217,76 +215,87 @@ impl DesktopApp {
                 }
                 ui.label(if p.fitted { &p.model } else { "Not fitted" });
             }
-            ui.menu_button(
-                format!(
-                    "Checks · {} missing · {} warnings",
-                    scene.missing(),
-                    scene.issues.len()
-                ),
-                |ui| {
-                    ui.label("Mechanical checks · mm · zero disables a limit");
-                    for (r, name) in
-                        v.rules
-                            .iter_mut()
-                            .zip(["Thickness", "Max height", "Clearance"])
-                    {
-                        ui.horizontal(|ui| {
-                            ui.label(name);
-                            if name == "Thickness" && !s.pcb.board.stack.is_empty() {
-                                ui.label(format!("{:.3} · Layer Stack Manager", scene.rules[0]));
-                            } else {
-                                ui.add(egui::DragValue::new(r).speed(0.01).range(0.0..=10000.0));
-                            }
-                        });
-                    }
-                    if ui.button("Apply rules").clicked() {
-                        let [thickness_um, height_um, clearance_um] =
-                            v.rules.map(|v| (v * 1000.).round() as u32);
-                        action = Some(Command::MechanicalRules {
-                            thickness_um,
-                            height_um,
-                            clearance_um,
-                        });
-                        ui.close()
-                    }
-                    ui.separator();
-                    ui.label("Bounding boxes · inspect possible conflicts");
-                    egui::ScrollArea::vertical()
-                        .max_height(280.)
-                        .show(ui, |ui| {
-                            for issue in &scene.issues {
-                                ui.label(issue);
-                            }
-                            for p in scene
-                                .parts
-                                .iter()
-                                .filter(|p| p.fitted && p.bounds.is_none())
+            egui::containers::menu::MenuButton::new(format!(
+                "Checks · {} missing · {} warnings",
+                scene.missing(),
+                scene.issues.len()
+            ))
+            .config(
+                egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| {
+                ui.label("Mechanical checks · mm · zero disables a limit");
+                for (r, name) in v
+                    .rules
+                    .iter_mut()
+                    .zip(["Thickness", "Max height", "Clearance"])
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        if name == "Thickness" && !s.pcb.board.stack.is_empty() {
+                            ui.label(format!("{:.3} · Layer Stack Manager", scene.rules[0]));
+                        } else {
+                            ui.add(egui::DragValue::new(r).speed(0.01).fixed_decimals(3));
+                        }
+                    });
+                }
+                let valid = (0.01..=50.).contains(&v.rules[0])
+                    && v.rules[1..].iter().all(|v| (0.0..=10000.).contains(v));
+                if !valid {
+                    ui.colored_label(Color32::LIGHT_RED, "Thickness 0.01–50, limits 0–10000 mm");
+                }
+                if ui
+                    .add_enabled(valid, egui::Button::new("Apply rules"))
+                    .clicked()
+                {
+                    let [thickness_um, height_um, clearance_um] =
+                        v.rules.map(|v| (v * 1000.).round() as u32);
+                    action = Some(Command::MechanicalRules {
+                        thickness_um,
+                        height_um,
+                        clearance_um,
+                    });
+                    ui.close()
+                }
+                ui.separator();
+                let fitted = scene.parts.iter().filter(|p| p.fitted).count();
+                ui.label(format!(
+                    "{} of {fitted} fitted references modeled · revision {}",
+                    fitted - scene.missing(),
+                    rev.sequence
+                ));
+                ui.label("Bounding boxes only · missing models unchecked");
+                egui::ScrollArea::vertical()
+                    .max_height(280.)
+                    .show(ui, |ui| {
+                        for issue in &scene.issues {
+                            ui.label(issue);
+                        }
+                        for p in scene
+                            .parts
+                            .iter()
+                            .filter(|p| p.fitted && p.bounds.is_none())
+                        {
+                            if ui
+                                .button(format!("{} · {} · {}", p.name, p.package, p.model))
+                                .clicked()
                             {
-                                if ui
-                                    .button(format!("{} · {} · {}", p.name, p.package, p.model))
-                                    .clicked()
-                                {
-                                    self.selection.replace(Some(p.id));
-                                    ui.close()
-                                }
+                                self.selection.replace(Some(p.id));
+                                ui.close()
                             }
-                        });
-                },
-            );
+                        }
+                    });
+            });
         });
+        if v.visible != v.camera.show || v.revision.is_none() {
+            v.measure.invalidate();
+            v.visible = v.camera.show;
+        }
         if !v.message.is_empty() {
             ui.label(&v.message);
         }
-        if v.measure {
-            if let [a, b] = v.points.as_slice() {
-                let d = distance(*a, *b);
-                ui.label(format!("Distance {d:.3} mm     ΔX {:.3}    ΔY {:.3}    ΔZ {:.3}    ·    Click to start again",b[0]-a[0],b[1]-a[1],b[2]-a[2]));
-            } else {
-                ui.label("Pick two visible surfaces · Esc to finish");
-            }
-        } else {
-            ui.small("Shift + right drag to rotate   ·   Right drag to pan   ·   Ctrl + wheel to zoom   ·   Select a component to edit its body");
-        }
+        v.measure.status(ui);
         v.camera.selected = self.selection.single();
         let r = canvas(
             ui,
@@ -297,41 +306,16 @@ impl DesktopApp {
             ui.available_size().max(Vec2::splat(1.)),
             v.gpu.as_ref(),
         );
-        if v.measure {
-            r.clone().on_hover_cursor(egui::CursorIcon::Crosshair);
-            if r.secondary_clicked() {
-                v.points.clear();
-                v.measure = false
-            }
-        }
         let f = v.frame.as_ref().unwrap();
-        if r.clicked()
+        if v.editor.is_none()
+            && !v.measure.interact(ui, &r, f, s, scene)
+            && r.clicked()
             && let Some(p) = r.interact_pointer_pos()
         {
-            let hit = f.pick(r.rect, p, &scene.surfaces);
-            if v.measure {
-                if let Some((pt, _)) = hit {
-                    if v.points.len() == 2 {
-                        v.points.clear()
-                    }
-                    v.points.push(pt)
-                }
-            } else {
-                self.selection.replace(hit.and_then(|(_, id)| id))
-            }
+            self.selection
+                .replace(f.pick(r.rect, p, &scene.surfaces).and_then(|(_, id)| id))
         }
         let paint = ui.painter().with_clip_rect(r.rect);
-        let marks = v
-            .points
-            .iter()
-            .map(|&p| f.project(r.rect, p))
-            .collect::<Vec<_>>();
-        for &p in &marks {
-            paint.circle_filled(p, 4., Color32::YELLOW);
-        }
-        if let [a, b] = marks.as_slice() {
-            paint.line_segment([*a, *b], Stroke::new(2., Color32::YELLOW));
-        }
         if let Some(c) = s
             .pcb
             .components
@@ -365,19 +349,35 @@ impl DesktopApp {
                     .open(&mut open)
                     .default_width(480.)
                     .show(ui.ctx(), |ui| {
+                        let affected = scene
+                            .parts
+                            .iter()
+                            .filter(|p| p.footprint == fp.id)
+                            .map(|p| p.name.as_str())
+                            .collect::<Vec<_>>();
                         ui.label(format!(
-                            "{} · affects all placements of this footprint",
-                            fp.name
+                            "{} · affects {} placements",
+                            fp.name,
+                            affected.len()
                         ));
+                        egui::ScrollArea::vertical().max_height(60.).show(ui, |ui| {
+                            ui.label(affected.join(", "));
+                        });
                         editor.edit(ui, fp);
-                        if ui.button("Apply to Footprint").clicked() {
+                        if ui
+                            .add_enabled(
+                                editor.error.is_empty(),
+                                egui::Button::new("Apply to Footprint"),
+                            )
+                            .clicked()
+                        {
                             action = Some(Command::SetStepModel {
                                 footprint: fp.id,
                                 model: editor.model.clone(),
                             })
                         }
                     });
-                if !open {
+                if !open || ui.input(|i| i.pointer.secondary_clicked()) {
                     v.editor = None
                 }
             }
@@ -390,8 +390,10 @@ impl DesktopApp {
         }
     }
     pub(super) fn measure_3d(&mut self) {
-        self.mechanical.measure = true;
-        self.mechanical.points.clear()
+        self.mechanical.measure.start(Mode::Object)
+    }
+    pub(super) fn vertex_3d(&mut self) {
+        self.mechanical.measure.start(Mode::Vertex)
     }
     pub(super) fn mode(&mut self, on: bool) {
         if self.pcb_ui.outline.planning {
@@ -401,8 +403,7 @@ impl DesktopApp {
         self.mechanical.active = on;
         if !on {
             self.mechanical.editor = None;
-            self.mechanical.measure = false;
-            self.mechanical.points.clear()
+            self.mechanical.measure.start(Mode::Off)
         }
     }
     pub(super) fn mechanical_keys(&mut self, ui: &egui::Ui) -> bool {
@@ -446,13 +447,12 @@ impl DesktopApp {
                 let show = &mut self.mechanical.camera.show[Layer::Body as usize];
                 *show = !*show;
             }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::M)) {
-                self.measure_3d()
+            for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                    self.change_history(redo);
+                }
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.mechanical.measure = false;
-                self.mechanical.points.clear()
-            }
+            self.mechanical.measure.keys(ui);
         }
         self.mechanical.active
     }
@@ -516,7 +516,7 @@ impl BodyEditor {
                         self.anchor = None;
                         self.error.clear()
                     }
-                    Err(e) => self.error = e.to_string(),
+                    Err(e) => self.error = format!("Load failed · {e} · previous body kept"),
                 }
             }
             if ui.button("Revert to library body").clicked() {
@@ -526,7 +526,12 @@ impl BodyEditor {
             }
         });
         if !self.error.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, &self.error);
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(Color32::LIGHT_RED, &self.error);
+                if ui.button("Dismiss").clicked() {
+                    self.error.clear()
+                }
+            });
         }
         let Some(m) = &mut self.model else {
             self.generated.show(ui, fp, false);
@@ -550,9 +555,17 @@ impl BodyEditor {
                 ui.label(row);
                 for (axis, x) in ["X", "Y", "Z"].into_iter().zip(fields) {
                     ui.label(axis);
-                    ui.add(egui::DragValue::new(x).speed(0.1));
+                    ui.add(egui::DragValue::new(x).speed(0.1).fixed_decimals(4));
                 }
             });
+        }
+        if p.offset
+            .iter()
+            .chain(&p.rotation)
+            .any(|x| !x.is_finite() || x.abs() > 1e6)
+        {
+            self.error = "Invalid STEP transform · previous values kept".into();
+            return;
         }
         let points = || model.solids.iter().flatten().flatten().copied();
         let b = mech::bounds(points().map(|v| p.apply(v)));
@@ -574,6 +587,13 @@ impl BodyEditor {
                 for (i, x) in p.offset[..2].iter_mut().enumerate() {
                     *x += (pads[0][i] + pads[1][i] - b[0][i] - b[1][i]) * 0.5;
                 }
+            }
+            if ui
+                .add_enabled(self.anchor.is_some(), egui::Button::new("Seat vertex"))
+                .clicked()
+                && let Some(v) = self.anchor
+            {
+                p.offset[2] -= p.apply(v)[2];
             }
             if ui.button("Reset").clicked() {
                 p = Placement::default();
@@ -606,28 +626,32 @@ impl BodyEditor {
             });
         }
         if old != p {
+            if Placement::parse(&serde_json::to_string(&p).unwrap()).is_err() {
+                self.error = "Invalid STEP transform · previous values kept".into();
+                return;
+            }
+            self.error.clear();
             m.placement = serde_json::to_string(&p).unwrap();
             self.frame = None
         }
+        let b = mech::bounds(points().map(|v| p.apply(v)));
+        ui.small(format!(
+            "Z range {:.4} … {:.4} mm · Seat includes projecting leads",
+            b[0][2], b[1][2]
+        ));
+        if let Some(point) = self.anchor {
+            let [x, y, z] = p.apply(point);
+            ui.label(format!("Vertex · X {x:.4} Y {y:.4} Z {z:.4} mm"));
+        }
         ui.small(
-            "Pick a model vertex for alignment · Drag to rotate · Gold crosses mark pad centers",
+            "Click vertex · Shift+click second for midpoint · Drag to rotate · Gold pad centers",
         );
         let pads = fp
             .pads
             .iter()
             .map(|pad| [length(pad.position.x), length(pad.position.y), 0.])
             .collect::<Vec<_>>();
-        let bounds = mech::bounds(
-            points()
-                .map(|x| {
-                    Placement {
-                        offset: [0.; 3],
-                        ..p
-                    }
-                    .apply(x)
-                })
-                .chain(pads.iter().copied()),
-        );
+        let bounds = mech::bounds(points().map(|v| p.apply(v)).chain(pads.iter().copied()));
         let surf = Surface {
             owner: None,
             layer: Layer::Body,
@@ -661,7 +685,13 @@ impl BodyEditor {
             && let Some((world, _)) = f.pick(r.rect, pos, &[])
         {
             let dist = |v: V| distance(p.apply(v), world);
-            self.anchor = points().min_by(|a, b| dist(*a).total_cmp(&dist(*b)))
+            let vertex = points().min_by(|a, b| dist(*a).total_cmp(&dist(*b)));
+            self.anchor = match (self.anchor, vertex) {
+                (Some(a), Some(b)) if ui.input(|i| i.modifiers.shift) => {
+                    Some(std::array::from_fn(|i| (a[i] + b[i]) * 0.5))
+                }
+                _ => vertex,
+            }
         }
         if let Some(v) = self.anchor {
             paint.circle_stroke(
@@ -875,7 +905,7 @@ impl PackagePreview {
                     .save_file()
             {
                 self.message = match model.package_step(&fp.name) {
-                    Ok(data) => match std::fs::write(&path, data) {
+                    Ok(data) => match mech::save_new(&path, &data) {
                         Ok(()) => format!("Saved {}", path.display()),
                         Err(e) => e.to_string(),
                     },

@@ -473,6 +473,10 @@ pub(crate) fn put(
             // An attached STEP is a shared override. Editing a value must
             // neither discard it nor force a new physical package.
             part.footprint.details.step.clone_from(&saved.details.step);
+            part.footprint
+                .details
+                .step_before_override
+                .clone_from(&saved.details.step_before_override);
             if saved != &part.footprint {
                 return Err(EngineError::LibraryImport("Stored footprint has local changes. Choose a new package revision to regenerate separately.".into()));
             }

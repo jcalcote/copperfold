@@ -193,6 +193,10 @@ impl Preview {
             if old.id == fp.id {
                 let mut expected = fp.clone();
                 expected.details.step.clone_from(&old.details.step);
+                expected
+                    .details
+                    .step_before_override
+                    .clone_from(&old.details.step_before_override);
                 ensure!(
                     old == &expected,
                     "{} has local edits. Change revision",

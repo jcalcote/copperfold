@@ -13,7 +13,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 | T05 | 01c90d9, 5b61766. Local Git initiation, project scope, state, compare, restore, branch and tagged manufacturing. | Accepted locally |
 | T06 | 3cae5d5. Diagonal thermal and engineering readiness, native and source-control round trips. | Accepted locally |
 | T07 | 6b1db37, db2e0ea. Author and edit a symbol, footprint, body and SPICE model, reuse, links and ECO. DC-015, 016, 018, 051. | Accepted locally |
-| T08 | 76f5030. Inspect, associate, align and export mechanical assembly. DC-041 and 080. | After T07 |
+| T08 | 76f5030. Inspect, associate, align and export mechanical assembly. DC-041 and 080. | Accepted locally |
 | T09 | e09ead7, 3e32312. 3D navigation, rendering, orbit performance, views and projections. | After T08 |
 | T10 | 3956f4e, 43a1c54, eafc268. KiCad reference orientation, polygon import, editable board artwork, mask and copper output. | After T09 |
 | T11 | 9b8410f, c9db2a3. ERC/DRC coverage, rule inventory, batch verification and preview fixture. | After T10 |
@@ -46,3 +46,7 @@ Baseline 4fd1843. [Contract](../specs/retro-t06-readiness.md) · [Evidence](../v
 ## T07 · Component authoring
 
 Baseline 3247163. [Contract](../specs/retro-t07-authoring.md) · [Evidence](../verification/retro-t07-authoring.md). Design approved at f2426b15. Accepted 080ffabd after independent retest. Continue to T08.
+
+## T08 · Mechanical assembly
+
+Baseline 2f95ebc. [Contract](../specs/retro-t08-mechanical.md) · [Evidence](../verification/retro-t08-mechanical.md). Design returned at 3ca946ac, approved at 76669fdf after D1–4. Accepted 57f6e5ac after independent retest. Continue to T09.

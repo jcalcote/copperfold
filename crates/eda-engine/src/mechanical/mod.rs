@@ -1,6 +1,8 @@
 //! Shared mechanical geometry, expressed in mm. The top face is at z=0.
 mod board;
 mod exchange;
+pub mod measure;
+pub use exchange::{STEP_LIMITS, save_new};
 mod package;
 use crate::library::authoring::{length, mesh};
 use anyhow::{Context, Result, ensure};
@@ -201,7 +203,8 @@ fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
 }
 pub(crate) fn possible_conflict(a: Bounds, b: Bounds, gap: f64) -> bool {
     let d: V = std::array::from_fn(|i| (a[0][i] - b[1][i]).max(b[0][i] - a[1][i]));
-    d.iter().all(|x| *x < -1e-7) || d.iter().map(|x| x.max(0.).powi(2)).sum::<f64>().sqrt() < gap
+    d.iter().all(|x| *x < -1e-7)
+        || d.iter().map(|x| x.max(0.).powi(2)).sum::<f64>().sqrt() + 1e-9 < gap
 }
 
 pub fn bounds(points: impl Iterator<Item = V>) -> Bounds {
@@ -239,6 +242,7 @@ pub struct Part {
 }
 pub struct Scene {
     contours: Vec<board::Area>,
+    pub variant: Option<Id>,
     pub surfaces: Vec<Surface>,
     pub parts: Vec<Part>,
     pub issues: Vec<String>,
@@ -336,6 +340,7 @@ impl Scene {
         let rules = rules(s);
         let [thick, height, gap] = rules;
         ensure!((0.01..=50.).contains(&thick), "Invalid board thickness");
+        let variant_id = variant;
         let variant = variant
             .map(|id| s.manifest.variants.get(&id).context("Unknown variant"))
             .transpose()?;
@@ -371,7 +376,13 @@ impl Scene {
                 bounds: None,
                 occurrences: vec![],
             };
-            if fitted {
+            if fitted
+                && let Some(alt) = variant
+                    .and_then(|v| v.parts.get(&c.source_component_id))
+                    .and_then(|p| p.alternate.as_ref())
+            {
+                part.model = format!("Alternate {} · geometry unavailable", alt.mpn);
+            } else if fitted {
                 let result = models
                     .entry(fp.id)
                     .or_insert_with(|| footprint_model(s, fp));
@@ -405,7 +416,7 @@ impl Scene {
                         );
                         part.bounds = Some(b);
                         let h = if c.bottom { -thick - b[0][2] } else { b[1][2] };
-                        if height > 0. && h > height {
+                        if height > 0. && h > height + 1e-9 {
                             issues.push(format!("{} height {h:.3} > {height:.3} mm", part.name))
                         }
                         for other in &parts {
@@ -428,6 +439,7 @@ impl Scene {
         }
         Ok(Self {
             contours,
+            variant: variant_id,
             parts,
             surfaces,
             rules,
@@ -444,6 +456,10 @@ impl Scene {
                 .push(&p.name);
         }
         serde_json::json!({
+            "variant_id":self.variant,
+            "fitted":self.parts.iter().filter(|p|p.fitted).count(),
+            "modeled":self.parts.iter().filter(|p|p.bounds.is_some()).count(),
+            "screening":"Bounding boxes only. Missing models are unchecked.",
             "rules_mm":{"thickness":self.rules[0],"height":self.rules[1],"clearance":self.rules[2]},
             "board_mm":self.bounds,"components":self.parts,"missing":self.missing(),
             "missing_by_package":missing,"possible_conflicts":self.issues
@@ -454,5 +470,19 @@ impl Scene {
             .iter()
             .filter(|p| p.fitted && p.bounds.is_none())
             .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn diagonal_gap_equality_and_zero_clearance_overlap() {
+        let a = [[0.; 3], [1.; 3]];
+        let b = [[1.3, 1.4, 0.], [2.; 3]];
+        assert!(!possible_conflict(a, b, 0.5));
+        assert!(possible_conflict(a, b, 0.501));
+        assert!(possible_conflict(a, a, 0.));
+        assert!(!possible_conflict(a, [[1.; 3], [2.; 3]], 0.));
     }
 }
