@@ -62,7 +62,11 @@ impl DesktopApp {
                 ),
                 sheet
                     .visible_grid
-                    .then_some(sheet.snap_grid_native as f32 / NATIVE_PER_MM),
+                    .then_some(if self.preferences.wiring.visible_um == 0 {
+                        sheet.snap_grid_native as f32 / NATIVE_PER_MM
+                    } else {
+                        f32::from(self.preferences.wiring.visible_um) / 1000.
+                    }),
             );
         }
         let channel = self.color_channel();
@@ -73,7 +77,10 @@ impl DesktopApp {
             view,
             selection,
             self.variants.active,
-            self.preferences.numeric_unit_suffix,
+            (
+                self.preferences.numeric_unit_suffix,
+                &self.preferences.wiring,
+            ),
             |id| {
                 if self.colors.hide_sheet || self.colors.wires.is_empty() {
                     None

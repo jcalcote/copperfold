@@ -144,6 +144,7 @@ fn vertical_rail_carries_implicit_tee_without_merging_separate_same_named_runs()
     let mut s = fixture::empty_project("Vertical rail");
     let sheet_id = s.schematic.sheets[0].id;
     let wire = |a, b| Wire {
+        width_um: None,
         color: Default::default(),
         id: Id::new_v4(),
         sheet_id,
@@ -153,6 +154,7 @@ fn vertical_rail_carries_implicit_tee_without_merging_separate_same_named_runs()
     let arm = wire(Point::new(-80, 40), Point::new(0, 40));
     let separate = wire(Point::new(20, 20), Point::new(90, 20));
     let name = |position| NetLabel {
+        style: Default::default(),
         color: Default::default(),
         power: None,
         global: false,

@@ -187,6 +187,12 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 value: get_string(&section, "value")?,
                 unit: get_string(&section, "unit")?,
             });
+        } else if section_name == "extension.schematic_connectivity"
+            && section.get("mode").map(String::as_str) != Some("1")
+        {
+            return Err(FormatError::Invalid(
+                "Unknown schematic connectivity mode".into(),
+            ));
         } else if let Some(suffix) = section_name.strip_prefix("extension.variant.") {
             let variant_id: Id = suffix
                 .parse()

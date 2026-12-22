@@ -122,3 +122,32 @@ impl DesktopApp {
         }
     }
 }
+
+impl DesktopApp {
+    pub(super) fn net_tooltip(&mut self, ui: &mut egui::Ui, state: &ProjectState, id: Id) {
+        self.sch_nets
+            .update(state, self.documents.full_schematic.as_ref(), self.revision);
+        if let Some(net) = self
+            .sch_nets
+            .nets
+            .iter()
+            .find(|n| n.drawing_ids.contains(&id))
+        {
+            ui.strong(if net.names.is_empty() {
+                "Unnamed".into()
+            } else {
+                net.names.join(" / ")
+            });
+            ui.label(format!(
+                "Logical net · {} pins · {} objects",
+                net.pins.len(),
+                net.drawing_ids.len()
+            ));
+            ui.label(format!(
+                "Physical connection · {} objects",
+                eda_engine::connectivity::connected_drawing(state, id).len()
+            ));
+            ui.weak("Alt+click to highlight in Navigator");
+        }
+    }
+}

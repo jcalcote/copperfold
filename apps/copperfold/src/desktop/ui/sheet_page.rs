@@ -78,6 +78,7 @@ impl PageFormat {
             .document_number
             .clone_from(&self.style.document_number);
         style.style.revision.clone_from(&self.style.revision);
+        style.style.drawn_by.clone_from(&self.style.drawn_by);
         *self = style;
     }
     pub fn valid(&self) -> bool {
@@ -115,6 +116,40 @@ impl PageFormat {
             length(ui, "Height", &mut self.height, 1.);
         });
         ui.separator();
+        ui.collapsing("Border, Colors and Font", |ui| {
+            let a = &mut self.style.appearance;
+            let mut show = !a.hide_border;
+            if ui.checkbox(&mut show, "Show Border").changed() {
+                a.hide_border = !show;
+            }
+            for (title, c, default) in [
+                ("Sheet", &mut a.paper, [255; 3]),
+                ("Border", &mut a.ink, [55, 74, 89]),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    let mut value = c.unwrap_or(default);
+                    if ui.color_edit_button_srgb(&mut value).changed() {
+                        *c = Some(value)
+                    }
+                    if ui.button("Default").clicked() {
+                        *c = None
+                    }
+                });
+            }
+            let mut size = a.font_percent.unwrap_or(100);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut size)
+                        .range(50..=150)
+                        .prefix("Font ")
+                        .suffix("%"),
+                )
+                .changed()
+            {
+                a.font_percent = (size != 100).then_some(size);
+            }
+        });
         ui.checkbox(&mut self.style.show_zones, "Show Zones");
         ui.collapsing("Margin and Zones", |ui| {
             egui::Grid::new("zones").show(ui, |ui| {
@@ -329,7 +364,15 @@ pub(super) fn draw(
         return;
     }
     let p = p.with_clip_rect(paper.intersect(p.clip_rect()));
-    p.rect_filled(paper, 0., rgb(Palette::get(&p).paper));
+    p.rect_filled(
+        paper,
+        0.,
+        rgb(sheet
+            .page
+            .appearance
+            .paper
+            .unwrap_or(Palette::get(&p).paper)),
+    );
     if let Some(grid) = grid {
         draw_grid(
             &p,
@@ -339,13 +382,16 @@ pub(super) fn draw(
             Color32::from_rgb(183, 192, 199),
         );
     }
-    let ink = Color32::from_rgb(55, 74, 89);
+    let ink = rgb(sheet.page.appearance.ink.unwrap_or([55, 74, 89]));
+    let font = f32::from(sheet.page.appearance.font_percent.unwrap_or(100)) / 100.;
     let stroke = Stroke::new(1., ink);
     p.rect_stroke(paper, 0., stroke, egui::StrokeKind::Inside);
     if !frame.is_positive() {
         return;
     }
-    p.rect_stroke(frame, 0., stroke, egui::StrokeKind::Inside);
+    if !sheet.page.appearance.hide_border {
+        p.rect_stroke(frame, 0., stroke, egui::StrokeKind::Inside);
+    }
     let scale = view.camera.scale;
     if sheet.page.show_zones {
         let right = matches!(
@@ -357,7 +403,7 @@ pub(super) fn draw(
             ZoneOrigin::BottomLeft | ZoneOrigin::BottomRight
         );
         let label = |cell: Rect, text: String| {
-            let size = (2.5 * scale)
+            let size = (2.5 * scale * font)
                 .min(cell.height() * 0.8)
                 .min(cell.width() * 0.8)
                 .min(60.);
@@ -427,7 +473,7 @@ pub(super) fn draw(
                 Pos2::new(x, y0 + scale * 0.25),
                 egui::Align2::LEFT_TOP,
                 caption,
-                egui::FontId::proportional((scale * 1.8).clamp(1., 60.)),
+                egui::FontId::proportional((scale * 1.8 * font).clamp(1., 60.)),
                 ink,
             );
             // Shape at a legible font size, then scale the mesh. This also
@@ -442,7 +488,7 @@ pub(super) fn draw(
             let y = y0 + rect.height() * 0.35;
             let fit = ((rect.right() - x - scale * 0.9) / galley.size().x)
                 .min((rect.bottom() - y - scale * 0.2) / galley.size().y)
-                .min(scale * 3.1 / 32.);
+                .min(scale * 3.1 * font / 32.);
             if fit > 0. && !value.is_empty() {
                 let mut shape = egui::epaint::TextShape::new(Pos2::ZERO, galley, ink);
                 shape.transform(egui::emath::TSTransform::new(Vec2::new(x, y), fit));

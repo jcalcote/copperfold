@@ -643,7 +643,9 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             problem,
         });
     }
-    if state.schematic.sheets.iter().any(|s| s.file.is_some()) {
+    if crate::connectivity::local_labels(state)
+        || state.schematic.sheets.iter().any(|s| s.file.is_some())
+    {
         let mut seen = HashSet::new();
         let mut ambiguous = HashSet::new();
         let exact = crate::connectivity::power_names(state);

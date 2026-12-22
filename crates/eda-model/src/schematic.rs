@@ -347,6 +347,8 @@ pub enum ZoneOrigin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageStyle {
+    #[serde(default, skip_serializing_if = "PageAppearance::plain")]
+    pub appearance: PageAppearance,
     pub columns: u16,
     pub rows: u16,
     pub origin: ZoneOrigin,
@@ -363,6 +365,7 @@ pub struct PageStyle {
 impl Default for PageStyle {
     fn default() -> Self {
         Self {
+            appearance: Default::default(),
             columns: 8,
             rows: 4,
             origin: ZoneOrigin::TopLeft,
@@ -427,7 +430,8 @@ impl SheetDefaults {
 impl PageStyle {
     pub fn fits(&self, width: i64, height: i64) -> bool {
         let [l, t, r, b] = self.margins;
-        width > 0
+        self.appearance.valid()
+            && width > 0
             && height > 0
             && (1..=99).contains(&self.columns)
             && (1..=26).contains(&self.rows)
@@ -565,6 +569,8 @@ impl PartOptions {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_um: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
     pub id: Id,
     pub sheet_id: Id,
@@ -580,6 +586,8 @@ pub struct Junction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetLabel {
+    #[serde(default, skip_serializing_if = "LabelStyle::plain")]
+    pub style: LabelStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1561,5 +1569,41 @@ impl SheetGraphic {
             && self.start != self.end
             && (self.kind == DrawingKind::Line
                 || (self.start.x != self.end.x && self.start.y != self.end.y))
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PageAppearance {
+    pub hide_border: bool,
+    pub paper: Option<Rgb>,
+    pub ink: Option<Rgb>,
+    pub font_percent: Option<u16>,
+}
+impl PageAppearance {
+    pub fn plain(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn valid(&self) -> bool {
+        (50..=150).contains(&self.font_percent.unwrap_or(100))
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LabelStyle {
+    pub rotation: u16,
+    pub right: Option<bool>,
+    pub below: bool,
+    pub height_um: Option<u16>,
+    pub overline: bool,
+}
+impl LabelStyle {
+    pub fn plain(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn valid(&self) -> bool {
+        matches!(self.rotation, 0 | 90 | 180 | 270)
+            && (500..=10000).contains(&self.height_um.unwrap_or(2000))
     }
 }

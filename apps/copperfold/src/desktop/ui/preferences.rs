@@ -39,6 +39,7 @@ pub(super) struct Preferences {
     pub always_drag: bool,
     #[serde(alias = "iec_resistors")]
     pub iec_symbols: bool,
+    pub wiring: wire_settings::Settings,
     pub optimize_wires: bool,
     pub components_cut_wires: bool,
     pub directional_selection: bool,
@@ -78,6 +79,7 @@ impl Default for Preferences {
             drag_orthogonal: true,
             always_drag: true,
             iec_symbols: false,
+            wiring: Default::default(),
             optimize_wires: true,
             components_cut_wires: true,
             directional_selection: true,
@@ -535,6 +537,7 @@ impl Preferences {
                 self.iec_symbols = defaults.iec_symbols;
             }
             PreferencePage::Wiring => {
+                self.wiring = defaults.wiring;
                 self.components_cut_wires = defaults.components_cut_wires;
                 self.optimize_wires = defaults.optimize_wires;
             }
@@ -693,7 +696,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                         "Components Cut Wires",
                                     ),
                                 );
-                            } else if dialog.page == PreferencePage::General {draft.advanced(ui);
+                            draft.wiring.controls(ui); } else if dialog.page == PreferencePage::General {draft.advanced(ui);
                                 ui.heading("General");ui.checkbox(&mut draft.reopen_group,"Reopen Last Project Group");
                                 ui.checkbox(
                                     &mut draft.numeric_unit_suffix,

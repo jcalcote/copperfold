@@ -226,14 +226,14 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26,
+            25, 26, 27,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
-        (1, "Main", 3) => Some(&[1, 2, 3]),
+        (1, "Main", 3) => Some(&[1, 2, 3, 4]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
-        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
@@ -432,6 +432,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             appearance(&mut fields, 21, &sheet.net_colors)?;
         }
         let page = &sheet.page;
+        if !page.appearance.plain() {
+            appearance(&mut fields, 27, &page.appearance)?;
+        }
         if *page != PageStyle::default() {
             let origin = match page.origin {
                 ZoneOrigin::TopLeft => 0,
@@ -535,6 +538,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
     for wire in &model.wires {
         main.push(record(3, wire.id, {
             let mut fields = vec![points(1, &wire.vertices)?, uuid(2, wire.sheet_id)];
+            if let Some(w) = wire.width_um {
+                appearance(&mut fields, 4, &w)?;
+            }
             if let Some(c) = wire.color {
                 appearance(&mut fields, 3, &c)?;
             }
@@ -559,6 +565,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             number(3, label.position.y),
             uuid(4, label.sheet_id),
         ];
+        if !label.style.plain() {
+            appearance(&mut fields, 8, &label.style)?;
+        }
         if let Some(c) = label.color {
             appearance(&mut fields, 7, &c)?;
         }
@@ -647,7 +656,10 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 if !(19_685..=3_937_008).contains(&snap_grid_native) {
                     return Err(FormatError::Invalid("sheet snap grid".into()));
                 }
-                let mut page = PageStyle::default();
+                let mut page = PageStyle {
+                    appearance: read_appearance(row, 27)?,
+                    ..Default::default()
+                };
                 for field in row.fields.iter().filter(|f| (6..=18).contains(&f.id)) {
                     match field.id {
                         6 => page.columns = read_small(row, 6)?,
@@ -716,6 +728,13 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 sheet_id: read_uuid(row, 8)?,
             }),
             3 => model.wires.push(Wire {
+                width_um: {
+                    let w: Option<u16> = read_appearance(row, 4)?;
+                    if w.is_some_and(|x| !(10..=5000).contains(&x)) {
+                        return Err(FormatError::Invalid("wire width".into()));
+                    }
+                    w
+                },
                 color: read_appearance(row, 3)?,
                 id: row.id,
                 vertices: read_points(row, 1)?,
@@ -727,6 +746,13 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 sheet_id: read_uuid(row, 3)?,
             }),
             5 => model.labels.push(NetLabel {
+                style: {
+                    let style: eda_model::schematic::LabelStyle = read_appearance(row, 8)?;
+                    if !style.valid() {
+                        return Err(FormatError::Invalid("label appearance".into()));
+                    }
+                    style
+                },
                 color: read_appearance(row, 7)?,
                 power: optional(row, 6, 5)?
                     .map(serde_json::from_slice)

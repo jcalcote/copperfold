@@ -44,6 +44,7 @@ fn contacts(kinds: &[ElectricalType]) -> ProjectState {
     }
     if kinds.len() > 1 {
         s.schematic.wires.push(Wire {
+            width_um: None,
             color: Default::default(),
             id: Id::new_v4(),
             sheet_id: c.sheet_id,
@@ -134,6 +135,7 @@ fn pin_wire_and_mode_recovery() {
     assert_eq!(checks::erc(&s)[0].rule_id, "ERC_REQUIRED_PIN_UNCONNECTED");
     let c = &s.schematic.components[0];
     s.schematic.wires.push(Wire {
+        width_um: None,
         color: Default::default(),
         id: Id::new_v4(),
         sheet_id: c.sheet_id,
@@ -429,6 +431,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
         p.position = pos;
     }
     s.schematic.wires.push(Wire {
+        width_um: None,
         color: Default::default(),
         id: Id::new_v4(),
         sheet_id,
@@ -443,6 +446,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
     assert_eq!(sources(&s).len(), 2);
     let original = eda_engine::connectivity::compile(&s);
     let flag = |position| eda_model::NetLabel {
+        style: Default::default(),
         color: Default::default(),
         id: Id::new_v4(),
         sheet_id,
@@ -492,6 +496,7 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
             c.sheet_id = child.id;
         }
         s.schematic.labels.push(eda_model::NetLabel {
+            style: Default::default(),
             color: Default::default(),
             id: Id::new_v4(),
             sheet_id: c.sheet_id,
@@ -626,6 +631,7 @@ fn separate_port_nets_and_power_scope_are_independent() {
     );
     s.schematic.sheets[0].ports.pop();
     s.schematic.labels.push(eda_model::NetLabel {
+        style: Default::default(),
         color: None,
         id: Id::new_v4(),
         sheet_id: s.schematic.sheets[0].id,

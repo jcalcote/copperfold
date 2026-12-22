@@ -161,15 +161,34 @@ impl DesktopApp {
             .filter(|id| self.wire_allowed(*id))?;
         wire_vertex_at(s, v, p, id).or_else(|| wire_segment_at(s, v, p, id))
     }
+    pub(super) fn endpoint_hotspot(
+        &self,
+        s: &ProjectState,
+        v: &View,
+        p: Pos2,
+        id: Id,
+    ) -> Option<Point> {
+        if !self.preferences.wiring.electrical {
+            return None;
+        }
+        schematic_hotspot_radius(
+            s,
+            v,
+            p,
+            self.snap_step(),
+            Some(id),
+            f32::from(self.preferences.wiring.radius.clamp(1, 64)),
+        )
+    }
     pub(super) fn vertex_target(&self, s: &ProjectState, v: &View, p: Pos2) -> Point {
         if let Some((id, i)) = self.wire_vertex_drag
             && let Some(w) = s.schematic.wires.iter().find(|w| w.id == id)
             && (i == 0 || i + 1 == w.vertices.len())
-            && let Some(at) = schematic_hotspot_except(s, v, p, self.grid, Some(id))
+            && let Some(at) = self.endpoint_hotspot(s, v, p, id)
         {
             return at;
         }
-        v.native(p, self.grid)
+        v.native(p, self.snap_step())
     }
     pub(super) fn wire_feedback(
         &self,
@@ -273,6 +292,21 @@ impl DesktopApp {
         }
         false
     }
+    pub(super) fn insert_vertex(&mut self, w: &eda_model::Wire, span: Span, v: &View, at: Pos2) {
+        let mut draft = Vertices::from(w);
+        draft.selected = span.edge + 1;
+        let pos = segment_snap(v, at, self.snap_step(), &[span.a, span.b])
+            .map_or_else(|| v.native(at, self.snap_step()), |(_, p)| p);
+        draft.rows.insert(
+            draft.selected,
+            Coordinate {
+                x: selection::width_mm(pos.x),
+                y: selection::width_mm(pos.y),
+                unit: Unit::Millimeter,
+            },
+        );
+        self.wire_vertices = Some(draft);
+    }
     pub(super) fn wire_menu(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
         let Some(at) = self.selection.wire_context else {
             return;
@@ -297,19 +331,7 @@ impl DesktopApp {
             }
         } else if let Some(span) = span_at(s, v, at, id) {
             if ui.button("Insert Wire Vertex…").clicked() {
-                let mut draft = Vertices::from(w);
-                draft.selected = span.edge + 1;
-                let pos = segment_snap(v, at, self.grid, &[span.a, span.b])
-                    .map_or_else(|| v.native(at, self.grid), |(_, p)| p);
-                draft.rows.insert(
-                    draft.selected,
-                    Coordinate {
-                        x: selection::width_mm(pos.x),
-                        y: selection::width_mm(pos.y),
-                        unit: Unit::Millimeter,
-                    },
-                );
-                self.wire_vertices = Some(draft);
+                self.insert_vertex(w, span, v, at);
                 ui.close();
             }
             if ui.button("Delete Wire Segment").clicked() {

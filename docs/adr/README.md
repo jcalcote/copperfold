@@ -123,3 +123,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0117](0117-document-regions.md) | Arrange open documents across regions while keeping session ownership stable. |
 | [0118](0118-project-order.md) | Track addition order independently of manual tree and drawing order. |
 | [0119](0119-stackup-editor.md) | Edit stack construction separately from PCB transfer and disk publication. |
+| [0120](0120-native-schematic-connectivity.md) | Separate supply and label keys in new native designs and preserve existing connectivity on reopen. |

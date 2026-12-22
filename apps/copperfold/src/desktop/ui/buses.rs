@@ -262,6 +262,7 @@ pub(super) fn paint(p: &egui::Painter, s: &ProjectState, v: &View, selection: &S
         }
         if !b.entry {
             trunks.push(eda_model::Wire {
+                width_um: None,
                 id: b.id,
                 sheet_id: b.sheet_id,
                 vertices: b.vertices.clone(),

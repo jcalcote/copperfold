@@ -387,7 +387,7 @@ impl DesktopApp {
                 "Space" if self.tool == Tool::Wire => self.wire_forward = !self.wire_forward,
                 "Space" => self.corner_forward = !self.corner_forward,
                 "Shift+Space" if self.tool == Tool::Wire => self.wire_mode = self.wire_mode.next(),
-                "Shift+E" => self.wire_snap = !self.wire_snap,
+                "Shift+E" => self.toggle_electrical(),
                 "Shift+Space" => self.cycle_corner_style(),
                 "Backspace" => self.retract_route_point(),
                 "Keypad * / Ctrl+Shift+wheel" => self.activate_layer(self.next_layer()),

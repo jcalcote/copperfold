@@ -117,6 +117,7 @@ pub fn build() -> ProjectState {
         port.id = Id::new_v4();
         port.position.x -= 4_000_000;
         s.schematic.wires.push(eda_model::Wire {
+            width_um: None,
             id: Id::new_v4(),
             sheet_id: bank,
             vertices: vec![port.position, t.position],
@@ -157,12 +158,14 @@ pub fn build() -> ProjectState {
         {
             let at = Point::new(port.position.x - 2_000_000, port.position.y);
             s.schematic.wires.push(eda_model::Wire {
+                width_um: None,
                 id: Id::new_v4(),
                 sheet_id: page.id,
                 vertices: vec![at, port.position],
                 color: None,
             });
             s.schematic.labels.push(eda_model::NetLabel {
+                style: Default::default(),
                 id: Id::new_v4(),
                 sheet_id: page.id,
                 name: port.name.clone(),

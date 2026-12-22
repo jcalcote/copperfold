@@ -146,6 +146,17 @@ impl DesktopApp {
                 return;
             }
         }
+        if label.power.is_none() {
+            let mut style = label.style;
+            style_controls(ui, &mut style);
+            if style != label.style {
+                self.execute(Command::SetLabelStyle {
+                    label_id: label.id,
+                    style,
+                });
+                return;
+            }
+        }
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
             let clean = draft.name == draft.source.name
@@ -183,12 +194,9 @@ impl DesktopApp {
         ui.text_edit_singleline(&mut draft.x);
         ui.label("Anchor Y (mm)");
         ui.text_edit_singleline(&mut draft.y);
-        let position = Coordinate {
-            x: draft.x.clone(),
-            y: draft.y.clone(),
-            unit: Unit::Millimeter,
-        };
-        let valid = !draft.name.trim().is_empty() && position.to_native().is_ok();
+        ui.weak("Override either coordinate with a mil or mm suffix.");
+        let position = position(draft);
+        let valid = !draft.name.trim().is_empty() && position.is_some();
         if ui
             .add_enabled(valid, egui::Button::new("Apply Properties"))
             .clicked()
@@ -196,7 +204,7 @@ impl DesktopApp {
             let command = Command::SetNetLabel {
                 label_id: label.id,
                 name: Some(draft.name.clone()),
-                position: Some(position),
+                position,
             };
             if self.execute_result(command) {
                 self.label_draft = None;
@@ -268,18 +276,21 @@ impl DesktopApp {
         } else {
             return false;
         };
-        let attached = if eda_engine::bus::indexed(name) {
+        let attached = if !self.preferences.wiring.electrical {
+            None
+        } else if eda_engine::bus::indexed(name) {
             buses::snap(state, view, anchor, self.grid)
         } else {
-            schematic_hotspot_except(
+            schematic_hotspot_radius(
                 state,
                 view,
                 anchor,
-                self.grid,
+                self.snap_step(),
                 self.label_drag.as_ref().map(|(l, _)| l.id),
+                f32::from(self.preferences.wiring.radius.clamp(1, 64)),
             )
         };
-        let point = attached.unwrap_or_else(|| view.native(anchor, self.grid));
+        let point = attached.unwrap_or_else(|| view.native(anchor, self.snap_step()));
         let at = view.screen(point);
         let color = if attached.is_some() {
             Color32::from_rgb(15, 103, 55)
@@ -294,9 +305,19 @@ impl DesktopApp {
         {
             power_glyph(painter, at, view.camera.scale, port, name, color);
         } else {
-            let text = sheet_text(painter, name, view.camera.scale * 2., color);
-            let origin = at - Vec2::Y * text.size.y;
-            text.paint(painter, origin, 0.);
+            let style = self
+                .label_drag
+                .as_ref()
+                .map_or(self.label_style, |(l, _)| l.style);
+            let text = sheet_text(
+                painter,
+                name,
+                view.camera.scale * f32::from(style.height_um.unwrap_or(2000)) / 1000.,
+                color,
+            );
+            paint(painter, text, at, style, 0., color, |r| {
+                label_ink_penalty(r, state, view, &[]) as f32
+            });
         }
         if let Some((label, _)) = &self.label_drag {
             if response.drag_stopped_by(egui::PointerButton::Primary) {
@@ -459,6 +480,182 @@ pub(super) fn power_glyph(
     (bounds.expand(2.), rect)
 }
 
+use eda_model::schematic::LabelStyle;
+
+pub(super) fn increment(name: &mut String, step: u16) {
+    if step == 0 {
+        return;
+    }
+    let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &name[prefix.len()..];
+    if let Some(n) = digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_add(u64::from(step)))
+    {
+        *name = format!("{prefix}{n:0width$}", width = digits.len());
+    }
+}
+
+pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
+    ui.horizontal_wrapped(|ui| {
+        for n in [0, 90, 180, 270] {
+            ui.selectable_value(&mut style.rotation, (360 - n) % 360, format!("{n}°"));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (v, name) in [(None, "Auto"), (Some(false), "Left"), (Some(true), "Right")] {
+            ui.selectable_value(&mut style.right, v, name);
+        }
+    });
+    ui.checkbox(&mut style.below, "Below anchor");
+    ui.checkbox(&mut style.overline, "Negation (overline)");
+    let mut height = style.height_um.unwrap_or(2000);
+    if ui
+        .add(
+            egui::DragValue::new(&mut height)
+                .range(500..=10000)
+                .prefix("Font height ")
+                .suffix(" µm"),
+        )
+        .changed()
+    {
+        style.height_um = Some(height)
+    }
+}
+
+pub(super) fn paint(
+    p: &egui::Painter,
+    text: SheetText,
+    anchor: Pos2,
+    style: LabelStyle,
+    gap: f32,
+    color: Color32,
+    penalty: impl Fn(Rect) -> f32,
+) -> Rect {
+    let angle = f32::from(style.rotation).to_radians();
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let size = text.size;
+    let layout = |right: bool| {
+        let origin = anchor
+            + rot
+                * Vec2::new(
+                    if right { -size.x } else { 0. },
+                    if style.below { gap } else { -size.y - gap },
+                );
+        (origin, Rect::from_two_pos(origin, origin + rot * size))
+    };
+    let (origin, rect) = layout(
+        style
+            .right
+            .unwrap_or_else(|| penalty(layout(true).1) < penalty(layout(false).1)),
+    );
+    if style.overline {
+        p.line_segment(
+            [origin, origin + rot * Vec2::X * size.x],
+            Stroke::new(1., color),
+        );
+    }
+    text.paint(p, origin, angle);
+    rect
+}
+
+fn position(draft: &LabelDraft) -> Option<Coordinate> {
+    let axis = |s: &str| {
+        let s = s.trim().to_lowercase();
+        let (value, unit) = if let Some(n) = s.strip_suffix("mil") {
+            (n, Unit::Mil)
+        } else {
+            (s.strip_suffix("mm").unwrap_or(&s), Unit::Millimeter)
+        };
+        eda_model::units::parse_length(value.trim(), unit).ok()
+    };
+    Some(coordinate(Point::new(axis(&draft.x)?, axis(&draft.y)?)))
+}
+
+impl DesktopApp {
+    pub(super) fn inline_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        state: &ProjectState,
+        bounds: &[(Id, Rect)],
+    ) -> bool {
+        if !self.preferences.wiring.in_place
+            || self.tool != Tool::Select
+            || !self.tab.is_schematic()
+            || !self.sch_filter.labels
+        {
+            self.inline_label = None;
+            self.last_label_click = None;
+            return false;
+        }
+        let now = ui.input(|i| i.time);
+        let mut start = false;
+        if self.inline_label.is_none()
+            && response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let previous = self.last_label_click.take();
+            if let Some((id, _)) = bounds
+                .iter()
+                .rev()
+                .find(|(id, r)| self.allows(*id) && r.contains(pointer))
+            {
+                if self.selection.single() == Some(*id)
+                    && previous.is_some_and(|(last, t)| last == *id && now - t > 0.45)
+                    && let Some(l) = state
+                        .schematic
+                        .labels
+                        .iter()
+                        .find(|l| l.id == *id && l.power.is_none())
+                {
+                    self.inline_label = Some((l.clone(), l.name.clone()));
+                    start = true;
+                } else {
+                    self.last_label_click = Some((*id, now));
+                }
+            }
+        }
+        let Some((label, mut name)) = self.inline_label.take() else {
+            return false;
+        };
+        let Some((_, r)) = bounds.iter().find(|(id, _)| *id == label.id) else {
+            return false;
+        };
+        if !state.schematic.labels.contains(&label) {
+            self.status = "Label changed · edit canceled".into();
+            return true;
+        }
+        let edit = ui.put(
+            Rect::from_min_size(r.min, Vec2::new(r.width().max(150.), 24.)),
+            egui::TextEdit::singleline(&mut name).id(egui::Id::unique(("inline name", label.id))),
+        );
+        if start {
+            edit.request_focus()
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            edit.surrender_focus();
+            return true;
+        }
+        if !start
+            && (edit.lost_focus()
+                || edit.clicked_elsewhere()
+                || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        {
+            if label.name != name {
+                self.execute(Command::SetNetLabel {
+                    label_id: label.id,
+                    name: Some(name),
+                    position: None,
+                })
+            }
+        } else {
+            self.inline_label = Some((label, name))
+        }
+        true
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +708,20 @@ mod tests {
             .clear();
     }
 
+    #[test]
+    fn repeated_names_keep_padding_and_only_increment_the_suffix() {
+        for (start, step, expected) in [
+            ("D01", 1, "D02"),
+            ("D01", 0, "D01"),
+            ("A09", 3, "A12"),
+            ("12V", 1, "12V"),
+            ("GND", 1, "GND"),
+        ] {
+            let mut name = start.to_owned();
+            increment(&mut name, step);
+            assert_eq!(name, expected);
+        }
+    }
     #[test]
     fn enter_commits_the_selected_label_and_close_reviews_an_unfinished_rename() {
         let folder = tempfile::tempdir().unwrap();

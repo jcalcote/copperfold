@@ -9,6 +9,7 @@ fn fixture() -> ProjectState {
     let mut s = eda_engine::fixture::empty_project("Standalone");
     s.schematic.sheets[0].snap_grid_native = 100_000;
     s.schematic.wires.push(Wire {
+        width_um: None,
         color: None,
         id: Id::new_v4(),
         sheet_id: s.schematic.sheets[0].id,
@@ -268,6 +269,7 @@ fn branch_label_and_uncertain_publication() -> Result<()> {
     let sheet_id = s.sheets[0].id;
     let position = mil(1500, 1300);
     s.wires.push(Wire {
+        width_um: None,
         id: Id::new_v4(),
         sheet_id,
         color: None,
@@ -279,6 +281,7 @@ fn branch_label_and_uncertain_publication() -> Result<()> {
         position,
     });
     s.labels.push(eda_model::NetLabel {
+        style: Default::default(),
         id: Id::new_v4(),
         name: "DATA".into(),
         sheet_id,

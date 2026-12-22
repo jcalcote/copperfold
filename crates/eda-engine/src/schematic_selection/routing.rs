@@ -382,6 +382,7 @@ pub(crate) fn refit_bus(
                 protected.insert(b.id);
             }
             trunks.push(Wire {
+                width_um: None,
                 id: b.id,
                 sheet_id: b.sheet_id,
                 vertices: b.vertices.clone(),
@@ -622,6 +623,7 @@ pub(super) fn reflow(
                 end: None,
             });
             target.wires.push(Wire {
+                width_um: None,
                 color: Default::default(),
                 id,
                 sheet_id: sheet,

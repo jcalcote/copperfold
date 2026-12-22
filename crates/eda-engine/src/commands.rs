@@ -361,6 +361,25 @@ pub enum Command {
         sheet_id: Option<Id>,
         reset_duplicates: bool,
     },
+    SetWireWidth {
+        wire_id: Id,
+        width_um: Option<u16>,
+    },
+    SetLabelStyle {
+        label_id: Id,
+        style: eda_model::schematic::LabelStyle,
+    },
+    PlaceStyledLabel {
+        sheet_id: Id,
+        position: Coordinate,
+        name: String,
+        style: eda_model::schematic::LabelStyle,
+    },
+    CutWire {
+        span: crate::wire_edit::Span,
+        center: Point,
+        length: Option<i64>,
+    },
     BreakWire {
         wire_id: Id,
         segment_index: usize,
@@ -656,6 +675,10 @@ pub enum Command {
         color: Option<[u8; 3]>,
         vertices: Vec<Coordinate>,
     },
+    PlaceBranchedWire {
+        sheet_id: Id,
+        vertices: Vec<Coordinate>,
+    },
     PlaceWire {
         sheet_id: Id,
         vertices: Vec<Coordinate>,
@@ -882,6 +905,8 @@ pub enum EngineError {
     IncompatibleHistory(String),
     #[error("invalid geometry or unit")]
     InvalidGeometry,
+    #[error("{0}")]
+    WireEdit(&'static str),
     #[error("Cannot insert component: {0}")]
     WireInsertion(&'static str),
     #[error("schematic drag would change net connectivity")]
@@ -929,6 +954,7 @@ impl EngineError {
             Self::UnknownId => "UnknownId",
             Self::IncompatibleHistory(_) => "IncompatibleHistory",
             Self::InvalidGeometry => "InvalidGeometry",
+            Self::WireEdit(_) => "WireEdit",
             Self::WireInsertion(_) => "WireInsertion",
             Self::ConnectivityChanged | Self::SchematicPinConflict { .. } => "ConnectivityChanged",
             Self::InvalidRotation => "InvalidRotation",
@@ -1571,6 +1597,11 @@ impl Engine {
                 .reverses(prior)
                 .then_some((&tip.state.schematic, changed))
         });
+        let prior_nodes = matches!(command, Command::PlaceBranchedWire { .. }).then(|| {
+            crate::connectivity::schematic_junctions(&self.state)
+                .into_iter()
+                .collect()
+        });
         let cleanup = matches!(
             &command,
             Command::OrientSchematicSelection { .. }
@@ -1585,6 +1616,7 @@ impl Engine {
                 | Command::DeleteSchematicWire { .. }
                 | Command::DeleteJunction { .. }
                 | Command::SetSchematicBus { .. }
+                | Command::PlaceBranchedWire { .. }
                 | Command::PlaceWire { .. }
                 | Command::SetWireVertices { .. }
         );
@@ -1631,6 +1663,35 @@ impl Engine {
         }
         if optimize_wires && cleanup && inverse.is_none() {
             crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
+        }
+        if let Some(previous) = prior_nodes {
+            crate::wire_edit::split_new_branches(&mut next, &previous, &mut objects);
+        }
+        if documents.contains(&next.schematic.id) {
+            for label in next
+                .schematic
+                .labels
+                .iter()
+                .filter(|l| crate::connectivity::scalar_label(l))
+            {
+                if crate::connectivity::ambiguous_crossing(&next, label.sheet_id, label.position)
+                    && !self.state.schematic.labels.iter().any(|old| {
+                        old.id == label.id
+                            && crate::connectivity::scalar_label(old)
+                            && old.position == label.position
+                            && old.sheet_id == label.sheet_id
+                            && crate::connectivity::ambiguous_crossing(
+                                &self.state,
+                                old.sheet_id,
+                                old.position,
+                            )
+                    })
+                {
+                    return Err(EngineError::WireEdit(
+                        "Ambiguous crossing. Use Place → Junction before attaching a label or move the label away from the crossing.",
+                    ));
+                }
+            }
         }
         eda_format::project_io::validate_automatic(&next)
             .map_err(|e| EngineError::Hierarchy(e.to_string()))?;
@@ -3582,18 +3643,75 @@ fn apply_with_binding(
             };
             Ok((ids, docs, vec![]))
         }
+        Command::SetWireWidth { wire_id, width_um } => {
+            if width_um.is_some_and(|x| !(10..=5000).contains(&x)) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state
+                .schematic
+                .wires
+                .iter_mut()
+                .find(|w| w.id == wire_id)
+                .ok_or(EngineError::UnknownId)?
+                .width_um = width_um;
+            Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+        }
+        Command::SetLabelStyle { label_id, style } => {
+            if !style.valid() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state
+                .schematic
+                .labels
+                .iter_mut()
+                .find(|l| l.id == label_id && l.power.is_none())
+                .ok_or(EngineError::UnknownId)?
+                .style = style;
+            Ok((vec![label_id], vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceStyledLabel {
+            sheet_id,
+            position,
+            name,
+            style,
+        } => {
+            if !style.valid() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let result = apply(
+                state,
+                Command::PlaceNetLabel {
+                    sheet_id,
+                    position,
+                    name,
+                },
+            )?;
+            state
+                .schematic
+                .labels
+                .last_mut()
+                .expect("placed label")
+                .style = style;
+            Ok(result)
+        }
+        Command::CutWire {
+            span,
+            center,
+            length,
+        } => crate::wire_edit::cut(state, span, center, length),
         Command::BreakWire {
             wire_id,
             segment_index,
             position,
             half_gap_native,
         } => {
-            let w = state
+            let index = state
                 .schematic
                 .wires
-                .iter_mut()
-                .find(|w| w.id == wire_id)
+                .iter()
+                .position(|w| w.id == wire_id)
                 .ok_or(EngineError::UnknownId)?;
+            let w = &state.schematic.wires[index];
             let edge = w
                 .vertices
                 .windows(2)
@@ -3606,13 +3724,17 @@ fn apply_with_binding(
                 half_gap_native,
             )
             .ok_or(EngineError::InvalidGeometry)?;
+            crate::wire_edit::check_ends(state, w.sheet_id, [left, right])?;
+            let w = &mut state.schematic.wires[index];
             let mut tail = w.vertices.split_off(segment_index + 1);
             w.vertices.push(left);
             tail.insert(0, right);
             let sheet_id = w.sheet_id;
+            let width_um = w.width_um;
             let color = w.color;
             let id = Id::new_v4();
             state.schematic.wires.push(Wire {
+                width_um,
                 color,
                 id,
                 sheet_id,
@@ -5070,7 +5192,8 @@ fn apply_with_binding(
             }
             Ok((vec![id], vec![state.schematic.id], vec![]))
         }
-        Command::PlaceWire { sheet_id, vertices } => {
+        Command::PlaceBranchedWire { sheet_id, vertices }
+        | Command::PlaceWire { sheet_id, vertices } => {
             if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
                 return Err(EngineError::UnknownId);
             }
@@ -5083,6 +5206,7 @@ fn apply_with_binding(
             }
             let id = Id::new_v4();
             state.schematic.wires.push(Wire {
+                width_um: None,
                 color: Default::default(),
                 id,
                 sheet_id,
@@ -5154,6 +5278,7 @@ fn apply_with_binding(
             }
             let id = Id::new_v4();
             let label = NetLabel {
+                style: Default::default(),
                 color: Default::default(),
                 id,
                 sheet_id,
@@ -5234,6 +5359,7 @@ fn apply_with_binding(
             }
             let id = Id::new_v4();
             state.schematic.labels.push(NetLabel {
+                style: Default::default(),
                 color: Default::default(),
                 power: None,
                 global: false,

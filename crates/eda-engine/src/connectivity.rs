@@ -56,7 +56,7 @@ pub(crate) fn on_segment(p: Point, a: Point, b: Point) -> bool {
 /// Branch dots at electrically joined vertices of wires. A crossing
 /// without a vertex on either wire has no node in the connectivity graph.
 pub fn wire_junctions(wires: &[eda_model::Wire]) -> Vec<(Id, Point)> {
-    junctions_with_pins(wires, &HashMap::new())
+    junctions_with_pins(wires, &HashMap::new(), false)
 }
 
 /// Derive junction markers using the same sheet-local pin hotspots as the compiler.
@@ -72,7 +72,18 @@ pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
             }
         }
     }
-    junctions_with_pins(&state.schematic.wires, &pins)
+    if local_labels(state) {
+        for l in state
+            .schematic
+            .labels
+            .iter()
+            .filter(|l| l.power.is_some() && !l.is_power_flag())
+        {
+            let count = pins.entry((l.sheet_id, l.position)).or_insert(0);
+            *count = count.saturating_add(1)
+        }
+    }
+    junctions_with_pins(&state.schematic.wires, &pins, local_labels(state))
 }
 
 pub fn pin_position(c: &eda_model::schematic::Component, local: Point) -> Point {
@@ -83,13 +94,14 @@ pub fn pin_position(c: &eda_model::schematic::Component, local: Point) -> Point 
 fn junctions_with_pins(
     wires: &[eda_model::Wire],
     pins: &HashMap<(Id, Point), u8>,
+    local: bool,
 ) -> Vec<(Id, Point)> {
     let mut diagonals = Vec::new();
     let mut rows = HashMap::new();
     let mut columns = HashMap::new();
     let mut vertices = std::collections::HashSet::new();
     for wire in wires {
-        for &point in &wire.vertices {
+        for point in contacts(wire, local) {
             vertices.insert((wire.sheet_id, point));
         }
         for pair in wire.vertices.windows(2) {
@@ -148,6 +160,83 @@ fn junctions_with_pins(
             false
         })
         .collect()
+}
+
+pub(crate) fn use_local_labels(m: &mut eda_model::Manifest) {
+    m.extensions
+        .entry("extension.schematic_connectivity".into())
+        .or_default()
+        .insert("mode".into(), "1".into());
+}
+
+pub fn local_labels(state: &ProjectState) -> bool {
+    state
+        .manifest
+        .extensions
+        .get("extension.schematic_connectivity")
+        .and_then(|e| e.get("mode"))
+        .is_some_and(|s| s == "1")
+}
+
+// Only a turn or end contributes a node. An inline handle must not
+// transform an unconnected crossing into two T junctions.
+fn contacts(w: &eda_model::Wire, local: bool) -> impl Iterator<Item = Point> + '_ {
+    w.vertices
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(move |(i, p)| {
+            (!local
+                || i == 0
+                || i + 1 == w.vertices.len()
+                || !on_segment(p, w.vertices[i - 1], w.vertices[i + 1]))
+            .then_some(p)
+        })
+}
+
+pub(crate) fn scalar_label(label: &eda_model::NetLabel) -> bool {
+    !label.is_power_flag() && !crate::bus::indexed(&label.name)
+}
+
+pub fn ambiguous_crossing(state: &ProjectState, sheet: Id, point: Point) -> bool {
+    let s = &state.schematic;
+    let scoped = local_labels(state);
+    let mut through = 0;
+    for w in s.wires.iter().filter(|w| w.sheet_id == sheet) {
+        if contacts(w, scoped).any(|p| p == point) {
+            return false;
+        }
+        if w.vertices.windows(2).any(|v| on_segment(point, v[0], v[1])) {
+            through += 1
+        }
+    }
+    through >= 2
+        && !s
+            .junctions
+            .iter()
+            .any(|j| j.sheet_id == sheet && j.position == point)
+        && !s
+            .components
+            .iter()
+            .filter(|c| c.sheet_id == sheet)
+            .any(|c| {
+                state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == c.symbol_id)
+                    .is_some_and(|s| {
+                        s.pins
+                            .iter()
+                            .any(|p| !p.hidden && pin_position(c, p.position) == point)
+                    })
+            })
+        && !s.sheets.iter().filter(|s| s.id == sheet).any(|s| {
+            s.ports
+                .iter()
+                .chain(s.symbols.iter().flat_map(|s| &s.entries))
+                .any(|t| !crate::bus::indexed(&t.name) && t.position == point)
+        })
 }
 
 pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
@@ -249,9 +338,10 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
     }
+    let scoped = local_labels(state);
     for wire in &state.schematic.wires {
-        for point in &wire.vertices {
-            add(wire.sheet_id, *point);
+        for point in contacts(wire, scoped) {
+            add(wire.sheet_id, point);
         }
     }
     for junction in &state.schematic.junctions {
@@ -262,7 +352,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     // ERC flags must never create a junction, even on a wire crossing.
     let exact = power_names(state);
     for label in &state.schematic.labels {
-        if label.is_power_flag() || crate::bus::indexed(&label.name) {
+        if !scalar_label(label) {
             continue;
         }
         if label.global {
@@ -344,14 +434,18 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut groups = DisjointSet::new(nodes.len() + hidden_names.len());
     for wire in &state.schematic.wires {
         for pair in wire.vertices.windows(2) {
-            let mut hits = nodes
+            let hits = nodes
                 .iter()
                 .enumerate()
                 .filter_map(|(index, (sheet, point))| {
                     (*sheet == wire.sheet_id && on_segment(*point, pair[0], pair[1]))
                         .then_some(index)
                 });
-            if let Some(first) = hits.next() {
+            if let Some(first) = wire
+                .vertices
+                .first()
+                .map(|p| positions[&(wire.sheet_id, *p)])
+            {
                 for next in hits {
                     groups.join(first, next);
                 }
@@ -364,14 +458,23 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
         // Keep the existing folded comparison for ordinary labels, but never
         // let a local alias or implicit pin bridge differently cased rails.
-        let key = |name: &str| name_key(name, &exact);
+        let key = |name: &str| {
+            if scoped {
+                name.to_owned()
+            } else {
+                name_key(name, &exact)
+            }
+        };
         let mut supplies = HashMap::new();
         for &(node, name) in &hidden_names {
             if let Some(previous) = supplies.insert(key(name), node) {
                 groups.join(node, previous);
             }
         }
-        for (node, _, name, _) in &labels {
+        for (node, _, name, id) in &labels {
+            if scoped && !globals.contains(id) {
+                continue;
+            }
             if let Some(&supply) = supplies.get(&key(name)) {
                 groups.join(*node, supply);
             }
@@ -393,6 +496,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             {
                 groups.join(previous, *node);
             }
+            if scoped && globals.contains(id) {
+                continue;
+            }
             if let Some(first) = name_anchor.insert(
                 (
                     if automatic && !flat {
@@ -400,7 +506,11 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                     } else {
                         *sheet
                     },
-                    key(name),
+                    if scoped {
+                        name.to_lowercase()
+                    } else {
+                        key(name)
+                    },
                 ),
                 *node,
             ) {
@@ -498,14 +608,14 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             net.names.push(term.name.clone());
         }
     }
-    // Unnamed imported nets receive a compiled name only. A real label or
+    // Unnamed native and imported nets receive a compiled name only. A real label or
     // terminal always wins, and the editable drawing stays unchanged.
-    if join_labels && state.schematic.sheets.iter().any(|s| s.auto_net_names) {
+    if join_labels && (scoped || state.schematic.sheets.iter().any(|s| s.auto_net_names)) {
         let pages: std::collections::HashSet<_> = state
             .schematic
             .sheets
             .iter()
-            .filter(|s| s.auto_net_names)
+            .filter(|s| scoped || s.auto_net_names)
             .map(|s| s.id)
             .collect();
         let parts: HashMap<_, _> = state
@@ -513,16 +623,32 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             .components
             .iter()
             .filter(|c| pages.contains(&c.sheet_id))
-            .map(|c| (c.id, &c.designator))
+            .map(|c| (c.id, c))
             .collect();
         for net in by_root
             .values_mut()
             .filter(|n| n.names.is_empty() && n.pins.len() > 1)
         {
+            // Match required-pin ERC. Hidden stacked lands and repeated
+            // drawings of one package pin cannot connect a lone contact.
+            if scoped && !net.wired {
+                let mut visible = net
+                    .pins
+                    .iter()
+                    .filter(|p| !p.hidden)
+                    .map(|p| (parts[&p.component_id].physical_id(), &p.number));
+                let Some(first) = visible.next() else {
+                    continue;
+                };
+                if !visible.any(|contact| contact != first) {
+                    continue;
+                }
+            }
             if let Some((reference, pin)) = net
                 .pins
                 .iter()
-                .filter_map(|p| Some((*parts.get(&p.component_id)?, &p.number)))
+                .filter(|p| !scoped || !p.hidden)
+                .filter_map(|p| Some((&parts.get(&p.component_id)?.designator, &p.number)))
                 .min()
             {
                 net.names.push(format!("Net{reference}_{pin}"));
@@ -531,16 +657,21 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     }
     let mut nets: Vec<_> = by_root.into_values().collect();
     for net in &mut nets {
+        let local_only = scoped
+            && !net.drawing_ids.iter().any(|id| globals.contains(id))
+            && !net.pins.iter().any(|p| p.hidden);
         net.drawing_ids.sort_unstable();
         net.names
             .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
         net.names.dedup_by(|a, b| {
-            a == b || (!exact.contains(&a.to_lowercase()) && a.to_lowercase() == b.to_lowercase())
+            a == b
+                || ((local_only || !exact.contains(&a.to_lowercase()))
+                    && a.to_lowercase() == b.to_lowercase())
         });
         net.pins
             .sort_by_key(|pin| (pin.component_id, pin.symbol_pin_id));
     }
-    if flat {
+    if flat && !scoped {
         let mut counts = HashMap::new();
         for n in &nets {
             for name in &n.names {
@@ -629,6 +760,7 @@ mod pin_junction_tests {
     fn only_branching_hotspots_receive_dots() {
         let sheet = Id::new_v4();
         let wire = eda_model::Wire {
+            width_um: None,
             color: Default::default(),
             id: Id::new_v4(),
             sheet_id: sheet,
@@ -640,6 +772,9 @@ mod pin_junction_tests {
             ((sheet, Point::new(0, 0)), 1),
             ((Id::new_v4(), middle), 1),
         ]);
-        assert_eq!(junctions_with_pins(&[wire], &pins), vec![(sheet, middle)]);
+        assert_eq!(
+            junctions_with_pins(&[wire], &pins, false),
+            vec![(sheet, middle)]
+        );
     }
 }

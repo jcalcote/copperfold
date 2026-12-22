@@ -51,6 +51,7 @@ pub fn build() -> ProjectState {
             color: None,
         });
         sch.labels.push(NetLabel {
+            style: Default::default(),
             id: Id::new_v4(),
             sheet_id: page.id,
             name: "D[0..3]".into(),
@@ -87,6 +88,7 @@ pub fn local() -> ProjectState {
         color: None,
     });
     s.schematic.labels.push(NetLabel {
+        style: Default::default(),
         id: Id::new_v4(),
         sheet_id: sheet,
         name: "D[0..3]".into(),
@@ -124,6 +126,7 @@ fn add_members(s: &mut ProjectState, child: Id) {
             });
         }
         sch.wires.push(Wire {
+            width_um: None,
             id: Id::new_v4(),
             sheet_id: child,
             vertices: vec![right, end],

@@ -75,6 +75,7 @@ pub(crate) fn remove(
                     changed.push(id)
                 }
                 result.push(Wire {
+                    width_um: w.width_um,
                     id,
                     sheet_id: w.sheet_id,
                     color: w.color,
@@ -98,6 +99,172 @@ pub(crate) fn remove(
     if !pending.is_empty() {
         return Err(EngineError::InvalidGeometry);
     }
+    let changed_ids: HashSet<_> = changed.iter().copied().collect();
+    for w in result.iter().filter(|w| changed_ids.contains(&w.id)) {
+        check_ends(
+            s,
+            w.sheet_id,
+            [w.vertices[0], w.vertices[w.vertices.len() - 1]],
+        )?;
+    }
     s.schematic.wires = result;
     Ok((changed, vec![s.schematic.id], vec![]))
+}
+
+/// Desktop Break Wire uses a full length clipped to the picked span. The
+/// automation command retains its stricter positive interior half-gap.
+pub fn gap(span: Span, center: Point, length: Option<i64>) -> Option<(Point, Point)> {
+    let Span { a, b, .. } = span;
+    let Some(length) = length else {
+        return Some((a, b));
+    };
+    if length <= 0 || a == b {
+        return None;
+    }
+    let delta_x = i128::from(b.x) - i128::from(a.x);
+    let delta_y = i128::from(b.y) - i128::from(a.y);
+    let dx = delta_x as f64;
+    let dy = delta_y as f64;
+    let size = dx.hypot(dy);
+    if length as f64 >= size {
+        return Some((a, b));
+    }
+    // Only integer multiples of the primitive direction are on the
+    // original line. Rounding x and y independently can open a distant tap.
+    let (mut steps, mut remainder) = (delta_x.abs(), delta_y.abs());
+    while remainder != 0 {
+        (steps, remainder) = (remainder, steps % remainder);
+    }
+    let pitch = size / steps as f64;
+    if pitch > length as f64 {
+        return None;
+    }
+    let along = (((i128::from(center.x) - i128::from(a.x)) as f64 * dx
+        + (i128::from(center.y) - i128::from(a.y)) as f64 * dy)
+        / size)
+        .clamp(0., size);
+    let project = |d: f64| {
+        let k = ((d / pitch).round() as i128).clamp(0, steps);
+        Point::new(
+            (i128::from(a.x) + k * (delta_x / steps)) as i64,
+            (i128::from(a.y) + k * (delta_y / steps)) as i64,
+        )
+    };
+    let half = length as f64 / 2.;
+    let ends = (project(along - half), project(along + half));
+    (ends.0 != ends.1 && ends != (a, b)).then_some(ends)
+}
+
+// A cut may open connections, but a newly exposed endpoint cannot
+// turn a previously unjoined crossing into a T.
+pub(crate) fn check_ends(
+    state: &ProjectState,
+    sheet: Id,
+    points: [Point; 2],
+) -> Result<(), EngineError> {
+    for p in points {
+        if crate::connectivity::ambiguous_crossing(state, sheet, p) {
+            return Err(EngineError::WireEdit(
+                "Cut would connect crossing wires. Move the cut away from the crossing.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn preview_gap(
+    state: &ProjectState,
+    span: Span,
+    center: Point,
+    length: Option<i64>,
+) -> Result<(Point, Point), EngineError> {
+    let wire = state
+        .schematic
+        .wires
+        .iter()
+        .find(|w| w.id == span.wire)
+        .ok_or(EngineError::UnknownId)?;
+    let (left, right) = gap(span, center, length).ok_or(EngineError::WireEdit(
+        "Cannot represent this gap on the wire. Choose a larger length or Segment.",
+    ))?;
+    check_ends(state, wire.sheet_id, [left, right])?;
+    Ok((left, right))
+}
+
+pub(crate) fn cut(
+    state: &mut ProjectState,
+    span: Span,
+    center: Point,
+    length: Option<i64>,
+) -> Result<ApplyEffects, EngineError> {
+    let s = &state.schematic;
+    let index = s
+        .wires
+        .iter()
+        .position(|w| w.id == span.wire)
+        .ok_or(EngineError::UnknownId)?;
+    if !segments(state, &s.wires[index]).contains(&span) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let (left, right) = preview_gap(state, span, center, length)?;
+    if (left, right) == (span.a, span.b) {
+        return remove(state, vec![span]);
+    }
+    let wires = &mut state.schematic.wires;
+    let wire = &mut wires[index];
+    let mut tail = wire.vertices.split_off(span.edge + 1);
+    wire.vertices.push(left);
+    wire.vertices.dedup();
+    tail.insert(0, right);
+    tail.dedup();
+    let mut changed = vec![span.wire];
+    if wire.vertices.len() < 2 {
+        wire.vertices = tail;
+    } else if tail.len() > 1 {
+        let id = Id::new_v4();
+        let second = Wire {
+            id,
+            vertices: tail,
+            ..*wire
+        };
+        wires.push(second);
+        changed.push(id);
+    }
+    Ok((changed, vec![state.schematic.id], vec![]))
+}
+
+/// Insert inline handles only at new branches created by the placed wire.
+/// Keep each original object intact for its references, colors and undo.
+pub(crate) fn split_new_branches(
+    state: &mut ProjectState,
+    previous: &HashSet<(Id, Point)>,
+    changed: &mut Vec<Id>,
+) {
+    let new = schematic_junctions(state)
+        .into_iter()
+        .filter(|p| !previous.contains(p))
+        .collect::<Vec<_>>();
+    for w in &mut state.schematic.wires {
+        let mut path = Vec::new();
+        for pair in w.vertices.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            path.push(a);
+            let mut extra = new
+                .iter()
+                .filter(|(sheet, p)| {
+                    *sheet == w.sheet_id && *p != a && *p != b && on_segment(*p, a, b)
+                })
+                .map(|(_, p)| *p)
+                .collect::<Vec<_>>();
+            extra.sort_by_key(|p| (p.x.abs_diff(a.x), p.y.abs_diff(a.y)));
+            path.extend(extra);
+        }
+        if path.len() >= w.vertices.len() && !path.is_empty() {
+            path.push(*w.vertices.last().expect("nonempty wire"));
+            w.vertices = path;
+            if !changed.contains(&w.id) {
+                changed.push(w.id)
+            }
+        }
+    }
 }

@@ -39,6 +39,7 @@ pub fn oriented_candidate(
     let offsets: Vec<_> = symbol
         .pins
         .iter()
+        .filter(|p| !p.hidden)
         .map(|p| rotate(p.position, orientation.0, orientation.1))
         .collect();
     for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
@@ -82,11 +83,12 @@ pub fn oriented_candidate(
                     .iter()
                     .map(|p| Point::new(origin.x + p.x, origin.y + p.y))
                     .filter(|p| on_segment(*p, a, b));
-                let (Some(first), Some(last), None) = (pins.next(), pins.next(), pins.next())
-                else {
+                let (Some(first), Some(last)) = (pins.next(), pins.next()) else {
                     continue;
                 };
-                if first == last {
+                if first == last || pins.next().is_some() {
+                    nearest = shift.abs();
+                    best = None;
                     continue;
                 }
                 let ordered = if (first.x.abs_diff(a.x), first.y.abs_diff(a.y))
@@ -142,7 +144,15 @@ pub fn oriented_candidate(
         .copied()
         .filter(|&p| inside(p))
         .collect();
-    let occupied = drawing
+    let occupied = drawing.sheets.iter().filter(|p| p.id == sheet).any(|p| {
+        p.ports
+            .iter()
+            .chain(p.symbols.iter().flat_map(|s| &s.entries))
+            .any(|t| inside(t.position))
+            || p.buses
+                .iter()
+                .any(|b| b.entry && b.vertices.last().is_some_and(|&v| inside(v)))
+    }) || drawing
         .labels
         .iter()
         .any(|l| l.sheet_id == sheet && inside(l.position))
@@ -156,6 +166,9 @@ pub fn oriented_candidate(
             .filter(|w| w.sheet_id == sheet && w.id != plan.wire_id)
             .any(|w| {
                 w.vertices.iter().copied().any(inside)
+                    || w.vertices
+                        .windows(2)
+                        .any(|v| on_segment(a, v[0], v[1]) && on_segment(b, v[0], v[1]))
                     || interior
                         .iter()
                         .any(|&p| w.vertices.windows(2).any(|v| on_segment(p, v[0], v[1])))
@@ -226,8 +239,10 @@ pub(crate) fn cut(
         }
     } else if tail.len() > 1 {
         let id = Id::new_v4();
+        let width_um = wire.width_um;
         let color = wire.color;
         wires.push(Wire {
+            width_um,
             color,
             id,
             sheet_id: sheet,

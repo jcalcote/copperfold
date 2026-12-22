@@ -33,6 +33,11 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         sheets.sort_by_key(|p| p.file.is_some());
     }
     let colors = crate::appearance::resolved(s);
+    // Hash-set iteration order must not change previews or manufacturing outputs.
+    let mut dots = crate::connectivity::schematic_junctions(s);
+    dots.extend(sch.junctions.iter().map(|j| (j.sheet_id, j.position)));
+    dots.sort_unstable_by_key(|(id, p)| (*id, p.x, p.y));
+    dots.dedup();
     let mut pages = vec![];
     for (i, sheet) in sheets.iter().enumerate() {
         if only.is_some_and(|n| n != i) {
@@ -95,12 +100,12 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             p.path(
                 &wire.vertices.iter().copied().map(xy).collect::<Vec<_>>(),
                 &color,
-                0.25,
+                f64::from(wire.width_um.unwrap_or(250)) / 1000.,
                 "none",
             );
         }
-        for j in sch.junctions.iter().filter(|j| j.sheet_id == sheet.id) {
-            p.circle(xy(j.position), 0.55, NET, NET);
+        for &(_, point) in dots.iter().filter(|(id, _)| *id == sheet.id) {
+            p.circle(xy(point), 0.55, NET, NET);
         }
         for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
             p.component(s, c)?;
@@ -160,12 +165,30 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             let text = crate::bus::Harness::read(&l.name)
                 .map(|h| format!("{} · {}", h.link, h.kind))
                 .unwrap_or_else(|| l.name.clone());
-            p.text(
-                at,
-                &text,
-                2.2,
-                &l.color.map(rgb).unwrap_or_else(|| RED.into()),
-            );
+            let color = l.color.map(rgb).unwrap_or_else(|| RED.into());
+            if l.power.is_some() || l.style.plain() {
+                p.text(at, &text, 2.2, &color)
+            } else {
+                let height = f64::from(l.style.height_um.unwrap_or(2000)) / 1000.;
+                let anchor = if l.style.right == Some(true) {
+                    "end"
+                } else {
+                    "start"
+                };
+                let over = if l.style.overline { "overline" } else { "none" };
+                let _ = write!(
+                    p.svg,
+                    r#"<g transform="translate({x} {y}) rotate({})" text-anchor="{anchor}" text-decoration="{over}">"#,
+                    l.style.rotation
+                );
+                p.text(
+                    [0., if l.style.below { height } else { -0.45 }],
+                    &text,
+                    height,
+                    &color,
+                );
+                p.end();
+            }
         }
         for sym in &sheet.symbols {
             let [x, y] = xy(sym.position);
@@ -318,7 +341,15 @@ impl Page {
     fn border(&mut self, f: &eda_model::schematic::PageStyle, [w, h]: XY, i: usize, total: usize) {
         let [l, t, r, b] = f.margins.map(|n| n as f64 * MM);
         let (x, y) = (w - r, h - b);
-        self.rect([l, t], [x - l, y - t], INK, "none");
+        let font = f64::from(f.appearance.font_percent.unwrap_or(100)) / 100.;
+        let color = f.appearance.ink.map(rgb);
+        let ink = color.as_deref().unwrap_or(INK);
+        if let Some(c) = f.appearance.paper {
+            self.rect([0., 0.], [w, h], "none", &rgb(c));
+        }
+        if !f.appearance.hide_border {
+            self.rect([l, t], [x - l, y - t], ink, "none");
+        }
         if f.show_zones {
             for n in 0..f.columns {
                 let k = if matches!(f.origin, ZoneOrigin::TopRight | ZoneOrigin::BottomRight) {
@@ -328,7 +359,7 @@ impl Page {
                 };
                 let cx = l + (x - l) * (n as f64 + 0.5) / f.columns as f64;
                 for cy in [t / 2., y + b / 2.] {
-                    self.text([cx - 0.8, cy + 0.75], &k.to_string(), 2.4, INK);
+                    self.text([cx - 0.8, cy + 0.75], &k.to_string(), 2.4 * font, ink);
                 }
             }
             for n in 0..f.rows {
@@ -342,8 +373,8 @@ impl Page {
                     self.text(
                         [cx - 0.8, cy + 0.75],
                         &((b'A' + k as u8) as char).to_string(),
-                        2.4,
-                        INK,
+                        2.4 * font,
+                        ink,
                     );
                 }
             }
@@ -353,14 +384,14 @@ impl Page {
                 [x - (x - l).min(77.), y - (y - t).min(14.)],
                 ((x - l) / 77.).min((y - t) / 14.).min(1.),
             );
-            self.rect([0., 0.], [77., 14.], INK, "white");
-            self.line([0., 7.], [77., 7.], INK, 0.15);
+            self.rect([0., 0.], [77., 14.], ink, "white");
+            self.line([0., 7.], [77., 7.], ink, 0.15);
             self.svg.push_str(r#"<g xml:space="preserve">"#);
-            self.title_cell(1., 3.5, 56., &f.title, 3.);
-            self.title_cell(60., 3.5, 16., &format!("Rev {}", f.revision), 2.4);
-            self.title_cell(1., 10.5, 34., &f.document_number, 2.4);
-            self.title_cell(37., 10.5, 20., &f.drawn_by, 2.4);
-            self.title_cell(60., 10.5, 16., &format!("{i} / {total}"), 2.4);
+            self.title_cell(1., 3.5, 56., &f.title, 3. * font);
+            self.title_cell(60., 3.5, 16., &format!("Rev {}", f.revision), 2.4 * font);
+            self.title_cell(1., 10.5, 34., &f.document_number, 2.4 * font);
+            self.title_cell(37., 10.5, 20., &f.drawn_by, 2.4 * font);
+            self.title_cell(60., 10.5, 16., &format!("{i} / {total}"), 2.4 * font);
             self.end();
             self.end();
         }

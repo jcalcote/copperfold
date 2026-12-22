@@ -440,12 +440,14 @@ fn build_power_io(starter_library: bool) -> ProjectState {
                 );
                 let end = Point::new(start.x + mm("3"), start.y);
                 wires.push(Wire {
+                    width_um: None,
                     color: Default::default(),
                     id: Id::new_v4(),
                     sheet_id,
                     vertices: vec![start, end],
                 });
                 labels.push(NetLabel {
+                    style: Default::default(),
                     color: Default::default(),
                     power: None,
                     global: false,
@@ -734,6 +736,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
                 .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
         );
         wires.push(Wire {
+            width_um: None,
             color: Default::default(),
             id: Id::new_v4(),
             sheet_id,
@@ -742,6 +745,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
     };
     let mut label = |name: &str, position: Point| {
         labels.push(NetLabel {
+            style: Default::default(),
             color: Default::default(),
             power: None,
             global: false,
@@ -827,6 +831,7 @@ pub fn layout_power_io_schematic(state: &mut ProjectState) {
 pub fn empty_project(name: &str) -> ProjectState {
     let mut state = build_power_io(true);
     state.manifest.name = name.into();
+    crate::connectivity::use_local_labels(&mut state.manifest);
     let hole_spacing = eda_model::Constraint {
         id: Id::new_v4(),
         scope_kind: "project".into(),
@@ -882,6 +887,7 @@ pub fn project_only(name: &str) -> ProjectState {
         extensions: Default::default(),
         variants: Default::default(),
     };
+    crate::connectivity::use_local_labels(&mut manifest);
     manifest.update_membership();
     ProjectState {
         manifest,

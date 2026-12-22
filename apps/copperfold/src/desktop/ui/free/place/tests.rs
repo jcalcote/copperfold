@@ -169,6 +169,7 @@ fn asymmetric_origin_orientations_connect_and_reuse_definition() -> Result<()> {
         let end = Point::new(point.x + x * 100_000, point.y + y * 100_000);
         let mut state = d.current().clone();
         state.schematic.wires.push(Wire {
+            width_um: None,
             color: None,
             id: Id::new_v4(),
             sheet_id: p.sheet,
@@ -247,6 +248,7 @@ fn wire_after_offline_reopen_preserves_optional_context() -> Result<()> {
     let mut s = eda_engine::fixture::empty_project("").schematic;
     let id = Id::new_v4();
     s.wires.push(Wire {
+        width_um: None,
         id,
         sheet_id: s.sheets[0].id,
         color: None,

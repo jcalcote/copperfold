@@ -2720,6 +2720,7 @@ fn sheet_page_edit_roundtrips_and_undo_restores_the_original_drawing() {
     let state = fixture::power_io();
     let sheet = state.schematic.sheets[0].clone();
     let style = PageStyle {
+        appearance: Default::default(),
         columns: 6,
         rows: 5,
         origin: ZoneOrigin::BottomRight,
@@ -2817,12 +2818,14 @@ fn editing_net_labels_preserves_identity_and_checks_the_local_anchor() {
     let sheet_id = state.schematic.sheets[0].id;
     for y in [0, 1_000] {
         state.schematic.wires.push(eda_model::Wire {
+            width_um: None,
             color: Default::default(),
             id: Id::new_v4(),
             sheet_id,
             vertices: vec![Point::new(0, y), Point::new(1_000, y)],
         });
         state.schematic.labels.push(eda_model::NetLabel {
+            style: Default::default(),
             color: Default::default(),
             power: None,
             global: false,

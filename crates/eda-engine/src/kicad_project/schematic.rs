@@ -237,6 +237,7 @@ fn drawing(
             "Unsupported wire geometry {vertices:?}"
         );
         s.wires.push(Wire {
+            width_um: None,
             color: Default::default(),
             id: Id::new_v4(),
             sheet_id: id,
@@ -321,6 +322,7 @@ fn drawing(
                 "Unsupported grouped KiCad bus"
             );
             s.labels.push(NetLabel {
+                style: Default::default(),
                 color: Default::default(),
                 id: Id::new_v4(),
                 sheet_id: id,
@@ -637,6 +639,7 @@ impl Source {
                 markers.push(node);
                 let flag = style == PowerStyle::Flag;
                 state.schematic.labels.push(NetLabel {
+                    style: Default::default(),
                     color: Default::default(),
                     id: Id::new_v4(),
                     sheet_id: id,
@@ -926,6 +929,10 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
             .and_then(|s| s.to_str())
             .context("invalid name")?,
     );
+    state
+        .manifest
+        .extensions
+        .remove("extension.schematic_connectivity");
     state.schematic.sheets[0]
         .name
         .clone_from(&state.manifest.name);

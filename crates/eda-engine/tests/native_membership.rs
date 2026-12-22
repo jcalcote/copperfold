@@ -36,6 +36,7 @@ fn sheet(p: &Path, name: &str, port: bool) -> Result<(Addition, Id)> {
         });
     } else {
         sch.labels.push(NetLabel {
+            style: Default::default(),
             id: Id::new_v4(),
             name: "SENSE".into(),
             position: Point::new(100, 100),

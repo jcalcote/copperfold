@@ -62,6 +62,7 @@ mod symbol_library;
 mod symbol_styles;
 mod variants;
 mod vertices;
+mod wire_settings;
 mod wiring;
 mod zoom;
 use selection::{SchematicFilter, Selection};
@@ -583,7 +584,10 @@ pub struct DesktopApp {
     harness: Option<eda_engine::bus::Harness>,
     bus: Option<buses::Draft>,
     wire_mode: wiring::Mode,
-    wire_snap: bool,
+    grid_override: bool,
+    label_style: eda_model::schematic::LabelStyle,
+    inline_label: Option<(eda_model::NetLabel, String)>,
+    last_label_click: Option<(Id, f64)>,
     avoid_crossings: bool,
     corner_forward: bool,
     eco: Option<EcoProposal>,
@@ -891,7 +895,10 @@ impl DesktopApp {
             harness: None,
             bus: None,
             wire_mode: Default::default(),
-            wire_snap: true,
+            grid_override: false,
+            label_style: Default::default(),
+            inline_label: None,
+            last_label_click: None,
             avoid_crossings: true,
             corner_forward: true,
             eco: None,
@@ -1719,9 +1726,12 @@ impl DesktopApp {
                             bus.command(sheet.id, &self.path)
                         }
                     } else {
-                        Command::PlaceWire {
-                            sheet_id: sheet.id,
-                            vertices: self.path.iter().copied().map(coordinate).collect(),
+                        let sheet_id = sheet.id;
+                        let vertices = self.path.iter().copied().map(coordinate).collect();
+                        if self.preferences.wiring.split {
+                            Command::PlaceBranchedWire { sheet_id, vertices }
+                        } else {
+                            Command::PlaceWire { sheet_id, vertices }
                         }
                     }
                 }),
@@ -2328,7 +2338,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
                 if active && self.tab.is_schematic() {
+                    if ui.button("Toggle Units").clicked(){let mut w=self.preferences.wiring.clone();w.mils = !w.mils;self.save_wiring(w);ui.close();}
                     ui.menu_button("Grids", |ui| {
+                        let mut w=self.preferences.wiring.clone();w.grids(ui);self.save_wiring(w);
                         let mut changed = ui
                             .checkbox(
                                 &mut self.show_schematic_grid,
@@ -2336,10 +2348,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             )
                             .changed();
                         ui.horizontal(|ui| {
-                            ui.label("Snap Grid mm");
-                            changed |= ui
-                                .add(egui::DragValue::new(&mut self.grid).range(0.05..=10.0))
-                                .changed();
+                            let factor=if self.preferences.wiring.mils {MM_PER_MIL}else{1.};
+                            let mut value=self.grid/factor;
+                            ui.label(if self.preferences.wiring.mils{"Snap Grid mil"}else{"Snap Grid mm"});
+                            if ui.add(egui::DragValue::new(&mut value).range(0.05/factor..=10./factor)).changed(){
+                                self.grid=value*factor;changed=true;
+                            }
                         });
                         if changed {
                             self.commit_schematic_grid();
@@ -2610,7 +2624,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if self.tab == Tab::Pcb {
                     ui.label(self.layer_title(self.layer));
                 }
-                if self.tab == Tab::Pcb && self.pcb_grid_mils {
+                if self.tab == Tab::Pcb && self.pcb_grid_mils
+                    || self.tab.is_schematic() && self.preferences.wiring.mils
+                {
                     ui.label(format!("Grid: {:.3} mil", self.grid / MM_PER_MIL));
                 } else if self.tab == Tab::Pcb {
                     ui.label(format!("Grid: {:.4} mm", self.grid));
@@ -3104,7 +3120,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         {
             return;
         }
+        if self.tool == Tool::BreakWire {
+            let mut w = self.preferences.wiring.clone();
+            ui.heading("Break Wire");
+            w.cutter(ui);
+            self.save_wiring(w);
+            return;
+        }
         if self.tab.is_schematic() && self.tool == Tool::Label {
+            if self.power_port.is_none() {
+                net_labels::style_controls(ui, &mut self.label_style);
+            }
             ui.strong(if self.power_port.is_some() {
                 "Power Port"
             } else {
@@ -3492,6 +3518,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 {
                     ui.strong("Wire");
                     self.primitive_color(ui, wire.id, wire.color, self.preferences.palette.wire);
+                    let mut width = wire.width_um.unwrap_or(250);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut width)
+                                .prefix("Width ")
+                                .suffix(" µm")
+                                .range(10..=5000),
+                        )
+                        .changed()
+                    {
+                        self.execute(Command::SetWireWidth {
+                            wire_id: wire.id,
+                            width_um: Some(width),
+                        });
+                    }
                     ui.label(format!("{} vertices", wire.vertices.len()));
                     if ui.button("Edit Vertices…").clicked() {
                         self.wire_vertices = Some(wire.into());
@@ -4386,6 +4427,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.navigation.preview(&painter, &response);
             return;
         }
+        self.grid_override = ui.input(|i| i.modifiers.ctrl && i.modifiers.shift);
         let virtual_cursor = self.virtual_cursor(ui, &view);
         if self.tab.is_schematic() && ui.input(|i| i.pointer.secondary_pressed()) {
             self.repeat_move = false;
@@ -4431,6 +4473,23 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.simulation_markers(&ui.painter_at(rect), &response, &view, &state);
                 return;
             }
+            if self.tool == Tool::Select
+                && !ui.ctx().egui_wants_keyboard_input()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input(|i| i.pointer.primary_down() && i.key_pressed(egui::Key::Insert))
+                && let Some(at) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .filter(|p| rect.contains(*p))
+                && let Some(id) = self.selection.single().filter(|id| self.wire_allowed(*id))
+                && let Some(span) = vertices::span_at(&state, &view, at, id)
+                && let Some(w) = state.schematic.wires.iter().find(|w| w.id == id)
+            {
+                self.dragging = false;
+                self.wire_vertex_drag = None;
+                self.wire_segment_drag = None;
+                self.insert_vertex(w, span, &view, at);
+                return;
+            }
             if let Some(dropped) = response.dnd_release_payload::<ComponentDrop>()
                 && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
             {
@@ -4441,7 +4500,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     return;
                 }
                 self.placement_paused = false;
-                self.place_component_at(&state, view.native(pos, self.grid));
+                self.place_component_at(&state, view.native(pos, self.snap_step()));
                 self.tool = Tool::Select;
                 return;
             }
@@ -4621,6 +4680,26 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
         }
         if self.tool == Tool::Label
+            && self.power_port.is_none()
+            && !self.placement_paused
+            && response.hovered()
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
+            ui.input(|i| {
+                let style = &mut self.label_style;
+                if i.key_pressed(egui::Key::Space) {
+                    style.rotation =
+                        (style.rotation + if i.modifiers.shift { 90 } else { 270 }) % 360
+                }
+                if i.key_pressed(egui::Key::X) {
+                    style.right = Some(!style.right.unwrap_or(false))
+                }
+                if i.key_pressed(egui::Key::Y) {
+                    style.below = !style.below
+                }
+            });
+        }
+        if self.tool == Tool::Label
             && let Some(port) = &mut self.power_port
             && !self.placement_paused
             && response.hovered()
@@ -4790,7 +4869,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && let Some(&last) = self.path.last()
         {
             let target = copper_target.map_or_else(
-                || preview_pointer.map_or(last, |pointer| view.native(pointer, self.grid)),
+                || preview_pointer.map_or(last, |pointer| view.native(pointer, self.snap_step())),
                 |t| t.position,
             );
             let mut path = self.path.clone();
@@ -4852,6 +4931,26 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             }
             sheet_hits = self.paint_sheet(&painter, &state, &view, &self.selection);
+            if self.tool == Tool::Label
+                && self.power_port.is_none()
+                && !self.placement_paused
+                && !ui.ctx().egui_wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Insert))
+                && let Some(pos) = preview_pointer
+                && let Some((id, _)) = sheet_hits
+                    .labels
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| r.contains(pos))
+                && let Some(l) = state
+                    .schematic
+                    .labels
+                    .iter()
+                    .find(|l| l.id == *id && l.power.is_none())
+            {
+                self.label_style = l.style;
+                self.label.clone_from(&l.name);
+            }
             signal_tools::markers(&painter, &state, &view);
             self.paint_caption_selection(&painter, &sheet_hits.captions);
             if let Some((position, error)) = rejected_wire_drag {
@@ -4888,9 +4987,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     && (i == 0 || i + 1 == w.vertices.len())
                     && let Some(pos) = slide_pointer
                 {
-                    if let Some(at) =
-                        schematic_hotspot_except(original, &view, pos, self.grid, Some(id))
-                    {
+                    if let Some(at) = self.endpoint_hotspot(original, &view, pos, id) {
                         let at = view.screen(at);
                         for d in [Vec2::X * 7., Vec2::Y * 7.] {
                             painter.line_segment(
@@ -4912,7 +5009,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .into_iter()
                         .collect();
                 for junction in eda_engine::connectivity::schematic_junctions(&state) {
-                    if !previous.contains(&junction) {
+                    if self.preferences.wiring.dots && !previous.contains(&junction) {
                         painter.circle_stroke(
                             view.screen(junction.1),
                             7.,
@@ -5109,7 +5206,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && (self.tool == Tool::Component || library_drag)
                 && self.symbol.is_some()
             {
-                let position = view.native(pointer, self.grid);
+                let position = view.native(pointer, self.snap_step());
                 if let Some(symbol) = state
                     .symbols
                     .symbols
@@ -5138,15 +5235,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 Stroke::new(2., Color32::DARK_GREEN),
                             );
                         }
-                        painter.text(
-                            pointer + Vec2::new(12., 14.),
-                            egui::Align2::LEFT_TOP,
-                            "Insert in wire",
-                            egui::FontId::proportional(14.),
-                            Color32::DARK_GREEN,
-                        );
                     }
-                    draw_symbol(
+                    let (numbers, captions) = draw_symbol(
                         &painter,
                         &view,
                         symbol,
@@ -5172,6 +5262,41 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ),
                         None,
                     );
+                    if insertion.is_some() {
+                        let mut occupied = Rect::NOTHING;
+                        for local in symbol_body_corners(symbol)
+                            .into_iter()
+                            .chain(symbol.pins.iter().map(|p| p.position))
+                        {
+                            occupied.extend_with(view.screen(symbol_world(
+                                position,
+                                local,
+                                (self.preview_rotation, self.preview_mirrored),
+                            )));
+                        }
+                        for r in numbers.into_iter().chain(captions.into_iter().flatten()) {
+                            occupied = occupied.union(r);
+                        }
+                        let label = painter.layout_no_wrap(
+                            "Insert in wire".into(),
+                            egui::FontId::proportional(14.),
+                            Color32::DARK_GREEN,
+                        );
+                        let size = label.size() + Vec2::splat(6.);
+                        let bounds = view.rect.shrink(2.);
+                        let origin = if occupied.bottom() + size.y + 10. < bounds.bottom() {
+                            occupied.left_bottom() + Vec2::Y * 10.
+                        } else {
+                            occupied.left_top() - Vec2::Y * (size.y + 10.)
+                        };
+                        let pos = origin.clamp(bounds.min, (bounds.max - size).max(bounds.min));
+                        painter.rect_filled(
+                            Rect::from_min_size(pos, size),
+                            3.,
+                            Color32::from_rgb(222, 249, 225),
+                        );
+                        painter.galley(pos + Vec2::splat(3.), label, Color32::DARK_GREEN);
+                    }
                 }
             }
             if matches!(self.tool, Tool::Wire | Tool::Route)
@@ -5179,9 +5304,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 let preview = if self.tab.is_schematic() {
                     self.wire_hotspot(&state, &view, pointer)
-                        .unwrap_or_else(|| view.native(pointer, self.grid))
+                        .unwrap_or_else(|| view.native(pointer, self.snap_step()))
                 } else {
-                    copper_target.map_or_else(|| view.native(pointer, self.grid), |t| t.position)
+                    copper_target
+                        .map_or_else(|| view.native(pointer, self.snap_step()), |t| t.position)
                 };
                 let mut lookahead = false;
                 let bends = if self.tab.is_schematic() {
@@ -5307,7 +5433,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 let q = self
                     .wire_hotspot(&state, &view, pos)
-                    .unwrap_or_else(|| view.native(pos, self.grid));
+                    .unwrap_or_else(|| view.native(pos, self.snap_step()));
                 painter.line_segment(
                     [view.screen(q), view.screen(d.end(q, self.grid))],
                     Stroke::new(2., Color32::from_rgb(201, 88, 0)),
@@ -5331,6 +5457,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
         }
         if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
+            return;
+        }
+        if self.inline_editor(ui, &response, &state, &sheet_hits.labels) {
             return;
         }
         self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
@@ -5471,15 +5600,23 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if self.tab.is_schematic()
             && self.tool == Tool::Select
-            && response.clicked()
-            && ui.input(|i| i.modifiers.alt)
-            && let Some(id) = response
-                .interact_pointer_pos()
-                .and_then(|p| wire_at(&state, &view, p))
-                .filter(|id| self.wire_allowed(*id))
+            && !self.dragging
+            && let Some(pos) = response.hover_pos()
+            && let Some(id) = sheet_hits
+                .labels
+                .iter()
+                .rev()
+                .find(|(id, r)| r.contains(pos) && self.sch_filter.labels && self.allows(*id))
+                .map(|(id, _)| *id)
+                .or_else(|| wire_at(&state, &view, pos).filter(|id| self.wire_allowed(*id)))
         {
-            self.navigate_wire(&state, id);
-            return;
+            if response.clicked() && ui.input(|i| i.modifiers.alt) {
+                self.navigate_wire(&state, id);
+                return;
+            }
+            response
+                .clone()
+                .on_hover_ui(|ui| self.net_tooltip(ui, &state, id));
         }
         if matches!(self.tool, Tool::MoveOutline | Tool::MoveBoard) {
             self.move_board_shape(ui, &response, &painter, &view);
@@ -5494,47 +5631,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tool == Tool::BreakWire {
-            if response.secondary_clicked() {
-                self.tool = Tool::Select;
-                return;
-            }
-            if let Some(cursor) = response.hover_pos()
-                && let Some(id) = wire_at(&state, &view, cursor)
-            {
-                if !self.wire_allowed(id) {
-                    if response.clicked() {
-                        self.status = "Wire excluded by selection filter".into();
-                    }
-                    return;
-                }
-                if let Some((_, index)) = wire_segment_at(&state, &view, cursor, id)
-                    && let Some(w) = state.schematic.wires.iter().find(|w| w.id == id)
-                {
-                    let center = view.native(cursor, self.grid);
-                    let half = grid_native_step(self.grid);
-                    if let Some((a, b)) = eda_engine::connectivity::cut_ends(
-                        w.vertices[index],
-                        w.vertices[index + 1],
-                        center,
-                        half,
-                    ) {
-                        let color = Color32::from_rgb(220, 55, 32);
-                        painter
-                            .line_segment([view.screen(a), view.screen(b)], Stroke::new(4., color));
-                        for p in [a, b] {
-                            painter.circle_stroke(view.screen(p), 4., Stroke::new(1., color));
-                        }
-                        if response.clicked() {
-                            self.execute(Command::BreakWire {
-                                wire_id: id,
-                                segment_index: index,
-                                position: coordinate(center),
-                                half_gap_native: half,
-                            });
-                        }
-                    }
-                }
-            }
+            self.cutter_canvas(&response, &painter, &state, &view, preview_pointer);
             return;
         }
         if self.tool == Tool::SelectConnection {
@@ -5640,7 +5737,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         let wire_enter = !self.command_help
             && !self.closing()
-            && (matches!(self.tool, Tool::Wire | Tool::Component)
+            && (matches!(self.tool, Tool::Wire | Tool::Component | Tool::Label)
                 || self.pcb_ui.click_to_place
                 || self.next_drag_mode.is_some())
             && !self.placement_paused
@@ -5648,7 +5745,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && preview_pointer.is_some()
             && !ui.ctx().egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    || (self.tool == Tool::Wire
+                        && i.consume_key(egui::Modifiers::NONE, egui::Key::Insert))
+            });
         if let Some(pointer) = response
             .interact_pointer_pos()
             .or_else(|| wire_enter.then_some(preview_pointer).flatten())
@@ -5657,7 +5758,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && matches!(self.tool, Tool::Wire | Tool::Junction | Tool::Label)
             {
                 self.wire_hotspot(&state, &view, pointer)
-                    .unwrap_or_else(|| view.native(pointer, self.grid))
+                    .unwrap_or_else(|| view.native(pointer, self.snap_step()))
             } else {
                 self.vertex_target(&state, &view, pointer)
             };
@@ -5863,11 +5964,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     name: Some(self.label.clone()),
                                 });
                             } else {
-                                self.execute(Command::PlaceNetLabel {
+                                if self.execute_result(Command::PlaceStyledLabel {
                                     sheet_id: sheet.id,
                                     position: coordinate(point),
                                     name: self.label.clone(),
-                                });
+                                    style: self.label_style,
+                                }) {
+                                    net_labels::increment(
+                                        &mut self.label,
+                                        self.preferences.wiring.increment,
+                                    );
+                                }
                             }
                         }
                     }
@@ -6376,12 +6483,12 @@ impl DesktopApp {
         if self.guided_keys(ui) {
             return;
         }
-        if self.tool == Tool::Wire
+        if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::E))
         {
-            self.wire_snap = !self.wire_snap;
-            self.status = if self.wire_snap {
+            self.toggle_electrical();
+            self.status = if self.preferences.wiring.electrical {
                 "Electrical snap enabled"
             } else {
                 "Electrical snap disabled"
@@ -6593,16 +6700,10 @@ impl DesktopApp {
             && self.tab.is_schematic()
             && ui.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::G))
         {
-            let values = [0.1, 0.25, 0.5, 1., 1.27, 2.54];
-            self.grid = if ui.input(|i| i.modifiers.shift) {
-                values
-                    .into_iter()
-                    .rev()
-                    .find(|v| *v < self.grid)
-                    .unwrap_or(2.54)
-            } else {
-                values.into_iter().find(|v| *v > self.grid).unwrap_or(0.1)
-            };
+            self.grid = self
+                .preferences
+                .wiring
+                .cycle(self.grid, ui.input(|i| i.modifiers.shift));
             if !self.dragging && !self.block_editor.busy() {
                 self.commit_schematic_grid();
             }
@@ -7930,12 +8031,21 @@ fn connection_hint(painter: &egui::Painter, canvas: Rect, pointer: Pos2, text: &
 }
 
 fn segment_snap(view: &View, pointer: Pos2, grid: f32, edge: &[Point]) -> Option<(f32, Point)> {
+    segment_snap_radius(view, pointer, grid, edge, 5.)
+}
+fn segment_snap_radius(
+    view: &View,
+    pointer: Pos2,
+    grid: f32,
+    edge: &[Point],
+    radius: f32,
+) -> Option<(f32, Point)> {
     let (a, b) = (edge[0], edge[1]);
     let line = view.screen(b) - view.screen(a);
     let fraction =
         ((pointer - view.screen(a)).dot(line) / line.length_sq().max(f32::EPSILON)).clamp(0., 1.);
     let distance = (view.screen(a) + line * fraction).distance_sq(pointer);
-    if distance > 5.0_f32.powi(2) {
+    if distance > radius * radius {
         return None;
     }
     let grid_point = view.native(pointer, grid);
@@ -7966,6 +8076,16 @@ fn schematic_hotspot_except(
     grid: f32,
     exclude: Option<Id>,
 ) -> Option<Point> {
+    schematic_hotspot_radius(state, view, pointer, grid, exclude, 12.)
+}
+fn schematic_hotspot_radius(
+    state: &ProjectState,
+    view: &View,
+    pointer: Pos2,
+    grid: f32,
+    exclude: Option<Id>,
+    radius: f32,
+) -> Option<Point> {
     let mut nearest: Option<(f32, Point)> = None;
     for label in state
         .schematic
@@ -7974,7 +8094,7 @@ fn schematic_hotspot_except(
         .filter(|l| l.power.is_some() && Some(l.id) != exclude)
     {
         let gap = view.screen(label.position).distance_sq(pointer);
-        if gap <= 144. && nearest.is_none_or(|(best, _)| gap < best) {
+        if gap <= radius * radius && nearest.is_none_or(|(best, _)| gap < best) {
             nearest = Some((gap, label.position));
         }
     }
@@ -7994,7 +8114,7 @@ fn schematic_hotspot_except(
                 (component.rotation, component.mirrored),
             );
             let gap = view.screen(position).distance_sq(pointer);
-            if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
+            if gap <= radius * radius && nearest.is_none_or(|(best, _)| gap < best) {
                 nearest = Some((gap, position));
             }
         }
@@ -8005,7 +8125,7 @@ fn schematic_hotspot_except(
             .chain(s.symbols.iter().flat_map(|sym| &sym.entries))
     }) {
         let gap = view.screen(terminal.position).distance_sq(pointer);
-        if gap <= 144. && nearest.is_none_or(|(best, _)| gap < best) {
+        if gap <= radius * radius && nearest.is_none_or(|(best, _)| gap < best) {
             nearest = Some((gap, terminal.position));
         }
     }
@@ -8017,7 +8137,7 @@ fn schematic_hotspot_except(
     {
         for position in &wire.vertices {
             let gap = view.screen(*position).distance_sq(pointer);
-            if gap <= 12.0_f32.powi(2) && nearest.is_none_or(|(best, _)| gap < best) {
+            if gap <= radius * radius && nearest.is_none_or(|(best, _)| gap < best) {
                 nearest = Some((gap, *position));
             }
         }
@@ -8040,7 +8160,7 @@ fn schematic_hotspot_except(
                 .iter()
                 .filter(|w| Some(w.id) != exclude)
                 .flat_map(|wire| wire.vertices.windows(2))
-                .filter_map(|edge| segment_snap(view, pointer, grid, edge))
+                .filter_map(|edge| segment_snap_radius(view, pointer, grid, edge, radius))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, point)| point)
         })
@@ -8583,9 +8703,10 @@ fn draw_schematic(
     view: &View,
     selected: &Selection,
     variant_id: Option<Id>,
-    numeric_suffix: bool,
+    display: (bool, &wire_settings::Settings),
     net_color: impl Fn(Id) -> Option<[u8; 3]>,
 ) -> captions::SheetHits {
+    let (numeric_suffix, settings) = display;
     let mut captions = Vec::new();
     let palette = Palette::get(painter);
     if let Some(sheet) = state.schematic.sheets.first() {
@@ -8613,7 +8734,8 @@ fn draw_schematic(
             painter.line_segment(
                 [view.screen(pair[0]), view.screen(pair[1])],
                 Stroke::new(
-                    2.0,
+                    wire.width_um
+                        .map_or(2., |w| (f32::from(w) * view.camera.scale / 1000.).max(1.)),
                     if selected_wire {
                         Color32::from_rgb(203, 92, 0)
                     } else {
@@ -8627,6 +8749,20 @@ fn draw_schematic(
                 painter.circle_filled(view.screen(*vertex), 3.5, Color32::from_rgb(203, 92, 0));
             }
         }
+    }
+    if settings.crossover {
+        wire_settings::crossovers(
+            painter,
+            state,
+            view,
+            palette.wire,
+            state
+                .schematic
+                .sheets
+                .first()
+                .and_then(|s| s.page.appearance.paper)
+                .unwrap_or(palette.paper),
+        );
     }
     for junction in &state.schematic.junctions {
         painter.circle_filled(
@@ -8703,15 +8839,16 @@ fn draw_schematic(
             }
         }
     }
-    for (sheet, point) in eda_engine::connectivity::schematic_junctions(state) {
-        let override_color = tinted.get(&(sheet, point)).copied();
-        painter.circle_filled(
-            view.screen(point),
-            4.,
-            rgb(override_color.unwrap_or(palette.junction)),
-        );
+    if settings.dots {
+        for (sheet, point) in eda_engine::connectivity::schematic_junctions(state) {
+            let override_color = tinted.get(&(sheet, point)).copied();
+            painter.circle_filled(
+                view.screen(point),
+                4.,
+                rgb(override_color.unwrap_or(palette.junction)),
+            );
+        }
     }
-
     let mut hit_rects = Vec::with_capacity(state.schematic.labels.len());
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
@@ -8743,10 +8880,9 @@ fn draw_schematic(
         let text = sheet_text(
             painter,
             harness.as_deref().unwrap_or(&label.name),
-            2. * view.camera.scale,
+            f32::from(label.style.height_um.unwrap_or(2000)) * view.camera.scale / 1000.,
             label_color,
         );
-        let size = text.size;
         // Leave the range text above the visible edge of a thick bus.
         let gap = if eda_engine::bus::indexed(&label.name) {
             buses::lines(state)
@@ -8756,17 +8892,9 @@ fn draw_schematic(
         } else {
             0.
         };
-        let top = anchor.y - size.y - gap;
-        let left = Rect::from_min_size(Pos2::new(anchor.x, top), size);
-        let right = Rect::from_min_size(Pos2::new(anchor.x - size.x, top), size);
-        let rect = if label_ink_penalty(right, state, view, &placed_labels)
-            < label_ink_penalty(left, state, view, &placed_labels)
-        {
-            right
-        } else {
-            left
-        };
-        text.paint(painter, rect.min, 0.);
+        let rect = net_labels::paint(painter, text, anchor, label.style, gap, label_color, |r| {
+            label_ink_penalty(r, state, view, &placed_labels) as f32
+        });
         placed_labels.push(rect);
         hit_rects.push((label.id, rect));
     }
@@ -10064,6 +10192,7 @@ mod workspace_tests {
         for style in [PowerStyle::Flag, PowerStyle::Ground, PowerStyle::Positive] {
             let id = Id::new_v4();
             state.schematic.labels = vec![eda_model::NetLabel {
+                style: Default::default(),
                 color: Default::default(),
                 id,
                 sheet_id: state.schematic.sheets[0].id,

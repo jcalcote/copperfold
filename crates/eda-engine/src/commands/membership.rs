@@ -613,6 +613,10 @@ impl Command {
             | Self::PlaceWithCaptions { .. }
             | Self::ReviewAnnotation { .. }
             | Self::AnnotateSchematic { .. }
+            | Self::SetWireWidth { .. }
+            | Self::SetLabelStyle { .. }
+            | Self::PlaceStyledLabel { .. }
+            | Self::CutWire { .. }
             | Self::BreakWire { .. }
             | Self::SetComponentValues { .. }
             | Self::PlaceLibrarySnapshot { .. }
@@ -638,6 +642,7 @@ impl Command {
             | Self::DeleteSchematicComponent { .. }
             | Self::PlaceSignalHarness { .. }
             | Self::SetSchematicBus { .. }
+            | Self::PlaceBranchedWire { .. }
             | Self::PlaceWire { .. }
             | Self::SetWireVertices { .. }
             | Self::MoveSchematicWireSegment { .. }

@@ -86,7 +86,11 @@ impl DesktopApp {
             } else {
                 "Backspace retracts · Esc finishes"
             },
-            if self.wire_snap { "on" } else { "off" }
+            if self.preferences.wiring.electrical {
+                "on"
+            } else {
+                "off"
+            }
         )
     }
     pub(super) fn wire_options(&mut self, ui: &mut egui::Ui) {
@@ -122,7 +126,15 @@ impl DesktopApp {
                 ui.weak("Click to fix the solid segment. The dashed segment follows the cursor until you connect.");
             }
         }
-        ui.checkbox(&mut self.wire_snap, "Snap to electrical objects (Shift+E)");
+        if ui
+            .checkbox(
+                &mut self.preferences.wiring.electrical.clone(),
+                "Snap to electrical objects (Shift+E)",
+            )
+            .changed()
+        {
+            self.toggle_electrical()
+        }
     }
     pub(super) fn planned_wire(
         &self,
@@ -143,7 +155,7 @@ impl DesktopApp {
         Some(points)
     }
     pub(super) fn wire_hotspot(&self, s: &ProjectState, v: &View, p: Pos2) -> Option<Point> {
-        if self.tool == Tool::Wire && !self.wire_snap {
+        if !self.preferences.wiring.electrical {
             return None;
         }
         if (self.tool == Tool::Label && eda_engine::bus::indexed(&self.label))
@@ -151,7 +163,14 @@ impl DesktopApp {
         {
             return buses::snap(s, v, p, self.grid);
         }
-        schematic_hotspot_at(s, v, p, self.grid)
+        schematic_hotspot_radius(
+            s,
+            v,
+            p,
+            self.snap_step(),
+            None,
+            f32::from(self.preferences.wiring.radius.clamp(1, 64)),
+        )
     }
 }
 

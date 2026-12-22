@@ -102,12 +102,14 @@ pub fn grid(spec: packages::Package, pairs: bool) -> ProjectState {
             .collect::<Vec<_>>();
         let at = vertices[0];
         s.schematic.wires.push(Wire {
+            width_um: None,
             id: Id::new_v4(),
             color: None,
             sheet_id: sheet,
             vertices,
         });
         s.schematic.labels.push(NetLabel {
+            style: Default::default(),
             power: None,
             color: None,
             id: Id::new_v4(),

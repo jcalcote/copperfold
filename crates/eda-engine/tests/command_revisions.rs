@@ -270,6 +270,7 @@ fn redo_restores_the_same_wire_and_a_new_edit_closes_the_redo_branch() {
 fn automatic_wire_dots_follow_tees_on_the_same_sheet() {
     let sheet = Id::new_v4();
     let wire = |sheet_id, a, b| eda_model::Wire {
+        width_um: None,
         color: Default::default(),
         id: Id::new_v4(),
         sheet_id,

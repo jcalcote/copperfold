@@ -197,6 +197,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let sheet_id = changed.schematic.components[0].sheet_id;
     changed.schematic.labels.clear();
     changed.schematic.wires.push(eda_model::Wire {
+        width_um: None,
         color: Default::default(),
         id: Id::new_v4(),
         sheet_id,

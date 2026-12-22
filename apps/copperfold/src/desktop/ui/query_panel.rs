@@ -442,6 +442,11 @@ impl DesktopApp {
         match command {
             SetWireVertices { wire_id, .. }
             | MoveSchematicWireSegment { wire_id, .. }
+            | SetWireWidth { wire_id, .. }
+            | CutWire {
+                span: eda_engine::wire_edit::Span { wire: wire_id, .. },
+                ..
+            }
             | BreakWire { wire_id, .. }
             | DeleteSchematicWire { wire_id } => self.wire_allowed(*wire_id),
             DeleteWireSegments { segments } => segments.iter().all(|s| self.wire_allowed(s.wire)),
@@ -483,6 +488,7 @@ impl DesktopApp {
             }
             | DeleteJunction { junction_id: id }
             | SetPowerPort { label_id: id, .. }
+            | SetLabelStyle { label_id: id, .. }
             | SetNetLabel { label_id: id, .. }
             | DeleteNetLabel { label_id: id }
             | DeformRouteCorner { track_id: id, .. }

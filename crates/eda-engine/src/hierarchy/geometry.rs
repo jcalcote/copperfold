@@ -225,6 +225,7 @@ pub fn set_geometry_with_options(
         let id = Id::new_v4();
         bridges.insert(id);
         s.schematic.wires.push(Wire {
+            width_um: None,
             color: Default::default(),
             id,
             sheet_id: sheet,

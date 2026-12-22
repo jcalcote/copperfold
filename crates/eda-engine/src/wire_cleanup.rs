@@ -26,7 +26,7 @@ fn simplify(w: &mut Wire, fixed: &HashSet<(Id, Point)>) {
 // Orient both paths so their seam is at the end of a and start of b.
 // A partial overlap is safe only if its disappearing endpoints aren't junctions.
 fn join(a: &Wire, b: &Wire, fixed: &HashSet<(Id, Point)>) -> Option<Vec<Point>> {
-    if a.sheet_id != b.sheet_id || a.color != b.color {
+    if a.sheet_id != b.sheet_id || a.color != b.color || a.width_um != b.width_um {
         return None;
     }
     let (x, y) = (&a.vertices, &b.vertices);
