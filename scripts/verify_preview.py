@@ -13,10 +13,25 @@ import unittest
 from unittest.mock import patch
 
 from package_preview import ROOT, validate_solver, write_notices
-from smoke_package import verify, verify_notices
+from smoke_package import verify, verify_guide_links, verify_notices
 
 
 class Preview(unittest.TestCase):
+    def test_offline_guide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "layers.png").touch()
+            guide = "![Layers](layers.png) [Help](https://example.org) [Layers](layers.md#colors)"
+            with self.assertRaisesRegex(ValueError, "layers.md"):
+                verify_guide_links(folder, guide)
+            (folder / "layers.md").touch()
+            verify_guide_links(folder, guide)
+            with self.assertRaisesRegex(ValueError, "https"):
+                verify_guide_links(folder, "![Layers](https://example.org/layers.png)")
+            (folder / "layers.png").unlink()
+            with self.assertRaisesRegex(ValueError, "layers.png"):
+                verify_guide_links(folder, guide)
+
     def test_vendored_notices(self):
         vendor = ROOT / "vendor/egui-winit"
         crate = dict(id="patch", name="egui-winit", version="0.37.0", source=None,

@@ -1643,6 +1643,15 @@ Linux X11 under Xvfb with software Vulkan. [Connected drag](connected-drag.md#fi
 | Design | Six siblings, 24 distinct named nets matched 24 lands with empty follow-up ECO. Mixed library retained twelve wires and six symbols. STEP and colored IEC regressions passed. | Imported mark removal and recovery tested. Native directive creation DC-066. |
 | Interaction | P P, tile Place, Project Components drag, Space, X/Y, Tab, repeat, right-click and Esc. Wired placement and Properties mode change persisted. Checked PDF and Atlas. | Tile drag did not place. See U07 for other placement paths. Per-pin controls DC-252. |
 
+### V19 · Local archive walkthrough · Linux X11 · 2026-12-22
+
+[Contract and dated references](retro-v19-exit.md) · [Package evidence](../verification/retro-v19-exit.md)
+
+| Check | Observed | Limits |
+| --- | --- | --- |
+| Design | Four correct pairs routed and reopened with clean ERC, DRC and ECO. Receiver project unchanged. Parsed Power IO plots and drill. | No native Windows or macOS run. |
+| Interaction | Two-tab Split Vertical, J3.1 cross-probe, 3D orbit, Output Job, both sheets, stack, All, preflight, Esc, Apply, Undo, Redo, batch DRC. | Tagged 0.10.0 opens setup directly. Current preview requires explicit application. |
+
 ## Physical packages · 2026-12-17
 
 P1 covers radial electrolytic capacitors. Public references reviewed 2026-12-17 include Altium's [footprint creation](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) and [placement rules](https://www.altium.com/documentation/altium-designer/pcb-placement-rules). Copperfold exposes this through generic component configuration. The presets and comparison controls are local decisions documented in [ADR 0063](../adr/0063-physical-package-recipes.md).

@@ -12,7 +12,7 @@ Complete and commit each release's review, fixes, regressions and evidence befor
 | [0.2.0](../releases/0.2.0.md) | 60d24fd | [KiCad projects, channels, pours, simulation](retro-0.2.0.md) | [Reviewed locally](../verification/retro-q09-exit.md) · 2026-12-22 |
 | [0.3.0](../releases/0.3.0.md) | eebd17e | [Part authoring, assembly, simulation, project history](retro-0.3.0.md) | [Reviewed locally](../verification/retro-t12-exit.md) · 2026-12-22 |
 | [0.4.0](../releases/0.4.0.md) | 13a3817 | Generic parts, footprints and schematic workflows | [Reviewed locally](../verification/retro-u10-exit.md) · 2026-12-22 |
-| [0.5.0](../releases/0.5.0.md) | 5176e61 | Buses, board construction and routing | [In progress](retro-0.5.0.md) |
+| [0.5.0](../releases/0.5.0.md) | 5176e61 | Buses, board construction and routing | [Reviewed locally](../verification/retro-v19-exit.md) · 2026-12-22 |
 | [0.6.0](../releases/0.6.0.md) | 08f9b40 | Packages, revisions and sourcing | Queued |
 | [0.7.0](../releases/0.7.0.md) | 324f9df | Rule selection, violations and repair | Queued |
 | [0.8.0](../releases/0.8.0.md) | 0eedfc6 | Reuse, repeated channels and transfer | Queued |

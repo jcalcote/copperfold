@@ -13,17 +13,17 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **121 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-20.
+The development branch tracks **142 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-20.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
-| Verified | 37 | 37 |
+| Verified | 39 | 39 |
 | Implemented | 5 | 5 |
-| Partial | 58 | 55 |
+| Partial | 77 | 74 |
 | Absent | 8 | 1 |
 | Unassessed | 2 | 0 |
 | Deferred | 11 | 0 |
-| **Total** | **121** | **98** |
+| **Total** | **142** | **119** |
 
 Verified means the recorded example passed its design and interaction checks. Scope is still open for 12 workflows. Counts cover the inventoried tasks only.
 
@@ -93,9 +93,9 @@ cargo run --locked -p copperfold -- "$board_dir/power_io.edaproj"
 
 On Windows, copy [power_io_preview](fixtures/power_io_preview) to a writable folder and open `power_io.edaproj`. For the AC example, put [the bypass setup](fixtures/simulation/power-io-bypass.edasim) beside it as `power_io.edasim`.
 
-1. Right-click the schematic tab and choose **Split Vertical** to see both editors. Choose **Tools → Cross Probe** and click pin 1 of **J3**. The board centers on the corresponding +5V pad. Press **Esc** to finish.
+1. In **Projects**, double-click **power_io.edapcb** to open the board alongside the schematic tab. Right-click the schematic tab and choose **Split Vertical**. Activate the schematic, choose **Tools → Cross Probe** and click pin 1 of **J3**. The board centers on the corresponding +5V pad. Press **Esc** to finish.
 2. Activate the PCB and press **3** for 3D layout. Hold **Shift** and drag with the right mouse button to orbit. This example has no component bodies, so you’ll see the bare board. Press **2** to return to layout.
-3. Open **fabrication.edaoutjob** from Projects. Choose **Generate content** under **Output Container** and inspect the files.
+3. If the view is split, right-click a document tab and choose **Merge All**. In **Projects**, double-click **fabrication.edaoutjob**. Confirm the assembly variant, then scroll to **Output Container** if needed and choose **Generate content**. Inspect the generated files.
 
 To try transferring a schematic to an empty PCB, copy [power_io](fixtures/power_io) instead. Choose **Design → Update PCB Document**, validate the engineering change order (ECO), then execute it. [Power IO walkthrough](docs/verification/gate4-power-io/README.md)
 
@@ -114,7 +114,7 @@ cargo run --locked -p copperfold -- bus-demo/bus.edaproj
 
 1. Open **Sheet1**. Follow the four independent signals in `D[0..3]` from J1 to J2. Each side uses diagonal entries. Use **Place → Bus**, **Bus Entry** and **Net Label** to draw your own. [Schematic buses](docs/specs/schematic-buses.md)
 2. Open **PCB1.edapcb**. Inspect the four copper layers in **Design → Layer Stack Manager**. Close the manager without making changes.
-3. Choose **Route → Auto Route → All…**, then **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
+3. Choose **Route → Auto Route → All…**. The 0.10.0 download opens the routing settings directly. In a source build, if the preflight report appears, review it and choose **Continue to Auto Route All…**. Keep the default settings and click **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
 
 The router protects existing copper and can return a partial solution. Check unresolved connections before accepting a result. For more control, select airwires and press **Shift+A** for ActiveRoute, or route individual traces with **Ctrl+W**.
 

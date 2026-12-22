@@ -24,7 +24,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V16 | 2ca8c4d, f37bf0c. Constrained placement, escapes and reviewed pin, gate and pair swaps. DC-048. | Accepted |
 | V17 | 60c0c8c, e97c850, ebbe7fb, f96f5bd, 723829f. Portable KiCad dependencies, component metadata, notes, rules, groups, relocation and CAM comparison. | Accepted |
 | V18 | 8ebb487, b9bfcbc, 92d36bb, 0c71367. Generic component artwork follow-up and physical requirements handoff. | Accepted |
-| V19 | 761a03a, 80fafea. README, examples, compatibility, release rehearsal and reconciliation. | Queued |
+| V19 | 761a03a, 80fafea. README, examples, compatibility, release rehearsal and reconciliation. | Accepted |
 
 ## V01 · Continuous leads
 
@@ -97,3 +97,7 @@ Baseline 9246b81. [Contract](../specs/retro-v17-portability.md) · [Evidence](..
 ## V18 · Generic terminal drawings
 
 Baseline d3bac5c. [Contract](../specs/retro-v18-terminals.md) · [Evidence](../verification/retro-v18-terminals.md). Design returned 0b0f3c2b and approved 434d8519 after G1–6. Implementation returned 2c5aefce and approved fd59093c after three corrections. DC-252. v18A passed. Next V19.
+
+## V19 · Release rehearsal and reconciliation
+
+Baseline fcd3800. [Contract](../specs/retro-v19-exit.md) · [Evidence](../verification/retro-v19-exit.md). Design returned e0995395 and approved 935578c6. Implementation returned bf7ae276 and approved 85a72e11. Local package and retrospective complete.

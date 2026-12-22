@@ -49,6 +49,15 @@ def verify_notices(notices):
         section = section[len(expected):]
 
 
+def verify_guide_links(folder, guide):
+    for image, target in re.findall(r"(!?)\[[^\]]*\]\(([^)]+)\)", guide):
+        if not image and target.startswith(("https://", "http://", "#")):
+            continue
+        path = (folder / target.partition("#")[0]).resolve()
+        if not path.is_relative_to(folder.resolve()) or not path.is_file():
+            raise ValueError(f"Missing offline guide target: {target}")
+
+
 def verify(archive):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_name(archive.name + ".sha256").read_text().strip()
@@ -60,8 +69,7 @@ def verify(archive):
         verify_notices((folder / "Third-party notices.txt").read_text(encoding="utf-8"))
         guide = (folder / "Copperfold for Altium users.md").read_text(encoding="utf-8")
         assert "https://www.altium.com/documentation/altium-designer" in guide
-        for image in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", guide):
-            assert (folder / image).is_file(), f"Missing offline guide image: {image}"
+        verify_guide_links(folder, guide)
         exe, = [p for p in folder.rglob("*") if p.name in ("copperfold", "copperfold.exe") and p.is_file()]
         assert hashlib.sha256(exe.read_bytes()).hexdigest() in (folder / "BUILD.txt").read_text()
         # No system solver or developer override can mask a broken installation.
