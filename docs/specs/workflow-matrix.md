@@ -2574,3 +2574,12 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 ### ENV-002 · Linux backend qualification · 2026-12-22
 
 [Acceptance and dated reference](../verification/linux-desktop.md) · [DW5](retro-03-windows.md). Design result on disposable Power IO passed ownership, DRC, save and restart on X11 and native KWin Wayland. Interaction check on preview copies passed X11 detach and return. Native Wayland detached without a moving preview and missed exposed return targets. Merge All recovered the user session. DC-253 open. Earlier X11 coverage stands.
+
+### ENV-002 · DC-253 return gesture · 2026-12-22
+
+[Contract and public references](document-docking.md) · [Evidence](../verification/document-docking.md) · [Decision](../adr/0147-document-drop.md)
+
+| Check | Desktop result | Limits |
+| --- | --- | --- |
+| Design | Power IO, KWin X11 and native Wayland. Dirty schematic rejoined the PCB window, Undo restored TP1 and original documents matched. Same-name group handoff selected Multi. | No cross-process transfer. |
+| Interaction | Unified icon and filename, in-flight cue, cancel, return over empty and occupied main, split transfer and reorder. Preview dismissal and name tooltip, Open In New Window and Merge All exercised on Wayland. | Native Wayland may withhold receiver feedback until release. Physical mixed displays, Windows and macOS pending. |

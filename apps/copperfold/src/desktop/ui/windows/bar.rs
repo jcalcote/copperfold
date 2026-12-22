@@ -18,7 +18,7 @@ fn buttons<'a>(
             .into_iter()
             .map(|(label, items)| Button {
                 grouped,
-                width: (measure(&label) + if grouped { 16. } else { 60. }).min(width),
+                width: (measure(&label) + if grouped { 30. } else { 60. }).min(width),
                 label,
                 items,
             })
@@ -56,7 +56,7 @@ fn buttons<'a>(
                 group.sort_by_key(|i| (i.kind, i.name.to_lowercase()));
                 (
                     format!(
-                        "{}  {} ({}){} ▾",
+                        "{}  {} ({}){}",
                         index + 1,
                         label,
                         group.len(),
@@ -72,6 +72,68 @@ fn buttons<'a>(
             .collect(),
     )
 }
+pub(super) fn dropdown() -> egui::Atom<'static> {
+    egui::Atom::paint(vec2(9., 5.), |ui, args| {
+        let r = args.rect;
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![r.left_top(), r.right_top(), r.center_bottom()],
+            args.fallback_text_color,
+            Stroke::NONE,
+        ));
+    })
+}
+
+fn glyph(painter: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
+    let at = |x, y| center + vec2(x, y);
+    let stroke = Stroke::new(1.4, color);
+    match kind {
+        "Schematic" => {
+            // A resistor with leads.
+            painter.line(
+                vec![
+                    at(-8., 0.),
+                    at(-5., 0.),
+                    at(-3., -4.),
+                    at(0., 4.),
+                    at(3., -4.),
+                    at(5., 0.),
+                    at(8., 0.),
+                ],
+                stroke,
+            );
+        }
+        "PCB" => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, vec2(15., 15.)),
+                2.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line(
+                vec![at(-3., 3.), at(-3., 0.), at(0., -3.), at(3., -3.)],
+                stroke,
+            );
+            painter.circle_filled(at(-3., 3.), 2., color);
+            painter.circle_filled(at(3., -3.), 2., color);
+        }
+        _ => {
+            let symbol = match kind {
+                "PCB Library" | "Schematic Library" => "L",
+                "Constraints" => "C",
+                "Output Job" => "J",
+                "ActiveBOM" => "B",
+                _ => "D",
+            };
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                symbol,
+                egui::FontId::monospace(13.),
+                color,
+            );
+        }
+    }
+}
 pub(super) struct Bar<'a> {
     pub items: &'a [Item],
     pub opt: Options,
@@ -80,8 +142,7 @@ pub(super) struct Bar<'a> {
     pub paths: bool,
     pub icons: Vec<(ViewKey, egui::Response)>,
     pub action: Option<Action>,
-    pub pointer: Option<Pos2>,
-    pub release: bool,
+    pub surfaces: Vec<drag::Surface>,
 }
 impl Bar<'_> {
     fn menu(&mut self, ui: &mut egui::Ui, w: &Windows, i: &Item, id: Id) {
@@ -138,54 +199,61 @@ impl Bar<'_> {
         ui.spacing_mut().interact_size.x = 12.;
         ui.spacing_mut().button_padding.x = 3.;
         let v = i.key;
-        let symbol = match i.kind {
-            "Schematic" => "S",
-            "PCB" => "P",
-            "PCB Library" | "Schematic Library" => "L",
-            "Constraints" => "C",
-            "Output Job" => "J",
-            "ActiveBOM" => "B",
-            _ => "D",
-        };
-        let icon = ui.add_sized([18., 22.], egui::Button::selectable(selected, symbol));
-        if self.previews {
-            self.icons.push((v, icon.clone()));
-        } else if self.paths {
-            icon.clone()
-                .on_hover_text(format!("{} · {}", i.kind, i.path));
-        }
-        let label = ui.add_sized(
-            [(width - 42.).max(12.), 22.],
-            egui::Button::selectable(selected, &i.label)
-                .truncate()
-                .sense(Sense::click_and_drag()),
+        let (rect, face) =
+            ui.allocate_exact_size(vec2((width - 21.).max(20.), 22.), Sense::click_and_drag());
+        let icon = Rect::from_min_size(rect.min, vec2(24., rect.height()));
+        let visuals = ui.style().interact_selectable(&face, selected);
+        ui.painter()
+            .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        face.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &i.label)
+        });
+        glyph(ui.painter(), icon.center(), i.kind, visuals.text_color());
+        let label = egui::WidgetText::from(&i.label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (rect.width() - 27.).max(1.),
+            egui::TextStyle::Button,
         );
-        if self.paths {
-            label.clone().on_hover_text(&i.path);
+        ui.painter().galley(
+            icon.right_center() - vec2(0., label.size().y / 2.),
+            label,
+            visuals.text_color(),
+        );
+        if face.drag_started_by(egui::PointerButton::Primary) {
+            w.drag = Some(drag::Drag::new(v, id));
+            if grouped {
+                ui.close()
+            }
         }
-        if label.drag_started() {
-            w.drag_point = None;
-            w.drag = Some((v, id))
+        if w.drag.is_none() {
+            let over_icon = face.hover_pos().is_some_and(|p| icon.contains(p));
+            if self.previews {
+                let mut trigger = face.clone();
+                trigger.rect = icon;
+                self.icons.push((v, trigger));
+            }
+            if self.paths && !(over_icon && self.previews) {
+                face.clone().on_hover_text(&i.path);
+            }
+            face.context_menu(|ui| self.menu(ui, w, i, id));
         }
-        if label.clicked() || icon.clicked() {
+        if face.clicked() {
             self.action = Some(Select(v));
             if grouped {
                 ui.close()
             }
         }
-        for response in [&icon, &label] {
-            response.context_menu(|ui| self.menu(ui, w, i, id));
-        }
         let close = ui
             .add_sized([20., 22.], egui::Button::new("×"))
             .on_hover_text("Close document");
-        if close.clicked() || self.middle && (label.middle_clicked() || icon.middle_clicked()) {
+        if close.clicked() || self.middle && face.middle_clicked() {
             self.action = Some(Close(v));
             if grouped {
                 ui.close()
             }
         }
-        icon.rect.union(close.rect)
+        rect.union(close.rect)
     }
     fn group(
         &mut self,
@@ -330,7 +398,7 @@ impl Bar<'_> {
                     } else {
                         let r = row.add_sized(
                             rect.size(),
-                            egui::Button::selectable(active, b.label).truncate(),
+                            egui::Button::selectable(active, (b.label, dropdown())).truncate(),
                         );
                         egui::Popup::menu(&r).show(|ui| {
                             if self.opt.project {

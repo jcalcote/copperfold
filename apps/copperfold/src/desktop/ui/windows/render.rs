@@ -16,7 +16,9 @@ fn monitor(ctx: &egui::Context, point: Option<Pos2>) -> Rect {
     #[cfg(target_os = "linux")]
     let at = point.or(center).unwrap_or_default();
     #[cfg(target_os = "linux")]
-    if let Some(area) = x_monitor(at, ctx.pixels_per_point()) {
+    if ctx.input(|i| i.viewport().inner_rect.is_some())
+        && let Some(area) = x_monitor(at, ctx.pixels_per_point())
+    {
         return area;
     }
     // The saved point can be on a disconnected monitor. The primary
@@ -59,26 +61,6 @@ fn x_monitor(at: Pos2, scale: f32) -> Option<Rect> {
         .find(|a| a.contains(at))
         .or_else(|| areas.first())
         .copied()
-}
-// X11 may send PointerGone immediately before ButtonRelease. Resolve
-// the root position only at drop, retaining the last motion elsewhere.
-#[cfg(target_os = "linux")]
-fn release_position(scale: f32) -> Option<Pos2> {
-    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
-    let (c, root) = x11rb::connect(None).ok()?;
-    let p = c
-        .query_pointer(c.setup().roots[root].root)
-        .ok()?
-        .reply()
-        .ok()?;
-    Some(egui::pos2(p.root_x as f32, p.root_y as f32) / scale)
-}
-fn origin(ui: &egui::Ui) -> Vec2 {
-    ui.input(|i| {
-        i.viewport()
-            .inner_rect
-            .map_or(Vec2::ZERO, |r| r.min.to_vec2())
-    })
 }
 impl Tree<ViewKey> {
     fn minimum(&self) -> Vec2 {
@@ -277,7 +259,7 @@ impl Windows {
             self.targets.push(Target {
                 host,
                 region,
-                rect: rect.translate(origin(ui)),
+                rect,
                 before,
             })
         }
@@ -290,44 +272,19 @@ impl Windows {
         bar: &mut Bar<'_>,
     ) {
         self.place(ui, id);
-        if let Some((_, source)) = self.drag
-            && source == id
-        {
-            if ui
-                .input(|i| !i.focused || !i.pointer.primary_down() && !i.pointer.primary_released())
-                || free::exact_key(ui, egui::Key::Escape, |m| m.is_none())
-                || ui.input(|i| i.pointer.secondary_pressed())
-            {
-                self.drag = None;
-            } else {
-                if let Some(p) = ui.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos())) {
-                    self.drag_point = Some(p + origin(ui))
-                }
-                bar.pointer = self.drag_point;
-                bar.release = ui.input(|i| i.pointer.primary_released());
-                #[cfg(target_os = "linux")]
-                if bar.release
-                    && let Some(p) = release_position(ui.ctx().pixels_per_point())
-                {
-                    bar.pointer = Some(p)
-                }
-                if let Some(p) = bar.pointer
-                    && let Some(t) = self.targets.iter().find(|t| t.rect.contains(p))
-                {
-                    ui.ctx()
-                        .layer_painter(egui::LayerId::new(
-                            egui::Order::Tooltip,
-                            ui.scope_id().with("insertion"),
-                        ))
-                        .vline(
-                            t.rect.left() - origin(ui).x,
-                            t.rect.translate(-origin(ui)).y_range(),
-                            Stroke::new(3., ui.visuals().selection.stroke.color),
-                        );
-                }
-            }
+        if self.drag.is_some() {
+            free::exact_key(ui, egui::Key::Escape, |_| true);
         }
-        self.targets.retain(|t| t.host != id);
+        self.layout_host(ui, id, session, bar);
+        self.track_drag(ui, id, bar);
+    }
+    fn layout_host(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: Id,
+        session: &mut Session<'_>,
+        bar: &mut Bar<'_>,
+    ) {
         let Some(h) = self.hosts.iter_mut().find(|h| h.id == id) else {
             let area = ui.available_rect_before_wrap();
             self.target(ui, id, MAIN, area, None);
@@ -346,7 +303,7 @@ impl Windows {
                 }
             } else {
                 ui.horizontal(|ui| {
-                    ui.menu_button("Regions ▾", |ui| {
+                    ui.menu_button(("Regions", bar::dropdown()), |ui| {
                         egui::ScrollArea::vertical()
                             .max_height(280.)
                             .show(ui, |ui| {
@@ -491,12 +448,10 @@ impl Session<'_> {
             paths: self.prefs().files.paths,
             icons: vec![],
             action: None,
-            pointer: None,
-            release: false,
+            surfaces: vec![],
         };
+        w.targets.clear();
         w.draw_host(ui, MAIN, self, &mut bar);
-        w.targets
-            .retain(|t| t.host == MAIN || w.hosts.iter().any(|h| h.id == t.host));
         let blocked = !ui.is_enabled()
             || self.files().review.is_some()
             || ui.memory(|m| m.top_modal_layer().is_some())
@@ -565,6 +520,7 @@ impl Session<'_> {
                                 .iter()
                                 .any(|e| matches!(e, egui::Event::WindowFocused(true)))
                         }) && w.focus.is_none()
+                            && w.drag.is_none()
                             && !ui.input(|i| i.pointer.any_down())
                         {
                             bar.action = Some(Select(host.active()))
@@ -605,26 +561,20 @@ impl Session<'_> {
                 },
             );
         }
-        if bar.release
-            && let Some((v, source)) = w.drag.take()
+        if blocked || bar.action.is_some() {
+            w.drag = None;
+        }
+        if let Some((v, target, point)) = w.finish_drag(&bar.surfaces)
             && let Some(i) = items.iter().find(|i| i.key == v)
+            && self.select(v)
         {
-            let t = bar.pointer.and_then(|p| {
-                w.targets
-                    .iter()
-                    .find(|t| t.host == source && t.rect.contains(p))
-                    .or_else(|| w.targets.iter().find(|t| t.rect.contains(p)))
-            });
-            let target = t.map(|t| (t.host, t.region, t.before));
-            if !blocked && self.select(v) {
-                if matches!(target, Some((MAIN, MAIN, _))) {
-                    w.prune(|k| k != v);
-                    w.hosts.push(Host::new(MAIN, v));
-                    w.focus = Some(MAIN);
-                    w.remember.insert(i.kind.into(), MAIN);
-                } else {
-                    w.move_tab(v, target, i.kind, bar.pointer)
-                }
+            if matches!(target, Some((MAIN, MAIN, _))) {
+                w.prune(|k| k != v);
+                w.hosts.push(Host::new(MAIN, v));
+                w.focus = Some(MAIN);
+                w.remember.insert(i.kind.into(), MAIN);
+            } else {
+                w.move_tab(v, target, i.kind, point)
             }
         }
         if let Some(action) = bar.action

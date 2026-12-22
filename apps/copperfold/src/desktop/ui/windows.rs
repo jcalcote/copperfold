@@ -6,6 +6,7 @@ use navigation::{EditorView as ViewKey, EditorView::*, Navigation};
 use preferences::Preferences;
 use serde::{Deserialize, Serialize};
 mod bar;
+mod drag;
 mod render;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,12 +201,11 @@ pub(super) struct Windows {
     remember: HashMap<String, Id>,
     fullscreen: HashSet<Id>,
     normal: HashMap<Id, (Pos2, Rect)>,
-    drag: Option<(ViewKey, Id)>,
+    drag: Option<drag::Drag>,
     targets: Vec<Target>,
     focus: Option<Id>,
     arrange: HashMap<Id, Rect>,
     relocate: HashMap<Id, (Rect, u8)>,
-    drag_point: Option<Pos2>,
     launched: HashMap<Id, [f32; 4]>,
     pub drawn: bool,
     legacy: Option<(bool, f32)>,
@@ -352,7 +352,9 @@ impl Windows {
             .retain(|id, _| *id == MAIN || self.hosts.iter().any(|h| h.id == *id));
         self.launched
             .retain(|id, _| self.hosts.iter().any(|h| h.id == *id));
-        self.drag = self.drag.filter(|(v, _)| items.iter().any(|i| i.key == *v));
+        self.drag = self
+            .drag
+            .filter(|d| self.find(d.view).is_some_and(|(id, _)| id == d.source));
     }
     fn save(&self, items: &[Item]) -> Saved {
         Saved {
