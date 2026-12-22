@@ -32,6 +32,21 @@ pub struct BoardGraphic {
     pub triangles: Vec<[Point; 3]>,
 }
 
+impl BoardGraphic {
+    /// All sources, including grouped artwork, must remain editable in board coordinates.
+    pub fn valid_geometry(&self) -> bool {
+        !(self.triangles.is_empty()
+            || self.triangles.len() > 32768
+            || self.triangles.iter().any(|t| {
+                let [a, b, c] = *t;
+                t.iter().any(|p| {
+                    p.x.unsigned_abs() > 40_000_000_000 || p.y.unsigned_abs() > 40_000_000_000
+                }) || i128::from(b.x - a.x) * i128::from(c.y - a.y)
+                    == i128::from(b.y - a.y) * i128::from(c.x - a.x)
+            }))
+    }
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     #[serde(default, skip_serializing_if = "crate::timing::Plan::empty")]

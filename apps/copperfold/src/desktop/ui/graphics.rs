@@ -8,6 +8,7 @@ use std::path::Path;
 #[derive(Default)]
 pub(super) struct Graphics {
     placing: bool,
+    resize: Option<Resize>,
     first: Option<Point>,
     dialog: Option<Dialog>,
     selected: Option<Id>,
@@ -15,9 +16,21 @@ pub(super) struct Graphics {
 }
 impl Graphics {
     pub(super) fn busy(&self) -> bool {
-        self.placing || self.dialog.is_some() || self.drag.is_some()
+        self.placing || self.resize.is_some() || self.dialog.is_some() || self.drag.is_some()
     }
 }
+const OUTER_LAYER_REQUIRED: &str =
+    "Graphics require an outer layer. Select Top Layer or Bottom Layer and try again.";
+fn graphic_target(layer: Layer) -> Option<(bool, Material)> {
+    match layer {
+        Layer::TopCopper => Some((false, Material::Copper)),
+        Layer::BottomCopper => Some((true, Material::Copper)),
+        Layer::TopSilkscreen => Some((false, Material::Overlay)),
+        Layer::BottomSilkscreen => Some((true, Material::Overlay)),
+        Layer::Inner(_) | Layer::Outline => None,
+    }
+}
+
 struct Dialog {
     previous: Option<BoardGraphic>,
     draft: BoardGraphic,
@@ -48,13 +61,155 @@ fn transform(g: &mut BoardGraphic, delta: Point, scale: f64, rotate: bool) {
         *p = Point::new(center.x + delta.x + x, center.y + delta.y + y);
     }
 }
+// usvg is deliberately tolerant of unsupported elements and broken paths.
+// Reject those before rendering so a partial logo cannot be approved by mistake.
+fn svg_tree(bytes: &[u8]) -> Result<resvg::usvg::Tree> {
+    use resvg::usvg;
+    let doc = usvg::roxmltree::Document::parse(std::str::from_utf8(bytes)?)?;
+    for node in doc.descendants() {
+        if let Some(pi) = node.pi() {
+            ensure!(pi.target != "xml-stylesheet", "Unsupported SVG stylesheet");
+        }
+        if !node.is_element() {
+            continue;
+        }
+        let tag = node.tag_name();
+        ensure!(
+            tag.namespace() == Some("http://www.w3.org/2000/svg")
+                && matches!(
+                    tag.name(),
+                    "svg"
+                        | "g"
+                        | "path"
+                        | "rect"
+                        | "line"
+                        | "polyline"
+                        | "polygon"
+                        | "circle"
+                        | "ellipse"
+                        | "title"
+                        | "desc"
+                        | "defs"
+                        | "clipPath"
+                ),
+            "Unsupported SVG element <{}>. Convert artwork to paths",
+            tag.name()
+        );
+        // Only pass presentation properties whose values we understand. A
+        // renderer may otherwise ignore a declaration and use solid black.
+        let presentation = |key: &str, value: &str| -> Result<()> {
+            let supported = match key {
+                "fill" | "stroke" => value == "none" || value.parse::<svgtypes::Color>().is_ok(),
+                "stroke-width" => value.parse::<svgtypes::Length>()?.number >= 0.,
+                "stroke-miterlimit" => {
+                    value.parse::<f32>()?.is_finite() && value.parse::<f32>()? >= 1.
+                }
+                "stroke-linecap" => matches!(value, "butt" | "round" | "square"),
+                "stroke-linejoin" => matches!(value, "round" | "bevel" | "miter"),
+                "fill-rule" | "clip-rule" => matches!(value, "nonzero" | "evenodd"),
+                "opacity" | "fill-opacity" | "stroke-opacity" => {
+                    (0.0..=1.).contains(&value.parse::<f32>()?)
+                }
+                "visibility" => matches!(value, "visible" | "hidden"),
+                "display" => matches!(value, "inline" | "none"),
+                "clip-path" => {
+                    value == "none"
+                        || value
+                            .strip_prefix("url(#")
+                            .and_then(|s| s.strip_suffix(')'))
+                            .is_some_and(|id| {
+                                !id.is_empty()
+                                    && doc.descendants().any(|n| {
+                                        n.has_tag_name("clipPath") && n.attribute("id") == Some(id)
+                                    })
+                            })
+                }
+                _ => false,
+            };
+            ensure!(
+                supported,
+                "Unsupported SVG property {key}={value}. Convert artwork to paths"
+            );
+            Ok(())
+        };
+        for attr in node.attributes() {
+            let value = attr.value().trim();
+            ensure!(
+                attr.namespace().is_none(),
+                "Unsupported namespaced SVG attribute"
+            );
+            match attr.name() {
+                "id" | "version" | "d" | "points" => (),
+                "style" => {
+                    for declaration in value.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                        let (name, v) = declaration
+                            .split_once(':')
+                            .ok_or_else(|| anyhow::anyhow!("Invalid SVG style"))?;
+                        presentation(name.trim(), v.trim())?;
+                    }
+                }
+                "transform" => {
+                    for t in svgtypes::TransformListParser::from(value) {
+                        t?;
+                    }
+                }
+                "viewBox" => {
+                    value.parse::<svgtypes::ViewBox>()?;
+                }
+                "preserveAspectRatio" => {
+                    value.parse::<svgtypes::AspectRatio>()?;
+                }
+                "x" | "y" | "cx" | "cy" | "x1" | "x2" | "y1" | "y2" | "width" | "height" | "r"
+                | "rx" | "ry" => {
+                    let length = value.parse::<svgtypes::Length>()?.number;
+                    ensure!(
+                        (length as f32).is_finite()
+                            && (length >= 0.
+                                || !matches!(attr.name(), "width" | "height" | "r" | "rx" | "ry")),
+                        "Invalid SVG dimension"
+                    );
+                }
+                name => presentation(name, value)?,
+            }
+        }
+        if matches!(tag.name(), "polygon" | "polyline") {
+            let points = node.attribute("points").unwrap_or_default().trim();
+            let mut count = 0;
+            for coordinate in svgtypes::NumberListParser::from(points) {
+                ensure!((coordinate? as f32).is_finite(), "Invalid SVG point");
+                count += 1;
+            }
+            ensure!(
+                count >= if tag.name() == "polygon" { 6 } else { 4 }
+                    && count % 2 == 0
+                    && !points.ends_with(','),
+                "Incomplete SVG points"
+            );
+        }
+        if tag.name() == "path" {
+            let data = node.attribute("d").unwrap_or_default();
+            ensure!(!data.trim().is_empty(), "Missing SVG path data");
+            for segment in svgtypes::PathParser::from(data) {
+                segment?;
+            }
+        }
+    }
+    let mut options = usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+    Ok(usvg::Tree::from_xmltree(&doc, &options)?)
+}
 fn raster(path: &Path, [a, b]: [Point; 2], dpi: u32, invert: bool) -> Result<Vec<[Point; 3]>> {
-    use resvg::{tiny_skia, usvg};
-    ensure!(
-        path.metadata()?.len() <= 16 * 1024 * 1024,
-        "Image exceeds 16 MiB"
-    );
-    let bytes = std::fs::read(path)?;
+    use resvg::tiny_skia;
+    use std::io::Read;
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    ensure!(a.x != b.x && a.y != b.y, "Empty image bounds");
+    ensure!(path.is_file(), "Choose a local image file");
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= LIMIT, "Image exceeds 16 MiB");
     let w = (a.x - b.x).abs() as f64;
     let h = (a.y - b.y).abs() as f64;
     let size = |x: f64, y: f64| {
@@ -70,9 +225,7 @@ fn raster(path: &Path, [a, b]: [Point; 2], dpi: u32, invert: bool) -> Result<Vec
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("svg"))
     {
-        let mut options = usvg::Options::default();
-        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        let tree = usvg::Tree::from_data(&bytes, &options)?;
+        let tree = svg_tree(&bytes)?;
         let (x, y) = (tree.size().width(), tree.size().height());
         let (scale, n, m) = size(x.into(), y.into());
         ensure!(n.max(m) <= 4096, "Reduce the DPI or placement size");
@@ -159,6 +312,7 @@ fn raster(path: &Path, [a, b]: [Point; 2], dpi: u32, invert: bool) -> Result<Vec
     let mut triangles = vec![];
     for (l, r, t, b) in runs {
         let [a, b, c, d] = [point(l, t), point(l, b), point(r, b), point(r, t)];
+        ensure!(a.x != c.x && a.y != c.y, "Artwork below board resolution");
         triangles.extend([[a, b, c], [a, c, d]]);
     }
     Ok(triangles)
@@ -196,6 +350,16 @@ pub(super) fn draw(p: &egui::Painter, g: &BoardGraphic, v: &View, o: PcbViewOpti
     paint(p, g, |p| v.screen(p), o.color(side, base));
 }
 impl Dialog {
+    fn browse(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PCB graphics", &["png", "jpg", "jpeg", "bmp", "svg"])
+            .pick_file()
+        {
+            self.file = path.display().to_string();
+            self.rebuild();
+        }
+    }
+
     fn rebuild(&mut self) {
         match raster(
             Path::new(self.file.trim()),
@@ -225,17 +389,13 @@ impl Dialog {
                 );
                 if response.changed() {
                     self.draft.triangles.clear();
+                    self.error.clear();
                 }
                 if ui.button("Load").clicked() || (response.lost_focus() && !self.file.is_empty()) {
                     self.rebuild();
                 }
-                if ui.button("Browse…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PCB graphics", &["png", "jpg", "jpeg", "bmp", "svg"])
-                        .pick_file()
-                {
-                    self.file = path.display().to_string();
-                    self.rebuild();
+                if ui.button("Browse…").clicked() {
+                    self.browse();
                 }
             });
             ui.horizontal(|ui| {
@@ -249,7 +409,7 @@ impl Dialog {
                     self.rebuild();
                 }
             });
-            ui.label("One union • SVG text should be converted to paths");
+            ui.label("Compose as Union (fixed) • Convert SVG text to paths");
         }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.draft.bottom, false, "Top");
@@ -321,11 +481,43 @@ impl Dialog {
     }
 }
 impl DesktopApp {
+    fn graphic_hit(&self, s: &ProjectState, v: &View, pos: Pos2) -> Option<BoardGraphic> {
+        let point = v.native(pos, 0.).into();
+        s.pcb
+            .board
+            .graphics
+            .iter()
+            .filter(|g| {
+                let side = if g.bottom {
+                    Layer::BottomCopper
+                } else {
+                    Layer::TopCopper
+                };
+                self.allows(g.id)
+                    && (self.pcb_ui.mode == LayerMode::Normal || side == self.layer)
+                    && (g.material != Material::Copper || self.layer_shown(side))
+                    && g.triangles
+                        .iter()
+                        .any(|t| eda_engine::geometry::inside_polygon(point, &t.map(Into::into)))
+            })
+            .max_by_key(|g| {
+                (
+                    g.bottom == (self.layer == Layer::BottomCopper),
+                    Some(g.id) == self.graphics.selected,
+                )
+            })
+            .cloned()
+    }
+
     fn start_graphic(&mut self) {
         self.bar_tool(Tool::Select);
+        if graphic_target(self.layer).is_none() {
+            self.status = OUTER_LAYER_REQUIRED.into();
+            return;
+        }
         self.selection.replace(None);
         self.graphics.placing = true;
-        self.status = "Graphics · Click first corner · Esc to cancel".into();
+        self.status = "Graphics · Click or Enter at first corner · Esc to cancel".into();
     }
     pub(super) fn graphic_menu(&mut self, ui: &mut egui::Ui) {
         if ui.button("Graphics…    P, H").clicked() {
@@ -435,14 +627,13 @@ impl DesktopApp {
             return false;
         }
         let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
-        if self.graphics.placing || self.graphics.drag.is_some() || self.graphics.selected.is_some()
-        {
+        if self.graphics.busy() || self.graphics.selected.is_some() {
             if key(egui::Key::Escape) {
                 self.graphics = Default::default();
                 self.status = "Select".into();
                 return true;
             }
-            if self.graphics.placing || self.graphics.drag.is_some() {
+            if self.graphics.busy() {
                 return true;
             }
             if let Some(g) = self
@@ -526,7 +717,17 @@ impl DesktopApp {
             return false;
         }
         let pointer = r.interact_pointer_pos().or_else(|| r.hover_pos());
+        if self.graphics.resize.is_some() {
+            self.resize_canvas(ui, r, p, v, s);
+            return true;
+        }
         if self.graphics.placing {
+            // The layer can change between the two corners.
+            let Some((bottom, material)) = graphic_target(self.layer) else {
+                self.graphics = Default::default();
+                self.status = OUTER_LAYER_REQUIRED.into();
+                return true;
+            };
             if r.secondary_clicked() {
                 self.graphics = Default::default();
                 self.status = "Placement canceled".into();
@@ -534,6 +735,8 @@ impl DesktopApp {
             }
             if let Some(cursor) = pointer {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                let accept = r.clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 let b = v.native(cursor, self.grid);
                 if let Some(a) = self.graphics.first {
                     p.rect_stroke(
@@ -542,7 +745,7 @@ impl DesktopApp {
                         Stroke::new(1.5, Color32::YELLOW),
                         egui::StrokeKind::Outside,
                     );
-                    if r.clicked() {
+                    if accept {
                         if a.x == b.x || a.y == b.y {
                             self.status = "Choose a nonzero width and height".into();
                             return true;
@@ -553,8 +756,8 @@ impl DesktopApp {
                                 previous: None,
                                 draft: BoardGraphic {
                                     id: Id::new_v4(),
-                                    bottom: self.layer == Layer::BottomCopper,
-                                    material: Material::Copper,
+                                    bottom,
+                                    material,
                                     triangles: vec![],
                                 },
                                 bounds: [a, b],
@@ -565,36 +768,17 @@ impl DesktopApp {
                             }),
                             ..Default::default()
                         };
+                        if let Some(d) = &mut self.graphics.dialog {
+                            d.browse();
+                        }
                     }
-                } else if r.clicked() {
+                } else if accept {
                     self.graphics.first = Some(b);
-                    self.status = "Graphics · Click opposite corner".into();
+                    self.status = "Graphics · Click or Enter at opposite corner".into();
                 }
             }
             return true;
         }
-        let hit = |pos: Pos2| {
-            let point = v.native(pos, 0.).into();
-            s.pcb
-                .board
-                .graphics
-                .iter()
-                .rev()
-                .find(|g| {
-                    let side = if g.bottom {
-                        Layer::BottomCopper
-                    } else {
-                        Layer::TopCopper
-                    };
-                    self.allows(g.id)
-                        && (self.pcb_ui.mode != LayerMode::Hide || side == self.layer)
-                        && (g.material != Material::Copper || self.layer_shown(side))
-                        && g.triangles.iter().any(|t| {
-                            eda_engine::geometry::inside_polygon(point, &t.map(Into::into))
-                        })
-                })
-                .cloned()
-        };
         let drag = r.drag_started_by(egui::PointerButton::Primary);
         if drag || r.clicked() {
             let pos = if drag {
@@ -603,7 +787,7 @@ impl DesktopApp {
                 pointer
             };
             if let Some(pos) = pos
-                && let Some(g) = hit(pos)
+                && let Some(g) = self.graphic_hit(s, v, pos)
             {
                 self.selection.replace(None);
                 self.graphics.selected = Some(g.id);
@@ -662,6 +846,159 @@ impl DesktopApp {
     }
 }
 
+enum Resize {
+    Target,
+    Handles {
+        original: BoardGraphic,
+        drag: Option<(usize, Point)>,
+    },
+}
+
+fn corners(g: &BoardGraphic) -> [Point; 4] {
+    let [a, b] = bounds(g);
+    [a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)]
+}
+
+// Project the pointer displacement onto the original diagonal. Use the frozen
+// geometry for every frame so rounding never accumulates or shifts the anchor.
+fn resized(original: &BoardGraphic, handle: usize, delta: Point) -> Option<BoardGraphic> {
+    let pts = corners(original);
+    let anchor = pts[(handle + 2) % 4];
+    let dx = (pts[handle].x - anchor.x) as f64;
+    let dy = (pts[handle].y - anchor.y) as f64;
+    let scale = 1. + (dx * delta.x as f64 + dy * delta.y as f64) / (dx * dx + dy * dy);
+    if scale <= 0. || scale * dx.abs().min(dy.abs()) < 1. {
+        return None;
+    }
+    let mut g = original.clone();
+    for p in g.triangles.iter_mut().flatten() {
+        p.x = anchor.x + ((p.x - anchor.x) as f64 * scale).round() as i64;
+        p.y = anchor.y + ((p.y - anchor.y) as f64 * scale).round() as i64;
+    }
+    g.valid_geometry().then_some(g)
+}
+
+impl DesktopApp {
+    pub(super) fn union_menu(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
+        if self
+            .selection
+            .wire_context
+            .and_then(|pos| self.graphic_hit(s, v, pos))
+            .is_none()
+        {
+            return;
+        }
+        ui.menu_button("Unions", |ui| {
+            if ui.button("Resize Union").clicked() {
+                let selected = self.graphics.selected;
+                self.bar_tool(Tool::Select);
+                self.graphics.selected = selected;
+                self.graphics.resize = Some(Resize::Target);
+                self.status = "Resize Union · Click or Enter on graphic ink · Esc to cancel".into();
+                ui.close();
+            }
+        });
+    }
+
+    fn resize_canvas(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        p: &egui::Painter,
+        v: &View,
+        s: &ProjectState,
+    ) {
+        if r.secondary_clicked() {
+            self.graphics.resize = None;
+            self.status = "Resize canceled".into();
+            return;
+        }
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        let Some(Resize::Handles { original, drag }) = &mut self.graphics.resize else {
+            if let Some(pos) = r.interact_pointer_pos().or_else(|| r.hover_pos())
+                && (r.clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))
+            {
+                if let Some(original) = self.graphic_hit(s, v, pos) {
+                    self.graphics.selected = Some(original.id);
+                    self.graphics.resize = Some(Resize::Handles {
+                        original,
+                        drag: None,
+                    });
+                    self.status = "Resize Union · Drag a corner · Esc to cancel".into();
+                } else {
+                    self.status = "Resize Union · Choose ink inside a graphic".into();
+                }
+            }
+            return;
+        };
+        let handles = corners(original).map(|pt| v.screen(pt));
+        if r.drag_started_by(egui::PointerButton::Primary)
+            && let Some(from) = ui.input(|i| i.pointer.press_origin())
+            && let Some((i, _)) = handles
+                .iter()
+                .enumerate()
+                .filter(|(_, pt)| pt.distance(from) <= 10.)
+                .min_by(|(_, a), (_, b)| a.distance(from).total_cmp(&b.distance(from)))
+        {
+            *drag = Some((i, v.native(from, self.grid)));
+        }
+        let mut preview = None;
+        if let Some((i, from)) = *drag {
+            if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+                let to = v.native(pos, self.grid);
+                preview = resized(original, i, Point::new(to.x - from.x, to.y - from.y));
+            }
+            if let Some(g) = &preview {
+                paint(p, g, |q| v.screen(q), Color32::YELLOW);
+                let [a, b] = bounds(g);
+                self.status = format!(
+                    "Resize Union · {:.3} × {:.3} mm · Release to finish",
+                    (b.x - a.x) as f32 / NATIVE_PER_MM,
+                    (b.y - a.y) as f32 / NATIVE_PER_MM
+                );
+            } else {
+                self.status = "Resize Union · Invalid size · Drag away from opposite corner".into();
+            }
+            if r.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                *drag = None;
+                if let Some(g) = preview
+                    && g != *original
+                    && r.drag_stopped()
+                {
+                    let previous = Some(original.clone());
+                    self.graphics.resize = None;
+                    if self.execute_result(Command::SetBoardGraphic {
+                        previous,
+                        graphic: Some(g),
+                    }) {
+                        self.status = "Union resized".into();
+                    }
+                } else {
+                    self.status = "Size unchanged · Drag a corner or Esc to cancel".into();
+                }
+                return;
+            }
+        }
+        let pts = corners(preview.as_ref().unwrap_or(original)).map(|q| v.screen(q));
+        p.rect_stroke(
+            Rect::from_two_pos(pts[0], pts[2]),
+            0.,
+            Stroke::new(1., Color32::YELLOW),
+            egui::StrokeKind::Outside,
+        );
+        for pos in pts {
+            p.rect_filled(
+                Rect::from_center_size(pos, Vec2::splat(9.)),
+                1.,
+                Color32::YELLOW,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,5 +1042,148 @@ mod tests {
         for inverted in [true, false] {
             assert!(raster(&path, rect, 300, inverted).is_err());
         }
+    }
+    #[test]
+    fn resize_keeps_the_opposite_anchor_and_rejects_collapse() {
+        let g = BoardGraphic {
+            id: Id::new_v4(),
+            bottom: true,
+            material: Material::SolderMask,
+            triangles: vec![[Point::new(1, 2), Point::new(11, 2), Point::new(1, 7)]],
+        };
+        let pts = corners(&g);
+        for i in 0..4 {
+            let opposite = (i + 2) % 4;
+            let a = pts[opposite];
+            let delta = Point::new(pts[i].x - a.x, pts[i].y - a.y);
+            assert_eq!(resized(&g, i, Point::default()).as_ref(), Some(&g));
+            let bigger = resized(&g, i, delta).unwrap();
+            assert_eq!(corners(&bigger)[opposite], a);
+            let [lo, hi] = bounds(&bigger);
+            assert_eq!((hi.x - lo.x, hi.y - lo.y), (20, 10));
+            assert_eq!(bigger.id, g.id);
+            assert!(resized(&g, i, Point::new(-delta.x, -delta.y)).is_none());
+        }
+    }
+
+    #[test]
+    fn placement_requires_an_outer_face() {
+        assert_eq!(graphic_target(Layer::Inner(1)), None);
+        assert_eq!(graphic_target(Layer::Outline), None);
+        assert_eq!(
+            graphic_target(Layer::TopCopper),
+            Some((false, Material::Copper))
+        );
+        assert_eq!(
+            graphic_target(Layer::BottomCopper),
+            Some((true, Material::Copper))
+        );
+        assert_eq!(
+            graphic_target(Layer::BottomSilkscreen),
+            Some((true, Material::Overlay))
+        );
+    }
+
+    #[test]
+    fn mixed_svg_content_fails_closed_and_allows_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logo.svg");
+        let mut d = Dialog {
+            draft: BoardGraphic {
+                id: Id::new_v4(),
+                bottom: false,
+                material: Material::Copper,
+                triangles: vec![],
+            },
+            bounds: [Point::default(), Point::new(1_000_000, 1_000_000)],
+            file: path.display().to_string(),
+            dpi: 300,
+            invert: false,
+            previous: None,
+            error: String::new(),
+        };
+        let write = |extra: &str| {
+            std::fs::write(&path,format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M0 0H8V8H0Z"/>{extra}</svg>"#)).unwrap()
+        };
+        for extra in [
+            "<text>missing</text>",
+            "<image href='file:///logo.png'/>",
+            "<image href='data:image/png;base64,AA=='/>",
+            "<path d='M1 1L4 4L2 7Z bad'/>",
+            "<use href='external.svg#logo'/>",
+            "<rect fill='url(http://example.org/test)'/>",
+            "<foreignObject/>",
+            "<rect width='7' height='8' style='clip-path:inset(50%)'/>",
+            "<rect width='7' height='8' fill='URL(http://example.org/test)'/>",
+            "<rect width='7' height='8' style='transform:translate(9px,9px)'/>",
+            "<rect width='7' height='8' clip-path='url(#bad)'/><g id='bad'/>",
+            "<polygon points='9,1 14,1 14,7 8,7 broken'/>",
+            "<polyline points='9,1 14,1 14,7 8'/>",
+            "<circle r='broken'/>",
+        ] {
+            write("<polygon points='9,1 14,1 14,7 8,7' style='fill:black;stroke:none'/>");
+            d.rebuild();
+            assert!(d.draft.valid_geometry() && d.error.is_empty());
+            write(extra);
+            d.rebuild();
+            assert!(
+                !d.error.is_empty() && d.draft.triangles.is_empty(),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn raster_limits_and_thresholds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logo.png");
+        let rect = |n: u32| {
+            [
+                Point::default(),
+                Point::new(i64::from(n) * 100_000 / 3, i64::from(n) * 100_000 / 3),
+            ]
+        };
+        let checker = |n| {
+            image::GrayImage::from_fn(n, n, |x, y| {
+                image::Luma([if (x + y) % 2 == 0 { 127 } else { 128 }])
+            })
+        };
+        checker(182).save(&path).unwrap();
+        assert!(
+            raster(&path, rect(182), 300, false)
+                .unwrap_err()
+                .to_string()
+                .contains("detail")
+        );
+        checker(2).save(&path).unwrap();
+        for dpi in [150, 300, 600, 1200] {
+            for inv in [false, true] {
+                let ink = raster(
+                    &path,
+                    [
+                        Point::default(),
+                        Point::new(20000000 / i64::from(dpi), 20000000 / i64::from(dpi)),
+                    ],
+                    dpi,
+                    inv,
+                )
+                .unwrap();
+                assert_eq!(ink.len(), 4);
+                assert_eq!(ink[0][0].x == 0, !inv);
+            }
+        }
+        assert!(raster(&path, rect(4097), 300, false).is_err());
+        image::GrayImage::new(8193, 1).save(&path).unwrap();
+        assert!(raster(&path, rect(8), 300, false).is_err());
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len((16 << 20) + 1)
+            .unwrap();
+        assert!(
+            raster(&path, rect(8), 300, false)
+                .unwrap_err()
+                .to_string()
+                .contains("16 MiB")
+        );
     }
 }

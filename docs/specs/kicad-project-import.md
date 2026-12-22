@@ -103,7 +103,7 @@ The [Altium KiCad importer](https://www.altium.com/documentation/altium-designer
 
 Apply board origin and footprint quarter-turn placement once. Use the saved polygon side and coordinates. Preserve positive stroke widths as closed lines. Resolve retraced bridges by even-odd fill and triangulate the remaining ink, keeping cutouts transparent even over other ink. Move Board translates the result. Both PCB views and perimeter-clipped silk plots use the same geometry. Review notices give polygon counts. Other standalone footprint primitives remain omitted. Only straight polygon edges are supported.
 
-Direct image placement remains open. The reference interaction is Place → Graphics from the menu or context menu (P, H), two corners, then file selection and Import Image with inversion, quality and optional Union. Fit proportionally and support dragging and resizing the union.
+[T10 reference and artwork controls](retro-t10-artwork.md) · 2026-12-22. Convert the plotted reference angle once, including the source Keep Upright and unlocked settings. Preserve the center even for half turns. Retain height for non-square text and warn that native glyph widths differ. Check registration after conversion. See [PCB graphics](board-graphics.md) for placing new images.
 
 ### Editable graphic materials · 2026-12-14
 

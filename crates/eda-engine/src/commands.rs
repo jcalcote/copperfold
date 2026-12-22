@@ -3453,18 +3453,7 @@ fn apply_with_binding(
                 return Err(EngineError::UnknownId);
             }
             if let Some(g) = graphic {
-                if g.id != id
-                    || g.triangles.is_empty()
-                    || g.triangles.len() > 32768
-                    || g.triangles.iter().any(|t| {
-                        let [a, b, c] = *t;
-                        t.iter().any(|p| {
-                            p.x.unsigned_abs() > 40_000_000_000
-                                || p.y.unsigned_abs() > 40_000_000_000
-                        }) || i128::from(b.x - a.x) * i128::from(c.y - a.y)
-                            == i128::from(b.y - a.y) * i128::from(c.x - a.x)
-                    })
-                {
+                if g.id != id || !g.valid_geometry() {
                     return Err(EngineError::InvalidGeometry);
                 }
                 if let Some(i) = index {

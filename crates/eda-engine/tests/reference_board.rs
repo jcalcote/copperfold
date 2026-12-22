@@ -2998,6 +2998,27 @@ fn board_graphics_persist_plot_on_the_selected_layer_and_check_clearance() {
     insert(make(SolderMask, true));
     let copper = make(Copper, true);
     let edit = insert(copper.clone());
+    // A stale edit can arrive with a fresh session revision after a refresh.
+    let mut stale = copper.clone();
+    stale.triangles[0][0].x += 1;
+    let mut collapsed = copper.clone();
+    collapsed.triangles[0][0] = collapsed.triangles[0][1];
+    for (before, after) in [(stale, None), (copper.clone(), Some(collapsed))] {
+        let revision = engine.revision();
+        assert!(
+            engine
+                .execute(
+                    revision,
+                    Command::SetBoardGraphic {
+                        previous: Some(before),
+                        graphic: after,
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(engine.revision(), revision);
+        assert_eq!(engine.snapshot().pcb.board.graphics.last(), Some(&copper));
+    }
     assert!(checks::drc(engine.snapshot()).is_empty());
     let out = folder.join("new-output");
     export::generate(engine.snapshot(), engine.revision(), &out).unwrap();

@@ -367,8 +367,26 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 report.notices.insert(format!("{name}.{number}: retained without a net. Check mechanical, shield or no-connect intent."));
             }
         }
-        c.legend = reference_style(fp, c)?;
+        c.legend = reference_style(fp, c, &mut report.notices)?;
+        if c.legend.as_ref().is_some_and(|style| style.visible)
+            && let Some(field) = fp
+                .children("property")
+                .find(|v| v.atom(1).ok() == Some("Reference"))
+        {
+            let justify = field.one("effects")?.one("justify").ok();
+            let mirrored = justify.is_some_and(|n| n.atom(1).ok() == Some("mirror"));
+            if mirrored != c.bottom
+                || field.scalar("layer")? != if c.bottom { "B.SilkS" } else { "F.SilkS" }
+                || justify.is_some_and(|n| n.items().len() != 1 + usize::from(mirrored))
+            {
+                report.notices.insert(format!("{name}: reference converted to centered text on component side, mirrored on bottom. Check source layer, mirroring and justification."));
+            }
+        }
     }
+    ensure!(
+        board.board.graphics.iter().all(|g| g.valid_geometry()),
+        "Artwork exceeds editable geometry limits or has degenerate triangles"
+    );
     ensure!(
         placed.len() == board.components.len(),
         "Incomplete placement"
@@ -716,14 +734,27 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
 }
 
 use eda_model::{BoardComponent, pcb::DesignatorStyle, schematic::LegendLine};
-fn font(n: &Node) -> Result<(i64, i64)> {
+fn font(n: &Node, label: &str, notes: &mut BTreeSet<String>) -> Result<(i64, i64)> {
     let f = n.one("effects")?.one("font")?;
-    let h = mm(f.one("size")?.atom(2)?.parse()?)?;
+    let size = f.one("size")?;
+    let h = mm(size.atom(1)?.parse()?)?;
+    let width = mm(size.atom(2)?.parse()?)?;
+    ensure!(
+        size.items().len() == 3 && width > 0,
+        "Invalid silk font dimensions"
+    );
+    if width != h {
+        notes.insert(format!("{label}: non-square KiCad text size. Retained source height with native glyph proportions. Check width and clearances."));
+    }
     let w = length(f, "thickness")?;
     ensure!(h > w, "Invalid silk font size");
     Ok((h, w))
 }
-fn reference_style(fp: &Node, c: &BoardComponent) -> Result<Option<DesignatorStyle>> {
+fn reference_style(
+    fp: &Node,
+    c: &BoardComponent,
+    notes: &mut BTreeSet<String>,
+) -> Result<Option<DesignatorStyle>> {
     let Some(n) = fp
         .children("property")
         .find(|v| v.atom(1).ok() == Some("Reference"))
@@ -738,7 +769,7 @@ fn reference_style(fp: &Node, c: &BoardComponent) -> Result<Option<DesignatorSty
         }));
     }
     let Ok(at) = n.one("at") else { return Ok(None) };
-    let (height, stroke) = font(n)?;
+    let (height, stroke) = font(n, &c.designator, notes)?;
     let mut offset = xy(at)?;
     if c.bottom {
         offset.x = -offset.x;
@@ -834,13 +865,28 @@ fn graphic_polygons(
         );
         let mut vertices = vec![];
         for p in poly.one("pts")?.items().iter().skip(1) {
-            ensure!(p.atom(0)? == "xy", "unsupported graphic polygon vertex");
+            ensure!(
+                p.atom(0)? == "xy" && p.items().len() == 3,
+                "unsupported graphic polygon vertex"
+            );
             let d = rotate(xy(p)?, rotation, false);
             vertices.push(Point::new(offset.x + d.x, offset.y + d.y));
         }
         ensure!(vertices.len() >= 3, "invalid graphic polygon");
-        let width = mm(poly.one("stroke")?.value("width")?.parse()?)?;
-        let filled = match poly.value("fill")? {
+        let stroke = poly.one("stroke")?;
+        let raw_width = stroke.scalar("width")?.parse::<f64>()?;
+        let width = mm(raw_width)?;
+        ensure!(
+            raw_width == 0. || width > 0,
+            "Unsupported graphic stroke width"
+        );
+        if width > 0 && stroke.children("type").next().is_some() {
+            ensure!(
+                matches!(stroke.scalar("type")?, "solid" | "default"),
+                "Unsupported graphic stroke pattern"
+            );
+        }
+        let filled = match poly.scalar("fill")? {
             "yes" | "solid" => true,
             "no" | "none" => false,
             v => bail!("unsupported silk fill {v}"),
@@ -933,7 +979,7 @@ fn artwork(
                 let at = n.one(if boxed { "start" } else { "at" })?;
                 let base = xy(at)?;
                 let text = n.atom(1)?;
-                let (h, w) = font(n)?;
+                let (h, w) = font(n, "Board legend", notes)?;
                 let step = (h - w) as f64 / 6.;
                 let rot = angle(at.atom(3).unwrap_or("0"))?;
                 let justify = n.one("effects")?.children("justify").next();
@@ -1077,6 +1123,30 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
 mod tests {
     use super::*;
     #[test]
+    fn malformed_or_unrepresentable_artwork_stops_import() {
+        let polygon = "(gr_poly(pts(xy 0 0)(xy 5 0)(xy 5 4))(stroke(width 0)(type solid))(fill yes)(layer F.Cu))";
+        for broken in [
+            polygon.replace("F.Cu)", "F.Cu)(net 1)"),
+            polygon.replace("width 0", "width 0.1"),
+            polygon.replace("width 0", "width 0.000001"),
+            polygon
+                .replace("width 0", "width 0.2")
+                .replace("F.Cu", "B.Mask"),
+            polygon.replace("xy 5 0", "xy 5 0 4"),
+            polygon.replace("xy 5 0", "xy 0 0"),
+            polygon.replace("fill yes", "fill yes no"),
+            polygon.replace("width 0", "width 0 1"),
+        ] {
+            let doc = Node::parse(&format!("(board {broken})")).unwrap();
+            let mut board = eda_model::pcb::Board::default();
+            assert!(
+                graphic_polygons(&mut board, &doc, "gr_poly", Point::default(), 0).is_err(),
+                "{broken}"
+            );
+            assert!(board.graphics.is_empty());
+        }
+    }
+    #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
             swap_enabled: None,
@@ -1090,6 +1160,17 @@ mod tests {
             bottom: false,
             designator: "R50".into(),
         };
+        let fp=Node::parse(r#"(footprint "test" (property "Reference" "R50" (at 0 0) (layer "F.SilkS") (effects (font (size 2 1) (thickness 0.15)))))"#).unwrap();
+        let mut notes = BTreeSet::new();
+        let style = reference_style(&fp, &component, &mut notes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(style.height, mm(2.).unwrap());
+        assert!(
+            notes
+                .iter()
+                .any(|s| s.contains("R50") && s.contains("non-square"))
+        );
         for bottom in [false, true] {
             component.bottom = bottom;
             let layer = if bottom { "B.SilkS" } else { "F.SilkS" };
@@ -1097,7 +1178,9 @@ mod tests {
                 component.rotation = rotation;
                 let style = |angle: &str, extra: &str| {
                     let fp=Node::parse(&format!(r#"(footprint "test" (property "Reference" "R50" (at -2.5 0.1 {angle}) {extra} (layer "{layer}") (effects (font (size 1 1) (thickness 0.15)))))"#)).unwrap();
-                    reference_style(&fp, &component).unwrap().unwrap()
+                    reference_style(&fp, &component, &mut BTreeSet::new())
+                        .unwrap()
+                        .unwrap()
                 };
                 for (stored, visible) in [("180", "0"), ("270", "90"), ("-90", "90")] {
                     let upright = style(visible, "(unlocked yes)");

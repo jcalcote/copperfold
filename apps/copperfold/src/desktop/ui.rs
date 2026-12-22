@@ -5648,6 +5648,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if self.pcb_ui.pickup.command.is_none()
                 && self.pcb_ui.pickup.connection.is_none()
+                && !self.graphics.busy()
                 && self.legend_canvas(&response, &painter, &view, &state, &labels)
             {
                 return;

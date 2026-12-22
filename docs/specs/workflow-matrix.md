@@ -2209,3 +2209,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t09-views.md). 194 synthetic component solids, both faces. Camera-only changes reused buffers. Resize rebuilt targets and moving C3 refreshed picks. Verified two pan scales, GPU path on software Vulkan and separate CPU raster fallback.
 - Interaction. [Reference and differences](retro-t09-views.md). X11 Shift sphere axes and rim, physical keypad and main row, Ctrl+F, View menu zoom and fit, L, Ctrl+D, View → Panels, Preferences restart, normal and transferred mode switches. Transfer normalizes to top for 2D. Physical GPU, other platforms and unlisted paths unverified.
+
+## T10 board artwork
+
+- Design result. LAY-021 and IO-001. [Linux checks](../verification/retro-t10-artwork.md). Reopened two-face artwork after source removal. Compared independent source plots across six films. Resized copper and its aligned mask copy have equal plotted areas with no paste. Native reference font shapes differ.
+- Interaction. [Placement, unions and import references, 2026-12-22](retro-t10-artwork.md). Linux X11 Import Wizard, PCB and 3D inspection, P then H, pointer and Return corners, picker, preview and cancel, Unions → Resize Union, drag and double-click, Copy to layer. Fixed unions and explicit overlay/mask choices. Unlisted paths and other platforms unverified.

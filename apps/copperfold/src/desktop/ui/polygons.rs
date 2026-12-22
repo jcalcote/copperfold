@@ -801,6 +801,7 @@ impl DesktopApp {
                 r.context_menu(|ui| {
                     self.drc_context(ui, v);
                     self.selection_context(ui, s, v);
+                    self.union_menu(ui, s, v);
                     self.align_menu(ui);
                     if let Some(id) = self.polygons.component_context {
                         ui.menu_button("Component Actions", |ui| {
