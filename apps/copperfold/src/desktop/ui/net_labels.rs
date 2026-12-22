@@ -239,7 +239,10 @@ impl DesktopApp {
         if !planting
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            && let Some((id, _)) = bounds.iter().rev().find(|(_, rect)| rect.contains(origin))
+            && let Some((id, _)) = bounds
+                .iter()
+                .rev()
+                .find(|(id, rect)| self.allows(*id) && rect.contains(origin))
             && let Some(label) = state.schematic.labels.iter().find(|label| label.id == *id)
         {
             self.selection.replace(Some(*id));

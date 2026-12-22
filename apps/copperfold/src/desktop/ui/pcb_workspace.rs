@@ -123,7 +123,7 @@ pub(super) struct PcbWorkspace {
     pub popup_enabled: bool,
     pub picker: Option<(Pos2, Vec<(Id, String)>)>,
     pub cycle: bool,
-    picker_toggle: bool,
+    pub picker_toggle: bool,
     pub last_pick: Option<Point>,
     pub layer_list: bool,
     pub click_to_place: bool,
@@ -363,7 +363,7 @@ impl DesktopApp {
                 0
             };
             self.selection
-                .pick(candidates.get(next).map(|c| c.0), toggle);
+                .canvas_pick(candidates.get(next).map(|c| c.0), toggle);
             self.pcb_ui.picker = None;
         }
     }
@@ -387,7 +387,7 @@ impl DesktopApp {
                 } else {
                     Layer::TopCopper
                 };
-                if !self.pick_layer(side) {
+                if !self.allows(c.id) || !self.pick_layer(side) {
                     return None;
                 }
                 let rect = self.pcb_ui.bodies.get(&c.footprint_id)?.screen(c, view);
@@ -481,10 +481,11 @@ impl DesktopApp {
                 .into_iter()
                 .map(|c| (c.id, format!("Component · {}", c.designator))),
         );
+        hits.retain(|r| self.allows(r.0));
         hits
     }
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {
-        if self.pcb_ui.layer_list {
+        if self.tab == Tab::Pcb && self.pcb_ui.layer_list {
             let mut open = true;
             surface::tool("Choose Routing Layer")
                 .open(&mut open)
@@ -513,13 +514,20 @@ impl DesktopApp {
                 .resizable(false)
                 .show(ctx, |ui| {
                     for (id, label) in items {
-                        if ui.button(label).clicked() {
+                        if ui.button(label).on_hover_text(id.to_string()).clicked() {
                             chosen = Some(*id);
                         }
                     }
                 });
-            if let Some(id) = chosen {
-                self.selection.pick(Some(id), self.pcb_ui.picker_toggle);
+            if let Some(id) = chosen
+                && self.targets_allowed(std::iter::once(id))
+            {
+                if self.similar.picking {
+                    self.similar_reference(id);
+                } else if self.allows(id) {
+                    self.selection
+                        .canvas_pick(Some(id), self.pcb_ui.picker_toggle);
+                }
             }
             if !open
                 || chosen.is_some()

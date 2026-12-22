@@ -180,6 +180,7 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
+    #[cfg(test)]
     pub(super) fn split_visible(&self) -> bool {
         self.tab.is_design()
             && self.panes.live.contains(&Tab::Pcb)
@@ -221,7 +222,9 @@ impl DesktopApp {
         if let Some((t, p)) = self.focused
             && t == tab
         {
-            camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
+            if self.panes.probe.is_none() || self.preferences.probe_zoom {
+                camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
+            }
             camera.center_on(p);
             self.focused = None;
         }
@@ -235,11 +238,11 @@ impl DesktopApp {
         let mut selection = Selection::default();
         selection.ids = if self.tab == tab {
             self.selection.ids.clone()
-        } else if self.cross_select
+        } else if self.preferences.cross_select
             && self.tab.is_design()
             && self.tab.is_schematic() != tab.is_schematic()
         {
-            self.matching_components()
+            self.counterparts_on(tab)
         } else {
             self.documents
                 .selections
@@ -259,6 +262,9 @@ impl DesktopApp {
         if let Some((target, _, at)) = self.panes.probe
             && target == tab
         {
+            if self.preferences.probe_dim {
+                painter.rect_filled(rect, 0., Color32::from_black_alpha(130));
+            }
             let c = view.screen(at);
             painter.circle_stroke(c, 10., Stroke::new(2., Color32::from_rgb(40, 205, 200)));
             painter.circle_stroke(c, 14., Stroke::new(1., Color32::from_rgb(40, 205, 200)));

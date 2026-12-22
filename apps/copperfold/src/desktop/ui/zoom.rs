@@ -232,6 +232,20 @@ impl DesktopApp {
                 ui.close();
             }
         }
+        if self.tab == Tab::Pcb
+            && ui
+                .add_enabled(
+                    self.documents
+                        .filters
+                        .get(&self.tab)
+                        .is_some_and(|f| !f.ids.is_empty()),
+                    egui::Button::new("Filtered Objects"),
+                )
+                .clicked()
+        {
+            self.fit_view = Some(FitTarget::Filtered);
+            ui.close();
+        }
         if self.tab == Tab::Pcb && ui.button("Fit Board").clicked() {
             self.fit_view = Some(FitTarget::Board);
             ui.close();
@@ -403,6 +417,11 @@ impl DesktopApp {
             && nav.region.is_none();
         if let Some(target) = self.fit_view.take() {
             let extents = match target {
+                FitTarget::Filtered => self
+                    .documents
+                    .filters
+                    .get(&self.tab)
+                    .and_then(|f| self.selection.bounds_for(self.tab, self.revision, &f.ids)),
                 FitTarget::Selected => self.selection.visible_bounds(self.tab, self.revision),
                 FitTarget::Board => outline_bounds(&state.pcb.board.outline),
                 FitTarget::Objects if !pcb => {
@@ -410,6 +429,17 @@ impl DesktopApp {
                 }
                 _ => Some(bounds(state, self.tab)),
             };
+            if extents.is_none()
+                && matches!(target, FitTarget::Filtered)
+                && self
+                    .documents
+                    .filters
+                    .get(&self.tab)
+                    .is_some_and(|f| !f.ids.is_empty())
+                && !self.selection.geometry_current(self.tab, self.revision)
+            {
+                self.fit_view = Some(target);
+            }
             if let Some(extents) = extents {
                 *camera = Camera::fit(rect, extents);
                 camera.vertical = old.vertical;
@@ -584,6 +614,140 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         }
+    }
+    #[test]
+    fn selection_excluded_wire_rejects_context_edits_break_and_delete() {
+        let (_dir, mut app) = routed();
+        let s = app.state.clone().unwrap();
+        let revision = app.revision;
+        let wire = &s.schematic.wires[0];
+        let wire_id = wire.id;
+        let segments = eda_engine::wire_edit::segments(&s, wire);
+        assert!(!segments.is_empty());
+        let commands = [
+            Command::BreakWire {
+                wire_id,
+                segment_index: 0,
+                position: coordinate(wire.vertices[0]),
+                half_gap_native: 1000,
+            },
+            Command::SetWireVertices {
+                wire_id,
+                vertices: wire.vertices.iter().copied().map(coordinate).collect(),
+            },
+            Command::MoveSchematicWireSegment {
+                wire_id,
+                segment_index: 0,
+                target: coordinate(wire.vertices[0]),
+            },
+            Command::DeleteWireSegments { segments },
+            Command::DeleteSchematicWire { wire_id },
+            Command::DeleteSchematicSelection {
+                object_ids: vec![s.schematic.components[0].id, wire_id],
+            },
+        ];
+        let parts = eda_engine::filter::matching(&s, s.schematic.id, "IsPart").unwrap();
+        app.apply_results(
+            parts,
+            query_panel::Options {
+                display: query_panel::Display::Mask,
+                ..Default::default()
+            },
+            Some("IsPart".into()),
+            None,
+        );
+        app.select_all_on_sheet();
+        assert_eq!(app.selection.ids.len(), 17);
+        assert!(app.status.starts_with("17 objects selected"));
+        for disabled in [false, true] {
+            if disabled {
+                app.clear_filter();
+                app.sch_filter.wires = false;
+            }
+            app.selection.replace(Some(wire_id));
+            app.refresh_selection();
+            assert!(app.selection.ids.is_empty());
+            for command in &commands {
+                assert!(!app.execute_result(command.clone()));
+                assert!(app.status.contains("excluded"), "{}", app.status);
+            }
+            assert_eq!(app.revision, revision);
+        }
+        app.sch_filter.wires = true;
+        assert!(commands.iter().all(|cmd| app.edit_targets_allowed(cmd)));
+    }
+
+    #[test]
+    fn selection_jump_reports_masked_peer_and_clears_focus() {
+        let (_dir, mut app) = routed();
+        let s = app.state.clone().unwrap();
+        let id = s
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "D1")
+            .unwrap()
+            .id;
+        app.select_tab(Tab::Pcb);
+        let vias = eda_engine::filter::matching(&s, s.pcb.id, "IsVia").unwrap();
+        app.apply_results(
+            vias,
+            query_panel::Options {
+                display: query_panel::Display::Mask,
+                ..Default::default()
+            },
+            Some("IsVia".into()),
+            None,
+        );
+        app.select_tab(Tab::Schematic);
+        app.selection.replace(Some(id));
+        app.jump_to_counterparts();
+        assert!(app.selection.ids.is_empty());
+        assert!(app.focused.is_none());
+        assert!(app.status.contains("excluded"), "{}", app.status);
+        app.clear_filter();
+        app.select_tab(Tab::Schematic);
+        app.jump_to_counterparts();
+        assert_eq!(app.selection.ids.len(), 1);
+        assert!(app.focused.is_some());
+    }
+
+    #[test]
+    fn selection_similar_rebuilds_geometry_after_zoom() {
+        let (_dir, mut app) = routed();
+        let ctx = egui::Context::default();
+        let s = app.state.clone().unwrap();
+        let c = s
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "C1")
+            .unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(900.));
+        let mut view = View {
+            rect,
+            camera: Camera::fit(rect, bounds(&s, Tab::Schematic)),
+        };
+        let frame = |app: &mut DesktopApp, v: &View| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let response = ui.allocate_rect(rect, Sense::click_and_drag());
+                app.prepare_selection(ui.painter(), &s, v, &Default::default(), &response);
+            })
+            .textures_delta
+            .clear();
+        };
+        frame(&mut app, &view);
+        app.begin_similar();
+        view.camera.scale *= 4.;
+        view.camera.center_on(c.position);
+        let pos = view.screen(c.position);
+        assert!(app.context_candidates(&s, &view, pos).is_empty());
+        frame(&mut app, &view);
+        assert!(
+            app.context_candidates(&s, &view, pos)
+                .iter()
+                .any(|r| r.0 == c.id)
+        );
     }
     #[test]
     fn wire_enter_uses_jump_preview_with_or_without_physical_hover() {

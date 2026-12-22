@@ -152,7 +152,12 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
 
 impl DesktopApp {
     pub(super) fn bar_tool(&mut self, tool: Tool) {
+        let prior = (tool == Tool::Probe).then(|| self.selection.ids.clone());
         self.reset_editor_interaction();
+        if let Some(ids) = prior {
+            self.selection.ids = ids;
+            self.status = "Cross Probe · click or Enter · Ctrl jumps · Esc finishes".into();
+        }
         self.tool = tool;
         match tool {
             Tool::Component => self.reveal(PanelTab::Components),
@@ -289,6 +294,9 @@ impl DesktopApp {
             {
                 self.bar_tool(Tool::Probe);
             }
+            ui.menu_button("Filter", |ui| self.type_controls(ui))
+                .response
+                .on_hover_text("Selection Filter");
             if self.tool == Tool::Route
                 && !self.placement_paused
                 && icon(ui, Icon::Layer, "Change routing layer", false, false).clicked()

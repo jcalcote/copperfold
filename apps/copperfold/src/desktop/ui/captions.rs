@@ -211,9 +211,14 @@ impl DesktopApp {
         let primary = egui::PointerButton::Primary;
         let filter = self.sch_filter;
         let hit = |p| {
-            hits.iter()
-                .rev()
-                .find(|h| h.rect.contains(p) && filter.admits(h.field))
+            hits.iter().rev().find(|h| {
+                self.documents
+                    .filters
+                    .get(&self.tab)
+                    .is_none_or(|f| f.allows(h.id))
+                    && h.rect.contains(p)
+                    && filter.admits(h.field)
+            })
         };
         if self.caption_drag.is_none() {
             if response.drag_started_by(primary)
@@ -253,7 +258,11 @@ impl DesktopApp {
                             self.selection.captions.insert(h.key());
                         }
                     } else {
-                        self.selection.pick(Some(h.id), shift);
+                        if response.double_clicked() {
+                            self.selection.replace(Some(h.id));
+                        } else {
+                            self.selection.canvas_pick(Some(h.id), shift);
+                        }
                     }
                     if response.double_clicked() {
                         self.reveal(PanelTab::Properties);

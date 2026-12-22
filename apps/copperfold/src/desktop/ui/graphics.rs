@@ -586,7 +586,8 @@ impl DesktopApp {
                     } else {
                         Layer::TopCopper
                     };
-                    (self.pcb_ui.mode != LayerMode::Hide || side == self.layer)
+                    self.allows(g.id)
+                        && (self.pcb_ui.mode != LayerMode::Hide || side == self.layer)
                         && (g.material != Material::Copper || self.layer_shown(side))
                         && g.triangles.iter().any(|t| {
                             eda_engine::geometry::inside_polygon(point, &t.map(Into::into))

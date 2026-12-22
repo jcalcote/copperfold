@@ -483,7 +483,7 @@ pub struct DesktopApp {
     picker: Option<project_picker::Picker>,
     resolve: Option<project_picker::Resolve>,
     tool: Tool,
-    cross_select: bool,
+
     selection: Selection,
     sch_filter: SchematicFilter,
     component_draft: Option<ComponentDraft>,
@@ -783,7 +783,7 @@ impl DesktopApp {
             group: Default::default(),
             resolve: None,
             tool: Tool::Select,
-            cross_select: false,
+
             selection: Default::default(),
             sch_filter: Default::default(),
             component_draft: None,
@@ -1307,13 +1307,11 @@ impl DesktopApp {
             self.pcb_grid = self.grid;
         }
         if self.tab != tab || self.documents.tabs.is_empty() {
-            let linked = match self.panes.probe {
-                Some((dest, id, _)) if self.split_visible() && dest == tab => Some(vec![id]),
-                _ if self.cross_select && self.tab.is_design() && tab.is_design() => {
-                    Some(self.matching_components())
-                }
-                _ => None,
-            };
+            let linked = (self.preferences.cross_select
+                && self.tab.is_design()
+                && tab.is_design()
+                && self.tab.is_schematic() != tab.is_schematic())
+            .then(|| self.counterparts_on(tab));
             if self.documents.tabs.contains(&self.tab) {
                 self.documents
                     .selections
@@ -1400,7 +1398,8 @@ impl DesktopApp {
         self.component_draft = None;
         self.page_draft = None;
         self.jump_marker = None;
-        self.similar.seed = None;
+        self.similar = Default::default();
+        self.selection.rectangle = None;
         self.designator_editor = None;
         self.pad_masks = None;
         self.net_name_query = None;
@@ -1419,6 +1418,10 @@ impl DesktopApp {
     }
 
     fn execute_result(&mut self, command: Command) -> bool {
+        if !self.edit_targets_allowed(&command) {
+            self.status = "Edit canceled · target excluded by selection filter".into();
+            return false;
+        }
         if self.documents.hierarchy.compiled.is_some()
             && !matches!(
                 command,
@@ -1944,7 +1947,8 @@ impl DesktopApp {
                 ui.menu_button("Edit", |ui| {
                     self.jump_menu(ui);
                     self.align_menu(ui);
-                    if ui.button("Find Similar Objects…").clicked() {
+                    ui.menu_button("Deselect",|ui|self.selection_choices(ui,false));
+                    if ui.button("Find Similar Objects…    Shift+F").clicked() {
                         self.begin_similar();
                         ui.close();
                     }
@@ -1953,15 +1957,13 @@ impl DesktopApp {
                         self.schematic_edit_menu(ui);
                         self.refactor_menu(ui);
                         ui.menu_button("Select", |ui| {
-                            if ui.add(egui::Button::new("All").shortcut_text("Ctrl+A")).clicked(){
-                                self.select_all_on_sheet();
-                                ui.close();
-                            }
+                            self.selection_choices(ui,true);
+                            if ui.button("PCB Components").clicked(){self.jump_to_counterparts();ui.close();}
                             if ui.add_enabled(self.selection.single().is_some(), egui::Button::new("Physical Connection")).on_hover_text("Select touching wires, labels and junctions from a selected wire or label").clicked(){
                                 if let Some(s)=&self.state && let Some(id)=self.selection.single(){
                                     let ids=eda_engine::connectivity::connected_drawing(s,id);
                                     if ids.is_empty(){self.status="Select one wire, label or junction first".into();}
-                                    else {self.status=format!("{} physically connected objects",ids.len());self.selection.ids=ids;}
+                                    else {self.selection.ids=ids;self.refresh_selection();self.status=format!("{} physically connected objects",self.selection.ids.len());}
                                 }
                                 ui.close();
                             }
@@ -1982,6 +1984,7 @@ impl DesktopApp {
                         return;
                     }
                     ui.menu_button("Select", |ui| {
+                        self.selection_choices(ui,true);
                         if ui.button("All Locked").clicked(){
                             self.select_locked();ui.close();
                         }
@@ -2234,11 +2237,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 if active && self.tab.is_design() {
                     if ui.button("Cross Probe").clicked() {
-                        self.reset_editor_interaction();
-                        self.tool = Tool::Probe;
+                        self.bar_tool(Tool::Probe);
                         ui.close();
                     }
-                    ui.checkbox(&mut self.cross_select, "Cross Select Mode");
+                    if ui.selectable_label(self.preferences.cross_select,"Cross Select Mode    Ctrl+Shift+X").clicked(){self.toggle_cross_select();ui.close();}
                     if ui.button("Jump to Corresponding Components").clicked() {
                         self.jump_to_counterparts();
                         ui.close();
@@ -2898,6 +2900,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        self.refresh_selection();
         if self.tab == Tab::Stackup {
             return self.stack_editor(ui, true);
         }
@@ -3332,15 +3335,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     && let Some(sheet) = state.schematic.sheets.first()
                 {
                     ui.collapsing("Selection Filter", |ui| {
-                        self.caption_filter(ui);
-                        ui.add_enabled_ui(!self.sch_filter.text.active(), |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.checkbox(&mut self.sch_filter.components, "Components");
-                                ui.checkbox(&mut self.sch_filter.wires, "Wires");
-                                ui.checkbox(&mut self.sch_filter.junctions, "Junctions");
-                                ui.checkbox(&mut self.sch_filter.labels, "Net Labels");
-                            })
-                        });
+                        self.type_controls(ui);
                     });
                     self.document_options(ui, sheet);
                 } else {
@@ -3395,13 +3390,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if board {
                     ui.separator();
                     ui.strong("Selection Filter");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.pcb_ui.filter.components, "Components");
-                        ui.checkbox(&mut self.pcb_ui.filter.pads, "Pads");
-                        ui.checkbox(&mut self.pcb_ui.filter.tracks, "Tracks");
-                        ui.checkbox(&mut self.pcb_ui.filter.vias, "Vias");
-                        ui.checkbox(&mut self.pcb_ui.filter.fixed, "Fills / Regions");
-                    });
+                    self.type_controls(ui);
                     ui.checkbox(
                         &mut self.pcb_ui.popup_enabled,
                         "Display popup selection dialog",
@@ -4179,26 +4168,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && self.caption_drag.is_none()
                 && !self.simulation.is_placing()
             {
-                if response.secondary_clicked()
-                    && let Some(pos) = response.interact_pointer_pos()
-                    && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
-                    && state
-                        .schematic
-                        .components
-                        .iter()
-                        .any(|c| c.id == id && c.package_id.is_some())
-                {
-                    self.selection.replace(Some(id));
-                }
                 if response.secondary_clicked() {
                     self.selection.wire_context = response.interact_pointer_pos();
                 }
                 response.context_menu(|ui| {
                     self.clear_validated(ui);
+                    self.selection_context(ui, &state, &view);
                     self.wire_menu(ui, &state, &view);
                     if self.documents.hierarchy.compiled.is_none()
                         && let Some(pos) = self.selection.wire_context
                         && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
+                        && self.sch_filter.components
+                        && self.allows(id)
                         && ui.button("Replace Component…").clicked()
                     {
                         self.open_updates(Some(id));
@@ -5049,18 +5030,49 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
             return;
         }
+        self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
         self.canvas_prompt(&painter, &state, &view);
+        if self.similar.picking {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::Crosshair);
+            if response.secondary_clicked() {
+                self.similar.picking = false;
+            } else if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                if let Some(rev) = self.revision {
+                    self.object_list.update(&state, rev, self.tab);
+                }
+                let items = self.context_candidates(&state, &view, pos);
+                match items.as_slice() {
+                    [(id, _)] => self.similar_reference(*id),
+                    [] => self.status = "Choose a visible selectable reference".into(),
+                    _ => self.pcb_ui.picker = Some((pos, items)),
+                }
+            }
+            return;
+        }
         if self.tool == Tool::Probe {
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::Crosshair);
-            if response.clicked()
-                && let Some(pos) = response.interact_pointer_pos()
+            let enter = !ui.ctx().egui_wants_keyboard_input()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (response.clicked() || enter)
+                && let Some(pos) = response
+                    .interact_pointer_pos()
+                    .or(preview_pointer)
+                    .or_else(|| response.hover_pos())
             {
-                self.probe_at(&state, &view, pos);
+                let jump = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                self.probe_at(&state, &view, pos, jump);
             }
             if response.secondary_clicked() {
                 self.tool = Tool::Select;
+                self.panes.probe = None;
+                self.focused = None;
             }
             return;
         }
@@ -5161,6 +5173,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && let Some(id) = response
                 .interact_pointer_pos()
                 .and_then(|p| wire_at(&state, &view, p))
+                .filter(|id| self.wire_allowed(*id))
         {
             self.navigate_wire(&state, id);
             return;
@@ -5184,29 +5197,38 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if let Some(cursor) = response.hover_pos()
                 && let Some(id) = wire_at(&state, &view, cursor)
-                && let Some((_, index)) = wire_segment_at(&state, &view, cursor, id)
-                && let Some(w) = state.schematic.wires.iter().find(|w| w.id == id)
             {
-                let center = view.native(cursor, self.grid);
-                let half = grid_native_step(self.grid);
-                if let Some((a, b)) = eda_engine::connectivity::cut_ends(
-                    w.vertices[index],
-                    w.vertices[index + 1],
-                    center,
-                    half,
-                ) {
-                    let color = Color32::from_rgb(220, 55, 32);
-                    painter.line_segment([view.screen(a), view.screen(b)], Stroke::new(4., color));
-                    for p in [a, b] {
-                        painter.circle_stroke(view.screen(p), 4., Stroke::new(1., color));
-                    }
+                if !self.wire_allowed(id) {
                     if response.clicked() {
-                        self.execute(Command::BreakWire {
-                            wire_id: id,
-                            segment_index: index,
-                            position: coordinate(center),
-                            half_gap_native: half,
-                        });
+                        self.status = "Wire excluded by selection filter".into();
+                    }
+                    return;
+                }
+                if let Some((_, index)) = wire_segment_at(&state, &view, cursor, id)
+                    && let Some(w) = state.schematic.wires.iter().find(|w| w.id == id)
+                {
+                    let center = view.native(cursor, self.grid);
+                    let half = grid_native_step(self.grid);
+                    if let Some((a, b)) = eda_engine::connectivity::cut_ends(
+                        w.vertices[index],
+                        w.vertices[index + 1],
+                        center,
+                        half,
+                    ) {
+                        let color = Color32::from_rgb(220, 55, 32);
+                        painter
+                            .line_segment([view.screen(a), view.screen(b)], Stroke::new(4., color));
+                        for p in [a, b] {
+                            painter.circle_stroke(view.screen(p), 4., Stroke::new(1., color));
+                        }
+                        if response.clicked() {
+                            self.execute(Command::BreakWire {
+                                wire_id: id,
+                                segment_index: index,
+                                position: coordinate(center),
+                                half_gap_native: half,
+                            });
+                        }
                     }
                 }
             }
@@ -5222,7 +5244,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .iter()
                     .find(|(_, r)| r.contains(p))
                     .map(|(id, _)| *id)
-                    .or_else(|| wire_at(&state, &view, p))
+                    .filter(|id| self.sch_filter.labels && self.allows(*id))
+                    .or_else(|| wire_at(&state, &view, p).filter(|id| self.wire_allowed(*id)))
             {
                 self.navigate_wire(&state, id);
                 self.status = format!(
@@ -5286,6 +5309,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 })
                 .collect(),
             };
+        }
+        if self.selection.rectangle.is_some()
+            && self.selection_gesture(ui, &response, &painter, &state, &view, &sheet_hits)
+        {
+            return;
         }
         if self.caption_canvas(ui, &response, &view, &sheet_hits.captions)
             || (!self.sch_filter.text.active() || self.tool != Tool::Select)
@@ -5352,10 +5380,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.wire_vertex_drag = self
                         .selection
                         .single()
+                        .filter(|id| self.wire_allowed(*id))
                         .and_then(|id| wire_vertex_at(&state, &view, origin, id));
                     self.wire_segment_drag = if self.wire_vertex_drag.is_none() {
                         self.selection
                             .single()
+                            .filter(|id| self.wire_allowed(*id))
                             .and_then(|id| wire_segment_at(&state, &view, origin, id))
                     } else {
                         None
@@ -5396,6 +5426,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         },
                     )
                 {
+                    if !self.allows(handle.id()) {
+                        return;
+                    }
                     self.selection.replace(Some(handle.id()));
                     if self.confirm_locked_drag(&state, handle.id()) {
                         return;
@@ -5411,6 +5444,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 } else {
                     let hit = if self.tab.is_schematic() && self.sch_filter.components {
                         schematic_component_at(&state, &view, origin, 8.)
+                            .filter(|id| self.allows(*id))
                     } else {
                         body.map(|c| c.id)
                     };
@@ -5478,6 +5512,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && let Some(keep) = self.next_drag_mode
             {
                 if let Some(id) = schematic_component_at(&state, &view, pointer, 8.)
+                    .filter(|id| self.sch_filter.components && self.allows(*id))
                     && let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
                 {
                     self.next_drag_mode = None;
@@ -5618,7 +5653,28 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     .flatten()
                             });
                         let shift = ui.input(|i| i.modifiers.shift);
-                        if let Some(id) = hit
+                        let mut candidates = self.context_candidates(&state, &view, pointer);
+                        let hit = hit
+                            .filter(|id| self.allows(*id))
+                            .or_else(|| candidates.first().map(|r| r.0));
+                        if candidates.len() > 1
+                            && !response.double_clicked()
+                            && !hit.is_some_and(|id| {
+                                self.selection.contains(id)
+                                    && vertices::span_at(&state, &view, pointer, id).is_some()
+                            })
+                        {
+                            if let Some(rev) = self.revision {
+                                self.object_list.update(&state, rev, self.tab);
+                                candidates = self.context_candidates(&state, &view, pointer);
+                            }
+                            self.pcb_ui.picker_toggle = shift;
+                            self.pcb_ui.picker = Some((pointer, candidates));
+                            return;
+                        }
+                        if response.double_clicked() {
+                            self.selection.replace(hit);
+                        } else if let Some(id) = hit
                             && self.selection.contains(id)
                             && let Some(span) = vertices::span_at(&state, &view, pointer, id)
                         {
@@ -5636,7 +5692,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 self.selection.segments.len()
                             );
                         } else {
-                            self.selection.pick(hit, shift);
+                            self.selection.canvas_pick(hit, shift);
                             let ids = &self.selection.ids;
                             self.selection.segments.retain(|s| ids.contains(&s.wire));
                         }
@@ -5653,6 +5709,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.input(|i| i.modifiers.shift),
                         );
                         if response.double_clicked() {
+                            if self.pcb_ui.picker.is_none() {
+                                self.selection.replace(
+                                    self.pick_candidates(&state, &view, pointer)
+                                        .first()
+                                        .map(|r| r.0),
+                                );
+                            }
                             self.reveal(PanelTab::Properties);
                         }
                     }
@@ -5942,6 +6005,7 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        self.refresh_selection();
         if self.tab == Tab::Stackup {
             return self.stack_keys(ui);
         }
@@ -6062,6 +6126,43 @@ impl DesktopApp {
             });
             return;
         }
+        let area = egui::Id::unique("area_selection");
+        if self.tab.is_design()
+            && self.tool == Tool::Select
+            && !self.dragging
+            && !self.command_help
+            && !self.jump.open
+            && !self.zoom_open
+            && !self.block_editor.busy()
+            && self.similar.seed.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        {
+            for (key, select) in [(egui::Key::S, true), (egui::Key::X, false)] {
+                if free::exact_key(ui, key, |m| m.is_none()) {
+                    self.selection.menu = Some((
+                        select,
+                        ui.ctx()
+                            .pointer_latest_pos()
+                            .unwrap_or(ui.ctx().content_rect().center()),
+                    ));
+                    egui::Popup::open_id(ui.ctx(), area);
+                    break;
+                }
+            }
+        }
+        if let Some((select, pos)) = self.selection.menu
+            && egui::Popup::is_id_open(ui.ctx(), area)
+        {
+            egui::Popup::new(area, ui.ctx().clone(), pos, ui.layer_id())
+                .open_memory(None)
+                .show(|ui| {
+                    ui.strong(if select { "Select" } else { "Deselect" });
+                    self.selection_choices(ui, select);
+                });
+            return;
+        }
         if self.tab.is_design() && self.navigation_keys_active(ui) {
             return;
         }
@@ -6110,6 +6211,12 @@ impl DesktopApp {
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.simulation.cancel_probe();
+            if self.selection.rectangle.take().is_some() {
+                self.status = "Area selection canceled".into();
+            }
+            self.panes.probe = None;
+            self.focused = None;
+            self.similar.picking = false;
             self.place_accelerator = false;
             if !ui.ctx().text_edit_focused() && self.finish_connection_stage() {
                 return;
@@ -6151,6 +6258,40 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
+        if editor_shortcuts
+            && self.tool == Tool::Select
+            && !self.dragging
+            && !self.block_editor.busy()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::C)) {
+                self.clear_filter();
+                return;
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F)) {
+                self.begin_similar();
+                return;
+            }
+            if self.similar.picking
+                && let Some(id) = self.selection.single()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            {
+                self.similar_reference(id);
+                return;
+            }
+            if self.tab == Tab::Pcb
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A))
+            {
+                if let (Some(s), Some(rev)) = (&self.state, self.revision) {
+                    self.object_list.update(s, rev, self.tab);
+                    self.selection.replace(None);
+                    self.selection.ids = self.object_list.rows.iter().map(|r| r.id).collect();
+                    self.selection.ids.sort_unstable();
+                    self.refresh_selection();
+                }
+                return;
+            }
+        }
         if editor_shortcuts
             && !self.free.docks.owns_refresh(ui.ctx().viewport_id())
             && (self.tab.is_schematic() || self.tab == Tab::Pcb)
@@ -6206,10 +6347,14 @@ impl DesktopApp {
                 i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::X)
             })
         {
-            self.cross_select = !self.cross_select;
+            self.toggle_cross_select();
             self.status = format!(
                 "Cross Select Mode {}",
-                if self.cross_select { "on" } else { "off" }
+                if self.preferences.cross_select {
+                    "on"
+                } else {
+                    "off"
+                }
             );
         }
         if editor_shortcuts
@@ -6679,7 +6824,9 @@ impl eframe::App for DesktopApp {
             ui.ctx().request_repaint();
             return;
         }
-        if self.tab == Tab::Pcb && self.preparing.is_none() && !self.board_failed {
+        if self.tab.is_schematic()
+            || (self.tab == Tab::Pcb && self.preparing.is_none() && !self.board_failed)
+        {
             self.workspace_dialogs(ui.ctx());
         }
         self.design_rule_checker(ui.ctx());
@@ -6910,6 +7057,7 @@ impl View {
 
 #[derive(Clone, Copy)]
 enum FitTarget {
+    Filtered,
     Selected,
     Document,
     Objects,

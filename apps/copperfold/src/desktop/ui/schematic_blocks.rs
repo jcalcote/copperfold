@@ -318,11 +318,12 @@ impl DesktopApp {
         ids.sort_unstable();
         self.reset_editor_interaction();
         self.tool = Tool::Select;
-        self.status = format!(
-            "{} objects selected · drag a selected object to reposition",
-            ids.len()
-        );
         self.selection.ids = ids;
+        self.refresh_selection();
+        self.status = format!(
+            "{} · drag a selected object to reposition",
+            self.selection.selected_count()
+        );
     }
     pub(super) fn block_keys(&mut self, ui: &mut egui::Ui) {
         if self.tool != Tool::Select || self.block_editor.gesture.is_some() {
@@ -388,6 +389,8 @@ impl DesktopApp {
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
             && self.single_wire_handle(s, view, at).is_none()
             && let Some(id) = wire_at(s, view, at)
+            && self.allows(id)
+            && self.selection.rectangle.is_none()
             && (!self.selection.contains(id)
                 || (self.selection.single() == Some(id) && buses::lines(s).any(|b| b.id == id)))
             && schematic_component_at(s, view, at, 8.).is_none()
@@ -416,6 +419,7 @@ impl DesktopApp {
             && self.selection.ids.len() > 1
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            && self.selection.rectangle.is_none()
             && self.selection.hit_selected(at, self.revision)
         {
             self.block_editor.gesture = Some(Gesture {

@@ -10,6 +10,9 @@ pub(super) struct Preferences {
     pub previews: [bool; 2],
     pub files: file_view::Options,
     pub panels: PanelSettings,
+    pub cross_select: bool,
+    pub probe_zoom: bool,
+    pub probe_dim: bool,
     pub navigation_dim: u8,
     pub recovery: eda_format::recovery::Policy,
     pub reopen_group: bool,
@@ -46,6 +49,9 @@ impl Default for Preferences {
             files: Default::default(),
             panels: Default::default(),
             navigation_dim: 65,
+            cross_select: false,
+            probe_zoom: true,
+            probe_dim: false,
             reopen_group: false,
             restore_documents: false,
             templates: Default::default(),
@@ -480,7 +486,12 @@ impl Preferences {
     fn restore_page(&mut self, page: PreferencePage) {
         let defaults = Self::default();
         match page {
-            PreferencePage::Navigation => self.navigation_dim = defaults.navigation_dim,
+            PreferencePage::Navigation => {
+                self.navigation_dim = defaults.navigation_dim;
+                self.cross_select = false;
+                self.probe_zoom = true;
+                self.probe_dim = false;
+            }
             PreferencePage::Backup => self.recovery.backup = Default::default(),
             PreferencePage::LocalHistory => self.recovery.history = Default::default(),
             PreferencePage::Projects => {
@@ -603,7 +614,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() * 0.60).min(530.))
                         .show(ui, |ui| {
-                            if dialog.tools.controls(ui,dialog.page,&mut draft.recovery,Some(&self.client.record.manifest_path)){}else if dialog.page==PreferencePage::Navigation{ui.heading("Navigation");ui.add(egui::Slider::new(&mut draft.navigation_dim,0..=100).text("Differences dimming %"));}else if dialog.page==PreferencePage::Projects{
+                            if dialog.tools.controls(ui,dialog.page,&mut draft.recovery,Some(&self.client.record.manifest_path)){}else if dialog.page==PreferencePage::Navigation{ui.heading("Navigation");ui.checkbox(&mut draft.cross_select,"Cross Select Mode");ui.checkbox(&mut draft.probe_zoom,"Zoom to probed objects");ui.checkbox(&mut draft.probe_dim,"Dim other objects when probing");ui.add(egui::Slider::new(&mut draft.navigation_dim,0..=100).text("Differences dimming %"));}else if dialog.page==PreferencePage::Projects{
  ui.heading("Projects Panel");
  ui.label("Single click");
  for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}

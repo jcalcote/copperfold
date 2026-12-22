@@ -26,6 +26,15 @@ impl From<&eda_model::Wire> for Vertices {
 }
 impl DesktopApp {
     pub(super) fn vertex_dialog(&mut self, ctx: &egui::Context) {
+        if self
+            .wire_vertices
+            .as_ref()
+            .is_some_and(|d| !self.wire_allowed(d.original.id))
+        {
+            self.wire_vertices = None;
+            self.status = "Wire excluded by selection filter".into();
+            return;
+        }
         let Some(d) = &mut self.wire_vertices else {
             return;
         };
@@ -146,7 +155,10 @@ impl DesktopApp {
         v: &View,
         p: Pos2,
     ) -> Option<(Id, usize)> {
-        let id = self.selection.single()?;
+        let id = self
+            .selection
+            .single()
+            .filter(|id| self.wire_allowed(*id))?;
         wire_vertex_at(s, v, p, id).or_else(|| wire_segment_at(s, v, p, id))
     }
     pub(super) fn vertex_target(&self, s: &ProjectState, v: &View, p: Pos2) -> Point {
@@ -265,7 +277,9 @@ impl DesktopApp {
         let Some(at) = self.selection.wire_context else {
             return;
         };
-        let Some(id) = wire_at(s, v, at) else { return };
+        let Some(id) = wire_at(s, v, at).filter(|id| self.wire_allowed(*id)) else {
+            return;
+        };
         let Some(w) = s.schematic.wires.iter().find(|w| w.id == id) else {
             return;
         };

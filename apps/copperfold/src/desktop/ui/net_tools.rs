@@ -18,8 +18,12 @@ pub(super) struct Pending {
 impl DesktopApp {
     pub(super) fn clean_tracks(&mut self, net_id: Option<Id>) {
         let Some(s) = &self.state else { return };
-        let count = duplicates(&s.pcb, net_id).intervals.len();
+        let plan = duplicates(&s.pcb, net_id);
+        let count = plan.intervals.len();
         let scope = name(s, net_id).to_owned();
+        if !self.routing_allowed(&plan) {
+            return;
+        }
         if count == 0 {
             self.status = format!("No removable stacked segments on {scope}");
         } else if self.execute_result(Command::CleanNets { net_id }) {
@@ -38,6 +42,7 @@ impl DesktopApp {
                         .iter()
                         .find(|p| p.id == *id)
                         .map(|p| p.component_id)
+                        .filter(|id| self.pcb_ui.filter.components && self.allows(*id))
                 })
             })
     }
@@ -59,6 +64,11 @@ impl DesktopApp {
     pub(super) fn request_unroute(&mut self, net: Option<Id>) {
         let Some(s) = &self.state else { return };
         let result = routing(&s.pcb, net, true);
+        let scope = name(s, net).to_owned();
+        if !self.targets_allowed(result.ids.iter().copied()) {
+            self.status = "Routing includes objects excluded by the selection filter".into();
+            return;
+        }
         let command = match net {
             Some(net_id) => Command::UnrouteNet {
                 net_id,
@@ -68,14 +78,24 @@ impl DesktopApp {
                 include_locked: false,
             },
         };
-        self.begin_removal(
-            command,
-            name(s, net).to_owned(),
-            result.locked,
-            result.ids.len(),
-        );
+        self.begin_removal(command, scope, result.locked, result.ids.len());
+    }
+    fn routing_allowed(&mut self, plan: &eda_engine::unroute::Connection) -> bool {
+        if self.targets_allowed(
+            plan.intervals
+                .iter()
+                .map(|p| p.track)
+                .chain(plan.vias.iter().copied()),
+        ) {
+            return true;
+        }
+        self.status = "Routing includes objects excluded by the selection filter".into();
+        false
     }
     fn request_plan(&mut self, command: Command, plan: &eda_engine::unroute::Connection) {
+        if !self.routing_allowed(plan) {
+            return;
+        }
         let Some(s) = &self.state else { return };
         let scope = if let Command::UnrouteComponent { component_id, .. } = &command {
             s.pcb
@@ -211,7 +231,10 @@ impl DesktopApp {
                 name,
             )
         } else {
-            let Some(hit) = self.route_target(s, v, at) else {
+            let Some(hit) = self
+                .route_target(s, v, at)
+                .filter(|hit| self.allows(hit.object))
+            else {
                 return;
             };
             (
@@ -267,7 +290,10 @@ impl DesktopApp {
         let Some(at) = r.hover_pos() else { return };
         r.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         let accept = r.clicked() || r.ctx.input(|i| i.key_pressed(egui::Key::Enter));
-        let Some(hit) = self.route_target(s, v, at) else {
+        let Some(hit) = self
+            .route_target(s, v, at)
+            .filter(|hit| self.allows(hit.object))
+        else {
             if accept {
                 self.net_name_query = Some(String::new());
             }

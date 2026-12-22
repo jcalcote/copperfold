@@ -161,6 +161,27 @@ def main():
         def call(name, arguments):
             return request("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
 
+        # Filter results, paged discovery and direct inspection use the same native IDs.
+        query = {"document_id": schematic_id, "kind": "component"}
+        components = call("eda.object_find", {**query, "limit": 500})["result"]["items"]
+        pages = []
+        while True:
+            page = call("eda.object_find", {**query, "limit": 3})
+            assert page["project_revision"] == revision, page
+            rows = page["result"]["items"]
+            assert 0 < len(rows) <= 3 and all(r["kind"] == "component" for r in rows)
+            pages.extend(rows)
+            query["cursor"] = page["result"]["next_cursor"]
+            if not query["cursor"]:
+                break
+            assert len(pages) < len(components)
+        assert pages == components and len({r["id"] for r in pages}) == len(pages)
+        for oid in matched["result"]["object_ids"]:
+            found = call("eda.object_get", {"object_id": oid})
+            assert found["project_revision"] == revision and found["result"] in pages, found
+            assert found["result"]["id"] == oid
+        assert call("eda.object_get", {"object_id": project_id})["error_code"]
+
         docs = call("eda.documentation_get", {})
         assert docs["project_revision"] == revision and docs["book"]["documents"] == []
         assert len(docs["standard"]["sheets"]) >= 3

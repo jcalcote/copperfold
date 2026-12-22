@@ -97,7 +97,8 @@ pub fn views(s: &Schematic, child: Id) -> Vec<(Id, String)> {
     );
     result
 }
-pub(crate) fn occurrences(s: &Schematic) -> impl Iterator<Item = (&Component, Id, String)> {
+/// Logical parts paired with each applied physical identity and designator.
+pub fn occurrences(s: &Schematic) -> impl Iterator<Item = (&Component, Id, String)> {
     let paths = paths(s);
     s.components.iter().flat_map(move |c| {
         std::iter::once((c, c.physical_id(), c.designator.clone())).chain(

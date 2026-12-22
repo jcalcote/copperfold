@@ -538,12 +538,12 @@ impl DesktopApp {
             self.fixed = Default::default();
             return false;
         }
-        let active = s
-            .pcb
-            .board
-            .fixed_copper
-            .iter()
-            .find(|f| Some(f.id) == self.fixed.selected && self.pick_layer(f.layer));
+        let active = s.pcb.board.fixed_copper.iter().find(|f| {
+            Some(f.id) == self.fixed.selected
+                && self.allows(f.id)
+                && self.pcb_ui.filter.fixed
+                && self.pick_layer(f.layer)
+        });
         if active.is_none() && self.fixed.selected.is_some() {
             self.fixed = Default::default();
         }
@@ -612,7 +612,8 @@ impl DesktopApp {
                         return None;
                     }
                     s.pcb.board.fixed_copper.iter().rev().find(|f| {
-                        self.pcb_ui.filter.fixed
+                        self.allows(f.id)
+                            && self.pcb_ui.filter.fixed
                             && f.layer == self.layer
                             && self.pick_layer(f.layer)
                             && inside(f)

@@ -534,6 +534,7 @@ impl DesktopApp {
         if !self.polygon_active() {
             if self.tool == Tool::Select && !self.polygons.open {
                 if r.secondary_clicked() {
+                    self.selection.wire_context = r.interact_pointer_pos();
                     self.polygons.component_context =
                         r.hover_pos().and_then(|at| self.component_at(s, v, at));
                     let handle = r.hover_pos().and_then(|at| {
@@ -550,6 +551,7 @@ impl DesktopApp {
                             },
                         )
                     });
+                    let handle = handle.filter(|h| self.allows(h.id()));
                     self.polygons.track_hit = match handle {
                         Some(RouteHandle::Segment(id, index, _)) => Some((id, index)),
                         _ => None,
@@ -563,7 +565,8 @@ impl DesktopApp {
                             .polygons
                             .iter()
                             .filter(|z| {
-                                !z.shelved
+                                self.allows(z.id)
+                                    && !z.shelved
                                     && z.layer == self.layer
                                     && eda_engine::geometry::inside_polygon(
                                         point.into(),
@@ -579,6 +582,7 @@ impl DesktopApp {
                     });
                 }
                 r.context_menu(|ui| {
+                    self.selection_context(ui, s, v);
                     if let Some(id) = self.polygons.component_context {
                         ui.menu_button("Component Actions", |ui| {
                             self.layout_button(

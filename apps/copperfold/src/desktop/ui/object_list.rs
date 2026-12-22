@@ -314,14 +314,22 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
 #[derive(Default)]
 pub(super) struct ObjectList {
     key: Option<(ProjectRevision, Tab)>,
+    pub(super) visibility: Option<(SelectionFilter, SchematicFilter, u64)>,
+    pub(super) excluded: HashSet<Id>,
     pub rows: Vec<Row>,
     kind: String,
     query: String,
-    pub(super) selected_only: bool,
+    selected_only: bool,
+    nonmasked: bool,
+    scope: Option<Vec<Id>>,
+    last: Vec<Id>,
+    anchor: Option<Id>,
 }
 impl ObjectList {
-    pub(super) fn show_selection(&mut self) {
-        self.selected_only = true;
+    pub(super) fn show_matches(&mut self) {
+        self.selected_only = false;
+        self.nonmasked = true;
+        self.scope = None;
         self.kind.clear();
         self.query.clear();
     }
@@ -336,6 +344,9 @@ impl ObjectList {
             self.query.clear();
             self.kind.clear();
             self.selected_only = false;
+            self.nonmasked = false;
+            self.scope = None;
+            self.anchor = None;
         }
         self.rows = match tab {
             Tab::Pcb => pcb_rows(s),
@@ -351,6 +362,7 @@ impl ObjectList {
             (a.kind, &a.name, a.at.x, a.at.y, a.id).cmp(&(b.kind, &b.name, b.at.x, b.at.y, b.id))
         });
         self.key = Some((rev, tab));
+        self.visibility = None;
     }
 }
 impl Row {
@@ -381,15 +393,38 @@ impl Row {
 }
 impl DesktopApp {
     pub(super) fn list_panel(&mut self, ui: &mut egui::Ui) {
+        self.refresh_selection();
+        let visible = self.pick_mask();
+        let active = self.documents.filters.get(&self.tab);
         let (Some(state), Some(revision)) = (&self.state, self.revision) else {
             return;
         };
         let l = &mut self.object_list;
         l.update(state, revision, self.tab);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut l.selected_only, false, "All objects");
-            ui.selectable_value(&mut l.selected_only, true, "Selected objects");
+            if ui
+                .selectable_label(!l.selected_only && !l.nonmasked, "All objects")
+                .clicked()
+            {
+                l.selected_only = false;
+                l.nonmasked = false;
+            }
+            if ui
+                .selectable_label(l.selected_only, "Selected objects")
+                .clicked()
+            {
+                l.selected_only = true;
+                l.nonmasked = false;
+                l.scope = None;
+            }
+            if ui.selectable_label(l.nonmasked, "Nonmasked").clicked() {
+                l.selected_only = false;
+                l.nonmasked = true;
+            }
         });
+        if l.selected_only && (l.scope.is_none() || self.selection.ids != l.last) {
+            l.scope = Some(self.selection.ids.clone());
+        }
         egui::ComboBox::from_id_salt("list_kind")
             .selected_text(if l.kind.is_empty() {
                 "All types"
@@ -408,18 +443,45 @@ impl DesktopApp {
             .rows
             .iter()
             .filter(|r| {
-                (!l.selected_only || self.selection.contains(r.id))
+                r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible)
+                    && active.is_none_or(|f| {
+                        f.allows(r.id) && (!l.nonmasked || f.ids.binary_search(&r.id).is_ok())
+                    })
+                    && (!l.selected_only || l.scope.as_ref().is_some_and(|s| s.contains(&r.id)))
                     && (l.kind.is_empty() || l.kind == r.kind)
                     && query.split_whitespace().all(|w| r.search.contains(w))
             })
             .collect();
-        ui.label(format!("{} objects", matches.len()));
+        ui.label(format!(
+            "{} object{}",
+            matches.len(),
+            if matches.len() == 1 { "" } else { "s" }
+        ));
         let mut edit = false;
+        let mut subset = false;
+        let selected: Vec<_> = matches
+            .iter()
+            .filter(|r| self.selection.contains(r.id))
+            .map(|r| r.id)
+            .collect();
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(!matches.is_empty(), egui::Button::new("Edit Matches"))
+                .add_enabled(
+                    !matches.is_empty(),
+                    egui::Button::new(format!("Edit Matches ({})", matches.len())),
+                )
                 .clicked()
             {
+                edit = true;
+            }
+            if ui
+                .add_enabled(
+                    !selected.is_empty(),
+                    egui::Button::new(format!("Edit Selected ({})", selected.len())),
+                )
+                .clicked()
+            {
+                subset = true;
                 edit = true;
             }
             if ui.button("Copy Table").clicked() {
@@ -470,14 +532,42 @@ impl DesktopApp {
                             ui.end_row();
                         }
                         for r in &matches[range] {
-                            if ui
-                                .selectable_label(self.selection.contains(r.id), &r.name)
-                                .on_hover_text(r.kind)
-                                .clicked()
-                            {
-                                if !l.selected_only {
+                            let response = ui
+                                .add(
+                                    egui::Button::selectable(
+                                        self.selection.contains(r.id),
+                                        &r.name,
+                                    )
+                                    .sense(Sense::click_and_drag()),
+                                )
+                                .on_hover_text(format!("{} · {}", r.kind, r.id));
+                            let dragging = ui.input(|i| {
+                                i.pointer.primary_down()
+                                    && i.pointer.is_decidedly_dragging()
+                                    && i.pointer
+                                        .press_origin()
+                                        .is_some_and(|p| ui.clip_rect().contains(p))
+                            }) && response.contains_pointer();
+                            if response.clicked() || response.drag_started() || dragging {
+                                let mods = ui.input(|i| i.modifiers);
+                                let range = mods.shift || (dragging && !response.drag_started());
+                                if range
+                                    && let Some(a) = l
+                                        .anchor
+                                        .and_then(|id| matches.iter().position(|q| q.id == id))
+                                {
+                                    let b = matches.iter().position(|q| q.id == r.id).unwrap();
+                                    if !mods.command {
+                                        self.selection.replace(None);
+                                    }
                                     self.selection
-                                        .pick(Some(r.id), ui.input(|i| i.modifiers.shift));
+                                        .ids
+                                        .extend(matches[a.min(b)..=a.max(b)].iter().map(|q| q.id));
+                                    self.selection.ids.sort_unstable();
+                                    self.selection.ids.dedup();
+                                } else {
+                                    l.anchor = Some(r.id);
+                                    self.selection.pick(Some(r.id), mods.command);
                                 }
                                 self.focused = Some((self.tab, r.at));
                                 self.jump_marker = self.focused;
@@ -492,8 +582,13 @@ impl DesktopApp {
                         }
                     });
             });
+        l.last = self.selection.ids.clone();
         if edit {
-            let mut ids: Vec<_> = matches.iter().map(|r| r.id).collect();
+            let mut ids: Vec<_> = if subset {
+                selected
+            } else {
+                matches.iter().map(|r| r.id).collect()
+            };
             ids.sort_unstable();
             self.selection.replace(None);
             self.selection.ids = ids;

@@ -796,12 +796,12 @@ impl DesktopApp {
                     .iter()
                     .find(|o| handle.is_some_and(|h| h.0 == o.id))
                     .or_else(|| {
-                        s.pcb
-                            .board
-                            .primitives
-                            .iter()
-                            .rev()
-                            .find(|o| visible(o) && hit(o, v, q))
+                        s.pcb.board.primitives.iter().rev().find(|o| {
+                            self.allows(o.id)
+                                && self.pcb_ui.filter.primitive(o.kind)
+                                && visible(o)
+                                && hit(o, v, q)
+                        })
                     })
             });
             self.primitive = Editor::default();
@@ -850,4 +850,16 @@ impl DesktopApp {
 pub(super) fn segment_distance([a, b]: [Pos2; 2], pos: Pos2) -> f32 {
     let d = b - a;
     pos.distance(a + d * ((pos - a).dot(d) / d.length_sq().max(f32::EPSILON)).clamp(0., 1.))
+}
+
+impl SelectionFilter {
+    pub(super) fn primitive(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Pad => self.pads,
+            Kind::Via => self.vias,
+            Kind::Arc | Kind::Line | Kind::KeepoutTrack | Kind::KeepoutArc => self.tracks,
+            Kind::KeepoutFill | Kind::KeepoutRegion => self.fixed,
+            _ => true,
+        }
+    }
 }

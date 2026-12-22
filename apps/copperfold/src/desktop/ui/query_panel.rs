@@ -13,7 +13,7 @@ pub(super) struct Editor {
     saved: Expressions,
     loaded: bool,
     result: String,
-    zoom: bool,
+    options: Option<Options>,
 }
 impl Expressions {
     fn read(path: &Path) -> anyhow::Result<[Self; 2]> {
@@ -60,17 +60,11 @@ impl DesktopApp {
             }
             editor.loaded = true;
         }
-        let document = if pcb {
-            state.pcb.id
-        } else {
-            state.schematic.id
-        };
+        let options = editor.options.get_or_insert_with(|| Options::new(pcb));
         ui.label("Query expression");
-        ui.add(
-            egui::TextEdit::multiline(&mut editor.text)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
+        let response =
+            ui.add(egui::TextEdit::singleline(&mut editor.text).desired_width(f32::INFINITY));
+        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.menu_button("Query Helper", |ui| {
             let samples: &[(&str, &str)] = if pcb {
                 &[
@@ -138,16 +132,21 @@ impl DesktopApp {
                 });
             }
         });
-        ui.checkbox(&mut editor.zoom, "Zoom to matches");
+        if pcb {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut options.selected, false, "All objects");
+                ui.selectable_value(&mut options.selected, true, "Selected");
+            });
+        }
+        options.controls(ui, pcb);
         let mut show_list = false;
         let mut apply = false;
+        let mut clear = false;
         ui.horizontal_wrapped(|ui| {
-            apply = ui.button("Apply").clicked();
+            apply = enter || ui.button("Apply").clicked();
             show_list = ui.button("List Matches").clicked();
             if ui.button("Clear").clicked() {
-                editor.text.clear();
-                editor.result.clear();
-                self.selection.replace(None);
+                clear = true;
             }
         });
         let expr = editor.text.trim().to_owned();
@@ -162,18 +161,19 @@ impl DesktopApp {
                 }),
             )
             .clicked();
+        if clear || ((apply || show_list) && expr.is_empty()) {
+            self.clear_filter();
+            return;
+        }
+        let document = if pcb {
+            state.pcb.id
+        } else {
+            state.schematic.id
+        };
         if apply || show_list || save {
             match eda_engine::filter::matching(state, document, &expr) {
                 Err(error) => editor.result = error,
                 Ok(ids) => {
-                    if apply || show_list {
-                        editor.result = format!("{} matching objects", ids.len());
-                        self.selection.replace(None);
-                        self.selection.ids = ids;
-                        if editor.zoom && !self.selection.ids.is_empty() {
-                            self.fit_view = Some(FitTarget::Selected);
-                        }
-                    }
                     match Expressions::store(domain, |saved| {
                         if save {
                             saved.favorites.retain(|s| s != &expr);
@@ -186,14 +186,19 @@ impl DesktopApp {
                             saved.history.truncate(32);
                         }
                     }) {
-                        Ok(saved) => editor.saved = saved,
+                        Ok(saved) => {
+                            editor.saved = saved;
+                            editor.result.clear();
+                        }
                         Err(e) => editor.result = format!("Could not store expression: {e}"),
                     }
+                    if apply || show_list {
+                        let opts = *options;
+                        let scope = opts.selected.then(|| self.selection.ids.clone());
+                        self.apply_results(ids, opts, Some(expr), scope);
+                    }
                     if show_list {
-                        if let Some(rev) = self.revision {
-                            self.object_list.update(state, rev, self.tab);
-                        }
-                        self.object_list.show_selection();
+                        self.object_list.show_matches();
                         self.reveal(if pcb {
                             PanelTab::PcbList
                         } else {
@@ -204,6 +209,319 @@ impl DesktopApp {
                 }
             }
         }
-        ui.label(&editor.result);
+        ui.label(&self.queries[domain].result);
+        if let Some(f) = self.documents.filters.get(&self.tab) {
+            ui.label(format!(
+                "{} selectable / {} match{}",
+                f.ids.len(),
+                f.raw.len(),
+                if f.raw.len() == 1 { "" } else { "es" }
+            ));
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub(super) enum Display {
+    #[default]
+    Normal,
+    Mask,
+    Dim,
+}
+#[derive(Clone, Copy, Default)]
+pub(super) struct Options {
+    pub zoom: bool,
+    pub select: bool,
+    pub clear: bool,
+    pub display: Display,
+    pub selected: bool,
+}
+impl Options {
+    fn new(pcb: bool) -> Self {
+        Self {
+            zoom: !pcb,
+            select: true,
+            clear: true,
+            display: if pcb { Display::Normal } else { Display::Mask },
+            selected: false,
+        }
+    }
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, pcb: bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.select, "Select Matches");
+            ui.checkbox(&mut self.clear, "Deselect nonmatches");
+            ui.checkbox(&mut self.zoom, "Zoom to matches");
+            self.display.controls(ui, pcb);
+        });
+    }
+}
+impl Display {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, pcb: bool) {
+        if pcb {
+            for mode in [Self::Normal, Self::Mask, Self::Dim] {
+                ui.selectable_value(self, mode, format!("{mode:?}"));
+            }
+        } else {
+            let mut mask = *self == Self::Mask;
+            if ui.checkbox(&mut mask, "Mask out").changed() {
+                *self = if mask { Self::Mask } else { Self::Normal };
+            }
+        }
+    }
+}
+pub(super) fn match_count(count: usize) -> String {
+    format!(
+        "{count} matching object{}",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+pub(super) struct Applied {
+    visibility: Option<(SelectionFilter, SchematicFilter, u64)>,
+    pub search: Option<similar::Search>,
+    pub ids: Vec<Id>,
+    pub display: Display,
+    raw: Vec<Id>,
+    expr: Option<String>,
+    scope: Option<Vec<Id>>,
+    revision: ProjectRevision,
+}
+impl Applied {
+    pub(super) fn allows(&self, id: Id) -> bool {
+        self.display != Display::Mask || self.ids.binary_search(&id).is_ok()
+    }
+}
+impl DesktopApp {
+    pub(super) fn allows(&self, id: Id) -> bool {
+        self.documents
+            .filters
+            .get(&self.tab)
+            .is_none_or(|f| f.allows(id))
+    }
+    pub(super) fn clear_filter(&mut self) {
+        self.documents.filters.remove(&self.tab);
+        self.queries[usize::from(self.tab == Tab::Pcb)]
+            .result
+            .clear();
+        self.status = "Filter cleared".into();
+    }
+    pub(super) fn apply_results(
+        &mut self,
+        raw: Vec<Id>,
+        options: Options,
+        expr: Option<String>,
+        scope: Option<Vec<Id>>,
+    ) {
+        let Some(revision) = self.revision else {
+            return;
+        };
+
+        self.documents.filters.insert(
+            self.tab,
+            Applied {
+                search: None,
+                visibility: None,
+                ids: vec![],
+                raw,
+                display: options.display,
+                expr,
+                scope,
+                revision,
+            },
+        );
+        self.refresh_selection();
+        let ids = &self.documents.filters[&self.tab].ids;
+        if options.clear {
+            self.selection
+                .ids
+                .retain(|id| ids.binary_search(id).is_ok());
+        }
+        if options.select {
+            if options.clear {
+                self.selection.replace(None);
+            }
+            self.selection.ids.extend(ids);
+            self.selection.ids.sort_unstable();
+            self.selection.ids.dedup();
+            self.selection.segments.clear();
+        }
+        if options.zoom && !ids.is_empty() {
+            self.fit_view = Some(FitTarget::Filtered);
+        }
+        self.status = match_count(ids.len());
+    }
+    fn prepare_eligibility(&mut self) {
+        let (Some(state), Some(rev)) = (&self.state, self.revision) else {
+            return;
+        };
+        let visible = if self.tab == Tab::Pcb {
+            self.pick_mask()
+        } else {
+            0
+        };
+        let key = Some((self.pcb_ui.filter, self.sch_filter, visible));
+        let list = &mut self.object_list;
+        list.update(state, rev, self.tab);
+        if list.visibility != key {
+            list.visibility = key;
+            list.excluded.clear();
+            list.excluded.extend(
+                list.rows
+                    .iter()
+                    .filter(|r| !r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible))
+                    .map(|r| r.id),
+            );
+        }
+        if let Some(f) = self.documents.filters.get_mut(&self.tab)
+            && (rev != f.revision || f.visibility != key)
+        {
+            f.visibility = key;
+            if rev != f.revision {
+                f.revision = rev;
+                if let Some(expr) = &f.expr {
+                    let document = if self.tab == Tab::Pcb {
+                        state.pcb.id
+                    } else {
+                        state.schematic.id
+                    };
+                    f.raw = eda_engine::filter::matching(state, document, expr).unwrap_or_default();
+                } else if let Some(search) = &f.search {
+                    f.raw = list
+                        .rows
+                        .iter()
+                        .filter(|r| search.matches(r))
+                        .map(|r| r.id)
+                        .collect();
+                }
+            }
+            f.ids = f
+                .raw
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !list.excluded.contains(id)
+                        && f.scope.as_ref().is_none_or(|s| s.binary_search(id).is_ok())
+                })
+                .collect();
+            f.ids.sort_unstable();
+        }
+    }
+    pub(super) fn refresh_selection(&mut self) {
+        if !self.tab.is_design()
+            || (!self.documents.filters.contains_key(&self.tab) && self.selection.ids.is_empty())
+        {
+            return;
+        }
+        self.prepare_eligibility();
+        let list = &self.object_list;
+        let active = self.documents.filters.get(&self.tab);
+        self.selection
+            .ids
+            .retain(|id| !list.excluded.contains(id) && active.is_none_or(|f| f.allows(*id)));
+        self.selection
+            .segments
+            .retain(|s| self.selection.ids.contains(&s.wire));
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn wire_allowed(&self, id: Id) -> bool {
+        self.tab.is_schematic()
+            && self.sch_filter.wires
+            && !self.sch_filter.text.active()
+            && self.allows(id)
+    }
+
+    // Tool-local targets, context menus and deferred drags need not be the
+    // current selection. Check their actual IDs before committing any edit.
+    pub(super) fn edit_targets_allowed(&mut self, command: &Command) -> bool {
+        if !self.tab.is_design() {
+            return true;
+        }
+        use Command::*;
+        match command {
+            SetWireVertices { wire_id, .. }
+            | MoveSchematicWireSegment { wire_id, .. }
+            | BreakWire { wire_id, .. }
+            | DeleteSchematicWire { wire_id } => self.wire_allowed(*wire_id),
+            DeleteWireSegments { segments } => segments.iter().all(|s| self.wire_allowed(s.wire)),
+            SetSchematicBus {
+                bus_id: Some(id), ..
+            } => self.wire_allowed(*id),
+            DeleteSchematicSelection { object_ids: ids }
+            | RepositionSchematicSelection {
+                object_ids: ids, ..
+            }
+            | DeleteRoutedCopper { object_ids: ids }
+            | SetCopperLocked {
+                object_ids: ids, ..
+            }
+            | SetTrackWidths { track_ids: ids, .. }
+            | EditRoutes { track_ids: ids, .. }
+            | SetComponentValues {
+                component_ids: ids, ..
+            }
+            | SetDesignatorStroke {
+                component_ids: ids, ..
+            }
+            | SetViaTenting { via_ids: ids, .. } => self.targets_allowed(ids.iter().copied()),
+            SetComponent {
+                component_id: id, ..
+            }
+            | TransformSchematicComponent {
+                component_id: id, ..
+            }
+            | MoveSchematicComponent {
+                component_id: id, ..
+            }
+            | DeleteSchematicComponent { component_id: id }
+            | MoveJunction {
+                junction_id: id, ..
+            }
+            | DeleteJunction { junction_id: id }
+            | SetPowerPort { label_id: id, .. }
+            | SetNetLabel { label_id: id, .. }
+            | DeleteNetLabel { label_id: id }
+            | DeformRouteCorner { track_id: id, .. }
+            | SlideTrackSegment { track_id: id, .. }
+            | DragRouteJunction { track_id: id, .. }
+            | DragVia { via_id: id, .. }
+            | SetViaDimensions { via_id: id, .. }
+            | SetPadExpansions { pad_id: id, .. }
+            | MovePcbComponent {
+                component_id: id, ..
+            }
+            | DragPcbComponent {
+                component_id: id, ..
+            }
+            | SetDesignatorStyle {
+                component_id: id, ..
+            } => self.targets_allowed(std::iter::once(*id)),
+            UnwindRoutes { picks, .. } => self.targets_allowed(picks.iter().map(|p| p.object_id)),
+            SetFixedCopper {
+                object_id: Some(id),
+                ..
+            }
+            | RemoveFixedCopper { object_id: id } => self.pcb_ui.filter.fixed && self.allows(*id),
+            SetBoardGraphic {
+                previous: Some(g), ..
+            } => self.allows(g.id),
+            EditPrimitive {
+                object_id: Some(id),
+                ..
+            } => {
+                self.allows(*id)
+                    && self
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.pcb.board.primitives.iter().find(|o| o.id == *id))
+                        .is_none_or(|o| self.pcb_ui.filter.primitive(o.kind))
+            }
+            _ => true,
+        }
+    }
+    pub(super) fn targets_allowed(&mut self, mut ids: impl Iterator<Item = Id>) -> bool {
+        self.prepare_eligibility();
+        ids.all(|id| self.allows(id) && !self.object_list.excluded.contains(&id))
     }
 }

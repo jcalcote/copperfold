@@ -2033,3 +2033,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - **Design.** Disposable tagged Power IO files matched after a paused route, navigation, help and cancellation. Zoom Last restored matching canvas crops after one middle drag with a pause and after Area. Applied wheel bindings survived cancellation of a later draft and restart in a different project.
 - **Interaction.** X11/KWin. Tested Z, Zoom Last, Area, numeric factor rejection, Ctrl+PgUp/PgDn, J3 and J3-3 Jump, Ctrl+W, Tab, Shift+F1, Resume and Esc. Synthetic wheel press and release deliver two events. Physical wheel cadence and Windows/macOS interaction remain unverified. X11 drops with missing paths before delivery can disappear. Retry via File → Open after restoring the path.
+
+### 2026-12-21 · W02 W07 W08 W11 W14 · Selection, inspection and cross-probing
+
+[Selection Filter](https://www.altium.com/documentation/altium-designer/selection-filter), [similar objects](https://www.altium.com/documentation/altium-designer/using-find-similar-objects-tools), [cross-probing](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting), [full interaction contract](retro-03-selection.md) and [review and verification](../verification/retro-03-selection.md).
+
+- **Design.** Linux disposable Power IO copies. After save, independent native object readback found only three capacitor values changed among 17 components, and only 35 track widths changed among 103 PCB records. CLI and MCP returned the same seven fabrication testpoint IDs as the archived CSV. Paged object discovery rejected the stale cursor after an edit.
+- **Interaction.** Exercised F12, Enter, favorite, helper, Shift+F and footprint Same, Apply, OK, undo/redo, List Matches, row range, copy, horizontal split, Ctrl+Shift+X, Ctrl+A, F11 and type narrowing. Second-owner and repeated-channel combinations need additional physical desktop coverage. Windows and macOS unverified.

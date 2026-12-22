@@ -44,6 +44,7 @@ impl DesktopApp {
             if let Some(active) = &self.state {
                 selection::retain_present(&mut self.selection.ids, active, self.tab);
             }
+            self.refresh_selection();
             self.reveal(PanelTab::Navigator);
         }
     }

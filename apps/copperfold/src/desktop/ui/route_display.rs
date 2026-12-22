@@ -199,7 +199,9 @@ impl DesktopApp {
             )
         } else {
             match self.tool {
-                Tool::Probe => "Cross Probe · click a pin or pad".into(),
+                Tool::Probe => {
+                    "Cross Probe · click pin or pad or Enter · Ctrl jumps · Esc finishes".into()
+                }
                 Tool::Wire => self.wire_status(),
                 Tool::Route => "Interactive Routing · choose copper or a connection line".into(),
                 Tool::Component => {

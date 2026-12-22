@@ -10,6 +10,9 @@ pub(super) struct Selection {
     pub held_vertex: Option<(Id, usize)>,
     pub captions: HashSet<captions::Key>,
     pub all_captions: bool,
+    pub rectangle: Option<bool>,
+    pub menu: Option<(bool, Pos2)>,
+    narrowed: Option<(Vec<Id>, Vec<Id>)>,
     pub origin: Option<Pos2>,
     geometry: Option<(GeometryKey, PickGeometry)>,
     draft: Option<PropertyDraft>,
@@ -89,6 +92,14 @@ pub(super) fn width_mm(width: i64) -> String {
 }
 
 impl Selection {
+    pub(super) fn selected_count(&self) -> String {
+        let count = self.ids.len();
+        format!(
+            "{count} object{} selected",
+            if count == 1 { "" } else { "s" }
+        )
+    }
+
     pub fn contains(&self, id: Id) -> bool {
         self.ids.binary_search(&id).is_ok()
     }
@@ -115,6 +126,7 @@ impl Selection {
         self.ids.clear();
         self.ids.extend(id);
         self.draft = None;
+        self.narrowed = None;
     }
     pub fn pick(&mut self, hit: Option<Id>, toggle: bool) {
         self.all_captions = false;
@@ -130,6 +142,13 @@ impl Selection {
             }
         } else {
             self.replace(hit);
+        }
+    }
+    pub(super) fn canvas_pick(&mut self, hit: Option<Id>, toggle: bool) {
+        if !toggle && hit == self.single() {
+            self.replace(None);
+        } else {
+            self.pick(hit, toggle);
         }
     }
 }
@@ -204,6 +223,29 @@ fn screen_shape(view: &View, shape: Shape) -> Shape {
 #[derive(Default)]
 struct PickGeometry(BTreeMap<Id, Vec<Shape>>);
 
+fn type_button(ui: &mut egui::Ui, label: &str, clear: bool) -> bool {
+    let response = ui.button(format!("      {label}"));
+    let center = response.rect.left_center() + Vec2::new(10., 0.);
+    let stroke = Stroke::new(1.4, ui.visuals().text_color());
+    let pos = |x, y| center + Vec2::new(x, y);
+    if clear {
+        ui.painter().add(egui::Shape::closed_line(
+            vec![
+                pos(-5., -4.),
+                pos(5., -4.),
+                pos(1., 0.),
+                pos(1., 4.),
+                pos(-1., 4.),
+                pos(-1., 0.),
+            ],
+            stroke,
+        ));
+    } else {
+        ui.painter().arrow(pos(-5., 0.), Vec2::new(10., 0.), stroke);
+    }
+    response.clicked()
+}
+
 #[derive(PartialEq)]
 struct GeometryKey {
     revision: Option<ProjectRevision>,
@@ -232,6 +274,55 @@ impl PickGeometry {
             })
             .map(|(&id, _)| id)
             .collect()
+    }
+    // Keep the original pad, via and component rendering visible through the
+    // tint. Stroke matches are redrawn along their paths, never their boxes.
+    fn shade(&self, painter: &egui::Painter, view: Rect, ids: &[Id], mask: bool) {
+        let mut areas = vec![view];
+        let mut divided = Vec::new();
+        for &shape in ids.iter().filter_map(|id| self.0.get(id)).flatten() {
+            if matches!(shape, Shape::Capsule(..)) {
+                continue;
+            }
+            let ink = extent(shape);
+            if !ink.intersects(view) {
+                continue;
+            }
+            // Bound the cost for dense boards. They retain a lighter tint and
+            // the individual outlines even when apertures would be expensive.
+            if areas.len() > 400 {
+                painter.rect_filled(
+                    view,
+                    0.,
+                    Color32::from_black_alpha(if mask { 98 } else { 52 }),
+                );
+                return;
+            }
+            for rect in areas.drain(..) {
+                if !rect.intersects(ink) {
+                    divided.push(rect);
+                    continue;
+                }
+                let cut = ink.intersect(rect);
+                let (above, rest) = rect.split_top_bottom_at_y(cut.top());
+                let (middle, below) = rest.split_top_bottom_at_y(cut.bottom());
+                let (left, rest) = middle.split_left_right_at_x(cut.left());
+                let (_, right) = rest.split_left_right_at_x(cut.right());
+                divided.extend(
+                    [above, left, right, below]
+                        .into_iter()
+                        .filter(Rect::is_positive),
+                );
+            }
+            std::mem::swap(&mut areas, &mut divided);
+        }
+        for rect in areas {
+            painter.rect_filled(
+                rect,
+                0.,
+                Color32::from_black_alpha(if mask { 139 } else { 72 }),
+            );
+        }
     }
     fn handles(&self, painter: &egui::Painter, ids: &[Id], color: Color32) {
         for shapes in ids.iter().filter_map(|id| self.0.get(id)) {
@@ -353,37 +444,28 @@ impl DesktopApp {
         geom
     }
 
-    pub(super) fn selection_gesture(
+    pub(super) fn prepare_selection(
         &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
         painter: &egui::Painter,
         state: &ProjectState,
         view: &View,
         hits: &captions::SheetHits,
-    ) -> bool {
-        if self.tool != Tool::Select || self.pcb_ui.click_to_place || self.dragging {
-            return false;
-        }
-        if self.tab.is_schematic() {
-            self.selection.held_vertex =
-                if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
-                    self.selection.single().and_then(|id| {
-                        wire_vertex_at(state, view, ui.input(|i| i.pointer.press_origin())?, id)
-                    })
-                } else {
-                    None
-                };
-        }
-        let started = response.drag_started_by(egui::PointerButton::Primary);
-        if !(started || self.selection.origin.is_some() || !self.selection.ids.is_empty()) {
-            return false;
+        response: &egui::Response,
+    ) {
+        if !self.documents.filters.contains_key(&self.tab)
+            && (!self.tab.is_schematic()
+                && self.selection.ids.is_empty()
+                && self.selection.origin.is_none()
+                && !response.drag_started_by(egui::PointerButton::Primary)
+                || self.tool != Tool::Select)
+        {
+            return;
         }
         let key = GeometryKey {
             revision: self.revision,
             editor: self.tab,
             view: *view,
-            pixels_per_point: ui.ctx().pixels_per_point(),
+            pixels_per_point: painter.ctx().pixels_per_point(),
             schematic: self.sch_filter,
             board: self.pcb_ui.filter,
             layers: self.pick_mask(),
@@ -405,16 +487,92 @@ impl DesktopApp {
             .as_ref()
             .expect("current pick geometry")
             .1;
+        let active = self.documents.filters.get(&self.tab);
+        if let Some(f) = active
+            && f.display != query_panel::Display::Normal
+        {
+            geom.shade(
+                painter,
+                view.rect,
+                &f.ids,
+                f.display == query_panel::Display::Mask,
+            );
+            for shape in f.ids.iter().filter_map(|id| geom.0.get(id)).flatten() {
+                let color = Color32::from_rgb(20, 220, 210);
+                if let Shape::Capsule(a, b, r) = shape {
+                    let pos = |q: &P| Pos2::new(q.x as f32, q.y as f32);
+                    painter.line_segment(
+                        [pos(a), pos(b)],
+                        Stroke::new((*r as f32 * 2.).max(1.), color),
+                    );
+                } else {
+                    painter.rect_stroke(
+                        extent(*shape),
+                        0.,
+                        Stroke::new(1.5, color),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+            }
+        }
+        if matches!(self.fit_view, Some(FitTarget::Filtered)) {
+            painter.ctx().request_repaint();
+        }
+    }
+    pub(super) fn selection_gesture(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        painter: &egui::Painter,
+        state: &ProjectState,
+        view: &View,
+        hits: &captions::SheetHits,
+    ) -> bool {
+        if self.tool != Tool::Select || self.pcb_ui.click_to_place || self.dragging {
+            return false;
+        }
+        if self.tab.is_schematic() {
+            self.selection.held_vertex =
+                if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+                    self.selection
+                        .single()
+                        .filter(|id| self.wire_allowed(*id))
+                        .and_then(|id| {
+                            wire_vertex_at(state, view, ui.input(|i| i.pointer.press_origin())?, id)
+                        })
+                } else {
+                    None
+                };
+        }
+        let started = response.drag_started_by(egui::PointerButton::Primary);
+        if !started
+            && self.selection.origin.is_none()
+            && self.selection.ids.is_empty()
+            && !self.documents.filters.contains_key(&self.tab)
+            && !self.tab.is_schematic()
+            && !matches!(self.fit_view, Some(FitTarget::Filtered))
+        {
+            return false;
+        }
+        let Some((_, geom)) = &self.selection.geometry else {
+            return false;
+        };
         let color = if self.tab == Tab::Pcb {
             Color32::YELLOW
         } else {
             Color32::from_rgb(190, 78, 0)
         };
+        let active = self.documents.filters.get(&self.tab);
+        let allowed = |id: &Id| active.is_none_or(|f| f.allows(*id));
         geom.handles(painter, &self.selection.ids, color);
         if started && let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
             let target = Rect::from_center_size(origin, Vec2::splat(7.));
-            let hits = geom.matching(target, true);
-            if self.selection.ids.len() > 1 && hits.iter().any(|id| self.selection.ids.contains(id))
+            let mut hits = geom.matching(target, true);
+            hits.retain(allowed);
+            if self.selection.rectangle.is_some() {
+                self.selection.origin = Some(origin);
+            } else if self.selection.ids.len() > 1
+                && hits.iter().any(|id| self.selection.ids.contains(id))
             {
                 self.status = "Select one object to drag its geometry".into();
                 return true;
@@ -440,10 +598,18 @@ impl DesktopApp {
             painter.rect_filled(rect, 0., color.gamma_multiply(0.18));
             painter.rect_stroke(rect, 0., Stroke::new(1., color), egui::StrokeKind::Inside);
             if response.drag_stopped_by(egui::PointerButton::Primary) {
-                let ids = geom.matching(rect, crossing);
+                let mut ids = geom.matching(rect, crossing);
+                ids.retain(allowed);
+                let explicit = self.selection.rectangle.take();
                 self.selection.segments.clear();
-                let extend = ui.input(|i| i.modifiers.shift);
-                if self.tab.is_schematic()
+                let extend = explicit.is_some() || ui.input(|i| i.modifiers.shift);
+                if explicit == Some(false) {
+                    self.selection
+                        .ids
+                        .retain(|id| ids.binary_search(id).is_err());
+                } else if active.is_none()
+                    && (self.sch_filter.components || self.sch_filter.text.active())
+                    && self.tab.is_schematic()
                     && ids.is_empty()
                     && (!extend || self.selection.ids.is_empty())
                 {
@@ -461,6 +627,7 @@ impl DesktopApp {
                     self.selection.captions.clear();
                     self.selection.ids = ids;
                 }
+                self.status = self.selection.selected_count();
             }
         }
         if !ui.input(|i| i.pointer.primary_down()) {
@@ -470,6 +637,43 @@ impl DesktopApp {
     }
 
     pub(super) fn selection_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState) -> bool {
+        if self.tool == Tool::Select
+            && (self.selection.ids.len() > 1 || self.selection.narrowed.is_some())
+            && let Some(rev) = self.revision
+        {
+            self.object_list.update(state, rev, self.tab);
+            if let Some((original, subset)) = &self.selection.narrowed
+                && subset == &self.selection.ids
+            {
+                if type_button(ui, "Clear type filter", true) {
+                    self.selection.ids = original.clone();
+                    retain_present(&mut self.selection.ids, state, self.tab);
+                    self.selection.narrowed = None;
+                    self.refresh_selection();
+                }
+            } else {
+                self.selection.narrowed = None;
+                let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+                for r in &self.object_list.rows {
+                    if self.selection.contains(r.id) {
+                        groups.entry(r.kind).or_default().push(r.id);
+                    }
+                }
+                for (kind, mut subset) in groups {
+                    if subset.len() < self.selection.ids.len()
+                        && type_button(ui, &format!("{kind} ({})", subset.len()), false)
+                    {
+                        subset.sort_unstable();
+                        self.selection.narrowed =
+                            Some((self.selection.ids.clone(), subset.clone()));
+                        self.selection.ids = subset;
+                        self.selection.segments.clear();
+                        self.selection.draft = None;
+                        break;
+                    }
+                }
+            }
+        }
         let ids = &self.selection.ids;
         if ids.is_empty() || self.tool != Tool::Select {
             return false;
@@ -489,7 +693,7 @@ impl DesktopApp {
             .filter(|c| selected.contains(&c.id))
             .collect();
         if multiple {
-            ui.strong(format!("{} objects selected", ids.len()));
+            ui.strong(self.selection.selected_count());
             let names = parts
                 .iter()
                 .map(|c| c.designator.as_str())
@@ -683,6 +887,18 @@ impl DesktopApp {
                     }
                 };
                 self.execute(command);
+                return multiple;
+            }
+            if changed && !valid {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Enter a positive width within the allowed size.",
+                );
+            }
+            if changed && ui.button("Cancel edit").clicked() {
+                draft.text = baseline.clone();
+                draft.conflicted = false;
+                return multiple;
             }
             response.on_hover_text("Applies to every selected object");
         } else if multiple {
@@ -703,17 +919,29 @@ impl DesktopApp {
 }
 
 impl Selection {
+    pub(super) fn geometry_current(&self, tab: Tab, revision: Option<ProjectRevision>) -> bool {
+        self.geometry
+            .as_ref()
+            .is_some_and(|(key, _)| key.editor == tab && key.revision == revision)
+    }
     pub(super) fn visible_bounds(
         &self,
         tab: Tab,
         revision: Option<ProjectRevision>,
     ) -> Option<(Point, Point)> {
+        self.bounds_for(tab, revision, &self.ids)
+    }
+    pub(super) fn bounds_for(
+        &self,
+        tab: Tab,
+        revision: Option<ProjectRevision>,
+        ids: &[Id],
+    ) -> Option<(Point, Point)> {
         let (key, geometry) = self.geometry.as_ref()?;
         if key.editor != tab || key.revision != revision {
             return None;
         }
-        let bounds = self
-            .ids
+        let bounds = ids
             .iter()
             .filter_map(|id| geometry.0.get(id))
             .flatten()
@@ -887,9 +1115,216 @@ impl DesktopApp {
     }
 }
 
+impl DesktopApp {
+    pub(super) fn type_controls(&mut self, ui: &mut egui::Ui) {
+        let pcb = self.tab == Tab::Pcb;
+        if !pcb {
+            self.caption_filter(ui);
+        }
+        let f = &mut self.pcb_ui.filter;
+        let s = &mut self.sch_filter;
+        let toggles: &mut [(&str, &mut bool)] = if pcb {
+            &mut [
+                ("Components", &mut f.components),
+                ("Pads", &mut f.pads),
+                ("Tracks", &mut f.tracks),
+                ("Vias", &mut f.vias),
+                ("Fills / Regions", &mut f.fixed),
+            ]
+        } else {
+            &mut [
+                ("Components", &mut s.components),
+                ("Wires", &mut s.wires),
+                ("Junctions", &mut s.junctions),
+                ("Net Labels", &mut s.labels),
+            ]
+        };
+        ui.add_enabled_ui(pcb || !s.text.active(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (name, on) in [("All On", true), ("All Off", false)] {
+                    if ui
+                        .selectable_label(toggles.iter().all(|(_, v)| **v == on), name)
+                        .clicked()
+                    {
+                        for (_, v) in toggles.iter_mut() {
+                            **v = on;
+                        }
+                    }
+                }
+                if toggles.iter().any(|(_, v)| **v) && toggles.iter().any(|(_, v)| !**v) {
+                    ui.label("Custom");
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (name, v) in toggles.iter_mut() {
+                    ui.checkbox(v, *name);
+                }
+            });
+        });
+        self.refresh_selection();
+    }
+    pub(super) fn selection_choices(&mut self, ui: &mut egui::Ui, select: bool) {
+        if ui
+            .button(if select { "All    Ctrl+A" } else { "All" })
+            .clicked()
+        {
+            if !select {
+                self.selection.replace(None);
+            } else if self.tab.is_schematic() {
+                self.select_all_on_sheet();
+                self.refresh_selection();
+            } else if let (Some(s), Some(rev)) = (&self.state, self.revision) {
+                self.object_list.update(s, rev, self.tab);
+                self.selection.replace(None);
+                self.selection.ids = self.object_list.rows.iter().map(|r| r.id).collect();
+                self.selection.ids.sort_unstable();
+                self.refresh_selection();
+            }
+            ui.close();
+        }
+        if ui
+            .button("Inside Area")
+            .on_hover_text("Drag a rectangle")
+            .clicked()
+        {
+            self.tool = Tool::Select;
+            self.selection.rectangle = Some(select);
+            self.status = format!(
+                "{} · drag a rectangle · Esc cancels",
+                if select { "Select" } else { "Deselect" }
+            );
+            ui.close();
+        }
+    }
+    pub(super) fn context_candidates(
+        &self,
+        state: &ProjectState,
+        view: &View,
+        pos: Pos2,
+    ) -> Vec<(Id, String)> {
+        if self.tab == Tab::Pcb {
+            return self.pick_candidates(state, view, pos);
+        }
+        let Some((key, geom)) = &self.selection.geometry else {
+            return vec![];
+        };
+        if key.editor != self.tab
+            || key.revision != self.revision
+            || key.view != *view
+            || key.schematic != self.sch_filter
+        {
+            return vec![];
+        }
+        geom.matching(Rect::from_center_size(pos, Vec2::splat(7.)), true)
+            .into_iter()
+            .filter(|id| self.allows(*id))
+            .map(|id| {
+                let label = self
+                    .object_list
+                    .rows
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map_or_else(|| id.to_string(), |r| format!("{} · {}", r.kind, r.name));
+                (id, label)
+            })
+            .collect()
+    }
+    pub(super) fn selection_context(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &ProjectState,
+        view: &View,
+    ) {
+        if ui.button("Clear Filter    Shift+C").clicked() {
+            self.clear_filter();
+            ui.close();
+        }
+        if let Some(rev) = self.revision {
+            self.object_list.update(state, rev, self.tab);
+        }
+        if let Some(pos) = self.selection.wire_context {
+            let candidates = self.context_candidates(state, view, pos);
+            for (id, label) in candidates {
+                ui.label(label);
+                if ui.button("Properties").clicked() {
+                    self.selection.replace(Some(id));
+                    self.reveal(PanelTab::Properties);
+                    ui.close();
+                }
+                if ui.button("Find Similar Objects…").clicked() {
+                    self.similar_reference(id);
+                    ui.close();
+                }
+            }
+        }
+        if !self.selection.ids.is_empty() && ui.button("Properties of Selection").clicked() {
+            self.reveal(PanelTab::Properties);
+            ui.close();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_filter_keeps_scope_independent_from_selection_and_rechecks_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        let state = eda_engine::fixture::power_io();
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let expr = "IsPart And Designator Like 'J*'";
+        let ids = eda_engine::filter::matching(&state, state.schematic.id, expr).unwrap();
+        assert_eq!(ids.len(), 3);
+        let other = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "D1")
+            .unwrap()
+            .id;
+        app.apply_results(
+            ids.clone(),
+            query_panel::Options {
+                select: true,
+                clear: true,
+                display: query_panel::Display::Mask,
+                ..Default::default()
+            },
+            Some(expr.into()),
+            None,
+        );
+        assert_eq!(app.selection.ids.len(), 3);
+        assert!(!app.allows(other));
+        app.selection.canvas_pick(Some(ids[0]), false);
+        app.selection.canvas_pick(Some(ids[0]), false);
+        assert!(app.selection.ids.is_empty());
+        assert_eq!(app.documents.filters[&Tab::Schematic].ids.len(), 3);
+        app.selection.pick(Some(ids[0]), true);
+        app.clear_filter();
+        assert_eq!(app.selection.single(), Some(ids[0]));
+        assert!(app.allows(other));
+        app.sch_filter.components = false;
+        app.refresh_selection();
+        assert!(app.selection.ids.is_empty());
+        app.sch_filter.components = true;
+        app.refresh_selection();
+        assert!(app.selection.ids.is_empty());
+        app.apply_results(
+            ids.clone(),
+            query_panel::Options {
+                select: true,
+                display: query_panel::Display::Dim,
+                ..Default::default()
+            },
+            None,
+            Some(vec![ids[2]]),
+        );
+        assert!(app.allows(other));
+        assert_eq!(app.selection.single(), Some(ids[2]));
+    }
     #[test]
     fn rotating_a_mirrored_selection_updates_handles_in_the_same_frame() {
         let dir = tempfile::tempdir().unwrap();
