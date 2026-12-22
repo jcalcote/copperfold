@@ -50,6 +50,9 @@ fn board() -> ProjectState {
         Zone::Pour(net),
         pcb.board.outline.clone(),
     ));
+    // This legacy fixture deliberately has no pads. Exercise its original
+    // contact-based retention independently of new pad reachability tests.
+    pcb.board.pours.polygons[0].same_net = None;
     s
 }
 fn connected(s: &ProjectState) -> bool {
@@ -149,6 +152,7 @@ fn priority_and_layer_keepout() {
         Zone::Pour(s.pcb.nets[1].id),
         rect(12, 0, 18, 20),
     );
+    high.same_net = None;
     high.priority = 2;
     s.pcb.board.pours.polygons.push(high);
     assert!(!connected(&s));
@@ -172,6 +176,7 @@ fn same_net_neighbors_share_their_edge_and_clip_at_the_board() {
         Zone::Pour(s.pcb.nets[0].id),
         rect(14, -5, 35, 25),
     ));
+    s.pcb.board.pours.polygons[1].same_net = None;
     assert!(connected(&s));
     assert!(!contains(&s, at(-1, 4)));
     assert!(
@@ -207,6 +212,8 @@ fn transfer_normalizes_origin_and_uses_the_zone_net_and_real_rules() {
         eda_engine::checks::constraints(&s).board_edge_clearance,
         196850
     );
+    assert!(pours::fill(&s).is_empty()); // no pads on this board
+    s.pcb.board.pours.polygons[0].remove_dead = false;
     assert!(connected(&s));
     assert!(eda_engine::kicad_project::import_pours(&mut s, &file).is_err());
 }
@@ -1465,5 +1472,285 @@ fn saturated_hatch_filters_individual_spans_before_union() {
         assert!(pours::fill(&s).is_empty());
         s.pcb.board.pours.polygons[0].pattern.min_length = 0;
         assert!(contains(&s, at(6, 15)));
+    }
+}
+
+#[test]
+fn policy_requires_native_marker_and_survives_omitted_edit() {
+    use eda_format::model_codec::{decode_pcb, encode_pcb};
+    use eda_model::pcb::SameNet;
+    let mut s = board();
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.same_net = Some(SameNet::All);
+    let mut doc = encode_pcb(&s.pcb).unwrap();
+    assert_eq!(decode_pcb(&doc).unwrap(), s.pcb);
+    let field = doc
+        .streams
+        .values_mut()
+        .flatten()
+        .find(|r| r.tag == 40)
+        .unwrap()
+        .fields
+        .iter_mut()
+        .find(|f| f.id == 20)
+        .unwrap();
+    assert!(field.required);
+    field.required = false;
+    assert!(decode_pcb(&doc).is_err());
+    let mut polygons = s.pcb.board.pours.polygons.clone();
+    polygons[0].same_net = None;
+    polygons[0].name = "Renamed".into();
+    let mut e = Engine::new(s);
+    e.execute(e.revision(), Command::SetPolygons { polygons })
+        .unwrap();
+    assert_eq!(
+        e.snapshot().pcb.board.pours.polygons[0].same_net,
+        Some(SameNet::All)
+    );
+}
+
+#[test]
+fn same_net_overlap_samples_on_lower_priority_pour() {
+    use eda_model::pcb::{CopperKind, FixedCopper, SameNet};
+    let mut s = board();
+    let net = s.pcb.nets[0].id;
+    let layer = Layer::BottomCopper;
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: net,
+        layer,
+        width: 120000,
+        vertices: vec![at(2, 4), at(6, 4)],
+    });
+    for (x, kind) in [(8, CopperKind::Fill), (12, CopperKind::Region)] {
+        s.pcb.board.fixed_copper.push(FixedCopper {
+            id: Id::new_v4(),
+            kind,
+            net_id: Some(net),
+            layer,
+            vertices: rect(x, 3, x + 2, 5),
+            locked: false,
+        });
+    }
+    s.pcb
+        .board
+        .primitives
+        .push(eda_model::primitive::Primitive {
+            kind: eda_model::primitive::Kind::Arc,
+            face: eda_model::primitive::Face::Bottom,
+            points: vec![at(21, 4), at(22, 4)],
+            width: 120000,
+            net_id: Some(net),
+            ..Default::default()
+        });
+    let mut top = Polygon::new(layer, Zone::Pour(net), rect(16, 3, 18, 5));
+    top.remove_dead = false;
+    top.priority = 1;
+    s.pcb.board.pours.polygons.push(top);
+    for (policy, objects, overlap) in [
+        (SameNet::None, false, false),
+        (SameNet::All, true, true),
+        (SameNet::PolygonsOnly, false, true),
+    ] {
+        let lower = &mut s.pcb.board.pours.polygons[0];
+        lower.same_net = Some(policy);
+        lower.remove_dead = false;
+        let id = lower.id;
+        let fills = pours::fill(&s);
+        let covers = |x| {
+            fills.iter().filter(|i| i.polygon == id).any(|i| {
+                i.contours
+                    .iter()
+                    .filter(|r| {
+                        geometry::inside_polygon(
+                            at(x, 4).into(),
+                            &r.iter()
+                                .map(|&[x, y]| geometry::P { x, y })
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .count()
+                    % 2
+                    == 1
+            })
+        };
+        for x in [4, 9, 13, 22] {
+            assert_eq!(covers(x), objects, "at {x}");
+        }
+        assert_eq!(covers(17), overlap);
+    }
+}
+
+#[test]
+fn floating_via_reaches_remote_pad_until_pad_removed() {
+    use eda_model::primitive::{Face, Kind, Primitive};
+    let mut s = board();
+    s.pcb.vias.truncate(1);
+    let net = s.pcb.nets[0].id;
+    let mut z = Polygon::new(Layer::BottomCopper, Zone::Pour(net), rect(3, 8, 7, 12));
+    z.neck = 0;
+    z.min_area = 1_600_000_i64.pow(2);
+    s.pcb.board.pours.polygons = vec![z];
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        locked: false,
+        net_id: net,
+        layer: Layer::TopCopper,
+        width: 120000,
+        vertices: vec![at(5, 10), at(12, 10)],
+    });
+    assert!(pours::fill(&s).is_empty());
+    let pad = Primitive {
+        kind: Kind::Pad,
+        face: Face::Top,
+        points: vec![at(12, 10)],
+        height: 320000,
+        width: 320000,
+        net_id: Some(net),
+        ..Default::default()
+    };
+    let id = pad.id;
+    s.pcb.board.primitives.push(pad);
+    assert!(pours::report(&s)[0].pad_connected);
+    s.pcb.board.pours.polygons[0].min_area += 1;
+    assert!(pours::fill(&s).is_empty());
+    s.pcb.board.pours.polygons[0].min_area -= 1;
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(id),
+            item: None,
+        },
+    )
+    .unwrap();
+    assert!(pours::fill(e.snapshot()).is_empty());
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(pours::fill(e.snapshot()).len(), 1);
+}
+
+#[test]
+fn shared_edge_reachability_is_transitive_in_both_orders() {
+    use eda_model::primitive::{Face, Kind, Primitive};
+    let mut s = board();
+    s.pcb.vias.clear();
+    let net = s.pcb.nets[0].id;
+    s.pcb.board.primitives.push(Primitive {
+        kind: Kind::Pad,
+        face: Face::Bottom,
+        points: vec![at(24, 10)],
+        width: 320000,
+        height: 320000,
+        net_id: Some(net),
+        ..Default::default()
+    });
+    for remove_dead in [false, true] {
+        s.pcb.board.pours.polygons = (0..3)
+            .map(|k| {
+                let mut z = Polygon::new(
+                    Layer::BottomCopper,
+                    Zone::Pour(net),
+                    rect(1 + k * 9, 2, 10 + k * 9, 16),
+                );
+                z.pads = Connect::Direct;
+                z.neck = 0;
+                z.remove_dead = remove_dead;
+                z
+            })
+            .collect();
+        for _ in 0..2 {
+            let rows = pours::report(&s);
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().all(|r| r.pad_connected && r.contacts == 1));
+            s.pcb.board.pours.polygons.reverse();
+        }
+    }
+}
+
+#[test]
+fn rejected_high_priority_area_does_not_clear_the_lower_pour() {
+    let mut s = board();
+    s.pcb.vias.clear();
+    let lower = &mut s.pcb.board.pours.polygons[0];
+    lower.remove_dead = false;
+    let mut high = Polygon::new(
+        lower.layer,
+        Zone::Pour(s.pcb.nets[1].id),
+        rect(10, 5, 20, 15),
+    );
+    high.priority = 1;
+    let before = pours::fill(&s);
+    s.pcb.board.pours.polygons.push(high);
+    let after = pours::fill(&s);
+    assert_eq!(after.len(), 1);
+    assert_eq!(before[0].contours, after[0].contours);
+}
+
+#[test]
+fn clearing_an_unreachable_middle_rank_restores_a_higher_connection() {
+    use eda_model::primitive::{Face, Kind, Primitive};
+    let mut s = board();
+    s.pcb.vias.clear();
+    let net = s.pcb.nets[0].id;
+    s.pcb.board.primitives.push(Primitive {
+        kind: Kind::Pad,
+        face: Face::Bottom,
+        points: vec![at(24, 10)],
+        width: 320000,
+        height: 320000,
+        net_id: Some(net),
+        ..Default::default()
+    });
+    let layer = Layer::BottomCopper;
+    let mut high = Polygon::new(layer, Zone::Pour(net), rect(1, 6, 11, 14));
+    high.priority = 3;
+    let mut divider = Polygon::new(layer, Zone::Pour(s.pcb.nets[1].id), rect(13, 1, 17, 19));
+    divider.priority = 2;
+    let mut low = Polygon::new(layer, Zone::Pour(net), rect(9, 7, 28, 13));
+    low.priority = 1;
+    low.pads = Connect::Direct;
+    s.pcb.board.pours.polygons = vec![high, divider, low];
+    let rows = pours::report(&s);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.net == net && r.pad_connected));
+    assert!(contains(&s, at(4, 10)) && contains(&s, at(15, 10)));
+
+    // An independent pair on the top foil alternates between touching
+    // and avoiding the upper rank when its dead contour is reconsidered.
+    let top_net = s.pcb.nets[1].id;
+    s.pcb.board.primitives.push(Primitive {
+        kind: Kind::Pad,
+        face: Face::Top,
+        points: vec![at(24, 10)],
+        width: 320000,
+        height: 320000,
+        net_id: Some(top_net),
+        ..Default::default()
+    });
+    let mut top = Polygon::new(Layer::TopCopper, Zone::Pour(top_net), rect(1, 6, 11, 14));
+    top.priority = 3;
+    let mut lower = Polygon::new(top.layer, top.zone, rect(9, 7, 28, 13));
+    lower.priority = 1;
+    lower.pads = Connect::Direct;
+    lower.same_net = Some(eda_model::pcb::SameNet::None);
+    let keep = lower.id;
+    s.pcb.board.pours.polygons.extend([top, lower]);
+    let mixed = pours::report(&s);
+    assert_eq!(mixed.len(), 3);
+    assert!(mixed.iter().all(|r| r.pad_connected));
+    assert!(mixed.iter().any(|r| r.polygon == keep));
+    for original in rows {
+        assert!(
+            mixed
+                .iter()
+                .any(|r| r.polygon == original.polygon && r.area_mm2 == original.area_mm2)
+        );
     }
 }

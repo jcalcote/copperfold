@@ -2372,7 +2372,7 @@ self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
 self.copper_button(ui,copper::Mode::Shield,"Add Shielding to Net…",None);
 self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
-                if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
+                if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Split Planes",|ui|self.split_menu(ui));ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         if ui.button("Annotate Schematics…").clicked() {
@@ -6933,7 +6933,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                     (Tab::Pcb, Tool::Select) => {
-                        if response.double_clicked()
+                        if (response.double_clicked()
+                            || self.pick_candidates(&state, &view, pointer).is_empty())
                             && self.layer_shown(self.layer)
                             && let Some(net) = eda_engine::pours::plane_at(
                                 &state,
@@ -6943,7 +6944,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             && let Some(revision) = self.revision
                         {
                             self.pcb_ui.picker = None;
-                            self.pcb_ui.plane = Some((self.layer, net, revision));
+                            self.selection.replace(Some(eda_engine::pours::plane_id(
+                                state.pcb.board.id,
+                                self.layer.bit(),
+                            )));
+                            self.status =
+                                "Parent plane selected · Double-click to assign net".into();
+                            if response.double_clicked() {
+                                self.pcb_ui.plane = Some((self.layer, net, revision));
+                            }
                             return;
                         }
                         self.choose_object(

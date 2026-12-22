@@ -259,7 +259,18 @@ pub struct Relief {
     pub gap: i64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SameNet {
+    None,
+    All,
+    PolygonsOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Polygon {
+    /// Missing on legacy boards with contact-only dead copper filtering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_net: Option<SameNet>,
     /// Rebuild orthogonal KiCad SMT thermals using the current land edge span.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kicad_thermals: bool,
@@ -295,6 +306,7 @@ impl Polygon {
     pub fn new(layer: Layer, zone: Zone, outline: Vec<Point>) -> Self {
         Self {
             id: Id::new_v4(),
+            same_net: matches!(zone, Zone::Pour(_)).then_some(SameNet::PolygonsOnly),
             voids: vec![],
             thermal_angle: None,
             kicad_thermals: false,

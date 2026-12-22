@@ -32,6 +32,13 @@ pub(super) struct Editor {
     signal: Id,
     net: Id,
     pitch: u32,
+    grid: u32,
+    x: u32,
+    y: u32,
+    margin: u32,
+    locked: bool,
+    selected: Vec<Id>,
+    use_selected: bool,
     offset: u32,
     paired: bool,
     stagger: bool,
@@ -133,7 +140,13 @@ fn diagram(
     if let Some(editor) = editor {
         let mut path: Vec<_> = editor.area.iter().copied().map(screen).collect();
         if editor.drawing {
-            if response.secondary_clicked() && path.len() >= 3 {
+            if ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                editor.area.pop();
+                path.pop();
+            }
+            if (response.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                && path.len() >= 3
+            {
                 editor.drawing = false
             }
             if let Some(pos) = response.hover_pos() {
@@ -187,10 +200,22 @@ impl Editor {
         let nets: Vec<_> = s.pcb.nets.iter().map(|n| (n.id, n.name.clone())).collect();
         if self.mode == Shield {
             ui.horizontal(|ui| {
+                let old = self.signal;
                 choice(ui, "Route", &mut self.signal, &nets);
+                if old != self.signal {
+                    self.paired = paired(s, self.signal);
+                    self.use_selected = false;
+                }
                 choice(ui, "Shield net", &mut self.net, &nets);
                 ui.checkbox(&mut self.paired, "Differential pair");
             });
+            ui.add_enabled(
+                !self.selected.is_empty(),
+                egui::Checkbox::new(
+                    &mut self.use_selected,
+                    format!("Selected Objects ({} tracks)", self.selected.len()),
+                ),
+            );
             self.base = self
                 .rows
                 .iter()
@@ -253,15 +278,23 @@ impl Editor {
         }
         if matches!(self.mode, Stitch | Shield) {
             ui.horizontal(|ui| {
-                ui.label("Pitch");
+                ui.label(if self.mode == Shield {
+                    "Grid (edge)"
+                } else {
+                    "Grid (center)"
+                });
                 ui.add(
-                    egui::DragValue::new(&mut self.pitch)
-                        .range(1..=1000000)
-                        .speed(50.)
-                        .suffix(" µm"),
+                    egui::DragValue::new(if self.mode == Shield {
+                        &mut self.pitch
+                    } else {
+                        &mut self.grid
+                    })
+                    .range(1..=1000000)
+                    .speed(50.)
+                    .suffix(" µm"),
                 );
                 if self.mode == Shield {
-                    ui.label("Offset");
+                    ui.label("Distance (edge)");
                     ui.add(
                         egui::DragValue::new(&mut self.offset)
                             .range(1..=1000000)
@@ -293,6 +326,30 @@ impl Editor {
                 }
             });
         }
+        if matches!(self.mode, Stitch | Shield) {
+            ui.horizontal(|ui| {
+                for (name, value) in [
+                    ("X", &mut self.x),
+                    ("Y", &mut self.y),
+                    ("Same-net gap", &mut self.margin),
+                ] {
+                    if name != "Same-net gap" && self.mode != Stitch {
+                        continue;
+                    }
+                    ui.label(name);
+                    ui.add(
+                        egui::DragValue::new(value)
+                            .range(0..=1000000)
+                            .speed(25.)
+                            .suffix(" µm"),
+                    );
+                }
+                ui.checkbox(&mut self.locked, "Locked");
+            });
+            if self.mode == Stitch {
+                ui.small("X and Y offsets from the board or constrained area lower left");
+            }
+        }
         if self.mode == Stitch && self.boundary.drawing {
             ui.label("Click corners on the preview · right-click finishes · Back removes the last corner");
             return None;
@@ -301,6 +358,7 @@ impl Editor {
         let other = self.other;
         Some(match self.mode {
             Inspect => {
+                ui.small("Local copper diagnostic · check pad connectivity after repour");
                 let index = self.island?;
                 ui.checkbox(
                     &mut self.remove,
@@ -329,14 +387,25 @@ impl Editor {
                 polygon,
                 raise: self.raise,
             },
-            Stitch => Action::Stitch {
+            Stitch => Action::StitchGrid {
+                x_um: self.x,
+                y_um: self.y,
+                clearance_um: self.margin,
+                locked: self.locked,
                 polygon,
                 island: self.island,
                 area: self.boundary.area.clone(),
-                pitch_um: self.pitch,
+                pitch_um: self.grid,
                 stagger: self.stagger,
             },
-            Shield => Action::Shield {
+            Shield => Action::ShieldEdges {
+                selected: if self.use_selected {
+                    self.selected.clone()
+                } else {
+                    vec![]
+                },
+                clearance_um: self.margin,
+                locked: self.locked,
                 signal: self.signal,
                 net: self.net,
                 pitch_um: self.pitch,
@@ -345,6 +414,14 @@ impl Editor {
             },
         })
     }
+}
+fn paired(s: &ProjectState, n: Id) -> bool {
+    s.pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .any(|p| p.nets().contains(&n))
 }
 impl DesktopApp {
     pub(super) fn copper_button(
@@ -360,10 +437,21 @@ impl DesktopApp {
         }
     }
     pub(super) fn open_copper(&mut self, mode: Mode, id: Option<Id>) {
+        let preselected = self.selection.ids.clone();
         self.reset_editor_interaction();
         let Some(s) = &self.state else { return };
         let rows = pours::report(s);
-        let base = id
+        let mut pair = preselected
+            .iter()
+            .copied()
+            .filter(|id| s.pcb.board.pours.polygons.iter().any(|z| z.id == *id));
+        let first = pair.next();
+        let second = pair.next();
+        let use_pair = matches!(mode, Combine | Subtract)
+            && second.is_some()
+            && pair.next().is_none()
+            && (id == first || id == second);
+        let base = if use_pair { first } else { id }
             .or_else(|| {
                 rows.iter()
                     .find(|r| s.pcb.nets.iter().any(|n| n.id == r.net && n.name == "GND"))
@@ -378,24 +466,53 @@ impl DesktopApp {
             .min_by_key(|n| n.name != "GND")
             .map(|n| n.id)
             .unwrap_or_default();
+        let selected: Vec<_> = s
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| preselected.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
         let signal = s
             .pcb
             .tracks
             .iter()
-            .find(|t| t.net_id != net)
+            .min_by_key(|t| (!selected.contains(&t.id), t.net_id == net))
             .map(|t| t.net_id)
             .unwrap_or_default();
+        use eda_engine::checks::{physical, via};
+        let rules = physical::settings(s, net, s.pcb.board.mask());
+        let diameter_um = via::size(&rules, rules.default_track_width, via::SizeMode::Preferred)
+            .map_or(600, |(diameter, _)| {
+                (diameter as f64 * 0.00254).round() as u32
+            });
         self.copper_edit = Some(Editor {
             mode,
             revision: self.revision,
             base,
-            other: Id::nil(),
+            other: if use_pair { second.unwrap() } else { Id::nil() },
             island: None,
             net,
             signal,
-            pitch: if mode == Shield { 3500 } else { 6000 },
-            offset: 1200,
-            paired: false,
+            use_selected: !selected.is_empty(),
+            selected,
+            grid: 6000,
+            x: 3000,
+            y: 3000,
+            margin: 0,
+            locked: false,
+            pitch: 3500u32.saturating_sub(diameter_um).max(1),
+            offset: 1200u32
+                .saturating_sub(diameter_um / 2)
+                .saturating_sub(
+                    s.pcb
+                        .tracks
+                        .iter()
+                        .find(|t| t.net_id == signal)
+                        .map_or(0, |t| (t.width as f64 * 0.00254 / 2.).round() as u32),
+                )
+                .max(1),
+            paired: paired(s, signal),
             stagger: true,
             raise: true,
             boundary: Boundary::default(),

@@ -230,6 +230,11 @@ pub(super) fn read(
     }
     for layer in layers {
         let mut p = Polygon::new(layer, Zone::Pour(net), vertices.clone());
+        p.same_net = Some(eda_model::pcb::SameNet::All);
+        notices.insert(
+            "Signal zones pour over all same-net objects. Review regenerated overlap and priority."
+                .into(),
+        );
         p.name = z.value("name").unwrap_or(name).into();
         p.priority = z.value("priority").unwrap_or("0").parse()?;
         p.pads = match cp.atom(1).ok() {
@@ -252,7 +257,9 @@ pub(super) fn read(
         p.gap = dim(fill, "thermal_gap")?;
         p.width = dim(fill, "thermal_bridge_width")?;
         match fill.value("island_removal_mode").unwrap_or("0") {
-            "0" => (),
+            "0" => {
+                notices.insert("Dead copper removal uses native pad reachability. Review islands with floating track or via contacts.".into());
+            }
             "1" => p.remove_dead = false,
             "2" => {
                 p.remove_dead = false;

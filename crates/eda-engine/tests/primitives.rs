@@ -63,13 +63,7 @@ fn free_lands_connect_pours_without_a_component() {
         ..Default::default()
     };
     let v = place(&mut e, via.clone());
-    assert_eq!(
-        pours::fill(e.snapshot())
-            .iter()
-            .filter(|i| i.contacts.contains(&v))
-            .count(),
-        2
-    );
+    assert!(pours::fill(e.snapshot()).is_empty()); // via alone has no path to a pad
     let pad = Primitive {
         kind: Kind::Pad,
         points: vec![at(11, 25)],
@@ -79,6 +73,13 @@ fn free_lands_connect_pours_without_a_component() {
         ..via
     };
     let hole = place(&mut e, pad.clone());
+    assert_eq!(
+        pours::fill(e.snapshot())
+            .iter()
+            .filter(|i| i.contacts.contains(&v))
+            .count(),
+        2
+    );
     let smd = place(
         &mut e,
         Primitive {

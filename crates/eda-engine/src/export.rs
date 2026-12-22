@@ -878,12 +878,8 @@ fn plot_for(
         }
     }
     if layer.ends_with("_copper") {
-        let fills = crate::pours::fill(state);
-        let mut rings: Vec<_> = fills
-            .iter()
-            .filter(|i| i.bit == bit)
-            .flat_map(|i| i.contours.iter().enumerate())
-            .collect();
+        let fills = crate::pours::film(state, bit);
+        let mut rings: Vec<_> = fills.iter().flat_map(|i| i.iter().enumerate()).collect();
         rings.sort_by(|a, b| {
             crate::pours::area(b.1)
                 .abs()

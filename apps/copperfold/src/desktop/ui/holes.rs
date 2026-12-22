@@ -147,6 +147,7 @@ pub(super) enum PcbPanelMode {
     #[default]
     Nets,
     Components,
+    Planes,
     Holes,
 }
 impl PcbPanelMode {
@@ -155,6 +156,7 @@ impl PcbPanelMode {
             Self::Nets => "Nets",
             Self::Components => "Components",
             Self::Holes => "Hole Size Editor",
+            Self::Planes => "Split Plane Editor",
         }
     }
 }
@@ -167,6 +169,7 @@ impl DesktopApp {
                     PcbPanelMode::Nets,
                     PcbPanelMode::Components,
                     PcbPanelMode::Holes,
+                    PcbPanelMode::Planes,
                 ] {
                     ui.selectable_value(&mut self.panel_mode, mode, mode.name());
                 }
@@ -175,6 +178,7 @@ impl DesktopApp {
             PcbPanelMode::Nets => self.board_nets_panel(ui),
             PcbPanelMode::Components => self.assembly_panel(ui),
             PcbPanelMode::Holes => self.hole_size_panel(ui),
+            PcbPanelMode::Planes => self.split_panel(ui),
         }
     }
     fn hole_size_panel(&mut self, ui: &mut egui::Ui) {

@@ -74,7 +74,15 @@ pub(crate) fn adopted_net(s: &ProjectState, item: &FixedCopper) -> Result<Option
 /// Return groups of mutually connected objects. Include the fixed IDs, so
 /// a chain of shapes can connect two pads without any intermediate tracks.
 pub(crate) fn contacts(s: &ProjectState, members: &[&Copper], net: Option<Id>) -> Vec<HashSet<Id>> {
-    let mut sets: Vec<_> = pours::fill(s)
+    contacts_for(s, members, net, &pours::fill(s))
+}
+pub(crate) fn contacts_for(
+    s: &ProjectState,
+    members: &[&Copper],
+    net: Option<Id>,
+    islands: &[pours::Island],
+) -> Vec<HashSet<Id>> {
+    let mut sets: Vec<_> = islands
         .iter()
         .filter(|a| net.is_none_or(|n| n == a.net))
         .map(|a| a.contacts.clone())

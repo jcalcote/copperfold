@@ -204,7 +204,33 @@ def main():
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
-        assert len(schemas["eda.copper_tools"]["properties"]["spec"]["oneOf"]) == 7
+        for tool in ("eda.copper_preview", "eda.copper_tools"):
+            variants = schemas[tool]["properties"]["spec"]["oneOf"]
+            copper = {v["properties"]["action"]["const"]: v for v in variants}
+            assert len(copper) == len(variants), tool
+            assert copper.keys() == {
+                "combine", "subtract", "order", "shelve", "remove_island",
+                "stitch", "shield", "stitch_grid", "shield_edges",
+            }, tool
+            common = {"action", "pitch_um", "clearance_um", "locked"}
+            grid, edges = copper["stitch_grid"], copper["shield_edges"]
+            assert set(grid["required"]) == common | {"polygon", "x_um", "y_um"}, tool
+            assert set(edges["required"]) == common | {"signal", "net", "offset_um", "paired"}, tool
+            uuid = {"type": "string", "format": "uuid"}
+            for variant in (grid, edges):
+                fields = variant["properties"]
+                assert fields["locked"]["type"] == "boolean", tool
+                assert fields["pitch_um"] == {"type": "integer", "minimum": 1}, tool
+                assert fields["clearance_um"] == {"type": "integer", "minimum": 0}, tool
+            grid, edges = grid["properties"], edges["properties"]
+            assert grid["polygon"] == edges["signal"] == edges["net"] == uuid, tool
+            assert grid["x_um"] == grid["y_um"] == grid["clearance_um"], tool
+            assert grid["stagger"]["type"] == edges["paired"]["type"] == "boolean", tool
+            assert set(grid["island"]["type"]) == {"integer", "null"}, tool
+            assert grid["area"]["type"] == "array" and grid["area"]["maxItems"] == 512, tool
+            assert set(grid["area"]["items"]["required"]) == {"x", "y"}, tool
+            assert edges["offset_um"] == edges["pitch_um"], tool
+            assert edges["selected"] == {"type": "array", "items": uuid}, tool
         assert "islands" in call("eda.copper_report", {})
         actions = schemas["eda.signal_tools"]["properties"]["spec"]["oneOf"]
         assert {a["properties"]["action"]["const"] for a in actions} == {

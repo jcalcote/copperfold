@@ -528,6 +528,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** The disposable four-layer copper_reference fixture has GND and split +3V3/+5V inner layers. MCP confirmed the additional desktop split, 45° angle, two conductors, then five outline vertices and clean DRC. Engine tests cover subtraction into independent pieces or a local void, combine, priority swap, shelving, restoration and KiCad drilled-only relief. Gerbonara sampled the intended power gap, continuous return and J1 diagonal two-spoke thermal on the baseline fixture after stitching and shielding.
 - **Interaction.** Used Place → Split Plane, Fixed and two conductors, Start Placement, four clicks and right-click. Selected the inner layer, right-clicked inside → Polygon Actions → Properties → Edit Vertices, clicked an edge, dragged the inserted corner and finished by right-click. Observed Combine and Subtract entries. Applying those entries, Delete, alternate keys, component override UI and rank buttons remain unverified. Closed boundaries replace free dividing lines. See [implemented scope](polygon-pours.md#plane-and-polygon-workflows).
 
+**V13 · Linux X11 · 2026-12-22** · [Public references](retro-v13-planes.md) · [Evidence](../verification/retro-v13-planes.md) · [DC-236–238](../plans/deferred-capabilities.md)
+
+- **Design result.** The inserted split reopened with five corners and two conductors at 45°. The 0.5 mm split gap and local thermal controls were measured on independent films.
+- **Interaction.** Place → Split Plane, Fixed, four clicks and right-click, Ctrl+drag inserted a vertex. PCB → Split Plane Editor, current-layer rebuild, parent properties, assignment and Undo. Uses closed positive boundaries.
+
 ### W08-43
 
 **Stitch and shield** · Linux X11 (Xvfb), 2026-12-17. [Altium via stitching and shielding](https://www.altium.com/documentation/altium-designer/pcb/via-stitching-via-shielding).
@@ -535,12 +540,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Added 39 staggered GND vias and 30 paired shield vias. The stdio test compared preview coordinates with committed vias. Gerbonara read 69 plated 0.30 mm holes and ten 0.50 mm component holes, checked both rows and sampled plane contact and clearance at each via. Engine tests cover undo, concave area confinement and rejection of an excessive grid or the mate as shield net.
 - **Interaction.** Opened Tools → Via Stitching / Shielding → Add Stitching to Net and Add Shielding to Net. Checked the green preview, applied the staggered 6000 µm grid and enabled Differential pair with 3500 µm pitch and 1200 µm offset. On reopen, used Constrain Area, clicked six corners and right-clicked. Seven new sites appeared. Esc preserved the exact board and revision. Alternate entries, Back, Clear and keyboard completion remain unverified. Generated vias are independent. Shielding follows straight segments and can leave gaps.
 
+**V13 · Linux X11 · 2026-12-22** · [Public references](retro-v13-planes.md) · [Evidence](../verification/retro-v13-planes.md) · [DC-236–238](../plans/deferred-capabilities.md)
+
+- **Design result.** Legacy center commands gave 39 stitches and 30 shield vias. New edge Grid produced 26 shield vias on the same pair. Verified plated holes and both return layers.
+- **Interaction.** Tools → Via Stitching / Shielding → Add Stitching to Net, reviewed count and applied two stitches on an isolated top return. Undo, Redo, Save All and reopen. Individual vias remain editable.
+
 ### W08-44
 
 **Inspect and repair islands** · Linux X11 (Xvfb), 2026-12-17. [Altium polygon management](https://www.altium.com/documentation/altium-designer/pcb/signal-layer-polygons).
 
 - **Design result.** A 0.089 mm² idle +5V island remained after via placement. Removing it left four pad-connected islands, 69 vias, three authored outlines and zero DRC findings. PCB snapshots before close and after reopen matched. Engine tests reconnected a separate isolated island by stitching, rejected removal of connected copper, checked a reference crossing adjacent same-net pours versus a split and rejected a nearby via isolated by a cutout.
 - **Interaction.** Used Tools → Polygon Pours → Islands and Pour Order, chose the inner_2 plane, selected the zero-contact row, checked removal, applied and used Save All. Repeated save after allowing the preview transaction to finish and verified the cutout on disk. Context-menu review, reconnecting through the desktop and keyboard undo remain unverified. The preview is Copperfold-specific. Connectivity evidence does not measure return impedance.
+
+**V13 · Linux X11 · 2026-12-22** · [Public references](retro-v13-planes.md) · [Evidence](../verification/retro-v13-planes.md) · [DC-236–238](../plans/deferred-capabilities.md)
+
+- **Design result.** One 0.089 mm² island removed. Four pad-connected islands and 69 vias survived with no DRC findings. Reopened films and drill matched the stdio control.
+- **Interaction.** Tools → Polygon Pours → Islands and Pour Order, Plane inner_2, zero-contact +5V row, checked removal, reviewed preview and applied. Saved and reopened. Local diagnostic only.
 
 ### W08-45
 

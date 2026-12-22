@@ -18,7 +18,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V10 | 11c32a2, 01ebdfa. Route refit, neck-down, segment editing, tangent arcs and teardrops. DC-091. | Accepted |
 | V11 | ae1b43d. Placement rooms, repeated channels, package escape. DC-083, DC-085, DC-122. | Accepted |
 | V12 | ff5a365, c532b6c. Pair ECO, coupled and parallel routes, xSignals, path measurement and tuning. DC-086, DC-088. | Accepted |
-| V13 | f1bbd99. Plane management, thermals, islands, stitching and shielding. DC-126. | Queued |
+| V13 | f1bbd99. Plane management, thermals, islands, stitching and shielding. DC-126. | Accepted |
 | V14 | 7b57ecc, 4ddb680, 50c4e36. Planning, trial routes, guided routing and protected review. DC-087. | Queued |
 | V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Queued |
 | V16 | 2ca8c4d, f37bf0c. Constrained placement, escapes and reviewed pin, gate and pair swaps. DC-048. | Queued |
@@ -73,3 +73,7 @@ Baseline f9aa5fa. [Contract](../specs/retro-v11-rooms.md) · [Evidence](../verif
 ## V12 · From pair intent to a tuned path
 
 Baseline 1b989b9. [Contract](../specs/retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md). Returned 575a4d6a. Binding amendments approved d320f21c. Implementation returned ebc8bd66 and 6025906d. Review passed 5a287227. Batch regression corrected and independently accepted c5567c74. v12B passed. Next V13.
+
+## V13 · Planes, via fields and islands
+
+Baseline f9c0ad9. [Contract](../specs/retro-v13-planes.md) · [Evidence](../verification/retro-v13-planes.md). Design returned 978a36cc and approved 9fb63241 after binding decisions. See DC-236–238. Returned 8c20f0cd, ef94e154 and 75ca4a70. Approved c18920f9 and script 60f2b948. v13A passed after updating schema and inventory checks. Next V14.

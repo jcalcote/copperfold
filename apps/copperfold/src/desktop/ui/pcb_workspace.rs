@@ -765,6 +765,7 @@ impl DesktopApp {
             let mut cancel = false;
             let dialog = surface::dialog(ctx, "split-plane").show(ctx, |ui| {
                 ui.heading("Split Plane");
+                ui.label("Changing net may disconnect pads. Check airwires after rebuilding.");
                 ui.label(s.pcb.board.title(layer));
                 egui::ComboBox::from_label("Connect to Net")
                     .selected_text(fixed::label(s, Some(net)))

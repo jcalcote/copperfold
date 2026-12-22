@@ -154,13 +154,32 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
             });
             ui.end_row();
         }
+        use eda_model::pcb::SameNet;
+        ui.label("Pour over same net");
+        ui.horizontal(|ui| {
+            if z.same_net.is_none() {
+                ui.label("Legacy");
+            }
+            for (label, mode) in [
+                ("None", SameNet::None),
+                ("Polygons Only", SameNet::PolygonsOnly),
+                ("All", SameNet::All),
+            ] {
+                ui.selectable_value(&mut z.same_net, Some(mode), label);
+            }
+        });
+        ui.end_row();
         ui.label("Islands");
         ui.checkbox(&mut z.remove_dead, "Remove dead copper");
         ui.end_row();
-        if !z.remove_dead {
+        if z.same_net.is_some() || !z.remove_dead {
             let scale = (NATIVE_PER_MM as f64).powi(2);
             let mut v = z.min_area as f64 / scale;
-            ui.label("Minimum dead area");
+            ui.label(if z.same_net.is_some() {
+                "Minimum area"
+            } else {
+                "Minimum dead area"
+            });
             if ui
                 .add(
                     egui::DragValue::new(&mut v)
@@ -390,6 +409,18 @@ impl DesktopApp {
         if drag && !selected && !ctrl {
             return false;
         }
+        if !drag && ui.input(|i| i.modifiers.shift) {
+            if self.selection.contains(z.id) {
+                self.selection.ids.retain(|id| *id != z.id);
+            } else {
+                self.selection.ids.push(z.id);
+            }
+            self.status = format!(
+                "{} selected · Polygon Actions uses the first selection as base",
+                self.selection.ids.len()
+            );
+            return true;
+        }
         self.selection.replace(Some(z.id));
         self.status = format!(
             "{} · Drag body or vertex · Ctrl+edge inserts · Double-click for Properties",
@@ -410,7 +441,7 @@ impl DesktopApp {
                 .outline
                 .insert(i + 1, v.native(pos, self.grid));
             self.polygons.editing = true;
-            self.polygons.vertex = drag.then_some(i + 1);
+            self.polygons.vertex = Some(i + 1);
             self.status = "Drag new corner · Right-click finishes · Esc cancels".into();
         } else if drag {
             self.polygons = Manager::selected(z, self.revision);
@@ -492,6 +523,114 @@ impl DesktopApp {
                 };
                 ui.close();
             }
+        }
+    }
+    pub(super) fn split_menu(&mut self, ui: &mut egui::Ui) {
+        for (name, current) in [
+            ("Rebuild Split Planes on Current Layer", true),
+            ("Rebuild Split Planes on All Layers", false),
+        ] {
+            if ui.button(name).clicked()
+                && let Some(s) = &self.state
+            {
+                ui.close();
+                let mask = s
+                    .pcb
+                    .board
+                    .stack
+                    .iter()
+                    .filter(|r| r.plane.is_some() && (!current || r.layer == self.layer))
+                    .fold(0, |m, r| m | r.layer.bit());
+                if mask == 0 {
+                    self.status = "No assigned plane in this scope".into();
+                    return;
+                }
+                let before = eda_engine::pours::fill(s);
+                eda_engine::pours::invalidate();
+                let after = eda_engine::pours::fill(s);
+                self.ratsnest = ratsnest(s);
+                let checked = after.iter().filter(|i| i.bit & mask != 0);
+                let rebuilt = checked.clone().fold(0, |bits, i| bits | i.bit);
+                self.status = if rebuilt != mask || checked.clone().any(|i| i.triangles.is_empty())
+                {
+                    "Rebuild needs review · empty or undrawable plane"
+                } else if before
+                    .iter()
+                    .filter(|i| i.bit & mask != 0)
+                    .map(|i| (&i.polygon, &i.contours))
+                    .eq(checked.map(|i| (&i.polygon, &i.contours)))
+                {
+                    "Split planes rebuilt · copper already current"
+                } else {
+                    "Split planes rebuilt · check airwires"
+                }
+                .into();
+            }
+        }
+    }
+    pub(super) fn split_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.state else { return };
+        let fills = eda_engine::pours::fill(s);
+        let mut activate = None;
+        let pads: HashSet<_> = s.pcb.terminal_pad_ids().collect();
+        for row in s.pcb.board.stack.iter().filter(|r| r.plane.is_some()) {
+            ui.heading(s.pcb.board.title(row.layer));
+            let parent = eda_engine::pours::plane_id(s.pcb.board.id, row.layer.bit());
+            let regions = std::iter::once((parent, row.plane.unwrap(), "Parent")).chain(
+                s.pcb
+                    .board
+                    .pours
+                    .polygons
+                    .iter()
+                    .filter_map(|z| match z.zone {
+                        Zone::Pour(net) if !z.shelved && z.layer == row.layer => {
+                            Some((z.id, net, z.name.as_str()))
+                        }
+                        _ => None,
+                    }),
+            );
+            for (id, net, name) in regions {
+                let selected = self.selection.single() == Some(id);
+                let contacts: HashSet<_> = fills
+                    .iter()
+                    .filter(|i| i.polygon == id)
+                    .flat_map(|i| i.contacts.intersection(&pads))
+                    .collect();
+                let response = ui.selectable_label(
+                    selected,
+                    format!(
+                        "{} · {} · {} pads",
+                        name,
+                        fixed::label(s, Some(net)),
+                        contacts.len()
+                    ),
+                );
+                if response.clicked() {
+                    activate = Some(row.layer);
+                    self.selection.replace(Some(id));
+                }
+                if selected {
+                    for pad in s.pcb.pads.iter().filter(|p| contacts.contains(&p.id)) {
+                        if let Some(c) = s.pcb.components.iter().find(|c| c.id == pad.component_id)
+                        {
+                            ui.label(format!("{}-{}", c.designator, pad.number));
+                        }
+                    }
+                }
+                if response.double_clicked() || selected && ui.button("Properties…").clicked() {
+                    if id == parent {
+                        if let Some(r) = self.revision {
+                            self.pcb_ui.plane = Some((row.layer, net, r));
+                        }
+                    } else if let Some(z) = s.pcb.board.pours.polygons.iter().find(|z| z.id == id) {
+                        self.polygons = Manager::selected(z, self.revision);
+                        self.polygons.open = true;
+                    }
+                }
+            }
+        }
+        if let Some(layer) = activate {
+            self.activate_layer(layer);
         }
     }
     fn repour(&mut self) {
@@ -609,16 +748,22 @@ impl DesktopApp {
         let mut open = true;
         let mut action = "";
         let manager = &mut self.polygons;
-        surface::tool("Polygon Manager").vscroll(true)
+        surface::tool("Polygon Manager")
+            .vscroll(true)
             .open(&mut open)
             .default_width(460.)
-            .default_height((ctx.content_rect().height()-120.).clamp(260.,680.))
+            .default_height((ctx.content_rect().height() - 120.).clamp(260., 680.))
             .resizable(true)
             .show(ctx, |ui| {
                 let all = &s.pcb.board.pours.polygons;
                 let fills = eda_engine::pours::fill(s);
-                if ui.add_enabled(manager.original == manager.draft,
-                    egui::Button::new("Review islands, order and via fields…")).clicked() {
+                if ui
+                    .add_enabled(
+                        manager.original == manager.draft,
+                        egui::Button::new("Review islands, order and via fields…"),
+                    )
+                    .clicked()
+                {
                     action = "review";
                 }
 
@@ -633,9 +778,17 @@ impl DesktopApp {
                         action = "repour";
                     }
                 });
-                ui.add(egui::Label::new(egui::RichText::new(
-                    if manager.warning.is_empty() { " " } else { &manager.warning }
-                ).color(Color32::LIGHT_RED)).truncate());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(if manager.warning.is_empty() {
+                            " "
+                        } else {
+                            &manager.warning
+                        })
+                        .color(Color32::LIGHT_RED),
+                    )
+                    .truncate(),
+                );
                 if manager.draft.is_none() && all.is_empty() {
                     ui.label("Use Place → Polygon Pour to draw an outline.");
                 }
@@ -682,8 +835,10 @@ impl DesktopApp {
                                 .clicked()
                             {
                                 if manager.original != manager.draft {
-                                    manager.warning = "Apply or Cancel your changes before selecting another row".into();
-                                    continue
+                                    manager.warning =
+                                        "Apply or Cancel your changes before selecting another row"
+                                            .into();
+                                    continue;
                                 }
                                 manager.revision = self.revision;
                                 manager.warning.clear();
@@ -722,13 +877,27 @@ impl DesktopApp {
                             action = "cancel";
                         }
                     });
+                    if manager.original.as_ref().is_some_and(|o| o.zone != z.zone) {
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            "Changing net may disconnect pads. Check airwires after rebuilding.",
+                        );
+                    }
                     settings(ui, z, s);
                     if let Some(error) = z.pattern_error() {
                         ui.colored_label(Color32::LIGHT_RED, error);
-                    } else if z.pattern.mode == PourMode::Hatched && z.pattern.track_width >= z.pattern.grid_size {
-                        ui.label("Tracks meet or overlap. Min Prim Length still filters each span.");
+                    } else if z.pattern.mode == PourMode::Hatched
+                        && z.pattern.track_width >= z.pattern.grid_size
+                    {
+                        ui.label(
+                            "Tracks meet or overlap. Min Prim Length still filters each span.",
+                        );
                     } else if z.pattern.mode != PourMode::Solid && z.remove_dead {
-                        ui.label("Remove dead copper hides any outline or mesh without a same-net contact.");
+                        ui.label(if z.same_net.is_some() {
+                            "Remove dead copper hides islands without a path to a pad."
+                        } else {
+                            "Legacy removal requires a same-net contact."
+                        });
                     }
                 }
             });
@@ -863,6 +1032,10 @@ impl DesktopApp {
                             );
                             self.route_actions(ui, Some(hit));
                         }
+                    }
+                    if self.polygons.context.is_none() && let Some(pos)=self.selection.wire_context && eda_engine::pours::plane_at(s,self.layer,v.native(pos,0.)).is_some(){
+                        let id=eda_engine::pours::plane_id(s.pcb.board.id,self.layer.bit());
+                        ui.menu_button("Polygon Actions",|ui|self.copper_button(ui,copper::Mode::Inspect,"Review Islands…",Some(id)));
                     }
                     self.cutout_actions(ui);
                     ui.menu_button("Place", |ui| {
@@ -1027,10 +1200,14 @@ impl DesktopApp {
                     .position(|&q| v.screen(q).distance(pos) < 9.);
                 if key(egui::Key::Delete)
                     && n > 3
-                    && m.vertex.is_none()
-                    && let Some(i) = corner
+                    && let Some(i) = m.vertex.or(corner)
                 {
                     z.outline.remove(i);
+                    m.vertex = None;
+                } else if r.clicked() && m.vertex.is_some() {
+                    if let (Some(i), Some(at)) = (m.vertex.take(), cursor) {
+                        z.outline[i] = at;
+                    }
                 } else if r.clicked()
                     && corner.is_none()
                     && let Some(at) = cursor
@@ -1042,6 +1219,9 @@ impl DesktopApp {
                     })
                 {
                     z.outline.insert(i + 1, at);
+                    if ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
+                        m.vertex = Some(i + 1);
+                    }
                 }
             }
             if r.drag_started()
@@ -1097,9 +1277,13 @@ impl DesktopApp {
         for layer in stack::paint_order(s, options) {
             let bit = layer.bit();
             for island in fills.iter().filter(|i| i.bit == bit) {
-                let color = options
-                    .color(layer, options.net_color(layer, Some(island.net)))
-                    .gamma_multiply(0.54);
+                let color = if self.selection.contains(island.polygon) && layer == self.layer {
+                    Color32::GOLD.gamma_multiply(0.72)
+                } else {
+                    options
+                        .color(layer, options.net_color(layer, Some(island.net)))
+                        .gamma_multiply(0.54)
+                };
                 let mut mesh = egui::Mesh::default();
                 for &[x, y] in island.contours.iter().flatten() {
                     mesh.colored_vertex(
@@ -1120,7 +1304,7 @@ impl DesktopApp {
                 .iter()
                 .filter(|z| !z.shelved && z.layer == layer)
             {
-                let color = if self.selection.single() == Some(z.id) && z.layer == self.layer {
+                let color = if self.selection.contains(z.id) && z.layer == self.layer {
                     for &a in &z.outline {
                         p.circle_filled(v.screen(a), 4., Color32::YELLOW);
                     }

@@ -190,6 +190,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
                 "island stagger area",
             ),
             (
+                "stitch_grid",
+                json!({"polygon":id,"pitch_um":dim,"island":{"type":["integer","null"],"minimum":0},"area":{"type":"array","maxItems":512,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}},"stagger":flag,"x_um":{"type":"integer","minimum":0},"y_um":{"type":"integer","minimum":0},"clearance_um":{"type":"integer","minimum":0},"locked":flag}),
+                "island stagger area",
+            ),
+            (
+                "shield_edges",
+                json!({"signal":id,"net":id,"offset_um":dim,"pitch_um":dim,"paired":flag,"selected":{"type":"array","items":id},"clearance_um":{"type":"integer","minimum":0},"locked":flag}),
+                "selected",
+            ),
+            (
                 "shield",
                 json!({"signal":id,"net":id,"offset_um":dim,"pitch_um":dim,"paired":flag}),
                 "paired",
@@ -892,7 +902,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
         ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
         ("eda.pcb_set_stack","Set ordered stack from top to bottom. Rows: layer (top_copper, inner_1 through inner_62, bottom_copper), name, copper_um, dielectric_um (below, zero on bottom), material, dk_milli, optional plane net UUID.",vec!["expected_revision","stack"]),
-        ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
+        ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional same_net uses none/all/polygons_only. Omission retains prior intent or defaults to polygons_only on creation. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
         ("eda.pcb_set_via_drills","Change the drill size of a group of vias while retaining every copper diameter.",vec!["expected_revision","via_ids","drill","unit"]),

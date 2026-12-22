@@ -34,6 +34,31 @@ pub enum Action {
         polygons: Vec<Id>,
         shelved: bool,
     },
+    StitchGrid {
+        polygon: Id,
+        #[serde(default)]
+        island: Option<usize>,
+        #[serde(default)]
+        area: Vec<Point>,
+        pitch_um: u32,
+        #[serde(default)]
+        stagger: bool,
+        x_um: u32,
+        y_um: u32,
+        clearance_um: u32,
+        locked: bool,
+    },
+    ShieldEdges {
+        signal: Id,
+        net: Id,
+        pitch_um: u32,
+        offset_um: u32,
+        paired: bool,
+        #[serde(default)]
+        selected: Vec<Id>,
+        clearance_um: u32,
+        locked: bool,
+    },
     Stitch {
         polygon: Id,
         #[serde(default)]
@@ -67,37 +92,10 @@ pub struct Status {
 pub fn report(s: &ProjectState) -> Vec<Status> {
     let islands = fill(s);
     let shapes = geometry::copper(s);
-    let pads: HashSet<_> = s
-        .pcb
-        .pads
-        .iter()
-        .map(|p| p.id)
-        .chain(
-            s.pcb
-                .board
-                .primitives
-                .iter()
-                .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
-                .map(|p| p.id),
-        )
-        .collect();
     let mut connected = HashSet::new();
     for n in islands.iter().map(|i| i.net).collect::<HashSet<_>>() {
-        let members: Vec<_> = shapes.iter().filter(|a| a.net_id == Some(n)).collect();
-        let ids = groups(s, &members);
-        let good: HashSet<_> = members
-            .iter()
-            .zip(&ids)
-            .filter(|(a, _)| pads.contains(&a.object_id))
-            .map(|(_, id)| *id)
-            .collect();
-        connected.extend(
-            members
-                .iter()
-                .zip(ids)
-                .filter(|(_, id)| good.contains(id))
-                .map(|(a, _)| a.object_id),
-        );
+        let members: Vec<_> = shapes.iter().filter(|c| c.net_id == Some(n)).collect();
+        connected.extend(reachable(s, &members, n, &islands));
     }
     islands
         .iter()
@@ -205,10 +203,15 @@ fn boolean(s: &mut ProjectState, base: Id, other: Id, combine: bool) -> Result<V
     Ok(ids)
 }
 fn reorder(zones: &mut [Polygon], id: Id, raise: bool) -> Result<Vec<Id>> {
+    let layer = zones
+        .iter()
+        .find(|z| z.id == id)
+        .ok_or(fail("Choose a pour"))?
+        .layer;
     let mut order: Vec<_> = zones
         .iter()
         .enumerate()
-        .filter(|(_, z)| matches!(z.zone, Zone::Pour(_)))
+        .filter(|(_, z)| z.layer == layer && matches!(z.zone, Zone::Pour(_)))
         .map(|(i, _)| i)
         .collect();
     order.sort_by_key(|&i| std::cmp::Reverse(zones[i].priority));
@@ -230,7 +233,12 @@ fn reorder(zones: &mut [Polygon], id: Id, raise: bool) -> Result<Vec<Id>> {
     Ok(order.iter().map(|&i| zones[i].id).collect())
 }
 const LIMIT: usize = 16384;
-fn grid(outline: &[Vec<P>], pitch: i64, stagger: bool) -> Result<Vec<Point>> {
+fn grid(
+    outline: &[Vec<P>],
+    pitch: i64,
+    stagger: bool,
+    origin: Option<(i64, i64)>,
+) -> Result<Vec<Point>> {
     let first = &outline[0];
     let bounds = |f: fn(&P) -> f64| {
         first
@@ -247,6 +255,7 @@ fn grid(outline: &[Vec<P>], pitch: i64, stagger: bool) -> Result<Vec<Point>> {
     if rows.saturating_mul(cols) > LIMIT {
         return Err(fail("Increase pitch or choose a smaller polygon"));
     }
+    let (dx, dy) = origin.unwrap_or((pitch / 2, pitch / 2));
     let mut pts = vec![];
     for j in 0..rows {
         for i in 0..cols {
@@ -254,11 +263,11 @@ fn grid(outline: &[Vec<P>], pitch: i64, stagger: bool) -> Result<Vec<Point>> {
                 x.round() as i64
                     + i as i64 * pitch
                     + if stagger && j % 2 == 1 {
-                        pitch
+                        dx + pitch - pitch / 2
                     } else {
-                        pitch / 2
+                        dx
                     },
-                y.round() as i64 + j as i64 * pitch + pitch / 2,
+                y.round() as i64 + j as i64 * pitch + dy,
             ))
         }
     }
@@ -271,6 +280,7 @@ fn fences(
     pitch: i64,
     offset: i64,
     paired: bool,
+    edges: Option<(&[Id], i64)>,
 ) -> Result<Vec<Point>> {
     let nets = if paired {
         s.pcb
@@ -301,11 +311,28 @@ fn fences(
         .pcb
         .tracks
         .iter()
-        .filter(|t| nets.contains(&t.net_id))
+        .filter(|t| {
+            nets.contains(&t.net_id)
+                && edges.is_none_or(|(selected, _)| selected.is_empty() || selected.contains(&t.id))
+        })
         .collect();
     if nets.iter().any(|n| !runs.iter().any(|t| t.net_id == *n)) {
         return Err(fail("Route each selected signal first"));
     }
+    let (pitch, offset) = if let Some((selected, diameter)) = edges {
+        if !selected.is_empty() && runs.len() != selected.len() {
+            return Err(fail("Select only tracks of the chosen route"));
+        }
+        if runs.iter().any(|t| t.width != runs[0].width) {
+            return Err(fail("Select tracks with equal width for edge spacing"));
+        }
+        (
+            pitch + diameter,
+            offset + (diameter + runs[0].width + 1) / 2,
+        )
+    } else {
+        (pitch, offset)
+    };
     let mut pts = vec![];
     for t in &runs {
         for w in t.vertices.windows(2) {
@@ -316,38 +343,61 @@ fn fences(
             if len == 0. {
                 continue;
             }
-            let count = (len / pitch as f64).ceil() as usize;
+            let count = if edges.is_some() {
+                (len / pitch as f64).floor()
+            } else {
+                (len / pitch as f64).ceil()
+            } as usize;
             if pts.len() + 2 * (count + 1) > LIMIT {
                 return Err(fail("Increase shielding pitch"));
             }
             for j in 0..=count {
-                let f = j as f64 / count as f64;
+                let f = if edges.is_some() {
+                    j as f64 * pitch as f64 / len
+                } else {
+                    j as f64 / count as f64
+                };
                 let center = P {
                     x: a.x + f * dx,
                     y: a.y + f * dy,
                 };
+                // The nearest point on the mate determines the inside
+                // normal even when the lanes are farther apart than two
+                // offsets. Opposite equidistant mates have no unique outside.
+                let mut nearest = f64::INFINITY;
+                let mut inside = 0.;
+                if paired {
+                    for segment in runs
+                        .iter()
+                        .filter(|o| o.net_id != t.net_id && o.layer == t.layer)
+                        .flat_map(|o| o.vertices.windows(2))
+                    {
+                        let p = geometry::closest(center, segment[0].into(), segment[1].into());
+                        let (x, y) = (p.x - center.x, p.y - center.y);
+                        let distance = x.hypot(y);
+                        let cross = (dx * y - dy * x) / len;
+                        let side = if cross.abs() < 1. { 0. } else { cross.signum() };
+                        if distance < nearest - 1. {
+                            nearest = distance;
+                            inside = side;
+                        } else if distance <= nearest + 1. && side != inside {
+                            inside = 0.;
+                        }
+                    }
+                    if inside == 0. {
+                        return Err(fail(
+                            "Cannot identify the outside of the pair on this layer",
+                        ));
+                    }
+                }
                 for sign in [-1., 1.] {
+                    if sign == inside {
+                        continue;
+                    }
                     let at = P {
                         x: center.x - sign * dy * offset as f64 / len,
                         y: center.y + sign * dx * offset as f64 / len,
                     };
-                    // Reject the inside row when the offset points toward the mate.
-                    if paired
-                        && runs
-                            .iter()
-                            .filter(|o| o.net_id != t.net_id && o.layer == t.layer)
-                            .any(|o| {
-                                o.vertices.windows(2).any(|v| {
-                                    let seg = Shape::Capsule(v[0].into(), v[1].into(), 0.);
-                                    let d = geometry::separation(seg, Shape::Circle(center, 0.));
-                                    d < 2. * offset as f64
-                                        && geometry::separation(seg, Shape::Circle(at, 0.)).powi(2)
-                                            < d * d + (offset as f64).powi(2) - 2. * offset as f64
-                                })
-                            })
-                    {
-                        continue;
-                    }
                     pts.push(Point::new(at.x.round() as i64, at.y.round() as i64))
                 }
             }
@@ -401,8 +451,48 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
     let b = &s.pcb.board;
     let copper = fill(s);
     let mut boundary = None;
+    let (origin, edges, margin, locked) = match action {
+        Action::StitchGrid {
+            x_um,
+            y_um,
+            clearance_um,
+            locked,
+            ..
+        } => (
+            Some((native_um(*x_um), native_um(*y_um))),
+            None,
+            native_um(*clearance_um),
+            *locked,
+        ),
+        Action::ShieldEdges {
+            net,
+            selected,
+            clearance_um,
+            locked,
+            ..
+        } => {
+            let rules = physical::settings(s, *net, b.mask());
+            let diameter =
+                via::size(&rules, rules.default_track_width, via::SizeMode::Preferred)?.0;
+            (
+                None,
+                Some((selected.as_slice(), diameter)),
+                native_um(*clearance_um),
+                *locked,
+            )
+        }
+        _ => (None, None, 0, false),
+    };
     let (net, points, source, required) = match *action {
-        Action::Stitch {
+        Action::StitchGrid {
+            polygon,
+            island,
+            ref area,
+            pitch_um,
+            stagger,
+            ..
+        }
+        | Action::Stitch {
             polygon,
             island,
             ref area,
@@ -426,17 +516,23 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
                 .filter(|(j, i)| i.polygon == polygon && island.is_none_or(|k| k == *j))
             {
                 net = Some(i.net);
-                if !area.is_empty() {
-                    let region = vec![area.iter().copied().map(P::from).collect::<Vec<_>>()];
+                if !area.is_empty() || origin.is_some() {
+                    let region = vec![
+                        if area.is_empty() { &b.outline } else { area }
+                            .iter()
+                            .copied()
+                            .map(P::from)
+                            .collect::<Vec<_>>(),
+                    ];
                     points.extend(
-                        grid(&region, native_um(pitch_um), stagger)?
+                        grid(&region, native_um(pitch_um), stagger, origin)?
                             .into_iter()
                             .map(|p| (p, island)),
                     );
                     boundary = Some(region);
                     break;
                 }
-                for pt in grid(&i.outline(), native_um(pitch_um), stagger)? {
+                for pt in grid(&i.outline(), native_um(pitch_um), stagger, None)? {
                     if points.len() >= LIMIT {
                         return Err(fail("Too many grid points"));
                     }
@@ -452,7 +548,15 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
                 2,
             )
         }
-        Action::Shield {
+        Action::ShieldEdges {
+            signal,
+            net,
+            pitch_um,
+            offset_um,
+            paired,
+            ..
+        }
+        | Action::Shield {
             signal,
             net,
             pitch_um,
@@ -467,6 +571,7 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
                 native_um(pitch_um),
                 native_um(offset_um),
                 paired,
+                edges,
             )?
             .into_iter()
             .map(|p| (p, None))
@@ -478,27 +583,103 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
     };
     let rules = physical::settings(s, net, b.mask());
     let (diameter, drill) = via::size(&rules, rules.default_track_width, via::SizeMode::Preferred)?;
+    via::validate_span(s, b.mask(), &rules, diameter, drill)?;
+    if b.via_type(3)
+        .is_some_and(|ty| ty.lands_um.iter().any(|(_, d)| native_um(*d) != diameter))
+    {
+        return Err(fail("Via fields require a uniform through-via diameter"));
+    }
+    if let Action::StitchGrid { pitch_um, .. } | Action::Stitch { pitch_um, .. } = action
+        && native_um(*pitch_um) < diameter
+    {
+        return Err(fail("Grid must be at least the via diameter"));
+    }
+    let planes: HashSet<_> = b
+        .stack
+        .iter()
+        .filter(|l| l.plane.is_some())
+        .map(|l| l.layer.bit())
+        .collect();
+    let fixed: Vec<_> = b
+        .fixed_copper
+        .iter()
+        .filter(|f| f.net_id == Some(net))
+        .map(|f| (f.bit(), crate::fixed_copper::outline(f)))
+        .collect();
     let outlines: Vec<_> = copper.iter().map(Island::outline).collect();
     let shapes = geometry::copper(s);
     let mut ids = vec![];
     let candidates = points.len();
     let spacing = diameter.max(drill + rules.hole_clearance.unwrap_or(0));
+    let mut holes = Vec::new();
+    if rules.hole_clearance.is_some() {
+        let art = crate::artwork::placed(s);
+        holes.extend(
+            shapes
+                .iter()
+                .filter_map(|c| c.drill.map(|(p, r)| art.bore(c.object_id, p, r))),
+        );
+        holes.extend(
+            geometry::nonplated_holes(s)
+                .into_iter()
+                .map(|h| Shape::Circle(h.position.into(), h.diameter as f64 / 2.)),
+        );
+    }
     let tented = b.via_tenting;
+    let board_ring: Vec<P> = b.outline.iter().copied().map(P::from).collect();
     for (pt, index) in points {
         let circle = Shape::Circle(pt.into(), diameter as f64 / 2.);
+        let (inside, gap) = geometry::board_distance(circle, &board_ring);
+        if !inside || gap < rules.board_edge_clearance as f64 {
+            continue;
+        }
         if boundary.as_ref().is_some_and(|a| {
-            !contained(circle, a)
-                || !copper
-                    .iter()
-                    .zip(&outlines)
-                    .any(|(i, o)| Some(i.polygon) == source && contained(circle, o))
+            !contained(
+                Shape::Circle(pt.into(), diameter as f64 / 2. + margin as f64),
+                a,
+            ) || !copper
+                .iter()
+                .zip(&outlines)
+                .any(|(i, o)| Some(i.polygon) == source && contained(circle, o))
         }) {
             continue;
         }
         if index.is_some_and(|j| !contained(circle, &outlines[j])) {
             continue;
         }
+        let via = Copper {
+            object_id: Id::nil(),
+            net_id: Some(net),
+            layers: b.mask(),
+            shape: circle,
+            drill: Some((pt.into(), drill as f64 / 2.)),
+            clearance: 0,
+        };
+        if let Some(clearance) = rules.hole_clearance
+            && holes.iter().any(|hole| {
+                geometry::separation(*hole, Shape::Circle(pt.into(), drill as f64 / 2.))
+                    < clearance as f64
+            })
+        {
+            continue;
+        }
+        if crate::keepout::blocks_via(s, circle) || crate::fixed_copper::obstructs(s, via, &rules) {
+            continue;
+        }
+        if copper.iter().zip(&outlines).any(|(i, o)| {
+            i.net != net
+                && !planes.contains(&i.bit)
+                && within(circle, o, rules.copper_clearance as f64)
+        }) {
+            continue;
+        }
         let mut layers = 0u64;
+        for (bit, ring) in &fixed {
+            let (inside, gap) = geometry::board_distance(circle, ring);
+            if inside && gap > 0. {
+                layers |= *bit;
+            }
+        }
         for (i, outline) in copper.iter().zip(&outlines) {
             if i.net == net && contained(circle, outline) {
                 layers |= i.bit
@@ -508,26 +689,42 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
             continue;
         }
         if shapes.iter().any(|c| {
-            geometry::separation(c.shape, circle)
-                <= if c.net_id == Some(net) {
-                    0.
-                } else {
-                    physical::object_gap(
-                        &s.pcb,
-                        Some(net),
-                        c.net_id,
-                        c.layers,
-                        rules.copper_clearance,
-                        || [physical::VIA, physical::kind(&s.pcb, c)],
-                    )
-                    .0
-                    .max(c.clearance) as f64
-                }
+            let distance = geometry::separation(c.shape, circle);
+            distance <= 0.
+                || distance < checks::planning::via_gap(s, &via, c) as f64
+                || distance
+                    < if c.net_id == Some(net) {
+                        margin as f64
+                    } else {
+                        physical::object_gap(
+                            &s.pcb,
+                            Some(net),
+                            c.net_id,
+                            c.layers,
+                            rules.copper_clearance,
+                            || [physical::VIA, physical::kind(&s.pcb, c)],
+                        )
+                        .0
+                        .max(c.clearance) as f64
+                    }
         }) {
             continue;
         }
-        if s.pcb.vias.iter().any(|v| {
-            ((v.position.x - pt.x) as f64).hypot((v.position.y - pt.y) as f64) < spacing as f64
+        if s.pcb.vias[before.pcb.vias.len()..].iter().any(|v| {
+            ((v.position.x - pt.x) as f64).hypot((v.position.y - pt.y) as f64)
+                < spacing.max(diameter + margin).max(
+                    diameter
+                        + checks::planning::via_gap(
+                            s,
+                            &via,
+                            &Copper {
+                                object_id: v.id,
+                                net_id: Some(v.net_id),
+                                shape: Shape::Circle(v.position.into(), v.diameter as f64 / 2.),
+                                ..via
+                            },
+                        ),
+                ) as f64
         }) {
             continue;
         }
@@ -544,7 +741,7 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
             net_id: net,
             layer_mask: 3,
             tented,
-            locked: false,
+            locked,
             testpoints: [false; 4],
         });
         ids.push(id);
@@ -560,6 +757,12 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
     for id in &ids {
         let mut layers = 0u64;
         let mut anchored = source.is_none();
+        let v = s.pcb.vias.iter().find(|v| v.id == *id).unwrap();
+        for (bit, ring) in &fixed {
+            if geometry::inside_polygon(v.position.into(), ring) {
+                layers |= *bit;
+            }
+        }
         for i in after
             .iter()
             .filter(|i| i.net == net && i.contacts.contains(id))
@@ -629,6 +832,16 @@ fn run(s: &mut ProjectState, action: &Action) -> Result<Summary> {
             }
             if !crate::board_shape::valid_outline(&points) {
                 return Err(fail("Island boundary is below grid resolution"));
+            }
+            let rounded = ring(&points);
+            if islands.iter().enumerate().any(|(k, other)| {
+                k != *index
+                    && other.bit == i.bit
+                    && !rounded
+                        .overlay(&other.contours, Intersect, FillRule::NonZero)
+                        .is_empty()
+            }) {
+                return Err(fail("Rounded cutout would clip another island"));
             }
             let mut z = Polygon::new(layer, Zone::Cutout, points);
             z.name = "Island cutout".into();

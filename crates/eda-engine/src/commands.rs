@@ -4312,7 +4312,16 @@ fn apply_reporting(
             }
             Ok((vec![state.pcb.board.id], docs, vec![]))
         }
-        Command::SetPolygons { polygons } => {
+        Command::SetPolygons { mut polygons } => {
+            for z in &mut polygons {
+                if z.same_net.is_none() && matches!(z.zone, eda_model::pcb::Zone::Pour(_)) {
+                    z.same_net = match state.pcb.board.pours.polygons.iter().find(|p| p.id == z.id)
+                    {
+                        Some(old) => old.same_net.clone(),
+                        None => Some(eda_model::pcb::SameNet::PolygonsOnly),
+                    };
+                }
+            }
             if !crate::pours::valid_references(&state.pcb, &polygons) {
                 return Err(EngineError::InvalidGeometry);
             }

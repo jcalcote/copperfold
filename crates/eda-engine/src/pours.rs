@@ -113,6 +113,37 @@ pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
         result
     })
 }
+/// A clear Gerber contour cuts through every previously painted region.
+/// Merge overlapping dark regions before assigning film polarity, while
+/// retaining separate source contours for editing and diagnostics.
+pub(crate) fn film(s: &ProjectState, bit: u64) -> Areas {
+    let fills = fill(s);
+    let mut areas: Areas = fills
+        .iter()
+        .filter(|i| i.bit == bit)
+        .map(|i| i.contours.clone())
+        .collect();
+    if areas.len() > 1
+        && s.pcb.board.pours.polygons.iter().any(|z| {
+            z.bit() == bit
+                && !z.shelved
+                && matches!(
+                    z.same_net,
+                    Some(eda_model::pcb::SameNet::All | eda_model::pcb::SameNet::PolygonsOnly)
+                )
+                && fills.iter().any(|i| {
+                    i.polygon == z.id
+                        && fills
+                            .iter()
+                            .any(|j| j.bit == bit && j.net == i.net && j.polygon != i.polygon)
+                })
+        })
+    {
+        let last = areas.pop().unwrap();
+        return last.overlay(&areas, Union, FillRule::NonZero);
+    }
+    areas
+}
 pub(crate) fn area(r: &Ring) -> f64 {
     r.iter()
         .zip(r.iter().cycle().skip(1))
@@ -254,7 +285,7 @@ pub(crate) fn valid_references(pcb: &eda_model::Pcb, polygons: &[eda_model::pcb:
             })
         })
 }
-fn plane_id(board: Id, bit: u64) -> Id {
+pub fn plane_id(board: Id, bit: u64) -> Id {
     Id::from_u128(board.as_u128() ^ u128::from(bit))
 }
 
@@ -276,6 +307,7 @@ fn planes(s: &ProjectState) -> Vec<eda_model::pcb::Polygon> {
         .filter_map(|r| {
             let mut z =
                 eda_model::pcb::Polygon::new(r.layer, Zone::Pour(r.plane?), b.outline.clone());
+            z.same_net = None;
             z.id = plane_id(b.id, r.layer.bit());
             z.priority = i32::MIN;
             z.remove_dead = false;
@@ -331,6 +363,84 @@ pub(crate) fn interrupted(s: &ProjectState) -> Vec<(Id, Id, Point, usize, usize)
     out
 }
 fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
+    // A dead contour stops clearing lower priorities, but can itself gain
+    // a connection as a result. Keep evaluating these candidates until the
+    // same contours drop out twice in succession. A mutually blocking pair
+    // can oscillate, so bound the passes and fall back to a deterministic
+    // priority sweep. Preserve stable exclusions, so an oscillation on
+    // another layer cannot reset an already connected component.
+    let mut rejected = std::collections::HashMap::new();
+    let limit = s.pcb.board.pours.polygons.len().saturating_add(2);
+    let last = limit.saturating_mul(2);
+    for pass in 0..=last {
+        if let Some(p) = probes.as_deref_mut() {
+            p.clear();
+        }
+        let sweep = pass >= limit;
+        let mut next = std::collections::HashMap::new();
+        let mut result = build_pass(
+            s,
+            probes.as_deref_mut(),
+            &rejected,
+            &mut next,
+            sweep,
+            pass == last,
+        );
+        if pass == last || !sweep && next == rejected {
+            // If a pathological dependency graph exhausts the sweep,
+            // conservatively omit any remaining unreachable copper.
+            result.retain(|i| {
+                !next
+                    .get(&i.polygon)
+                    .is_some_and(|areas| areas.contains(&i.contours))
+            });
+            return result;
+        }
+        if sweep {
+            if next.is_empty() {
+                return result;
+            }
+            // The sweep only adds exclusions, highest priority first.
+            for (id, areas) in next {
+                rejected.entry(id).or_default().extend(areas);
+            }
+        } else if pass + 1 == limit {
+            // Restart only the sources that are still changing.
+            rejected.retain(|id, areas| next.get(id) == Some(areas));
+        } else {
+            rejected = next;
+        }
+    }
+    unreachable!()
+}
+type Exclusions = std::collections::HashMap<Id, Areas>;
+fn removed(exclusions: &Exclusions, i: &Island) -> bool {
+    exclusions
+        .get(&i.polygon)
+        // A changed overlay extent can shift otherwise identical vertices
+        // below native resolution. Only the obstacle prediction tolerates
+        // this noise. Convergence still requires identical full contours.
+        .is_some_and(|areas| {
+            areas.iter().any(|candidate| {
+                candidate.len() == i.contours.len()
+                    && candidate.iter().zip(&i.contours).all(|(a, b)| {
+                        a.len() == b.len()
+                            && a.iter()
+                                .flatten()
+                                .zip(b.iter().flatten())
+                                .all(|(x, y)| x.round() == y.round())
+                    })
+            })
+        })
+}
+fn build_pass(
+    s: &ProjectState,
+    mut probes: Option<&mut Vec<Probe>>,
+    rejected: &Exclusions,
+    next: &mut Exclusions,
+    sweep: bool,
+    final_pass: bool,
+) -> Vec<Island> {
     let rules = crate::checks::constraints(s);
     let pcb = &s.pcb;
     let all = geometry::copper(s);
@@ -413,9 +523,12 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
     );
     let art = crate::artwork::placed(s);
     let mut result: Vec<Island> = Vec::new();
+    let mut adjacency: Vec<Vec<usize>> = Vec::new();
     for z in &zones {
         let Zone::Pour(net) = z.zone else { continue };
         let bit = z.bit();
+        use eda_model::pcb::SameNet;
+        let avoid = matches!(z.same_net, Some(SameNet::None | SameNet::PolygonsOnly));
         use crate::checks::physical as phys;
         let spacing = |other, kind| {
             phys::object_gap(
@@ -448,9 +561,16 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
             .map(|q| vec![ring(&q.outline)])
             .collect();
         cuts.extend(z.voids.iter().map(|r| vec![ring(r)]));
-        for island in result.iter().filter(|i| i.bit == bit) {
+        for island in result
+            .iter()
+            .filter(|i| i.bit == bit && !removed(rejected, i))
+        {
             let distance = if net == island.net {
-                0.
+                match z.same_net {
+                    Some(SameNet::All | SameNet::PolygonsOnly) => continue,
+                    Some(SameNet::None) => clearance,
+                    None => 0.,
+                }
             } else {
                 spacing(Some(island.net), phys::POLYGON).max(
                     zones
@@ -482,11 +602,12 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                 cuts.push(vec![ring(&k.contour)]);
             }
         }
-        for r in art
-            .regions
-            .iter()
-            .filter(|r| !r.legend && r.bit == bit && r.net != Some(net))
-        {
+        for r in art.regions.iter().filter(|r| {
+            !r.legend
+                && r.bit == bit
+                && (r.net != Some(net)
+                    || avoid && pcb.board.fixed_copper.iter().any(|f| f.id == r.id))
+        }) {
             cuts.extend(offset(
                 &vec![vec![ring(&r.points)]],
                 spacing(r.net, phys::REGION) + r.width as f64 / 2.,
@@ -519,6 +640,10 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                         rules.drill_copper_clearance as f64,
                     )]);
                 }
+                continue;
+            }
+            if avoid && c.drill.is_none() && !pads.contains_key(&c.object_id) {
+                cuts.push(vec![envelope(c.shape, gap.max(clearance))]);
                 continue;
             }
             let relief = owners.get(&c.object_id).and_then(|id| z.relief.get(id));
@@ -647,6 +772,18 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
             body = opened.overlay(&body, Intersect, FillRule::NonZero);
         }
         for contours in body {
+            if sweep
+                && rejected
+                    .get(&z.id)
+                    .is_some_and(|removed| removed.contains(&contours))
+            {
+                continue;
+            }
+            if z.same_net.is_some()
+                && contours.iter().map(area).sum::<f64>().abs() < z.min_area as f64
+            {
+                continue;
+            }
             let outline: Vec<Vec<_>> = contours
                 .iter()
                 .map(|r| r.iter().map(|&[x, y]| P { x, y }).collect())
@@ -701,7 +838,8 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
             for &i in &adjacent {
                 result[i].contacts.clone_from(&contacts);
             }
-            if contacts.is_empty()
+            if z.same_net.is_none()
+                && contacts.is_empty()
                 && (z.remove_dead
                     || contours.iter().map(area).sum::<f64>().abs() < z.min_area as f64)
             {
@@ -716,6 +854,11 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                 coords.extend(r.iter().flatten().copied());
             }
             let triangles = earcutr::earcut(&coords, &holes, 2).unwrap_or_default();
+            let index = result.len();
+            for &other in &adjacent {
+                adjacency[other].push(index);
+            }
+            adjacency.push(adjacent);
             result.push(Island {
                 polygon: z.id,
                 bit,
@@ -726,7 +869,82 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
             });
         }
     }
+    // Complete the component after legacy per-pour retention decisions.
+    // An earlier island may gain its only contact through several neighbors.
+    let mut seen = vec![false; result.len()];
+    for start in 0..result.len() {
+        if seen[start] || adjacency[start].is_empty() {
+            continue;
+        }
+        let mut pending = vec![start];
+        let mut group = vec![];
+        let mut contacts = HashSet::new();
+        while let Some(index) = pending.pop() {
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            pending.extend(&adjacency[index]);
+            contacts.extend(&result[index].contacts);
+            group.push(index);
+        }
+        for index in group {
+            result[index].contacts.clone_from(&contacts);
+        }
+    }
+    // Build connectivity from all surviving areas, including the opposite
+    // foil. Calling fill() here would recurse into this same computation.
+    let mut paths = std::collections::HashMap::new();
+    for z in zones {
+        let Zone::Pour(net) = z.zone else { continue };
+        if z.same_net.is_none() || !z.remove_dead {
+            continue;
+        }
+        let connected = paths.entry(net).or_insert_with(|| {
+            let members: Vec<_> = all.iter().filter(|c| c.net_id == Some(net)).collect();
+            reachable(s, &members, net, &result)
+        });
+        let removed: Areas = result
+            .iter()
+            .filter(|i| i.polygon == z.id && i.contacts.is_disjoint(connected))
+            .map(|i| i.contours.clone())
+            .collect();
+        if !removed.is_empty() {
+            next.insert(z.id, removed);
+            if sweep && !final_pass {
+                break;
+            }
+        }
+    }
     result
+}
+fn reachable(
+    state: &ProjectState,
+    members: &[&Copper],
+    net: Id,
+    islands: &[Island],
+) -> HashSet<Id> {
+    let mut ids: HashSet<_> = state.pcb.terminal_pad_ids().collect();
+    let groups = geometry::copper_groups(members);
+    let mut traces = std::collections::HashMap::<usize, HashSet<Id>>::new();
+    for (c, g) in members.iter().zip(groups) {
+        traces.entry(g).or_default().insert(c.object_id);
+    }
+    let mut sets = crate::fixed_copper::contacts_for(state, members, Some(net), islands);
+    sets.extend(traces.into_values());
+    loop {
+        let before = ids.len();
+        sets.retain(|set| {
+            if set.is_disjoint(&ids) {
+                true
+            } else {
+                ids.extend(set);
+                false
+            }
+        });
+        if before == ids.len() {
+            return ids;
+        }
+    }
 }
 pub fn groups(state: &ProjectState, members: &[&Copper]) -> Vec<usize> {
     let mut groups = geometry::copper_groups(members);

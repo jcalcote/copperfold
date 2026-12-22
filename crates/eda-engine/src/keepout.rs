@@ -178,6 +178,21 @@ impl Boundary {
                 .any(|(&a, &b)| self.blocks(Shape::Capsule(a, b, 0.)))
     }
 }
+pub(crate) fn blocks_via(s: &ProjectState, shape: Shape) -> bool {
+    s.pcb.board.primitives.iter().any(|o| {
+        o.keepout()
+            && o.restrictions[1]
+            && s.pcb.board.expand(o.layers()) != 0
+            && Boundary::new(s, o).blocks(shape)
+    }) || placed(s).iter().any(|k| {
+        k.layers != 0
+            && k.rules.vias
+            && intersects(
+                shape,
+                &k.contour.iter().copied().map(P::from).collect::<Vec<_>>(),
+            )
+    })
+}
 pub(crate) fn blocks_track(s: &ProjectState, shape: Shape, mask: u64) -> bool {
     s.pcb
         .board

@@ -253,3 +253,9 @@ Supply the complete ordered stack and current revision to `eda.pcb_set_stack`. U
 ### V12 lane bundles · 2026-12-22
 
 For `eda.signal_tools` with `spec.action` equal to `route`, `bundle.via_size` selects `minimum`, `preferred` (default) or `maximum` when there is a transition. The transverse offset of the route and the longitudinal position of the transition are separate. See [paired routing](pcb-signals.md) and [path measurement](pcb-timing.md).
+
+### V13 · Pour policy and via spacing · 2026-12-22
+
+Read [polygon behavior](polygon-pours.md) before replacing definitions. The optional polygon field `same_net` accepts `none`, `all` and `polygons_only`. Omission retains an existing policy by ID. A new signal polygon defaults to `polygons_only`.
+
+For `eda.copper_preview` and `eda.copper_tools`, legacy `stitch` and `shield` retain center measurements. Use `stitch_grid` for center pitch with lower-left offsets `x_um` and `y_um`. Use `shield_edges` for edge grid `pitch_um` and track-to-via gap `offset_um`. The optional `selected` array identifies tracks. Both new actions include `clearance_um` and `locked`. Recheck preview coordinates and retain the reviewed revision for apply. Island indices belong only to that revision.

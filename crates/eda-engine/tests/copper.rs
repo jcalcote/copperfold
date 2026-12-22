@@ -203,3 +203,107 @@ fn constrain_stitching_to_an_optional_concave_area() {
         assert!(p.x < u(18000) || p.y < u(8000));
     }
 }
+
+#[test]
+fn lower_left_grid_and_exact_shield_edges() {
+    use eda_model::stack::native_um as u;
+    let s = board();
+    let polygon = s.pcb.board.pours.polygons[0].id;
+    let grid = |pitch_um| Action::StitchGrid {
+        polygon,
+        island: None,
+        area: vec![],
+        pitch_um,
+        stagger: false,
+        x_um: 3000,
+        y_um: 3000,
+        clearance_um: 0,
+        locked: true,
+    };
+    assert!(pours::preview(&s, &grid(599)).is_err());
+    let (stitched, _) = pours::preview(&s, &grid(6000)).unwrap();
+    assert!(stitched.pcb.vias.iter().all(|v| v.locked
+        && (v.position.x - u(3000)) % u(6000) == 0
+        && (v.position.y - u(3000)) % u(6000) == 0));
+    let signal = net(&s, "DATA_P");
+    let track = s.pcb.tracks.iter().find(|t| t.net_id == signal).unwrap();
+    let op = Action::ShieldEdges {
+        signal,
+        net: net(&s, "GND"),
+        pitch_um: 2900,
+        offset_um: 775,
+        paired: false,
+        selected: vec![track.id],
+        clearance_um: 0,
+        locked: false,
+    };
+    let (shielded, _) = pours::preview(&s, &op).unwrap();
+    let vias = &shielded.pcb.vias;
+    assert!(vias.windows(2).any(|w| w[0].position.y == w[1].position.y
+        && (w[0].position.x - w[1].position.x).abs() == u(2900) + w[0].diameter));
+    assert!(
+        vias.iter()
+            .any(|v| track.vertices.windows(2).any(|w| w[0].y == w[1].y
+                && (v.position.y - w[0].y).abs() == u(775) + (v.diameter + track.width + 1) / 2))
+    );
+}
+
+#[test]
+fn existing_drill_excludes_only_its_neighbor() {
+    use eda_model::stack::native_um as u;
+    let mut s = board();
+    let action = stitch(&s);
+    let (baseline, _) = pours::preview(&s, &action).unwrap();
+    let mut obstacle = baseline.pcb.vias[0].clone();
+    obstacle.position.x += u(700);
+    s.pcb.vias.push(obstacle);
+    s.pcb.applied_constraints.push(project::Constraint {
+        id: Id::new_v4(),
+        rule_id: "DRC_HOLE_CLEARANCE".into(),
+        scope_id: s.manifest.id,
+        scope_kind: "project".into(),
+        value: "0.50".into(),
+        unit: "mm".into(),
+    });
+    let (next, _) = pours::preview(&s, &action).unwrap();
+    assert!(
+        next.pcb.vias.iter().skip(1).map(|v| v.position).eq(baseline
+            .pcb
+            .vias
+            .iter()
+            .skip(1)
+            .map(|v| v.position))
+    );
+}
+
+#[test]
+fn shielding_follows_outer_normals_at_wide_separation() {
+    use eda_model::stack::native_um as u;
+    let mut s = board();
+    let signal = net(&s, "DATA_N");
+    for t in &mut s.pcb.tracks {
+        let y = u(if t.net_id == signal { 19000 } else { 13000 });
+        t.vertices = vec![Point::new(u(9000), y), Point::new(u(39000), y)];
+    }
+    let op = Action::ShieldEdges {
+        signal,
+        net: net(&s, "GND"),
+        pitch_um: 2900,
+        offset_um: 775,
+        paired: true,
+        selected: vec![],
+        clearance_um: 0,
+        locked: false,
+    };
+    let (next, _) = pours::preview(&s, &op).unwrap();
+    let rows = next
+        .pcb
+        .vias
+        .iter()
+        .map(|v| v.position.y)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.first().unwrap() < &u(13000) && rows.last().unwrap() > &u(19000));
+    s.pcb.tracks[0].layer = Layer::BottomCopper;
+    assert!(pours::preview(&s, &op).is_err());
+}

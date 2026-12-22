@@ -434,3 +434,7 @@ The optional manifest section `[extension.net_colors]` stores `compare` and `gen
 ### Room movement controls · 2026-12-22
 
 Board/Data field 12 stores optional booleans `locked` and `members_locked` in each placement room. Missing or false leaves that restriction off. Both default to false on older boards. The original per-component lock list and the imported `placement_only` marker are independent. See [ADR 0141](../adr/0141-room-ownership.md).
+
+### V13 · Pour policy · 2026-12-22
+
+[ADR 0142](../adr/0142-pour-policy.md). Board/Data record 40 field 20 contains the complete pour plan as required UTF-8 JSON bytes when any polygon carries an explicit same-net policy. Use one pour field. An absent polygon policy preserves legacy filtering even in a mixed plan. Earlier readers must reject the required field to prevent silent changes to copper.

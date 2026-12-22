@@ -184,6 +184,7 @@ fn same_net_chain_joins_pads_and_pours_without_crossing_layers() {
             mm(4.8, 12.25),
         ],
     );
+    poly.same_net = Some(eda_model::pcb::SameNet::All);
     poly.neck = 0;
     place(
         &mut e,

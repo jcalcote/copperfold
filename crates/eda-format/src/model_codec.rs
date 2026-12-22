@@ -236,7 +236,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -1807,7 +1807,15 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 .iter()
                 .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid);
             fields.push(field(
-                if model.board.pours.polygons.iter().any(|z| z.kicad_thermals) {
+                if model
+                    .board
+                    .pours
+                    .polygons
+                    .iter()
+                    .any(|z| z.same_net.is_some())
+                {
+                    20
+                } else if model.board.pours.polygons.iter().any(|z| z.kicad_thermals) {
                     16
                 } else if model.board.pours.polygons.iter().any(|z| {
                     !z.voids.is_empty()
@@ -2047,8 +2055,8 @@ pub fn decode_pcb_template(doc: &NativeDocument) -> Result<Pcb, FormatError> {
                         .and_then(|row| {
                             row.fields.iter().find(|g| {
                                 g.id == f.id
-                                    || ([3, 8, 15, 16].contains(&f.id)
-                                        && [3, 8, 15, 16].contains(&g.id))
+                                    || ([3, 8, 15, 16, 20].contains(&f.id)
+                                        && [3, 8, 15, 16, 20].contains(&g.id))
                             })
                         })
                         .ok_or_else(unsupported)?;
@@ -2188,7 +2196,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .unwrap_or_default(),
         pours: {
             let mut plan = None;
-            for field in [3, 8, 15, 16] {
+            for field in [3, 8, 15, 16, 20] {
                 if let Some(bytes) = optional(board_rows[0], field, 5)?
                     && plan.replace(bytes).is_some()
                 {
@@ -2368,10 +2376,20 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         && !board_rows[0]
             .fields
             .iter()
-            .any(|f| matches!(f.id, 8 | 15 | 16) && f.required)
+            .any(|f| matches!(f.id, 8 | 15 | 16 | 20) && f.required)
     {
         return Err(FormatError::Invalid(
             "Patterned copper requires a mandatory polygon plan".into(),
+        ));
+    }
+    if board.pours.polygons.iter().any(|z| z.same_net.is_some())
+        && !board_rows[0]
+            .fields
+            .iter()
+            .any(|f| f.id == 20 && f.required)
+    {
+        return Err(FormatError::Invalid(
+            "Same-net policy requires a mandatory polygon plan".into(),
         ));
     }
     if !board.pours.valid(&nets) {

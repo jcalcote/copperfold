@@ -1,0 +1,50 @@
+# V13 · Plane and via field verification
+
+2026-12-22 · Linux · [Contract](../specs/retro-v13-planes.md) · [Release review](../plans/retro-0.5.0.md).
+
+Pre-change copper_reference on Linux. scripts/verify_copper.py with existing example executable verified the split, continuous return, diagonal two-conductor relief, preview locations, 69 vias and ten pad holes.
+
+Before V13. Fresh copper_reference read over stdio MCP had no vias and four pad-connected islands. Areas were 674.78214, 1443.31608, 1443.78250 and 760.30211 mm². Completed copy with 69 vias and three authored outlines had 662.18992, 1443.31608, 1443.78250 and 718.50925 mm². Zero DRC findings on either.
+
+KiCad Dual disposable variants, source moved aside before readback. Grid on F.Cu and In1.Cu, one blind via. Island mode 1 retained copper. Mode 2 at 0.4 mm² persisted 62000124000 native square units. With connect_pads thru_hole_only, reopened Grid had drilled Thermal, surface Direct and via Direct. Hatched 45° fill with 0.25 mm stroke on 1 mm spacing. These are import-state checks only.
+
+Stdio MCP control on f9c0ad9. Pitch 1 µm, identical shield and signal, missing pair and removal of a connected island each refused with identical state and revision. Staggered grid added 39 vias, paired shield added 30. Replaying each at revision zero returned StaleRevision. Removed a 0.088704 mm² contact-free +5V island, reversed and reapplied. The first comparison caught the expected revision increase. Repeated on a clean copy, compared every other PCB field across Undo, Redo and reopen. Revision 5 at save. Four remaining islands, 69 vias and clean DRC.
+
+Baseline X11. Place → Split Plane, Fixed, Start Placement, four points and right-click. Double-click inside the split opened Polygon Manager. Inserted and dragged a top vertex. Saved and read five vertices, angle 45° and four spokes. Test the two-spoke selection separately.
+
+Design returned 978a36cc. G1 separated local land-relative gaps from negative plane semantics. G2 required legacy behavior, independent island controls and layer-local polygon edits. G3 pinned distinct measurement conventions and DC-216 obstacles, excluding linked sets per ADR 0053. G4 restored the exact positive and negative island checks. Independent design recheck approved 9fb63241. See [deferred capabilities](../plans/deferred-capabilities.md) DC-099, 124, 125, 127 and 236–238.
+
+Prior executable against a separate reference copy. In bottom Gerber, one sample per degree at radius 0.68 mm around J1 (5,11) yielded two spans 35–55° and 215–235° for two spokes at 45°, four spans for four, all 360 samples for direct, zero for None. The corresponding chord is about 0.25 mm. Setting split clearance to 0.50 mm left inner_2 clear at x=25 from sampled y=14.01 to 14.49 and copper at 13.95 and 14.52. Re-export of the saved 69-via copy by the original executable reproduced all four copper files and plated drill byte-for-byte.
+
+## First candidate 8c20f0cd
+
+- X11. Place → Split Plane, Fixed, two conductors. Four clicks, right-click, Ctrl+drag upper edge to insert a fifth vertex, right-click. Attached readback confirmed angle 45, two spokes, five vertices and polygons_only. PCB → Split Plane Editor listed GND with J1-E1 and J2-E1 and a DATA_N split with zero pads. Picked GND. Tools → Split Planes → Rebuild Split Planes on Current Layer reported current copper. Properties warned of disconnection. Assigned +5V, undid and saved. Reopened child unchanged.
+- A separate 90.998 mm² GND top rectangle had zero contacts. Tools → Via Stitching / Shielding → Add Stitching to Net showed two sites, 43 skipped and no disconnected islands after preview. Apply connected the rectangle, Ctrl+Z returned to zero vias and no pad path. Ctrl+Y, Save All and fresh readback found two vias, reachable return and clean DRC.
+- On a saved 69-via intermediate board, Tools → Polygon Pours → Islands and Pour Order → Plane inner_2 → row 4. Selected the 0.089 mm² region and checked removal. Ctrl+S during the preview retained five islands and revision zero. After Apply the first multi-call read straddled the edit and was discarded. Save All then reopen gave four pad-connected islands, 69 vias, three outlines, clean DRC. All four copper films and plated drill matched the separately repaired baseline byte for byte.
+- Legacy reader stopped on required Board/Data field 20 after explicit overlap edits. Omitted policy on an existing ID survived MCP replacement for each of none, all and polygons_only. Old 69-via PCB reopened with four identical copper layers and identical drills. Split and thermal plots reproduced all eight baseline files.
+- Center-based legacy commands still gave 39 then 69. With stitch_grid, offsets 3/3 mm, 6 mm staggered pitch and locks, 39 sites. With shield_edges, 0.775 mm gap, 2.9 mm edge grid, paired DATA_N, 26 more. Long runs at y=16.5 and 19.5 mm with centers from x=9.75 in 3.5 mm steps. Preview locations matched applied sites. Gerbonara matched every coordinate in both sets and found copper near each hole on inner_1 and bottom, none on inner_2.
+- DC-216. At y=3.25 mm, four candidate columns 3.25, 9.25, 15.25 and 21.25 mm. Inserted unassigned via, free top GND land, via-only block, track-only block. Baseline rejected the full grid. New preview skipped exactly the first three. Applied 36. Excellon measured 0.40 mm original drill, no hole, no hole, 0.30 mm stitch. One expected open on the unconnected free land.
+
+## Independent returns
+
+8c20f0cd returned on chained same-net areas, a dead high-priority obstacle leaving a lower hole, a drill conflict disabling an entire field, two extra rows between far-apart pair members, and multi-layer rebuild status. ef94e154 passed the original nine reviewer probes, including nested deletion and recovery, combine in both orders, cutout margin, array obstacles, stale preview and repair. Two new controls passed for legacy reopen and reversed pairs. A further probe exposed lost high-priority GND when an intermediate VCC island disappeared and restored a route to a lower GND pour. Returned G2b.
+
+On ef94e154 repeated the first stdio, old board comparison, thermal, split gap, drill skip and Dual import checks. In X11 drew six-point concave constraints on the preview. Backspace and Enter finished the first edit. Clear restored 39. Right-click ended the final shape with seven sites. Escape left zero vias at revision zero. Added the full staggered field. Add Shielding to Net detected DATA_N as a pair, showed Grid 2900 and Distance 775 µm. Applied 26, no interior rows. Attached at revision 2 and reopened with 65 vias, four pad-connected regions and clean DRC. Every via coordinate matched the separate stitch_grid and shield_edges run.
+
+On ef94e154 a separate full-board Inner 1 cutout removed every region on that plane while leaving Inner 2 copper. Tools → Split Planes → Rebuild Split Planes on All Layers now warned about an empty or undrawable plane.
+
+The new filtering tests exercise a floating via before and after adding a free pad, and a fixed-copper bridge with explicit overpour. Legacy no-pad fixtures retain contact filtering. The patterned KiCad import required field 20 to be recognized alongside older patterned-plan markers. All three focused regressions passed after correction.
+
+The second correction 75ca4a70 restored high-priority copper in isolation. The reviewer added a conflicting pair on a different foil. Its exclusions alternated across rebuilds and restarted the entire board calculation, losing unrelated copper. Third correction c18920f9 preserves stable exclusions and bounds the priority fallback. Passed 97 focused checks and 14 independent tests, including five cold rebuilds of the oscillating case. The independent suite also covered reverse pair orientation, forbidden neighbor inside cutout margin, same-net clearance, existing drill and failed crossing rollback where exercised by the probes.
+
+## Independent film comparison on c18920f9
+
+A 55 mm² high GND area at x=24–35, y=8–13 reaches J1 through a 75 mm² lower area. Between them a floating +5V divider initially interrupts the path. With ef94e154 the Gerber lacked copper at (31,11). With c18920f9 both areas reached a pad. At y=11, copper was present at x=8,16,31. Adding competing bottom pours that alternate between touching and clearing produced a byte-identical top film.
+
+For DC-126 sampled the composite bottom film with a 0.30 mm line from (10,5) to (20,5), second polygon x=23–27, y=4–9 and 0.30 mm clearance. In every mode the line center, (15,5.55) and the second polygon center remained copper. At (15,5.25) only All retained copper. At (22.85,6) both All and Polygons Only retained copper. Engine controls also sampled individual contours for track, arc, fill, region and another pour. Legacy contact filtering is intentionally distinct. DC-239 tracks general query-driven scopes separately.
+
+Reran the policy, KiCad variants, stale guard, old executable rejection, old PCB and split thermal file comparisons. Gerbonara independently matched all via coordinates in 65- and 69-via drill files plus ten pad holes each. At 0.355 mm radius, samples found copper on both return foils and no copper on the split foil for every via. Four-site obstacle control still gave 36 stitches and the expected isolated land.
+
+Remaining visual checks include all alternate polygon context paths, changing order in the manager, preselection combine/subtract, deleting a held corner, manual via property changes and interaction on other platforms. Engine checks do not verify those gestures. No live Altium comparison.
+
+v13A on c18920f9. Format, locked workspace build, all-target warnings-denied Clippy and 1403 tests passed, 33 ignored. The MCP smoke assertion for seven operations was stale. Reviewed replacement 60f2b948 checks the nine unique names and required input shapes for both preview and apply. Independent rerun passed. Rule inventory caught same_net. After updating the inventory, 86 paired faults and controls passed. Desktop smoke, parity generation (142 workflows) and Windows GNU compile passed. No native Windows or macOS execution.

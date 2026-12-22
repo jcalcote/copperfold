@@ -32,6 +32,27 @@ fn applies(s: &ProjectState, r: &Matrix, a: &Copper, b: &Copper, x: Kind, y: Kin
             })
         })
 }
+pub(crate) fn via_gap(s: &ProjectState, a: &Copper, b: &Copper) -> i64 {
+    let plan = &s.pcb.board.routing.planning;
+    if plan.empty() {
+        return 0;
+    }
+    let kind = match super::physical::kind(&s.pcb, b) {
+        super::physical::PAD => Kind::Pad,
+        super::physical::VIA => Kind::Via,
+        _ => Kind::Track,
+    };
+    let gap = plan
+        .matrix
+        .iter()
+        .find(|r| applies(s, r, a, b, Kind::Via, kind))
+        .map_or(0, |r| u(r.gap_um));
+    if kind == Kind::Pad && a.net_id == b.net_id && b.drill.is_none() {
+        gap.max(u(plan.escape.via_distance_um))
+    } else {
+        gap
+    }
+}
 pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> {
     let p = &s.pcb;
     let plan = &p.board.routing.planning;
