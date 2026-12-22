@@ -740,18 +740,6 @@ impl DesktopApp {
         }
         members
     }
-    pub(super) fn search_box(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.documents.nav.search)
-                    .hint_text("Search project")
-                    .desired_width((ui.available_width() - 58.).max(40.)),
-            );
-            if ui.small_button("×").on_hover_text("Clear search").clicked() {
-                self.documents.nav.search.clear();
-            }
-        });
-    }
     pub(super) fn folder_menu(&mut self, row: &egui::Response, items: &[Member]) {
         membership::context(row, |ui| {
             if ui.button("Remove All…").clicked() {

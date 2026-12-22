@@ -62,7 +62,7 @@ pub(super) fn default_groups() -> [Vec<PanelTab>; 2] {
 /// Leave the full scrollbar hit target outside the label row, even during
 /// scrollbar animation. Set the containing strip's cross-axis size to this
 /// extent plus any frame margins.
-pub(super) const STRIP_EXTENT: f32 = 32.;
+pub(super) const STRIP_EXTENT: f32 = 28.;
 pub(super) fn tab_strip<R>(
     ui: &mut egui::Ui,
     vertical: bool,
@@ -70,12 +70,14 @@ pub(super) fn tab_strip<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     let previous = ui.spacing().scroll;
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+    ui.spacing_mut().scroll.bar_width = 6.;
     let result = egui::ScrollArea::new([!vertical, vertical])
         .id_salt("tab strip")
         .min_scrolled_width(0.)
         .min_scrolled_height(0.)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(1.);
             if vertical {
                 buttons(ui)
             } else {
@@ -86,23 +88,46 @@ pub(super) fn tab_strip<R>(
     result
 }
 fn tab_button(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
-    ui.add(
-        egui::Button::selectable(active, tab.label())
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .sense(Sense::click_and_drag()),
-    )
+    panel_tab(ui, tab, active, false)
 }
 
 fn edge_tab(ui: &mut egui::Ui, tab: PanelTab, active: bool) -> egui::Response {
+    panel_tab(ui, tab, active, true)
+}
+
+fn panel_tab(ui: &mut egui::Ui, tab: PanelTab, active: bool, vertical: bool) -> egui::Response {
     let color = ui.visuals().text_color();
     let text =
         ui.painter()
             .layout_no_wrap(tab.label().into(), egui::FontId::proportional(12.), color);
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(19., text.size().x + 12.), Sense::click_and_drag());
-    if active || response.hovered() {
+    let length = text.size().x + 12.;
+    let size = if vertical {
+        Vec2::new(19., length)
+    } else {
+        Vec2::new(length, 19.)
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), active, tab.label())
+    });
+    if active || response.hovered() || response.has_focus() {
+        let fill = if response.hovered() {
+            ui.visuals().widgets.hovered.bg_fill
+        } else if ui.visuals().dark_mode {
+            Color32::from_gray(85)
+        } else {
+            Color32::from_gray(210)
+        };
+        ui.painter().rect_filled(rect, 0., fill);
+    }
+    if response.has_focus() {
         ui.painter()
-            .rect_filled(rect, 3., ui.visuals().selection.bg_fill);
+            .rect_stroke(rect, 0., Stroke::new(1., color), egui::StrokeKind::Inside);
+    }
+    if !vertical {
+        ui.painter()
+            .galley(rect.center() - text.size() * 0.5, text, color);
+        return response;
     }
     let origin = rect.center() + Vec2::new(-text.size().y * 0.5, text.size().x * 0.5);
     ui.painter().add(

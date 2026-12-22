@@ -409,54 +409,56 @@ impl DockState {
         if r.double_clicked() && i >= 4 {
             self.layout.hosts[i].maximized ^= true
         }
-        r.context_menu(|ui| {
-            ui.menu_button("Allow Dock", |ui| {
-                for (a, label) in ["Vertical", "Horizontal"].into_iter().enumerate() {
-                    let blocked = &mut self.layout.blocked[a];
-                    let mut ok = !blocked.contains(&t);
-                    if ui
-                        .add_enabled(i / 2 != a, egui::Checkbox::new(&mut ok, label))
-                        .changed()
-                    {
-                        if ok {
-                            blocked.retain(|p| *p != t)
-                        } else {
-                            blocked.push(t)
-                        }
+        r.context_menu(|ui| self.actions(ui, i, t));
+    }
+
+    fn actions(&mut self, ui: &mut egui::Ui, i: usize, t: PanelTab) {
+        ui.menu_button("Allow Dock", |ui| {
+            for (a, label) in ["Vertical", "Horizontal"].into_iter().enumerate() {
+                let blocked = &mut self.layout.blocked[a];
+                let mut ok = !blocked.contains(&t);
+                if ui
+                    .add_enabled(i / 2 != a, egui::Checkbox::new(&mut ok, label))
+                    .changed()
+                {
+                    if ok {
+                        blocked.retain(|p| *p != t)
+                    } else {
+                        blocked.push(t)
                     }
                 }
-            });
-            if i >= 4
-                && ui
-                    .button(if self.layout.hosts[i].maximized {
-                        "Restore"
-                    } else {
-                        "Maximize"
-                    })
-                    .clicked()
-            {
-                self.layout.hosts[i].maximized ^= true;
-                ui.close()
-            }
-            if i < 4
-                && ui
-                    .button(if self.layout.hosts[i].pinned {
-                        "Unpin"
-                    } else {
-                        "Pin"
-                    })
-                    .clicked()
-            {
-                self.layout.hosts[i].pinned ^= true;
-                self.popups[i] = Default::default();
-                ui.close()
-            }
-            self.detach(ui, i, t);
-            if ui.button("Close").clicked() {
-                self.close(ui.ctx(), i);
-                ui.close()
             }
         });
+        if i >= 4
+            && ui
+                .button(if self.layout.hosts[i].maximized {
+                    "Restore"
+                } else {
+                    "Maximize"
+                })
+                .clicked()
+        {
+            self.layout.hosts[i].maximized ^= true;
+            ui.close()
+        }
+        if i < 4
+            && ui
+                .button(if self.layout.hosts[i].pinned {
+                    "Unpin"
+                } else {
+                    "Pin"
+                })
+                .clicked()
+        {
+            self.layout.hosts[i].pinned ^= true;
+            self.popups[i] = Default::default();
+            ui.close()
+        }
+        self.detach(ui, i, t);
+        if ui.button("Close").clicked() {
+            self.close(ui.ctx(), i);
+            ui.close()
+        }
     }
     fn detach(&mut self, ui: &mut egui::Ui, i: usize, t: PanelTab) {
         let goal = if i < 4 {
@@ -477,6 +479,122 @@ impl DockState {
         {
             self.pending = Some((Tree::stack(vec![t]), goal.unwrap()));
             ui.close_kind(egui::UiKind::Menu)
+        }
+    }
+    fn caption(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        t: PanelTab,
+        original: Tree,
+        tabs: &[PanelTab],
+    ) {
+        let row = ui.max_rect();
+        let focused = self.focused && self.last == Some(t);
+        let fill = if focused {
+            ui.visuals().selection.bg_fill
+        } else if ui.visuals().dark_mode {
+            Color32::from_gray(77)
+        } else {
+            Color32::from_gray(218)
+        };
+        ui.painter().rect_filled(row, 0., fill);
+        let narrow = row.width() < 155.;
+        let width = (row.width() / 2.).min(17.);
+        let slot = |index: usize| {
+            Rect::from_center_size(
+                row.right_center() - vec2(width * (index as f32 + 0.5), 0.),
+                vec2(width, row.height()),
+            )
+        };
+        let arrow = slot(if narrow { 1 } else { 2 });
+        let mut space = row;
+        space.max.x = arrow.left();
+        // Leave a distinct group drag handle even for a truncated name.
+        if space.width() > 20. {
+            let mut title = space;
+            title.min.x += 4.;
+            title.max.x -= 18.;
+            if title.is_positive() {
+                let mut name = region(ui, "name", title);
+                let response = name
+                    .horizontal_centered(|ui| {
+                        ui.add(
+                            egui::Label::new(t.label())
+                                .truncate()
+                                .sense(Sense::click_and_drag()),
+                        )
+                    })
+                    .inner;
+                space.min.x = response.rect.right().min(title.right());
+                self.control(ui, &response, i, t, Tree::stack(vec![t]));
+            }
+        }
+        if space.is_positive() {
+            let handle = ui.interact(space, ui.scope_id().with("group"), Sense::click_and_drag());
+            self.control(ui, &handle, i, t, original);
+        }
+        let dropdown =
+            panel_tools::icon_button(ui, arrow, "Select tab and panel actions", |p, c, s| {
+                triangle(p, c, 3.5, s.color)
+            });
+        egui::Popup::menu(&dropdown).show(|ui| {
+            for &tab in tabs {
+                if ui.selectable_label(tab == t, tab.label()).clicked() {
+                    self.reveal(tab);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            self.actions(ui, i, t);
+        });
+        if !narrow {
+            let h = &mut self.layout.hosts[i];
+            if i < 4 {
+                if panel_tools::icon_button(
+                    ui,
+                    slot(1),
+                    if h.pinned { "Unpin" } else { "Pin" },
+                    |p, c, s| {
+                        let at = |x, y| c + if h.pinned { vec2(x, y) } else { vec2(y, -x) };
+                        p.line_segment([at(-3., -4.), at(3., -4.)], s);
+                        for x in [-2., 2.] {
+                            p.line_segment([at(x, -4.), at(x, 1.)], s);
+                        }
+                        p.line_segment([at(-4., 1.), at(4., 1.)], s);
+                        p.line_segment([at(0., 1.), at(0., 5.)], s);
+                    },
+                )
+                .clicked()
+                {
+                    h.pinned ^= true;
+                    self.popups[i] = Default::default();
+                }
+            } else if panel_tools::icon_button(
+                ui,
+                slot(1),
+                if h.maximized { "Restore" } else { "Maximize" },
+                |p, c, s| {
+                    let box_at = |c| Rect::from_center_size(c, Vec2::splat(8.));
+                    if h.maximized {
+                        p.rect_stroke(box_at(c + vec2(1., -1.)), 0., s, egui::StrokeKind::Inside);
+                        p.rect_filled(box_at(c + vec2(-1., 1.)), 0., fill);
+                    }
+                    p.rect_stroke(
+                        box_at(if h.maximized { c + vec2(-1., 1.) } else { c }),
+                        0.,
+                        s,
+                        egui::StrokeKind::Inside,
+                    );
+                },
+            )
+            .clicked()
+            {
+                h.maximized ^= true;
+            }
+        }
+        if panel_tools::icon_button(ui, slot(0), "Close group", panel_tools::cross).clicked() {
+            self.close(ui.ctx(), i);
         }
     }
     fn node(&mut self, parent: &mut egui::Ui, r: Rect, i: usize, n: &Tree, body: &mut Body) {
@@ -560,72 +678,8 @@ impl DockState {
         }
         let focus = self.focus == Some(t);
         let header = Rect::from_min_size(r.min, vec2(r.width(), 22.));
-        ui.painter().rect_filled(
-            header,
-            2.,
-            if self.focused && self.last == Some(t) {
-                ui.visuals().selection.bg_fill
-            } else {
-                ui.visuals().faint_bg_color
-            },
-        );
         let mut head = region(ui, "header", header);
-        head.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            let label = egui::Label::new(egui::RichText::new(t.label()).strong())
-                .truncate()
-                .sense(Sense::click_and_drag());
-            let response = ui.add_sized([(r.width() - 150.).clamp(20., 90.), 20.], label);
-            self.control(ui, &response, i, t, Tree::stack(vec![t]));
-            let response = ui.allocate_response(
-                vec2((ui.available_width() - 125.).max(6.), 20.),
-                Sense::click_and_drag(),
-            );
-            self.control(ui, &response, i, t, original);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("×").on_hover_text("Close group").clicked() {
-                    self.close(ui.ctx(), i)
-                }
-                let dropdown = ui.menu_button("  ", |ui| {
-                    for &tab in &tabs {
-                        if ui.selectable_label(tab == t, tab.label()).clicked() {
-                            self.reveal(tab);
-                            ui.close()
-                        }
-                    }
-                });
-                triangle(
-                    ui.painter(),
-                    dropdown.response.rect.center(),
-                    4.,
-                    ui.visuals().text_color(),
-                );
-                dropdown.response.on_hover_text("Select tab");
-                if r.width() < 155. {
-                    return;
-                }
-                if i < 4 {
-                    let h = &mut self.layout.hosts[i];
-                    if ui
-                        .small_button(if h.pinned { "Unpin" } else { "Pin" })
-                        .clicked()
-                    {
-                        h.pinned ^= true;
-                        self.popups[i] = Default::default()
-                    }
-                } else if ui
-                    .small_button(if self.layout.hosts[i].maximized {
-                        "−"
-                    } else {
-                        "+"
-                    })
-                    .clicked()
-                {
-                    self.layout.hosts[i].maximized ^= true
-                }
-                self.detach(ui, i, t);
-            });
-        });
+        self.caption(&mut head, i, t, original, &tabs);
         let mut content = r;
         content.min.y += 25.;
         content.max.y -= STRIP_EXTENT + 2.;
@@ -875,6 +929,91 @@ impl DockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn narrow_caption_preserves_drag_regions_overflow_and_whole_host_close() {
+        use egui::Event;
+        for width in [155., 112.] {
+            let ctx = egui::Context::default();
+            surface::install(&ctx);
+            let mut docks = DockState::default();
+            docks.reveal(Violations);
+            docks.reveal(Projects);
+            let tabs = [Projects, Navigator, Pcb, Violations];
+            let frame = |docks: &mut DockState, events| {
+                let mut result = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        docks.track(ui);
+                        let mut head = region(ui, "caption", rect([0., 0., width, 22.]));
+                        docks.caption(
+                            &mut head,
+                            0,
+                            docks.last.unwrap_or(Projects),
+                            Tree::stack(tabs.to_vec()),
+                            &tabs,
+                        );
+                    },
+                );
+                result.textures_delta.clear();
+                result
+            };
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let click = |docks: &mut DockState, pos| {
+                frame(docks, vec![Event::PointerMoved(pos), button(pos, true)]);
+                frame(docks, vec![button(pos, false)]);
+            };
+            frame(&mut docks, vec![]);
+            let arrow = width - if width >= 155. { 42.5 } else { 25.5 };
+            click(&mut docks, pos2(arrow, 11.));
+            frame(&mut docks, vec![]);
+            let menu = frame(&mut docks, vec![]);
+            let item = |label: &str| {
+                menu.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"))
+            };
+            item("Float");
+            item("Unpin");
+            click(&mut docks, item(Violations.label()));
+            assert_eq!(docks.last, Some(Violations));
+            frame(&mut docks, vec![]);
+            for (x, members) in [(12., 1), (arrow - 16., tabs.len())] {
+                let p = pos2(x, 11.);
+                frame(&mut docks, vec![Event::PointerMoved(p), button(p, true)]);
+                frame(&mut docks, vec![Event::PointerMoved(p + vec2(0., 30.))]);
+                assert_eq!(docks.drag.as_ref().unwrap().moving.tabs().len(), members);
+                frame(
+                    &mut docks,
+                    vec![Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                );
+                assert!(docks.drag.is_none());
+                frame(&mut docks, vec![button(p, false)]);
+            }
+            click(&mut docks, pos2(width - 8., 11.));
+            assert!(!docks.opened(Projects) && !docks.opened(Violations));
+        }
+    }
+
     #[test]
     fn clamp_after_monitor_change_and_snap_either_side() {
         let mut b = [-1700., 840., 1300., 400.];

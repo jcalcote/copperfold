@@ -6,7 +6,7 @@
 65f9caf · [contract](../specs/visual-v1.md) 643839e4 · accepted 819abebe, see review.
 
 ## V2 · Panels
-Pending V1 · panel chrome, docking commands, shared toolbars and search.
+4bdee91 · [spec](../specs/visual-v2.md) 10d4abf2 · reviewed 0929f77e · panel chrome, docking commands, shared toolbars and search.
 
 ## V3 · Projects
 Pending V2 · compact hierarchy, file and status icons, focus and empty state.
@@ -18,7 +18,7 @@ Pending V3 · local template and destination selection, creation and first docum
 Pending V4 · tabs and floating editing commands, preserve DC-253.
 
 ## V6 · Properties
-Pending V5 · document and selection properties and page setup.
+Pending V5 · document and selection properties and page setup. Also rebuild Preferences navigation as a searchable, collapsible category tree with a selected settings page, per author reference 162052. Distinguish global user settings from document Properties.
 
 ## V7 · Components
 Pending V6 · search, filtering and results with local and supplier capabilities distinguished.

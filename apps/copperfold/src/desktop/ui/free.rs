@@ -1537,16 +1537,7 @@ impl Files {
                 } else {
                     self.project_button(ui);
                 }
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut nav.search)
-                            .hint_text("Search")
-                            .desired_width((ui.available_width() - 58.).max(32.)),
-                    );
-                    if ui.small_button("×").clicked() {
-                        nav.search.clear();
-                    }
-                });
+                panel_tools::search(ui, &mut nav.search);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {

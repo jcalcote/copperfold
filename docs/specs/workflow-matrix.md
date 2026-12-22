@@ -2594,3 +2594,5 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | V1b | Style persists outside design | X11 Lines and Dots, Apply, Escape, Cancel and restart |
 | V1c | Independent pitch preserved as snap changes | X11 split, G and Shift+G, Wayland page zoom |
 | V1d | Hidden grid reopened independently of child | Wayland menu, Properties and shortcut, Linux desktop smoke with test compositor caveat |
+| [V2a–b](visual-v2.md) | Document edit survived group close and reopen | Linux X11 and Wayland focus, dropdown and tabs. X11 Float, maximize, Dock and reorder. Wayland popup pin and submenu |
+| V2c–d | Search and panel arrangement left design files intact | X11 and Wayland clear and focus transfer. Narrow caption and overflow via focused tests |

@@ -102,6 +102,7 @@ mod exchange;
 mod missing;
 mod pad_masks;
 mod panel_groups;
+mod panel_tools;
 mod parameters;
 mod pcb_workspace;
 mod plot_setup;

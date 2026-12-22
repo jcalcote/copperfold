@@ -277,7 +277,7 @@ impl DesktopApp {
         } else if ui.small_button("Save").clicked() {
             self.save_focused();
         }
-        self.search_box(ui);
+        panel_tools::search(ui, &mut self.documents.nav.search);
         let search = self.documents.nav.search.clone();
         let group_focus = self.free.workspace.focused;
 
