@@ -130,3 +130,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0125](0125-routing-clicks.md) | Commit each interactive routing click with its via, loop replacement and displacement. |
 | [0126](0126-output-validation.md) | Distinguish board validation from electrical checks and warnings in generated output manifests. |
 | [0127](0127-background-session-close.md) | Preserve unsaved background edits in a separate native project and isolate standalone CLI saves. |
+| [0128](0128-import-publication.md) | Publish the reviewed KiCad project and its report separately from activation. |

@@ -576,6 +576,7 @@ struct Offer {
     reply: std::sync::mpsc::Sender<String>,
 }
 struct Opening {
+    expected: Option<std::sync::Arc<project_picker::Destination>>,
     template: bool,
     path: PathBuf,
     recovery: std::sync::mpsc::Receiver<Offer>,
@@ -598,6 +599,7 @@ impl Opening {
             Ok(Some((client, Some(host))))
         });
         Self {
+            expected: None,
             template: true,
             path,
             recovery,
@@ -609,21 +611,30 @@ impl Opening {
 
     fn start(path: PathBuf) -> Self {
         let path = path.canonicalize().unwrap_or(path);
-        let expected = same_file::Handle::from_path(&path).ok();
+        let expected =
+            same_file::Handle::from_path(&path)
+                .ok()
+                .map(|file| project_picker::Destination {
+                    path: path.clone(),
+                    file,
+                    imported: None,
+                });
         Self::load(path, expected)
     }
 
-    fn load(path: PathBuf, expected: Option<same_file::Handle>) -> Self {
+    fn selected(dest: project_picker::Destination) -> Self {
+        Self::load(dest.path.clone(), Some(dest))
+    }
+
+    fn load(path: PathBuf, selected: Option<project_picker::Destination>) -> Self {
+        let selected = selected.map(std::sync::Arc::new);
+        let expected = selected.clone();
         let (send, recovery) = std::sync::mpsc::channel();
         let source = path.clone();
         let worker = std::thread::spawn(move || {
             let check = || -> Result<()> {
                 if let Some(expected) = &expected {
-                    ensure!(
-                        source.canonicalize()? == source
-                            && &same_file::Handle::from_path(&source)? == expected,
-                        "Selected project changed. Select it again."
-                    );
+                    expected.check()?;
                 }
                 Ok(())
             };
@@ -639,10 +650,20 @@ impl Opening {
                 answer.recv().ok()
             })?;
             check()?;
+            if let Some(id) = expected.as_ref().and_then(|e| e.imported)
+                && let Some((client, _)) = &session
+            {
+                ensure!(
+                    client.record.project_id == id && client.record.manifest_path == source,
+                    "Saved import at {} has a different session. Locate and reopen the original project.",
+                    source.display()
+                );
+            }
             Ok(session)
         });
         Self {
             template: false,
+            expected: selected,
             path,
             recovery,
             offer: None,
@@ -659,6 +680,7 @@ impl Startup {
         let worker = std::thread::spawn(move || Ok(Some((client, host))));
         Self {
             opening: Some(Opening {
+                expected: None,
                 template: false,
                 path,
                 recovery,
@@ -807,6 +829,12 @@ impl Startup {
                         self.open_failed(message);
                         return;
                     }
+                }
+                if let Some(expected) = loading.expected.as_ref().filter(|d| d.imported.is_some())
+                    && let Err(error) = expected.check()
+                {
+                    self.open_failed(format!("{error:#}"));
+                    return;
                 }
                 if let Some(host) = &next._host {
                     host.activate();
@@ -972,7 +1000,17 @@ impl Startup {
             }
             return;
         }
-        if self.editor.is_none() && ui.input(|i| i.viewport().close_requested()) {
+        let importing = self.import_wizard.open;
+        if importing {
+            if let Some(dest) = self.import_wizard.show(ui.ctx()) {
+                self.opening = Some(Opening::selected(dest));
+                ui.ctx().request_repaint();
+                return;
+            }
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+            ui.disable();
+        }
+        if !importing && self.editor.is_none() && ui.input(|i| i.viewport().close_requested()) {
             if self.opening.is_some()
                 || self.batch.is_some()
                 || self.picker.is_some()
@@ -1095,7 +1133,7 @@ impl Startup {
             .editor
             .as_deref_mut()
             .map_or(&mut self.files, |app| &mut app.free);
-        if !recent_modal {
+        if !recent_modal && !importing {
             let queued = !files.requests.is_empty();
             let mut paths = std::mem::take(&mut files.requests);
             paths.extend(ui.input(|i| {
@@ -1167,11 +1205,13 @@ impl Startup {
                 self.opening = Some(Opening::edit(p));
                 ui.ctx().request_repaint();
             } else if let Some(dest) = editor.switch_requested.take() {
-                if let Some(id) = editor.already_open(&dest.path) {
+                if dest.imported.is_none()
+                    && let Some(id) = editor.already_open(&dest.path)
+                {
                     editor.focus_owner(id);
                     editor.open_feedback(format!("Already open: {}", dest.path.display()));
                 } else {
-                    self.opening = Some(Opening::load(dest.path, Some(dest.file)));
+                    self.opening = Some(Opening::selected(dest));
                 }
                 ui.ctx().request_repaint();
             } else if let Some(path) = editor.open_requested.take() {
@@ -1380,9 +1420,7 @@ impl Startup {
         if !self.files.requests.is_empty() {
             ui.ctx().request_repaint();
         }
-        let path = if let Some(path) = self.import_wizard.show(ui.ctx()) {
-            Some(path)
-        } else if self.creating && self.new_project.dialog(ui.ctx(), &mut self.creating) {
+        let path = if self.creating && self.new_project.dialog(ui.ctx(), &mut self.creating) {
             match Preferences::load().and_then(|p| self.new_project.create(&p.new_sheet)) {
                 Ok(p) => {
                     self.creating = false;
@@ -1419,6 +1457,7 @@ mod tests {
         let (finish, done) = std::sync::mpsc::channel();
         let mut app = Startup {
             opening: Some(Opening {
+                expected: None,
                 path: "source.edaproj".into(),
                 template: false,
                 recovery: std::sync::mpsc::channel().1,
@@ -1862,12 +1901,16 @@ mod tests {
         let selected = same_file::Handle::from_path(&b).unwrap();
         fs::rename(&b, b.with_extension("old")).unwrap();
         std::os::unix::fs::symlink(a, &b).unwrap();
-        let error = Opening::load(b, Some(selected))
-            .worker
-            .join()
-            .unwrap()
-            .err()
-            .unwrap();
+        let error = Opening::selected(project_picker::Destination {
+            path: b,
+            file: selected,
+            imported: None,
+        })
+        .worker
+        .join()
+        .unwrap()
+        .err()
+        .unwrap();
         assert!(error.to_string().contains("changed"));
         assert!(
             client
@@ -1894,12 +1937,13 @@ mod tests {
         view.free.docks.layout.status = false;
         let ctx = egui::Context::default();
         let destination = project_picker::Destination {
+            imported: None,
             path: b.canonicalize().unwrap(),
             file: same_file::Handle::from_path(&b).unwrap(),
         };
         view.switch_requested = Some(destination);
         let dest = view.switch_requested.take().unwrap();
-        let job = Opening::load(dest.path, Some(dest.file));
+        let job = Opening::selected(dest);
         while !job.worker.is_finished() {
             std::thread::yield_now();
         }

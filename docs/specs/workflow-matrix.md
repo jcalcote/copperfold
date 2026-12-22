@@ -2117,3 +2117,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Linux x86-64, 57d94ea. Packaged and tagged board copies survived edit and offline restart. TP6 preserved the original routes, R1 returned to density A with unchanged traces and the separate series edit replaced two tracks. The blank-project build yielded five independently checked electrical groups. STM32 retained all 48 assigned pads offline.
 - Interaction. Isolated X11, no-argument Open, Projects, Components search, place, validate and execute ECO, Ctrl+W, cancel and resume, locate and repair, Undo/Redo, failed Save All and retry, F9 job and fresh reopen. See each report for actual entry paths, substitutions and observation limits. Native Windows and macOS interaction and wheel cadence remain unverified.
+
+### 2026-12-22 · IO-001 · Inspect and publish a KiCad snapshot
+
+[Contract and public references](retro-q01-wizard.md) · [Independent checks and limitations](../verification/retro-q01-wizard.md) · [Publication](../adr/0128-import-publication.md) · [Separate migration tasks](../plans/deferred-capabilities.md#discovered-during-the-020-review)
+
+- Design result. Linux X11 on copies of Dual, three sheet occurrences and one exact connected group. CLI mismatch controls, four ordered copper layers, correct source attribution, successful offline reopen, optional one-track repair and separate microvia consent. Recovery exercised on short writes and destination replacement.
+- Interaction. File → Import Wizard at startup and on an edited project, path entry, chooser cancellation, Tab and Enter, Back, Next, review, retry and Finish. Projects → Channel, move component annotation, fail and retry Save All while another import is open. See Q01 for gesture coverage. Full geometry translation and platform equivalence remain separate checks.

@@ -49,7 +49,17 @@ fn microns(l: &Node, key: &str) -> Result<u32> {
     Ok(x.round() as u32)
 }
 pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
+    let project = path
+        .canonicalize()
+        .with_context(|| format!("Check {}", path.display()))?;
+    let path = project.as_path();
     let (mut state, mut report) = convert_schematic(path)?;
+    let schematic_notes = report.notices.clone();
+    let filename = Path::new(path.file_name().context("Missing project name")?);
+    let rules = filename.with_extension("kicad_dru");
+    if path.with_extension("kicad_dru").try_exists()? {
+        report.inputs.insert(rules.clone(), "Custom rules".into());
+    }
     let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     if doc.children("setup").any(|n| {
         ["aux_axis_origin", "pcbplotparams", "plot_params"]
@@ -145,12 +155,35 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         state.pcb.board.stack = rows;
         state.pcb.board.copper_layers = count as u8;
     }
+    let mut copper = doc
+        .one("layers")?
+        .items()
+        .iter()
+        .filter_map(|n| n.atom(1).ok())
+        .filter(|s| s.ends_with(".Cu"))
+        .collect::<BTreeSet<_>>();
+    for row in state.pcb.board.stackup() {
+        let name = match row.layer {
+            Layer::TopCopper => "F.Cu".to_owned(),
+            Layer::BottomCopper => "B.Cu".to_owned(),
+            Layer::Inner(n) => format!("In{n}.Cu"),
+            _ => bail!("Invalid copper stack"),
+        };
+        ensure!(copper.remove(name.as_str()), "Missing copper layer {name}");
+        report
+            .copper_mapping
+            .push(format!("{name} to {}", row.name));
+    }
+    ensure!(copper.is_empty(), "Unexpected copper layers");
     let (origin, outline) = edges::outline(&doc)?;
     review::inspect(&doc, origin, &outline, &mut report.notices)?;
     ensure!(
         report.matching_groups == report.schematic_groups
             && report.matching_groups == report.pcb_groups,
-        "PCB and schematic pad groups differ. Resolve split, merged or disconnected nets before importing"
+        "PCB and schematic pad groups differ. {} exact matches, {} schematic and {} PCB groups unmatched. Resolve split, merged or disconnected nets before importing",
+        report.matching_groups,
+        report.schematic_groups - report.matching_groups,
+        report.pcb_groups - report.matching_groups
     );
     let table = doc
         .children("net")
@@ -616,7 +649,14 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             "Ambiguous KiCad net {name}"
         );
     }
-    read_pours(&mut state, path, &doc, Some((&names, &mut report.notices)))?;
+    for note in report.notices.difference(&schematic_notes) {
+        report
+            .notice_sources
+            .entry(note.clone())
+            .or_default()
+            .insert(filename.with_extension("kicad_pcb"));
+    }
+    read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
     read_masks(&mut state, &doc)?;
     state.output_job.gerber_layers = [
         "top_copper",
@@ -1015,9 +1055,13 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
         if crate::checks::drc(&trial).is_empty() {
             return Some((
                 format!(
-                    "Add {:.3} mm {:?} link on {} between pads {} and {} (rechecked DRC clean)",
+                    "Add {:.3} mm {} link on {} between pads {} and {} (rechecked DRC clean)",
                     width as f64 * 0.00000254,
-                    layer,
+                    if layer == Layer::TopCopper {
+                        "Top Layer"
+                    } else {
+                        "Bottom Layer"
+                    },
                     part.designator,
                     pa.number,
                     pb.number

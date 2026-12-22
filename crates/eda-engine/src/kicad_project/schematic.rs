@@ -9,7 +9,9 @@ use eda_model::{
 
 #[derive(Serialize)]
 pub struct Conversion {
-    #[serde(skip)]
+    pub inputs: BTreeMap<PathBuf, String>,
+    pub notice_sources: BTreeMap<String, BTreeSet<PathBuf>>,
+    pub copper_mapping: Vec<String>,
     pub drc_count: usize,
     pub microvias: usize,
     pub board_summary: Option<String>,
@@ -915,7 +917,49 @@ fn check_repeated_footprint(
 }
 
 pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
-    let source = Source::open(project)?;
+    let source = Source::open(project).with_context(|| format!("Check {}", project.display()))?;
+    let project = project.canonicalize()?;
+    let filename = Path::new(project.file_name().context("Missing project name")?);
+    let mut inputs = BTreeMap::from([(filename.to_owned(), "Project settings".to_owned())]);
+    if let Some(b) = &source.report.board {
+        inputs.insert(
+            filename.with_extension("kicad_pcb"),
+            format!(
+                "{} footprints · {} segments · {} arcs · {} vias · {} copper zones · {} rule areas",
+                b.footprints.len(),
+                b.segments,
+                b.arcs,
+                b.vias,
+                b.copper_zones,
+                b.rule_areas
+            ),
+        );
+    } else {
+        ensure!(
+            !source.report.symbols.values().any(|s| s.on_board),
+            "Missing {}. Placed parts need linked footprints in both modes.",
+            project.with_extension("kicad_pcb").display()
+        );
+    }
+    for file in source.sheets.keys() {
+        let instances = source
+            .report
+            .sheets
+            .iter()
+            .filter(|s| s.file == *file)
+            .count();
+        let symbols = source
+            .report
+            .symbols
+            .values()
+            .filter(|s| s.sheet_file == *file)
+            .count();
+        inputs.insert(
+            file.clone(),
+            format!("{instances} sheet instances · {symbols} symbol occurrences"),
+        );
+    }
+    let mut notice_sources = BTreeMap::<String, BTreeSet<PathBuf>>::new();
     let report = &source.report;
     ensure!(
         report.diagnostics.is_empty(),
@@ -952,7 +996,22 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         .find(|d| d.id == state.schematic.id)
         .context("Missing root document")?
         .path = document_name(root)?;
-    source.populate(&mut state, root, parent, &mut notices)?;
+    let mut populate =
+        |state: &mut ProjectState, sheet: &SheetInstance, id, notices: &mut BTreeSet<String>| {
+            let mut local = BTreeSet::new();
+            let parts = source
+                .populate(state, sheet, id, &mut local)
+                .with_context(|| format!("Reading {}", sheet.file.display()))?;
+            for note in local {
+                notice_sources
+                    .entry(note.clone())
+                    .or_default()
+                    .insert(sheet.file.clone());
+                notices.insert(note);
+            }
+            Ok::<_, anyhow::Error>(parts)
+        };
+    populate(&mut state, root, parent, &mut notices)?;
     let mut sources = BTreeMap::<PathBuf, (Id, BTreeMap<Id, Id>)>::new();
     // File serialization order is unrelated to the sheet designators.
     let mut children: Vec<_> = doc.children("sheet").collect();
@@ -1002,7 +1061,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
                 position,
                 document_name(sheet)?,
             )?;
-            let packages = source.populate(&mut state, sheet, id, &mut notices)?;
+            let packages = populate(&mut state, sheet, id, &mut notices)?;
             sources.insert(sheet.file.clone(), (id, packages));
         }
         let symbol = state.schematic.sheets[0]
@@ -1138,6 +1197,9 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
     let result = Conversion {
+        inputs,
+        notice_sources,
+        copper_mapping: vec![],
         microvias: 0,
         board_summary: None,
         drc_count: 0,

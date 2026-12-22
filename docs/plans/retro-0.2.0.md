@@ -1,0 +1,21 @@
+# Requalifying 0.2.0
+
+[Review policy](retrospective.md) · [Release](../releases/0.2.0.md) · [Historical observations](../verification/0.2.0/README.md) · [Prior exit](../verification/retro-15-reconciliation.md)
+
+Compare d6f1e5f → 60d24fd with current main from 4e177a7. Work serially on disposable Linux copies. Original design claims include UI, CLI, native persistence and five additional MCP tools. Recheck shared dependencies on current code. Private designs and supplier credentials excluded. Use project-owned equivalents, recording differences. No publication.
+
+| ID | Original tasks and sources | Next gate |
+| --- | --- | --- |
+| Q01 | 31cc60f, 20a25bd. File → Import Wizard, inspection, destination, review and recovery. | Accepted locally |
+| Q02 | 31cc60f, 9cd925e, 75067f8, 20a25bd, 5e77b46. Components → Import Library Part → Import from File by project reference, occurrences and board links, schematic and placed geometry, annotated groups, schematic-only transfer, routed import, gap repair, paper. | After Q01 |
+| Q03 | 9185c74. W03-03. Reuse and edit an explicit channel, physical identity, navigation, ECO, assembly and schematic_place_sheet_instance. Review DC-009, DC-025 and DC-055 against tagged tasks. | After Q02 |
+| Q04 | a55502d. Editable pours, zone transfer, repour, DRC, CAM groups, import-kicad-pours and pcb_set_polygons. | After Q03 |
+| Q05 | c4605e3, 8c18a12. Mask, stencil, tenting, plated slots, clipped silk, drill and actual output comparison including import-kicad-masks. | After Q04 |
+| Q06 | 20a25bd, f99d9ca. PCB fine zoom and both editors' Page keys and modifiers, pointer anchoring. Recheck R03 navigation. | After Q05 |
+| Q07 | e8e74b0. Dashboard, models, source limits, solver mapping and results, simulation_parts, simulation_fit_diode and simulation_run. | After Q06 |
+| Q08 | 98c3906. Probe editing, navigation, annotations, F9 and packaged ngspice. | After Q07 |
+| Q09 | 20560f9, 60d24fd, README and release diff. Offline walkthrough, upgrade, smoke checks and platform limitations. Reconcile Windows warning, package, community link and announcement workflow without publishing. | After Q08 |
+
+## Q01 · Import a modern KiCad project
+
+Baseline 4e177a7. [Contract](../specs/retro-q01-wizard.md) · IO-001. R02 established general project opening, dirty-switch and retry behavior. R04 established separate part acquisition. Neither proves wizard publication. Check full and schematic-only entry separately. Design approved at 23110c17. [Evidence](../verification/retro-q01-wizard.md). Implementation c1ee6954 accepted after independent retest. Continue to Q02.

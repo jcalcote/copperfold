@@ -691,7 +691,7 @@ fn read_pours(
     state: &mut eda_model::ProjectState,
     path: &Path,
     pcb: &Node,
-    source: Option<(&BTreeMap<String, Id>, &mut BTreeSet<String>)>,
+    source: Option<(&BTreeMap<String, Id>, &mut Conversion)>,
 ) -> Result<()> {
     use eda_model::pcb::BoardRules;
     let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
@@ -749,13 +749,13 @@ fn read_pours(
     };
     let mut keepouts = vec![];
     let mut drops = vec![];
-    let mut ignored = BTreeSet::new();
+    let mut zone_notes = BTreeSet::new();
     let mut existing = BTreeMap::new();
     if source.is_none() {
         existing.extend(state.pcb.nets.iter().map(|n| (n.name.clone(), n.id)));
     }
     let standalone = source.is_none();
-    let (names, notices) = source.unwrap_or((&existing, &mut ignored));
+    let names = source.as_ref().map_or(&existing, |(names, _)| *names);
     let table = pcb
         .children("net")
         .map(|n| Ok((n.atom(1)?, n.atom(2)?)))
@@ -768,7 +768,7 @@ fn read_pours(
             (names, &table),
             &mut plan,
             (&mut keepouts, &mut drops),
-            notices,
+            &mut zone_notes,
         )?;
     }
     ensure!(
@@ -787,7 +787,7 @@ fn read_pours(
             "Destination already contains this rule area"
         );
     }
-    if !standalone {
+    if let Some((_, report)) = source {
         if let Some(spacing) = rules.get("min_hole_to_hole").filter(|v| !v.is_null()) {
             let gap = spacing.as_f64().context("Invalid minimum hole spacing")?;
             ensure!((0.0..=100.0).contains(&gap), "Invalid minimum hole spacing");
@@ -804,7 +804,31 @@ fn read_pours(
                 rule.unit = "mm".into();
             }
         }
-        policy::read(&mut state.pcb, &project, &doc, names, notices)?;
+        let mut project_notes = BTreeSet::new();
+        let mut rule_notes = BTreeSet::new();
+        policy::read(
+            &mut state.pcb,
+            &project,
+            &doc,
+            names,
+            &mut project_notes,
+            &mut rule_notes,
+        )?;
+        let filename = Path::new(path.file_name().context("Missing project name")?);
+        for (extension, notes) in [
+            ("kicad_pcb", zone_notes),
+            ("kicad_pro", project_notes),
+            ("kicad_dru", rule_notes),
+        ] {
+            for note in notes {
+                report
+                    .notice_sources
+                    .entry(note.clone())
+                    .or_default()
+                    .insert(filename.with_extension(extension));
+                report.notices.insert(note);
+            }
+        }
     }
     ensure!(
         !standalone || drops.is_empty(),

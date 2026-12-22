@@ -19,7 +19,28 @@ pub(super) fn manifest(path: &Path) -> bool {
 pub(super) struct Destination {
     pub path: PathBuf,
     pub file: same_file::Handle,
+    pub imported: Option<eda_model::Id>,
 }
+impl Destination {
+    pub(super) fn check(&self) -> Result<()> {
+        let unchanged = self.path.canonicalize().is_ok_and(|path| path == self.path)
+            && same_file::Handle::from_path(&self.path).is_ok_and(|file| file == self.file);
+        if let Some(id) = self.imported {
+            anyhow::ensure!(
+                unchanged
+                    && fs::read_to_string(&self.path)
+                        .is_ok_and(|text| eda_format::manifest::parse_project(&text)
+                            .is_ok_and(|m| m.id == id)),
+                "Saved import moved or changed at {}. Locate the original project and use File > Open Project.",
+                self.path.display()
+            );
+        } else {
+            anyhow::ensure!(unchanged, "Selected project changed. Select it again.");
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Resolve(JoinHandle<Result<Destination, String>>);
 impl Resolve {
     pub(super) fn new(path: PathBuf) -> Self {
@@ -27,7 +48,11 @@ impl Resolve {
             path.canonicalize()
                 .and_then(|path| {
                     let file = same_file::Handle::from_path(&path)?;
-                    Ok(Destination { path, file })
+                    Ok(Destination {
+                        path,
+                        file,
+                        imported: None,
+                    })
                 })
                 .map_err(|e| format!("Cannot open {} · {e}", path.display()))
         }))

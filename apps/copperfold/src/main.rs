@@ -203,7 +203,7 @@ async fn run() -> anyhow::Result<()> {
             } else {
                 eda_engine::kicad_project::convert_schematic(project.as_ref())?
             };
-            save_import(std::path::Path::new(directory), &state)?;
+            desktop::ui::import_wizard::publish(directory.as_ref(), &state, &report)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         [command, action, project] if command == "project" && action == "inspect-kicad" => {

@@ -27,7 +27,7 @@ mod group;
 mod hierarchy;
 mod history;
 mod holes;
-mod import_wizard;
+pub(crate) mod import_wizard;
 mod interactive;
 mod jump;
 mod layouts;
@@ -7406,6 +7406,14 @@ impl eframe::App for DesktopApp {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         // Give the modal first access to text and keys. Editor shortcuts also
         // inspect raw key events independently of widget focus.
+        let importing = self.import_wizard.open;
+        if importing {
+            if let Some(dest) = self.import_wizard.show(ui.ctx()) {
+                self.switch_requested = Some(dest);
+            }
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+            ui.disable();
+        }
         if self.new_project_open && !self.closing() {
             self.new_project_dialog(ui);
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
@@ -7414,7 +7422,7 @@ impl eframe::App for DesktopApp {
         self.sync_stack();
         self.polygon_window(ui.ctx());
         self.finish_label_name_on_click(ui.ctx());
-        if stack_decision {
+        if stack_decision || importing {
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -7618,9 +7626,6 @@ impl eframe::App for DesktopApp {
         self.plot_dialog(ui.ctx());
         self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());
-        if let Some(path) = self.import_wizard.show(ui.ctx()) {
-            self.resolve = Some(project_picker::Resolve::new(path));
-        }
         self.hierarchy_dialog(ui.ctx());
         if self.tab.is_schematic()
             && !ui.ctx().text_edit_focused()

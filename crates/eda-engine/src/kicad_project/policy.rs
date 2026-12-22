@@ -348,6 +348,7 @@ pub(super) fn read(
     doc: &Node,
     names: &BTreeMap<String, Id>,
     notes: &mut BTreeSet<String>,
+    rule_notes: &mut BTreeSet<String>,
 ) -> Result<()> {
     let settings = &project["net_settings"];
     let minima = &project["board"]["design_settings"]["rules"];
@@ -381,7 +382,7 @@ pub(super) fn read(
         && (1..=180).contains(&angle)
     {
         p.planning.min_angle_deg = Some(angle);
-        notes.insert(format!("Track angle {angle}° transferred for straight track junctions. Review arcs and off-center contacts."));
+        rule_notes.insert(format!("Track angle {angle}° transferred for straight track junctions. Review arcs and off-center contacts."));
     }
     let mut classes: Vec<_> = settings["classes"]
         .as_array()
@@ -434,6 +435,7 @@ pub(super) fn read(
     }
     assign(settings, names, &mut p, notes)?;
     {
+        let notes = &mut *rule_notes;
         for n in doc.children("rule").collect::<Vec<_>>().into_iter().rev() {
             if let Some((name, gap)) = super::internal_gap(n)
                 && pcb.components.iter().any(|c| c.designator == name)
@@ -552,7 +554,11 @@ pub(super) fn read(
             r.name = format!("{base} ({i})")
         }
     }
-    p.import_notes = notes.difference(&previous).cloned().collect();
+    p.import_notes = notes
+        .union(rule_notes)
+        .filter(|n| !previous.contains(*n))
+        .cloned()
+        .collect();
     p.validate(pcb).map_err(anyhow::Error::msg)?;
     pcb.board.routing = p;
     Ok(())

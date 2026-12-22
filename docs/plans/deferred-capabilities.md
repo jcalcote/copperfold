@@ -1,6 +1,6 @@
 # Deferred capabilities
 
-[Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-21
+[Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-22
 
 This is the running list of separate user goals found while auditing older releases. **Open** means the work remains to be reviewed or implemented. A release number assigns the first review of that capability. It makes no promise to ship new functionality in that version. Named milestones without versions are unscheduled.
 
@@ -125,3 +125,14 @@ Keep IDs stable. Add a row when design or implementation review uncovers a separ
 | DC-113 | Open | [Durable jobs and receipts](../specs/retro-14-session.md) | A client losing its reply needs readback to determine the outcome. | Session job management | Reconnect after interrupted output, inspect the original job outcome and cancel pending work without duplicate submission. |
 
 Earlier review notes also include resolved findings and untested environments. Neither is a deferred feature. For example the R02 overflow problem closed in [R03b](../verification/retro-03-windows.md). Original tasks including library search, wire editing, hierarchy, PCB text, BOM and actual manufacturing remain required under [R04–R15](retro-0.1.0.md#queue).
+
+## Discovered during the 0.2.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
+| DC-114 | Open | [Loose design files](../specs/retro-q01-wizard.md) | A lone schematic or board lacks its project. | Independent KiCad designs | Select each alone, edit and reopen with explicit link limits. |
+| DC-115 | Open | [Independent libraries](../specs/retro-q01-wizard.md) | Project import cannot bulk-convert unrelated libraries. | KiCad library conversion | Add and remove a library, convert, place a part and verify mappings. |
+| DC-116 | Open | [Legacy formats](../specs/retro-q01-wizard.md) | Older .pro and .sch designs require external upgrade. | Legacy KiCad input | Convert a paired legacy project with matching pins and footprints. |
+| DC-117 | Open | [Batch input](../specs/retro-q01-wizard.md) | Each project requires its own pass. | Batch design migration | Review two designs, drop one and verify only the chosen output exists. |
+| DC-118 | Open | [Custom layer mapping](../specs/retro-q01-wizard.md) | Deterministic mapping cannot reinterpret source layers. | Layer mapping editor | Customize permitted assignments, reject lost copper and verify reopened stack and plots. |
+| DC-119 | Open | [Log settings](../specs/retro-q01-wizard.md) | Import diagnostics use a fixed policy. | Import reporting options | Change logging detail and destination without suppressing critical warnings. |
