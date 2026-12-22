@@ -797,6 +797,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         );
         properties.insert("entry".into(), json!({"type":"boolean"}));
         properties.insert("bus_id".into(), json!({"type":"string"}));
+        properties.insert("split".into(),json!({"type":"boolean","default":false,"description":"Insert inline vertices at new junctions when placing a trunk."}));
         properties.insert(
             "width_um".into(),
             json!({"type":"integer","minimum":10,"maximum":5000}),

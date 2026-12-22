@@ -339,7 +339,7 @@ impl DesktopApp {
                 };
                 t.length = (length > 0).then_some(length);
             }
-            paint_port(&painter, view, state, &t, true);
+            paint_port(&painter, view, state, &t, true, None);
             if click && sync.is_none() && p.anchor.is_none() {
                 p.anchor = Some(at);
                 self.status = "Set port length · click again for automatic length".into();

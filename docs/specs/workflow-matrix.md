@@ -2302,3 +2302,11 @@ SCH-002 and SCH-004 · [Checks and public references](retro-v01-leads.md) · [Re
 **Design result.** On disposable hierarchical Power IO, port and component edits retained eight groups and 35 pins. Both Bus Demo forms retained four named pairs and empty ECO on reopen. Checked straightening, separate lead lanes, diagonal and direct contacts, labels at free seams and fixed-end edits. Independent stdio used Coordinate targets on both axes, stale rejection and Undo.
 
 **Interaction.** Linux X11, Always Drag off. Active Bar Move → Drag and Edit → Move → Drag picked up IO_IN, U2 or J2 and a whole member away from its label. Verified missed pickup, cancellation, positive preview, blocked contact, Undo, Redo and save. A 1.27 mm grid allowed an exact pitch collision. At 0.5 mm the near miss could look identical (DC-201). Direct selection and handle alternatives also covered by U03 and U05. No live Altium, native Windows or macOS verification.
+
+## 2026-12-22 · V02 indexed buses
+
+SCH-004, W03-04 · [Design and public reference](retro-v02-buses.md) · [Evidence](../verification/retro-v02-buses.md).
+
+**Design result.** Synchronized Receiver to parent, generated four scalar nets by ECO, routed all four, revised the trunk and reopened with the correct named pin pairs, clean ERC and DRC and empty ECO. Checked bad ranges and wrong object types, entry and branch editing, KiCad width and RGB with reported substitutions, and stdio split behavior.
+
+**Interaction.** Linux X11 on Bus Demo and Receiver copies. Main menu, context, wiring long press, Tab, Shift+Space, Enter, Insert and Delete, endpoint and entry pickup, Ctrl+Space, X/Y, Break Wire, Undo and Redo. Applied and cleared bus colors, F5 and Alt+click across sheets. Full blank-sheet hand drawing and all alternate preference combinations unverified. See DC-186, DC-202 and DC-203.

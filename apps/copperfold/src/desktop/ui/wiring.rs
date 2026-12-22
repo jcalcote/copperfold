@@ -98,9 +98,6 @@ impl DesktopApp {
             ui.strong("Wire");
         }
         for mode in Mode::ALL {
-            if self.bus.is_some() && mode == Auto {
-                continue;
-            }
             ui.radio_value(&mut self.wire_mode, mode, mode.name());
         }
         ui.separator();

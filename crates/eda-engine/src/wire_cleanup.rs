@@ -33,16 +33,18 @@ fn join(a: &Wire, b: &Wire, fixed: &HashSet<(Id, Point)>) -> Option<Vec<Point>> 
     if x.len() < 2 || y.len() < 2 {
         return None;
     }
-    if let ([p, q], [r, s]) = (x.as_slice(), y.as_slice()) {
-        for (lo, hi, u, v) in [(p, q, r, s), (r, s, p, q)] {
-            if on_segment(*u, *lo, *hi)
-                && on_segment(*v, *lo, *hi)
-                && [u, v]
-                    .iter()
-                    .all(|z| *z == lo || *z == hi || !fixed.contains(&(a.sheet_id, **z)))
-            {
-                return Some(vec![*lo, *hi]);
-            }
+    for (run, other) in [(x, y), (y, x)] {
+        if let [u, v] = other.as_slice()
+            && run.windows(2).any(|edge| {
+                let (lo, hi) = (&edge[0], &edge[1]);
+                on_segment(*u, *lo, *hi)
+                    && on_segment(*v, *lo, *hi)
+                    && [u, v]
+                        .iter()
+                        .all(|z| *z == lo || *z == hi || !fixed.contains(&(a.sheet_id, **z)))
+            })
+        {
+            return Some(run.clone());
         }
     }
     for (p, q, rev) in [(x[x.len() - 2], x[x.len() - 1], false), (x[1], x[0], true)] {

@@ -7,6 +7,8 @@ pub(super) struct NetNavigator {
     revision: Option<ProjectRevision>,
     nets: Vec<CompiledNet>,
     selected: Option<Id>,
+    trace: HashSet<Id>,
+    traced_selection: Vec<Id>,
     scope: u8,
     pub(super) page: Option<Id>,
     pub(super) channel: Option<Id>,
@@ -40,6 +42,7 @@ impl NetNavigator {
                         .iter()
                         .filter(|w| w.sheet_id == page.id)
                         .map(|w| w.id)
+                        .chain(page.buses.iter().map(|b| b.id))
                         .chain(
                             source
                                 .labels
@@ -109,19 +112,73 @@ impl DesktopApp {
             .map_or(id, |i| channels::scoped(i, id))
     }
     fn net_selection(&self, net: &CompiledNet) -> Vec<Id> {
+        self.drawing_selection(net.drawing_ids.iter())
+    }
+    fn drawing_selection<'a>(&self, ids: impl Iterator<Item = &'a Id>) -> Vec<Id> {
         let tab = self.documents.hierarchy.compiled;
-        net.drawing_ids
-            .iter()
-            .filter_map(|id| {
-                let &(source, _, channel) = self.sch_nets.drawings.get(id)?;
-                (tab == channel || (tab.is_none() && source == *id)).then_some(source)
-            })
-            .collect()
+        ids.filter_map(|id| {
+            let &(source, _, channel) = self.sch_nets.drawings.get(id)?;
+            (tab == channel || (tab.is_none() && source == *id)).then_some(source)
+        })
+        .collect()
+    }
+    // Keep physical IDs through document switches. Never store a compiled
+    // channel's transient selection as a selection on the shared source.
+    pub(super) fn release_trace(&mut self, keep: bool) {
+        if self.sch_nets.trace.is_empty() {
+            return;
+        }
+        if self.selection.ids == self.sch_nets.traced_selection {
+            self.selection.replace(None);
+        } else {
+            self.sch_nets.trace.clear();
+        }
+        self.sch_nets.traced_selection.clear();
+        if !keep {
+            self.sch_nets.trace.clear();
+        }
+    }
+    pub(super) fn show_trace(&mut self) {
+        if self.sch_nets.trace.is_empty() || !self.tab.is_schematic() {
+            return;
+        }
+        let mut ids = self.drawing_selection(self.sch_nets.trace.iter());
+        if let Some(active) = &self.state {
+            selection::retain_present(&mut ids, active, self.tab);
+        }
+        self.selection.replace(None);
+        self.selection.ids = ids;
+        self.refresh_selection();
+        self.sch_nets
+            .traced_selection
+            .clone_from(&self.selection.ids);
     }
     pub(super) fn navigate_wire(&mut self, state: &ProjectState, id: Id) {
+        self.release_trace(false);
         self.sch_nets
             .update(state, self.documents.full_schematic.as_ref(), self.revision);
         let physical = self.compiled_drawing(id);
+        if let Some(mut group) = {
+            let mut project = state.clone();
+            if let Some(s) = &self.documents.full_schematic {
+                project.schematic.clone_from(s);
+            }
+            eda_engine::bus::groups(&project)
+                .into_iter()
+                .find(|g| g.drawings.contains(&physical))
+        } {
+            let mut names = Vec::new();
+            for n in &self.sch_nets.nets {
+                if n.drawing_ids.iter().any(|id| group.members.contains(id)) {
+                    names.extend(n.names.iter().cloned());
+                    group.drawings.extend(n.drawing_ids.iter().copied());
+                }
+            }
+            self.sch_nets.trace = group.drawings;
+            self.show_trace();
+            self.status = format!("Bus · {} · Esc clears", names.join(", "));
+            return;
+        }
         if let Some(net) = self
             .sch_nets
             .nets
@@ -238,6 +295,7 @@ impl DesktopApp {
             }
             self.selection.replace(None);
             self.documents.hierarchy.compiled = compiled;
+            self.show_trace();
             return;
         }
         if self.sch_nets.scope == 2 && self.sch_nets.page.is_none() {

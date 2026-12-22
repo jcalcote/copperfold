@@ -124,6 +124,10 @@ fn direction(name: &str) -> Result<PortDirection> {
     })
 }
 fn terminal(node: &Node, kind: &str) -> Result<SheetTerminal> {
+    ensure!(
+        !node.atom(1)?.contains('{'),
+        "Unsupported grouped KiCad bus"
+    );
     Ok(SheetTerminal {
         length: None,
         facing: Default::default(),
@@ -172,6 +176,47 @@ fn paper_size(paper: &Node) -> Result<Option<(i64, i64)>> {
     }))
 }
 
+fn bus_style(
+    w: &Node,
+    default: u32,
+    notices: &mut BTreeSet<String>,
+) -> Result<(u32, Option<[u8; 3]>)> {
+    let Some(stroke) = w.children("stroke").next() else {
+        return Ok((default, None));
+    };
+    let mut width = default;
+    if let Ok(value) = stroke.value("width") {
+        let um = value.parse::<f64>()? * 1000.;
+        if (10.0..=5000.).contains(&um) && (um - um.round()).abs() < 1e-7 {
+            width = um.round() as u32;
+        } else if um != 0. {
+            notices.insert(format!(
+                "Unsupported bus width {value} mm replaced by {default} µm"
+            ));
+        }
+    }
+    if let Ok(kind) = stroke.value("type")
+        && !matches!(kind, "solid" | "default")
+    {
+        notices.insert(format!("Replaced bus stroke {kind} with solid"));
+    }
+    let mut color = None;
+    if let Some(c) = stroke.children("color").next() {
+        let alpha = c.atom(4)?.parse::<f64>()?;
+        let rgb = [
+            c.atom(1)?.parse()?,
+            c.atom(2)?.parse()?,
+            c.atom(3)?.parse()?,
+        ];
+        if alpha != 0. || rgb != [0; 3] {
+            color = Some(rgb);
+            if alpha != 1. {
+                notices.insert("Replaced translucent bus stroke with opaque RGB".into());
+            }
+        }
+    }
+    Ok((width, color))
+}
 fn drawing(
     state: &mut ProjectState,
     id: Id,
@@ -302,12 +347,13 @@ fn drawing(
             .children("xy")
             .map(xy)
             .collect::<Result<Vec<_>>>()?;
+        let (width_um, color) = bus_style(w, 400, notices)?;
         let line = Bus {
             id: Id::new_v4(),
             sheet_id: id,
             vertices,
-            width_um: 400,
-            color: None,
+            width_um,
+            color,
             entry: false,
         };
         ensure!(line.valid(), "Invalid bus geometry");
@@ -355,12 +401,13 @@ fn drawing(
         {
             vertices.reverse()
         }
+        let (width_um, color) = bus_style(w, 200, notices)?;
         let line = Bus {
             id: Id::new_v4(),
             sheet_id: id,
             vertices,
-            width_um: 200,
-            color: None,
+            width_um,
+            color,
             entry: true,
         };
         ensure!(line.valid(), "Invalid bus entry geometry");
@@ -1344,7 +1391,7 @@ mod paper_tests {
         let id = s.schematic.sheets[0].id;
         let doc = Node::parse(
             r#"(kicad_sch
- (bus (pts (xy 5 2)(xy 5 12)))
+ (bus (pts (xy 5 2)(xy 5 12))(stroke(width 0.32)(color 22 33 44 1)))
  (bus (pts (xy 5 3)(xy 7 3)))
  (junction (at 5 3))
  (label "D[0..7]" (at 5 2))
@@ -1356,10 +1403,26 @@ mod paper_tests {
         drawing(&mut s, id, &doc, &mut BTreeSet::new()).unwrap();
         let buses = &s.schematic.sheets[0].buses;
         assert_eq!(buses.len(), 3);
+        assert_eq!(
+            (buses[0].width_um, buses[0].color),
+            (320, Some([22, 33, 44]))
+        );
         assert_eq!(buses[0].vertices.len(), 3);
         assert!(s.schematic.junctions.is_empty());
         assert_eq!(buses[2].vertices[1], s.schematic.wires[0].vertices[1]);
         assert!(crate::bus::analyze(&s).errors.is_empty());
+        for obj in [
+            r#"(pin "DATA{D1 D2}" input (at 60 32 0))"#,
+            r#"(hierarchical_label "DATA{D1 D2}" (shape input) (at 5 5 0))"#,
+        ] {
+            let node = Node::parse(obj).unwrap();
+            assert!(
+                terminal(&node, "input")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("grouped KiCad bus")
+            );
+        }
         for obj in ["(bus_alias A)", "(label \"{A B}\" (at 1 1))"] {
             let doc = Node::parse(&format!("(kicad_sch {obj})")).unwrap();
             assert!(drawing(&mut s, id, &doc, &mut BTreeSet::new()).is_err());

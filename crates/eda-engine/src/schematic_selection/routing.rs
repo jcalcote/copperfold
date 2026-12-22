@@ -1256,6 +1256,15 @@ pub fn auto_wire(
     for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
         occupied.reserve(&w.vertices);
     }
+    for b in state
+        .schematic
+        .sheets
+        .iter()
+        .filter(|p| p.id == sheet)
+        .flat_map(|p| &p.buses)
+    {
+        occupied.reserve(&b.vertices);
+    }
     occupied.reserve(path);
     let mut candidate = occupied.find(start, end, None, step, Some(avoid_crossings));
     if !occupied.clear(&candidate) || occupied.through_body(&candidate) {

@@ -38,7 +38,7 @@ channel to target one occurrence of a repeated child. See [ADR 0029](../adr/0029
 for merge and split rules. **Design → Update PCB Document** compares net
 colors including clears. Validate and execute the ECO to update PCB display
 for connections and routed copper. Ordinary object colors stay on the sheet.
-PCB-originated back annotation, patterned overrides, bus coloring and
+PCB-originated back annotation, patterned overrides and
 direct pin-to-pin connections without wires are outside this subset.
 
 ## Public references reviewed 2026-12-15
@@ -144,3 +144,7 @@ Explicit object styles print independently of editor net highlighting. Color edi
 A change of recovery source invalidates the previous scan. Review exclusions before applying. Ambiguous embedded symbol definitions cannot authorize recovery. Use the shared outline controls for a filled frame composed of multiple strokes. Preserve its original stroke IDs. Render the common fill before inner graphics, including other background fills. Read-only inspection must leave the committed artwork unchanged.
 
 When comparison or ECO generation excludes color changes, the ECO dialog identifies that exclusion. An empty list in that state cannot be taken as proof that board and schematic colors match.
+
+## Indexed bus overrides · 2026-12-22
+
+[Set Net Colors](https://www.altium.com/documentation/altium-designer/sch-pcb/using-net-highlight-color). Choose a color and click a labeled trunk to color its linked sections, entries and resolved members. Applying another color to one member changes that member separately. F5 hides or restores the override without deleting it. Clear the override to see the base line style again. A PCB receives only scalar net assignments. See [V02](retro-v02-buses.md).

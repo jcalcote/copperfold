@@ -95,7 +95,7 @@ impl From<Transform> for OrientedTransform {
     }
 }
 impl OrientedTransform {
-    fn point(self, mut p: Point) -> Result<Point, EngineError> {
+    pub fn point(self, mut p: Point) -> Result<Point, EngineError> {
         if self.mirrored {
             reflect(&mut p, self.transform.anchor)?;
         }

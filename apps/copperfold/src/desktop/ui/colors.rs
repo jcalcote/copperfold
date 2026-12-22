@@ -460,8 +460,12 @@ impl DesktopApp {
                     drawings.insert(physical(t.id));
                 }
             }
-            for t in sheet.symbols.iter().flat_map(|sym| &sym.entries) {
-                if v.screen(t.position).distance(pos) < 7. {
+            for (t, _, rect) in sheet.symbols.iter().flat_map(|sym| {
+                hierarchy::entry_labels(&p, v, sym, self.preferences.wiring.entry_direction, |_| {
+                    Color32::BLACK
+                })
+            }) {
+                if rect.contains(pos) || v.screen(t.position).distance(pos) < 7. {
                     drawings.insert(physical(t.id));
                 }
             }
@@ -474,6 +478,25 @@ impl DesktopApp {
         let mut full = s.clone();
         if let Some(all) = &self.documents.full_schematic {
             full.schematic.clone_from(all);
+        }
+        for b in buses::lines(s) {
+            if b.vertices
+                .windows(2)
+                .any(|edge| segment_snap(v, pos, 0., edge).is_some())
+            {
+                drawings.insert(physical(b.id));
+            }
+        }
+        let mut groups = eda_engine::bus::groups(&full)
+            .into_iter()
+            .filter(|g| !g.drawings.is_disjoint(&drawings));
+        if let Some(group) = groups.next() {
+            if groups.next().is_some() || !drawings.is_subset(&group.drawings) {
+                self.status = "Ambiguous bus target · choose a clear segment or range label".into();
+            } else if let Some(&wire_id) = drawings.iter().next() {
+                self.apply_color(Edit::Net { wire_id, color });
+            }
+            return;
         }
         let components: std::collections::HashSet<_> = s
             .schematic

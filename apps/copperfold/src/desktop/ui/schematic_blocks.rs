@@ -17,7 +17,7 @@ struct Gesture {
     alternate_bend: bool,
     repeat_pickup: bool,
     mouse_drag: bool,
-    power_grab: Option<Vec2>,
+    hotspot_offset: Option<Vec2>,
     axis: Option<bool>,
     ids: Vec<Id>,
 }
@@ -36,6 +36,35 @@ struct Offset {
     revision: Option<ProjectRevision>,
     ids: Vec<Id>,
     fields: [String; 2],
+}
+// The selected end is the transform origin. When sliding an entry, snap
+// its transformed bus end to its original trunk, including off-grid trunks.
+fn snap_entry(s: &ProjectState, view: &View, id: Id, pose: &mut OrientedTransform, radius: f32) {
+    let Some(entry) = buses::lines(s).find(|b| b.entry && b.id == id) else {
+        return;
+    };
+    let tip = entry.vertices[0];
+    let Ok(proposed) = pose.point(tip) else {
+        return;
+    };
+    if let Some((_, at)) = buses::lines(s)
+        .filter(|b| !b.entry && eda_engine::bus::hit(b, tip))
+        .flat_map(|b| b.vertices.windows(2))
+        .filter_map(|e| {
+            let (a, b) = (e[0], e[1]);
+            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let t = ((proposed.x - a.x) as f64 * dx + (proposed.y - a.y) as f64 * dy)
+                / (dx * dx + dy * dy);
+            let q = wiring::project(a, b, t.clamp(0., 1.));
+            let d = view.screen(proposed).distance(view.screen(q));
+            (d <= radius).then_some((d, q))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+    {
+        let dest = &mut pose.transform.destination;
+        dest.x += at.x - proposed.x;
+        dest.y += at.y - proposed.y;
+    }
 }
 impl BlockEditor {
     pub(super) fn paint_feedback(
@@ -186,7 +215,7 @@ impl DesktopApp {
             self.tool = Tool::Select;
             self.block_editor.gesture = Some(Gesture {
                 repeat_pickup: false,
-                power_grab: None,
+                hotspot_offset: None,
                 axis: None,
                 revision: self.revision,
                 action,
@@ -319,7 +348,7 @@ impl DesktopApp {
         self.selection.replace(Some(id));
         self.block_editor.gesture = Some(Gesture {
             repeat_pickup: explicit.is_some() && !mouse_drag,
-            power_grab: None,
+            hotspot_offset: None,
             axis: None,
             revision: self.revision,
             action: Action::Move { keep },
@@ -360,7 +389,7 @@ impl DesktopApp {
             alternate_bend: false,
             mouse_drag,
             ids: vec![label.id],
-            power_grab: Some(grab),
+            hotspot_offset: Some(grab),
             axis: None,
         });
     }
@@ -576,7 +605,18 @@ impl DesktopApp {
             && !self.dragging
             && let Some(at) = pickup
             && (explicit || self.single_wire_handle(s, view, at).is_none())
-            && let Some(id) = wire_at(s, view, at)
+            && let Some(id) = self
+                .selection
+                .single()
+                .filter(|id| {
+                    buses::lines(s).any(|b| {
+                        b.id == *id
+                            && b.vertices
+                                .windows(2)
+                                .any(|e| segment_snap(view, at, 0., e).is_some())
+                    })
+                })
+                .or_else(|| wire_at(s, view, at))
             && self.allows(id)
             && self.selection.rectangle.is_none()
             && (explicit
@@ -589,12 +629,29 @@ impl DesktopApp {
                 .iter()
                 .any(|l| view.screen(l.position).distance(at) < 10.)
         {
+            let anchor = buses::lines(s)
+                .find(|b| b.entry && b.id == id)
+                .and_then(|b| {
+                    b.vertices
+                        .iter()
+                        .min_by(|a, b| {
+                            view.screen(**a)
+                                .distance_sq(at)
+                                .total_cmp(&view.screen(**b).distance_sq(at))
+                        })
+                        .copied()
+                });
             self.pick_object(
                 id,
-                view.native(at, step),
+                anchor.unwrap_or_else(|| view.native(at, step)),
                 held,
                 ui.input(|i| i.modifiers.ctrl),
             );
+            if let Some(q) = anchor
+                && let Some(g) = &mut self.block_editor.gesture
+            {
+                g.hotspot_offset = Some(view.screen(q) - at);
+            }
             if !held {
                 // Consume the pickup click before testing for a placement click.
                 self.block_editor.connected = None;
@@ -614,7 +671,7 @@ impl DesktopApp {
         {
             self.block_editor.gesture = Some(Gesture {
                 repeat_pickup: false,
-                power_grab: None,
+                hotspot_offset: None,
                 axis: None,
                 revision: self.revision,
                 action: Action::Move {
@@ -697,7 +754,7 @@ impl DesktopApp {
             });
         }
         let mut destination = view.native(pointer, step);
-        if let Some(grab) = g.power_grab {
+        if let Some(grab) = g.hotspot_offset {
             let pos = pointer + grab;
             destination = if self.preferences.wiring.electrical {
                 schematic_hotspot_radius(
@@ -723,11 +780,24 @@ impl DesktopApp {
             destination,
             rotation: g.rotation,
         };
-        let pose = OrientedTransform {
+        let mut pose = OrientedTransform {
             transform: t,
             mirrored: g.mirrored,
             alternate_bend: g.alternate_bend && matches!(g.action, Action::Move { keep: true }),
         };
+        if g.hotspot_offset.is_some()
+            && matches!(g.action, Action::Move { keep: true })
+            && self.preferences.wiring.electrical
+        {
+            snap_entry(
+                s,
+                view,
+                g.ids[0],
+                &mut pose,
+                f32::from(self.preferences.wiring.radius.clamp(1, 64)),
+            );
+        }
+        let t = pose.transform;
         let finished = !self.placement_paused
             && if g.mouse_drag {
                 response.drag_stopped_by(egui::PointerButton::Primary)
@@ -1090,4 +1160,115 @@ impl DesktopApp {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[path = "../../../../../crates/eda-engine/tests/support/bus.rs"]
+mod bus_fixture;
+
+#[test]
+fn bus_entry_snap_uses_transformed_trunk_tip_for_both_pickups() {
+    let s = bus_fixture::local();
+    let page = &s.schematic.sheets[0];
+    let entry = &page.buses[6];
+    let view = View {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1200.)),
+        camera: Camera {
+            scale: 25.,
+            vertical: 1.,
+            center: Vec2::ZERO,
+        },
+    };
+    let tip = entry.vertices[0];
+    for &anchor in &entry.vertices {
+        for (mirrored, rotation, alternate_bend) in [
+            (false, 0, false),
+            (false, 0, true),
+            (true, 0, false),
+            (true, 180, false),
+        ] {
+            let mut pose = OrientedTransform {
+                transform: Transform {
+                    anchor,
+                    destination: anchor,
+                    rotation,
+                },
+                mirrored,
+                alternate_bend,
+            };
+            let rotated = pose.point(tip).unwrap();
+            let end = Point::new(
+                anchor.x + tip.x - rotated.x,
+                anchor.y + tip.y - rotated.y + grid_native_step(0.5) * 3,
+            );
+            pose.transform.destination = view.native(view.screen(end), 0.5);
+            snap_entry(&s, &view, entry.id, &mut pose, 12.);
+            let at = pose.point(tip).unwrap();
+            assert_eq!(at.x, tip.x);
+            assert!(eda_engine::bus::hit(&page.buses[0], at));
+            assert_eq!(pose.alternate_bend, alternate_bend);
+            if !mirrored {
+                let mut trial = s.clone();
+                eda_engine::schematic_selection::preview_with_options(
+                    &mut trial,
+                    &[entry.id],
+                    pose,
+                    true,
+                    true,
+                    &mut HashSet::new(),
+                )
+                .unwrap();
+                assert!(eda_engine::checks::erc(&trial).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn bus_trace_maps_repeated_channels_and_follows_document_switches() {
+    let mut s = bus_fixture::build();
+    let parent = &s.schematic.sheets[0];
+    let child = &s.schematic.sheets[1];
+    let parent_id = parent.id;
+    let child_id = child.id;
+    let tab = Tab::Child(child.file.unwrap().0);
+    let trunk = parent.buses[0].id;
+    let other = child.buses[0].id;
+    let member = s.schematic.wires[4].id;
+    let mut e = eda_engine::Engine::new(s);
+    let second = e
+        .execute(
+            e.revision(),
+            Command::PlaceSheetInstance {
+                parent: parent_id,
+                child: child_id,
+                name: "Copy".into(),
+                position: coordinate(Point::new(60_000_000, 60_000_000)),
+            },
+        )
+        .unwrap()
+        .changed_object_ids[0];
+    s = e.snapshot().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Signals.edaproj");
+    eda_format::project_io::save_all(&file, &s).unwrap();
+    let host = Host::start(&file, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&file).unwrap(), Some(host));
+    app.preferences = Default::default();
+    app.select_tab(Tab::Schematic);
+    app.navigate_wire(&s, trunk);
+    assert!(app.selection.ids.contains(&trunk));
+    app.select_tab(tab);
+    assert!(app.selection.ids.contains(&other));
+    assert!(app.selection.ids.contains(&member));
+    app.documents.hierarchy.compiled = Some(second);
+    app.show_trace();
+    assert!(app.selection.ids.is_empty());
+    app.navigate_wire(&s, other);
+    assert!(app.selection.ids.contains(&other));
+    assert!(app.selection.ids.contains(&member));
+    app.select_tab(Tab::Schematic);
+    assert!(!app.selection.ids.contains(&trunk));
+    app.release_trace(false);
+    assert!(app.selection.ids.is_empty());
 }

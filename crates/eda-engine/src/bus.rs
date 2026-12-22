@@ -138,6 +138,7 @@ pub fn touches(a: &Bus, b: &Bus) -> bool {
 }
 #[derive(Default)]
 pub(crate) struct Analysis {
+    groups: HashMap<usize, Group>,
     pub joins: Vec<(Id, Id)>,
     pub errors: Vec<(Id, Id, Point, bool, String)>,
     pub taps: HashSet<(Id, Id)>,
@@ -361,6 +362,43 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             }
         }
     }
+    for (i, b) in lines.iter().enumerate() {
+        let group = out.groups.entry(graph.root(i)).or_default();
+        group.drawings.insert(b.id);
+    }
+    for (&terminal, &i) in &ports {
+        out.groups
+            .entry(graph.root(i))
+            .or_default()
+            .drawings
+            .insert(terminal);
+    }
+    for l in &sch.labels {
+        if let Some(i) = root_at(l.sheet_id, l.position) {
+            if indexed(&l.name) {
+                out.groups
+                    .entry(graph.root(i))
+                    .or_default()
+                    .drawings
+                    .insert(l.id);
+            } else if !l.is_power_flag()
+                && !sch.wires.iter().any(|w| {
+                    w.sheet_id == l.sheet_id
+                        && w.vertices
+                            .windows(2)
+                            .any(|e| on_segment(l.position, e[0], e[1]))
+                })
+            {
+                out.errors.push((
+                    l.sheet_id,
+                    l.id,
+                    l.position,
+                    false,
+                    "A bus requires a range label, not a scalar name".into(),
+                ));
+            }
+        }
+    }
     let mut links = HashMap::new();
 
     for page in &sch.sheets {
@@ -374,6 +412,11 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             if let (Some(i), Some(w)) = (root_at(page.id, a), ends.next())
                 && ends.all(|other| island.get(&w.id) == island.get(&other.id))
             {
+                out.groups
+                    .entry(graph.root(i))
+                    .or_default()
+                    .drawings
+                    .insert(entry.id);
                 taps.push((i, w.id, entry.id, b));
                 out.taps.insert((lines[i].id, entry.id));
             } else {
@@ -439,6 +482,11 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             if obj != wire {
                 out.taps.insert((obj, label));
             }
+            out.groups
+                .entry(graph.root(i))
+                .or_default()
+                .members
+                .insert(label);
             if let Some(prev) = links.insert(
                 (graph.root(i), crate::connectivity::name_key(name, &exact)),
                 label,
@@ -632,4 +680,132 @@ pub(crate) fn extend_interfaces(
         target.buses.push(link);
     }
     Ok(changed)
+}
+
+/// Linked trunk drawings and the physical labels of their resolved members.
+/// Never include a bus in the scalar compiler just to support navigation.
+#[derive(Default, Clone)]
+pub struct Group {
+    pub drawings: HashSet<Id>,
+    pub members: HashSet<Id>,
+}
+pub fn groups(state: &ProjectState) -> Vec<Group> {
+    analyze(&crate::channels::expanded(state))
+        .groups
+        .into_values()
+        .collect()
+}
+pub fn as_wire(b: &Bus) -> eda_model::Wire {
+    eda_model::Wire {
+        id: b.id,
+        sheet_id: b.sheet_id,
+        width_um: Some(b.width_um as u16),
+        color: b.color,
+        vertices: b.vertices.clone(),
+    }
+}
+pub fn find(s: &ProjectState, id: Id) -> Option<&Bus> {
+    s.schematic
+        .sheets
+        .iter()
+        .flat_map(|p| &p.buses)
+        .find(|b| b.id == id)
+}
+/// Isolate the trunk geometry so crossings with scalar wires and scalar
+/// junctions cannot create nodes during a cut, branch split or cleanup.
+pub(crate) fn geometry(s: &ProjectState) -> ProjectState {
+    let mut view = s.clone();
+    // Unlike scalar drawings, an inline bus vertex at a crossing is
+    // an explicit connection. Use all vertices, matching touches() and paint.
+    view.manifest
+        .extensions
+        .remove("extension.schematic_connectivity");
+    let sch = &mut view.schematic;
+    sch.components.clear();
+    sch.labels.clear();
+    sch.junctions.clear();
+    sch.wires.clear();
+    for page in &mut sch.sheets {
+        sch.wires.extend(
+            page.buses
+                .drain(..)
+                .filter(|b| !b.entry)
+                .map(|b| as_wire(&b)),
+        );
+        page.ports.clear();
+        page.symbols.clear();
+    }
+    view
+}
+pub(crate) fn store_geometry(s: &mut ProjectState, view: ProjectState) {
+    let mut paths: HashMap<_, _> = view
+        .schematic
+        .wires
+        .into_iter()
+        .map(|w| (w.id, w))
+        .collect();
+    for page in &mut s.schematic.sheets {
+        page.buses.retain_mut(|b| {
+            if b.entry {
+                return true;
+            }
+            let Some(w) = paths.remove(&b.id) else {
+                return false;
+            };
+            b.vertices = w.vertices;
+            true
+        });
+        for w in paths.values().filter(|w| w.sheet_id == page.id) {
+            page.buses.push(Bus {
+                id: w.id,
+                sheet_id: w.sheet_id,
+                width_um: u32::from(w.width_um.expect("trunk width")),
+                color: w.color,
+                vertices: w.vertices.clone(),
+                entry: false,
+            });
+        }
+    }
+}
+pub(crate) fn cleanup(
+    old: &ProjectState,
+    s: &mut ProjectState,
+    ids: &mut Vec<Id>,
+    optimize: bool,
+    split: bool,
+) {
+    if !ids.iter().any(|&id| {
+        [old, &*s]
+            .iter()
+            .any(|v| find(v, id).is_some_and(|b| !b.entry))
+    }) {
+        return;
+    }
+    let prior = geometry(old);
+    let mut view = geometry(s);
+    if optimize {
+        // Protect explicit inline junctions at bus crossings, even when
+        // the scalar representation treats both runs as uninterrupted.
+        for w in &view.schematic.wires {
+            for &position in w.vertices.iter().skip(1).take(w.vertices.len() - 2) {
+                if s.schematic.sheets.iter().flat_map(|p| &p.buses).any(|b| {
+                    b.id != w.id && b.sheet_id == w.sheet_id && !b.entry && hit(b, position)
+                }) {
+                    view.schematic.junctions.push(eda_model::Junction {
+                        id: Id::new_v4(),
+                        sheet_id: w.sheet_id,
+                        position,
+                    });
+                }
+            }
+        }
+        crate::wire_cleanup::normalize(&prior, &mut view, ids);
+    }
+    if split {
+        let nodes = crate::connectivity::schematic_junctions(&prior)
+            .into_iter()
+            .collect();
+        crate::wire_edit::split_new_branches(&mut view, &nodes, ids);
+    }
+    store_geometry(s, view);
 }

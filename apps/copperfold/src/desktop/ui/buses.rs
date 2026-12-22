@@ -3,9 +3,11 @@ use crate::desktop::surface;
 use eda_model::schematic::Bus;
 const BLUE: [u8; 3] = [0, 0, 128];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Draft {
     pub entry: bool,
+    #[serde(default)]
+    harness_entry: bool,
     steps: i64,
     dx: i64,
     dy: i64,
@@ -17,8 +19,9 @@ impl Draft {
         let size = grid_native_step(grid) * self.steps;
         Point::new(p.x + self.dx * size, p.y + self.dy * size)
     }
-    pub(super) fn command(self, sheet_id: Id, points: &[Point]) -> Command {
+    pub(super) fn command(self, sheet_id: Id, points: &[Point], split: bool) -> Command {
         Command::SetSchematicBus {
+            split,
             sheet_id,
             bus_id: None,
             entry: self.entry,
@@ -82,8 +85,17 @@ pub(super) fn lines(s: &ProjectState) -> impl Iterator<Item = &Bus> {
         .flat_map(|p| &p.buses)
 }
 pub(super) fn snap(s: &ProjectState, v: &View, p: Pos2, grid: f32) -> Option<Point> {
+    snap_except(s, v, p, grid, None)
+}
+pub(super) fn snap_except(
+    s: &ProjectState,
+    v: &View,
+    p: Pos2,
+    grid: f32,
+    exclude: Option<Id>,
+) -> Option<Point> {
     lines(s)
-        .filter(|b| !b.entry)
+        .filter(|b| !b.entry && Some(b.id) != exclude)
         .flat_map(|b| b.vertices.windows(2))
         .filter_map(|w| segment_snap(v, p, grid, w))
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -124,6 +136,7 @@ impl DesktopApp {
             self.wire_mode = wiring::Mode::Square;
             self.bus = Some(Draft {
                 entry: false,
+                harness_entry: false,
                 steps: 1,
                 dx: 1,
                 dy: 1,
@@ -146,6 +159,7 @@ impl DesktopApp {
                 self.bar_tool(Tool::Wire);
                 self.bus = Some(Draft {
                     entry: true,
+                    harness_entry: true,
                     steps: (2.54 / self.grid).round().clamp(1., 100.) as i64,
                     dx: 1,
                     dy: 1,
@@ -159,20 +173,35 @@ impl DesktopApp {
         for (entry, title) in [(false, "Bus"), (true, "Bus Entry")] {
             if ui.button(title).clicked() {
                 self.bar_tool(Tool::Wire);
-                if self.wire_mode == wiring::Mode::Auto {
-                    self.wire_mode = wiring::Mode::Square
-                }
-                self.bus = Some(Draft {
-                    entry,
-                    width: if entry { 200 } else { 500 },
-                    color: BLUE,
-                    steps: (2.54 / self.grid).round().clamp(1., 100.) as i64,
-                    dx: 1,
-                    dy: 1,
-                });
+                let mut d =
+                    self.preferences.wiring.bus_defaults[usize::from(entry)].unwrap_or(Draft {
+                        entry,
+                        harness_entry: false,
+                        width: if entry { 200 } else { 500 },
+                        color: BLUE,
+                        steps: (2.54 / self.grid).round().clamp(1., 100.) as i64,
+                        dx: 1,
+                        dy: 1,
+                    });
+                d.entry = entry;
+                d.steps = d.steps.clamp(1, 100);
+                d.dx = if d.dx < 0 { -1 } else { 1 };
+                d.dy = if d.dy < 0 { -1 } else { 1 };
+                self.bus = Some(d);
                 self.status = self.wire_status();
                 ui.close();
             }
+        }
+    }
+    pub(super) fn remember_bus(&mut self) {
+        if let Some(d) = self.bus
+            && self.harness.is_none()
+            && !d.harness_entry
+            && !self.preferences.wiring.permanent
+        {
+            let mut settings = self.preferences.wiring.clone();
+            settings.bus_defaults[usize::from(d.entry)] = Some(d);
+            self.save_wiring(settings);
         }
     }
     pub(super) fn bus_properties(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> bool {
@@ -183,6 +212,7 @@ impl DesktopApp {
         let mut color = b.color.unwrap_or(BLUE);
         if style(ui, b.entry, &mut width, &mut color) {
             self.execute(Command::SetSchematicBus {
+                split: false,
                 sheet_id: b.sheet_id,
                 bus_id: Some(b.id),
                 entry: b.entry,
@@ -190,6 +220,48 @@ impl DesktopApp {
                 color: Some(color),
                 vertices: b.vertices.iter().copied().map(coordinate).collect(),
             });
+        }
+        let w = eda_engine::bus::as_wire(b);
+        let edge = self.selection.segments.iter().find(|sp| sp.wire == b.id);
+        let (a, z) = edge.map_or((b.vertices[0], *b.vertices.last().unwrap()), |sp| {
+            (sp.a, sp.b)
+        });
+        if let Some(sp) = edge {
+            ui.label(format!("Segment {}", sp.edge + 1));
+        }
+        for (name, q) in [("Start", a), ("End", z)] {
+            ui.label(format!(
+                "{name}  {}, {} mm",
+                selection::width_mm(q.x),
+                selection::width_mm(q.y)
+            ));
+        }
+        if b.entry {
+            let mut size = (a.x - z.x).abs() as f64 * 0.00000254;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut size)
+                        .prefix("Size ")
+                        .suffix(" mm")
+                        .speed(0.01)
+                        .range(0.00000254..=1000.),
+                )
+                .changed()
+            {
+                let n = (size / 0.00000254).round() as i64;
+                let end = Point::new(
+                    a.x + (z.x - a.x).signum() * n,
+                    a.y + (z.y - a.y).signum() * n,
+                );
+                self.execute(vertices::replace(
+                    Some(b),
+                    b.id,
+                    vec![coordinate(a), coordinate(end)],
+                ));
+            }
+        }
+        if ui.button("Edit Vertices…").clicked() {
+            self.wire_vertices = Some((&w).into());
         }
         for l in &s.schematic.labels {
             if !b.entry
@@ -240,14 +312,21 @@ impl DesktopApp {
         })
     }
 }
-pub(super) fn paint(p: &egui::Painter, s: &ProjectState, v: &View, selection: &Selection) {
+pub(super) fn paint(
+    p: &egui::Painter,
+    s: &ProjectState,
+    v: &View,
+    selection: &Selection,
+    tint: impl Fn(Id) -> Option<[u8; 3]>,
+    dots: bool,
+) {
     let mut trunks = vec![];
     for b in lines(s) {
         let selected = selection.contains(b.id);
         let c = if selected {
             Color32::from_rgb(203, 92, 0)
         } else {
-            rgb(b.color.unwrap_or(BLUE))
+            rgb(tint(b.id).or(b.color).unwrap_or(BLUE))
         };
         let width =
             (b.width_um as f32 * v.camera.scale / 1000.).max(if b.entry { 1.5 } else { 3. });
@@ -270,8 +349,18 @@ pub(super) fn paint(p: &egui::Painter, s: &ProjectState, v: &View, selection: &S
             });
         }
     }
+    if !dots {
+        return;
+    }
     for (_, q) in eda_engine::connectivity::wire_junctions(&trunks) {
-        p.circle_filled(v.screen(q), 4.5, rgb(BLUE));
+        p.circle_filled(
+            v.screen(q),
+            4.5,
+            rgb(lines(s)
+                .find(|b| !b.entry && eda_engine::bus::hit(b, q))
+                .and_then(|b| tint(b.id).or(b.color))
+                .unwrap_or(BLUE)),
+        );
     }
 }
 

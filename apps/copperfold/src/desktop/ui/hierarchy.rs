@@ -411,6 +411,7 @@ impl DesktopApp {
             self.selection.replace(None);
             self.tool = Tool::Select;
             self.documents.hierarchy.compiled = selected;
+            self.show_trace();
         }
         let id = selected?;
         if let Some((old, revision, view)) = &self.documents.hierarchy.channel_cache
@@ -758,10 +759,15 @@ impl DesktopApp {
                     );
                 }
             }
-            for (t, text, bounds) in
-                entry_labels(p, view, sym, self.preferences.wiring.entry_direction, ink)
-            {
+            for (t, text, bounds) in entry_labels(
+                p,
+                view,
+                sym,
+                self.preferences.wiring.entry_direction,
+                |id| self.terminal_ink(id).unwrap_or(ink),
+            ) {
                 let at = view.screen(t.position);
+                let ink = self.terminal_ink(t.id).unwrap_or(ink);
                 p.circle_filled(
                     at,
                     if self.selection.contains(t.id) {
@@ -775,10 +781,26 @@ impl DesktopApp {
             }
         }
         for t in &sheet.ports {
-            paint_port(p, view, state, t, self.selection.contains(t.id));
+            paint_port(
+                p,
+                view,
+                state,
+                t,
+                self.selection.contains(t.id),
+                self.terminal_ink(t.id),
+            );
         }
     }
 
+    fn terminal_ink(&self, id: Id) -> Option<Color32> {
+        if self.preferences.hide_sheet_colors {
+            return None;
+        }
+        let id = self
+            .color_channel()
+            .map_or(id, |c| eda_engine::channels::scoped(c, id));
+        self.colors.wires.get(&id).copied().map(rgb)
+    }
     pub(super) fn port_keys(&mut self, ui: &egui::Ui) -> bool {
         if !self.tab.is_schematic()
             || ui.ctx().egui_wants_keyboard_input()
@@ -921,9 +943,10 @@ fn paint_port(
     state: &ProjectState,
     t: &SheetTerminal,
     selected: bool,
+    tint: Option<Color32>,
 ) {
     let scale = view.camera.scale;
-    let ink = Color32::from_rgb(45, 74, 39);
+    let ink = tint.unwrap_or(Color32::from_rgb(45, 74, 39));
     let text = port_text(p, state, t, scale, ink);
     let dir = resolve(state, t);
     let at = view.screen(t.position);
@@ -973,12 +996,12 @@ pub(super) fn symbol_rect(view: &View, s: &SheetSymbol) -> Rect {
 }
 // Lay out the whole symbol in spatial order. Paint, editing and context
 // menus use the same measured captions, even after a drag changes entry order.
-fn entry_labels<'a>(
+pub(super) fn entry_labels<'a>(
     p: &egui::Painter,
     view: &View,
     sym: &'a SheetSymbol,
     direction: bool,
-    ink: Color32,
+    ink: impl Fn(Id) -> Color32,
 ) -> Vec<(&'a SheetTerminal, SheetText, Rect)> {
     let rect = symbol_rect(view, sym);
     let mut entries: Vec<_> = sym.entries.iter().collect();
@@ -986,7 +1009,7 @@ fn entry_labels<'a>(
     let mut labels: Vec<(&SheetTerminal, SheetText, Rect)> = Vec::with_capacity(entries.len());
     for t in entries {
         let caption = placement::entry_caption(t, direction);
-        let text = sheet_text(p, &caption, view.camera.scale * 1.9, ink);
+        let text = sheet_text(p, &caption, view.camera.scale * 1.9, ink(t.id));
         let mut bounds = entry_bounds(rect, view.screen(t.position), text.size);
         let clear = |r: Rect| {
             !labels
@@ -1101,7 +1124,7 @@ fn wire_entry_adjacent_top_captions_after_left_expansion() {
                 },
             };
             for show in [true, false] {
-                let labels = entry_labels(ui.painter(), &view, &sym, show, Color32::BLACK);
+                let labels = entry_labels(ui.painter(), &view, &sym, show, |_| Color32::BLACK);
                 assert_eq!(labels.len(), 2);
                 assert!(!labels[0].2.intersects(labels[1].2));
                 for (t, _, rect) in labels {

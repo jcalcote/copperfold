@@ -41,6 +41,11 @@ fn hierarchy_routes_only_individual_members() {
 }
 #[test]
 fn bus_diagnostics() {
+    let prefixed = bus::parse("D2[0..7]").unwrap();
+    for i in 20..=27 {
+        assert!(prefixed.contains(&format!("D{i}")))
+    }
+    assert!(!prefixed.contains("D2"));
     assert!(bus::parse("D[7..0]").unwrap().contains("D4"));
     for name in ["[0..2]", "D[2..]", "D[2..-1]", "D[0..65536]"] {
         assert!(bus::parse(name).is_none())
@@ -830,4 +835,249 @@ fn a_direct_tap_must_not_duplicate_an_existing_diagonal_entry() {
     );
     assert_eq!(e.revision(), rev);
     assert_eq!(e.snapshot(), &s);
+}
+
+#[test]
+fn color_linked_buses_and_override_one_member() {
+    use eda_engine::appearance::{Edit, resolved};
+    let s = build();
+    let trunk = s.schematic.sheets[0].buses[0].id;
+    let label = s.schematic.labels[4].id;
+    let wires: Vec<_> = s.schematic.wires.iter().map(|w| w.id).collect();
+    let mut e = Engine::new(s);
+    let paint = |wire_id, color| Command::SetSchematicAppearance {
+        edits: vec![Edit::Net { wire_id, color }],
+    };
+    e.execute(e.revision(), paint(wires[0], Some([1; 3])))
+        .unwrap();
+    e.execute(e.revision(), paint(label, Some([2; 3]))).unwrap();
+    e.execute(e.revision(), paint(wires[1], Some([3; 3])))
+        .unwrap();
+    let restored = reopen(e.snapshot());
+    let colors = resolved(&restored);
+    for page in &restored.schematic.sheets {
+        for b in &page.buses {
+            assert_eq!(colors[&b.id], [2; 3])
+        }
+        for t in page
+            .ports
+            .iter()
+            .chain(page.symbols.iter().flat_map(|sym| &sym.entries))
+        {
+            assert_eq!(colors[&t.id], [2; 3])
+        }
+    }
+    for (i, id) in wires.iter().enumerate() {
+        assert_eq!(colors[id], [if i % 4 == 1 { 3 } else { 2 }; 3])
+    }
+    e.execute(e.revision(), paint(trunk, None)).unwrap();
+    assert!(resolved(e.snapshot()).is_empty());
+}
+#[test]
+fn branch_cut_and_recover() {
+    use eda_engine::{Coordinate, wire_edit};
+    let coord = |p: Point| Coordinate {
+        x: p.x.to_string(),
+        y: p.y.to_string(),
+        unit: Unit::Native,
+    };
+    for split in [false, true] {
+        let s = build();
+        let b = s.schematic.sheets[0].buses[0].clone();
+        let mid = Point::new(u(139000), u(78000));
+        let end = Point::new(mid.x, u(68000));
+        let place = |path: Vec<Point>| Command::SetSchematicBus {
+            sheet_id: b.sheet_id,
+            bus_id: None,
+            entry: false,
+            width_um: b.width_um,
+            color: b.color,
+            vertices: path.into_iter().map(coord).collect(),
+            split,
+        };
+        let mut e = Engine::new(s);
+        let transaction_id = e
+            .execute(e.revision(), place(vec![mid, end]))
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let s = reopen(e.snapshot());
+        assert_eq!(
+            s.schematic.sheets[0].buses[0].vertices.contains(&mid),
+            split
+        );
+        assert!(checks::erc(&s).is_empty());
+        e.execute(e.revision(), Command::Undo { transaction_id })
+            .unwrap();
+        let rev = e.revision();
+        assert!(e.execute(rev, place(vec![mid, end, mid])).is_err());
+        e.execute(rev, Command::Redo { transaction_id }).unwrap();
+        let span = wire_edit::segments(&s, &bus::as_wire(&s.schematic.sheets[0].buses[0]))[0];
+        assert_eq!(span.b, mid);
+        e.execute(
+            e.revision(),
+            Command::CutWire {
+                span,
+                center: Point::new(u(145000), mid.y),
+                length: Some(u(1000)),
+            },
+        )
+        .unwrap();
+        let cut = reopen(e.snapshot());
+        assert_eq!(cut.schematic.wires, s.schematic.wires);
+        assert_eq!(cut.schematic.sheets[0].buses.len(), 7);
+        assert!(checks::erc(&cut).iter().any(|f| f.rule_id == "ERC_BUS"));
+    }
+}
+#[test]
+fn entry_slides_on_trunk_and_refuses_disconnection() {
+    let mut s = build();
+    let entry = s.schematic.sheets[0].buses[1].id;
+    let mov = |x, y| Transform {
+        anchor: Point::default(),
+        destination: Point::new(x, y),
+        rotation: 0,
+    };
+    reposition(&mut s, &[entry], mov(0, u(500)), true).unwrap();
+    assert!(checks::erc(&s).is_empty());
+    assert_eq!(connectivity::compile(&s).len(), 4);
+    let old = s.clone();
+    assert!(reposition(&mut s, &[entry], mov(u(1000), 0), true).is_err());
+    assert_eq!(old, s);
+}
+
+#[test]
+fn overlap_cleanup_respects_preferences_and_width() {
+    for (optimize, width, added) in [(true, 500, 0), (false, 500, 1), (true, 300, 1)] {
+        let s = build();
+        let b = &s.schematic.sheets[0].buses[0];
+        let cmd = Command::SetSchematicBus {
+            sheet_id: b.sheet_id,
+            bus_id: None,
+            entry: false,
+            width_um: width,
+            color: b.color,
+            vertices: ["125", "135"]
+                .into_iter()
+                .map(|x| eda_engine::Coordinate {
+                    x: x.into(),
+                    y: "78".into(),
+                    unit: Unit::Millimeter,
+                })
+                .collect(),
+            split: false,
+        };
+        let mut e = Engine::new(s);
+        e.execute_with_options(e.revision(), cmd, Default::default(), optimize)
+            .unwrap();
+        assert_eq!(e.snapshot().schematic.sheets[0].buses.len(), 5 + added);
+        assert!(checks::erc(e.snapshot()).is_empty());
+    }
+}
+
+#[test]
+fn explicit_inline_bus_dot_stops_span_edits_and_auto_wire_detours() {
+    use eda_engine::wire_edit::segments;
+    let mut s = build();
+    let page = &mut s.schematic.sheets[0];
+    let p = |x: u32, y: u32| Point::new(u(x * 1000), u(y * 1000));
+    let mut b = page.buses[0].clone();
+    b.id = Id::new_v4();
+    b.vertices = vec![p(25, 25), p(40, 25)];
+    page.buses.push(b.clone());
+    let middle = p(30, 25);
+    let c = eda_model::schematic::Bus {
+        id: Id::new_v4(),
+        vertices: vec![p(30, 20), middle, p(30, 30)],
+        ..b.clone()
+    };
+    page.buses.push(c.clone());
+    let spans = segments(&s, &bus::as_wire(&b));
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].b, middle);
+    for cmd in [
+        Command::DeleteWireSegments {
+            segments: vec![spans[0]],
+        },
+        Command::CutWire {
+            span: spans[0],
+            center: p(27, 25),
+            length: None,
+        },
+    ] {
+        let mut e = Engine::new(s.clone());
+        e.execute(e.revision(), cmd).unwrap();
+        assert_eq!(
+            bus::find(e.snapshot(), b.id).unwrap().vertices,
+            [middle, p(40, 25)]
+        );
+        assert_eq!(bus::find(e.snapshot(), c.id), Some(&c));
+    }
+    s.schematic.sheets[0].buses.pop();
+    for avoid in [false, true] {
+        let mut vertices = eda_engine::schematic_selection::auto_wire(
+            &s,
+            b.sheet_id,
+            &[p(20, 25)],
+            p(50, 25),
+            avoid,
+        )
+        .unwrap();
+        vertices.insert(0, p(20, 25));
+        assert_eq!(vertices.last(), Some(&p(50, 25)));
+        assert!(!bus::touches(
+            &b,
+            &eda_model::schematic::Bus {
+                vertices,
+                ..b.clone()
+            }
+        ));
+    }
+}
+
+#[test]
+fn power_symbols_keep_their_own_ink() {
+    use eda_engine::appearance::{Edit, resolved};
+    use schematic::PowerStyle::*;
+    for style in [
+        Ground,
+        AnalogGround,
+        Chassis,
+        Earth,
+        Positive,
+        Negative,
+        Bar,
+        Flag,
+    ] {
+        let mut s = build();
+        let label = &mut s.schematic.labels[0];
+        label.power = Some(schematic::PowerPort {
+            style,
+            rotation: 0,
+            mirrored: false,
+            hide_name: false,
+            caption_offset: None,
+            caption_rotation: None,
+        });
+        label.global = style != Flag;
+        label.name = style.default_name().into();
+        label.color = Some([1; 3]);
+        let id = label.id;
+        let wire_id = s.schematic.wires[0].id;
+        let mut e = Engine::new(s);
+        e.execute(
+            e.revision(),
+            Command::SetSchematicAppearance {
+                edits: vec![Edit::Net {
+                    wire_id,
+                    color: Some([5; 3]),
+                }],
+            },
+        )
+        .unwrap();
+        let tint = resolved(e.snapshot());
+        assert!(!tint.contains_key(&id));
+        assert_eq!(tint[&wire_id], [5; 3]);
+        assert_eq!(e.snapshot().schematic.labels[0].color, Some([1; 3]));
+    }
 }

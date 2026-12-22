@@ -255,7 +255,7 @@ pub(super) fn entry_hit<'a>(
         .iter()
         .find(|t| view.screen(t.position).distance(pos) <= 5.)
         .or_else(|| {
-            entry_labels(p, view, sym, direction, Color32::BLACK)
+            entry_labels(p, view, sym, direction, |_| Color32::BLACK)
                 .into_iter()
                 .find_map(|(t, _, bounds)| bounds.contains(pos).then_some(t))
         })

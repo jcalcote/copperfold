@@ -2,6 +2,36 @@ use super::*;
 use crate::desktop::surface;
 use eda_engine::wire_edit::Span;
 
+pub(super) fn path(s: &ProjectState, id: Id) -> Option<std::borrow::Cow<'_, eda_model::Wire>> {
+    s.schematic
+        .wires
+        .iter()
+        .find(|w| w.id == id)
+        .map(std::borrow::Cow::Borrowed)
+        .or_else(|| {
+            eda_engine::bus::find(s, id)
+                .map(|b| std::borrow::Cow::Owned(eda_engine::bus::as_wire(b)))
+        })
+}
+pub(super) fn replace(
+    bus: Option<&eda_model::schematic::Bus>,
+    wire_id: Id,
+    vertices: Vec<Coordinate>,
+) -> Command {
+    if let Some(b) = bus {
+        Command::SetSchematicBus {
+            sheet_id: b.sheet_id,
+            bus_id: Some(b.id),
+            entry: b.entry,
+            width_um: b.width_um,
+            color: b.color,
+            vertices,
+            split: false,
+        }
+    } else {
+        Command::SetWireVertices { wire_id, vertices }
+    }
+}
 pub(super) struct Vertices {
     original: eda_model::Wire,
     rows: Vec<Coordinate>,
@@ -38,14 +68,53 @@ impl DesktopApp {
         let Some(d) = &mut self.wire_vertices else {
             return;
         };
-        let current = self
+        let current = self.state.as_ref().and_then(|s| path(s, d.original.id));
+        let current = current.as_deref();
+        let bus = self
             .state
             .as_ref()
-            .and_then(|s| s.schematic.wires.iter().find(|w| w.id == d.original.id));
+            .and_then(|s| eda_engine::bus::find(s, d.original.id));
         let mut command = None;
         let dialog = surface::dialog(ctx, "wire_vertex_editor").show(ctx, |ui| {
             ui.set_min_width(360.0);
-            ui.heading("Wire Vertices");
+            ui.heading(if bus.is_some() {
+                "Bus Vertices"
+            } else {
+                "Wire Vertices"
+            });
+            let entry = bus.is_some_and(|b| b.entry);
+            if bus.is_some() {
+                let mil = d.rows[0].unit == Unit::Mil;
+                if ui
+                    .button(if mil {
+                        "Convert to mm"
+                    } else {
+                        "Convert to mil"
+                    })
+                    .clicked()
+                    && let Ok(points) = d
+                        .rows
+                        .iter()
+                        .map(Coordinate::to_native)
+                        .collect::<Result<Vec<_>, _>>()
+                {
+                    let value = |n| {
+                        if mil {
+                            selection::width_mm(n)
+                        } else {
+                            format!("{:.4}", n as f64 / 10000.)
+                        }
+                    };
+                    d.rows = points
+                        .into_iter()
+                        .map(|q| Coordinate {
+                            x: value(q.x),
+                            y: value(q.y),
+                            unit: if mil { Unit::Millimeter } else { Unit::Mil },
+                        })
+                        .collect();
+                }
+            }
             if current != Some(&d.original) {
                 ui.label("The wire changed while editing.");
                 if let Some(w) = current
@@ -61,7 +130,11 @@ impl DesktopApp {
                         .min_col_width(95.0)
                         .striped(true)
                         .show(ui, |ui| {
-                            for name in ["Index", "X (mm)", "Y (mm)"] {
+                            for name in if d.rows[0].unit == Unit::Mil {
+                                ["Index", "X (mil)", "Y (mil)"]
+                            } else {
+                                ["Index", "X (mm)", "Y (mm)"]
+                            } {
                                 ui.strong(name);
                             }
                             ui.end_row();
@@ -80,7 +153,7 @@ impl DesktopApp {
                         });
                 });
             ui.horizontal(|ui| {
-                if ui.button("Add").clicked() {
+                if !entry && ui.button("Add").clicked() {
                     let pos = d.selected;
                     d.rows.insert(pos + 1, d.rows[pos].clone());
                     d.selected += 1;
@@ -98,11 +171,23 @@ impl DesktopApp {
                 .iter()
                 .map(Coordinate::to_native)
                 .collect::<Result<Vec<_>, _>>();
-            let valid = points
-                .as_ref()
-                .is_ok_and(|p| eda_engine::connectivity::valid_wire(p));
+            let valid = points.as_ref().is_ok_and(|p| {
+                bus.map_or_else(
+                    || eda_engine::connectivity::valid_wire(p),
+                    |b| {
+                        let mut draft = b.clone();
+                        draft.vertices.clone_from(p);
+                        draft.valid()
+                            && p.iter().collect::<std::collections::HashSet<_>>().len() == p.len()
+                    },
+                )
+            });
             if !valid {
-                ui.label("Adjacent vertices must be distinct. Enter X and Y in mm.");
+                ui.label(if entry {
+                    "Entry must be diagonal with equal X and Y distances."
+                } else {
+                    "Use distinct vertices and valid X and Y values."
+                });
             }
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -117,10 +202,7 @@ impl DesktopApp {
                     )
                     .clicked()
                 {
-                    command = Some(Command::SetWireVertices {
-                        wire_id: d.original.id,
-                        vertices: d.rows.clone(),
-                    });
+                    command = Some(replace(bus, d.original.id, d.rows.clone()));
                     ui.close();
                 }
             });
@@ -136,13 +218,16 @@ impl DesktopApp {
 
 pub(super) fn span_at(s: &ProjectState, v: &View, p: Pos2, id: Id) -> Option<Span> {
     let (_, edge) = wire_segment_at(s, v, p, id)?;
-    let w = s.schematic.wires.iter().find(|w| w.id == id)?;
+    if eda_engine::bus::find(s, id).is_some_and(|b| b.entry) {
+        return None;
+    }
+    let w = path(s, id)?;
     let distance = |span: &Span| {
         let a = v.screen(span.a);
         let d = v.screen(span.b) - a;
         (a + d * ((p - a).dot(d) / d.length_sq().max(f32::EPSILON)).clamp(0., 1.)).distance_sq(p)
     };
-    eda_engine::wire_edit::segments(s, w)
+    eda_engine::wire_edit::segments(s, &w)
         .into_iter()
         .filter(|sp| sp.edge == edge)
         .min_by(|l, r| distance(l).total_cmp(&distance(r)))
@@ -159,7 +244,13 @@ impl DesktopApp {
             .selection
             .single()
             .filter(|id| self.wire_allowed(*id))?;
-        wire_vertex_at(s, v, p, id).or_else(|| wire_segment_at(s, v, p, id))
+        wire_vertex_at(s, v, p, id).or_else(|| {
+            if eda_engine::bus::find(s, id).is_some() {
+                None
+            } else {
+                wire_segment_at(s, v, p, id)
+            }
+        })
     }
     pub(super) fn endpoint_hotspot(
         &self,
@@ -182,7 +273,7 @@ impl DesktopApp {
     }
     pub(super) fn vertex_target(&self, s: &ProjectState, v: &View, p: Pos2) -> Point {
         if let Some((id, i)) = self.wire_vertex_drag
-            && let Some(w) = s.schematic.wires.iter().find(|w| w.id == id)
+            && let Some(w) = path(s, id)
             && (i == 0 || i + 1 == w.vertices.len())
             && let Some(at) = self.endpoint_hotspot(s, v, p, id)
         {
@@ -210,7 +301,7 @@ impl DesktopApp {
         }
         if let Some(pos) = r.hover_pos()
             && let Some(id) = self.selection.single()
-            && let Some(w) = s.schematic.wires.iter().find(|w| w.id == id)
+            && let Some(w) = path(s, id)
         {
             let ink = Color32::from_rgb(5, 127, 176);
             if let Some((_, i)) = wire_vertex_at(s, v, pos, id) {
@@ -240,11 +331,7 @@ impl DesktopApp {
         }
     }
     fn remove_vertex(&mut self, id: Id, i: usize) {
-        let Some(w) = self
-            .state
-            .as_ref()
-            .and_then(|s| s.schematic.wires.iter().find(|w| w.id == id))
-        else {
+        let Some(w) = self.state.as_ref().and_then(|s| path(s, id)) else {
             return;
         };
         if w.vertices.len() <= 2 || i >= w.vertices.len() {
@@ -253,10 +340,13 @@ impl DesktopApp {
         }
         let mut path = w.vertices.clone();
         path.remove(i);
-        self.execute(Command::SetWireVertices {
-            wire_id: id,
-            vertices: path.into_iter().map(coordinate).collect(),
-        });
+        self.execute(replace(
+            self.state
+                .as_ref()
+                .and_then(|s| eda_engine::bus::find(s, id)),
+            id,
+            path.into_iter().map(coordinate).collect(),
+        ));
     }
     pub(super) fn wire_edit_keys(&mut self, ui: &egui::Ui) -> bool {
         if !self.tab.is_schematic()
@@ -314,27 +404,32 @@ impl DesktopApp {
         let Some(id) = wire_at(s, v, at).filter(|id| self.wire_allowed(*id)) else {
             return;
         };
-        let Some(w) = s.schematic.wires.iter().find(|w| w.id == id) else {
+        let Some(w) = path(s, id) else {
             return;
         };
+        let kind = if eda_engine::bus::find(s, id).is_some() {
+            "Bus"
+        } else {
+            "Wire"
+        };
         if let Some((_, i)) = wire_vertex_at(s, v, at, id) {
-            if ui.button(format!("Edit Wire Vertex {}", i + 1)).clicked() {
+            if ui.button(format!("Edit {kind} Vertex {}", i + 1)).clicked() {
                 self.wire_vertices = Some(Vertices {
                     selected: i,
-                    ..w.into()
+                    ..w.as_ref().into()
                 });
                 ui.close();
             }
-            if w.vertices.len() > 2 && ui.button("Delete Wire Vertex").clicked() {
+            if w.vertices.len() > 2 && ui.button(format!("Delete {kind} Vertex")).clicked() {
                 self.remove_vertex(id, i);
                 ui.close();
             }
         } else if let Some(span) = span_at(s, v, at, id) {
-            if ui.button("Insert Wire Vertex…").clicked() {
-                self.insert_vertex(w, span, v, at);
+            if ui.button(format!("Insert {kind} Vertex…")).clicked() {
+                self.insert_vertex(&w, span, v, at);
                 ui.close();
             }
-            if ui.button("Delete Wire Segment").clicked() {
+            if ui.button(format!("Delete {kind} Segment")).clicked() {
                 self.selection.segments = vec![span];
                 self.delete_spans();
                 ui.close();

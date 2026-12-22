@@ -79,6 +79,19 @@ impl NetColorOptions {
     }
 }
 
+fn anchors(s: &ProjectState) -> HashSet<Id> {
+    s.schematic
+        .wires
+        .iter()
+        .map(|w| w.id)
+        .chain(
+            s.schematic
+                .sheets
+                .iter()
+                .flat_map(|p| p.buses.iter().map(|b| b.id)),
+        )
+        .collect()
+}
 pub(crate) fn prune_anchors(s: &mut ProjectState) {
     if !s
         .schematic
@@ -88,12 +101,7 @@ pub(crate) fn prune_anchors(s: &mut ProjectState) {
     {
         return;
     }
-    let wires: HashSet<_> = crate::channels::expanded(s)
-        .schematic
-        .wires
-        .iter()
-        .map(|w| w.id)
-        .collect();
+    let wires = anchors(&crate::channels::expanded(s));
     for sheet in &mut s.schematic.sheets {
         sheet.net_colors.retain(|id, _| wires.contains(id));
     }
@@ -121,9 +129,32 @@ pub fn resolved(s: &ProjectState) -> HashMap<Id, Rgb> {
         .find(|p| p.file.is_none())
         .is_some_and(|sheet| !sheet.net_colors.is_empty())
     {
+        let colors = &s
+            .schematic
+            .sheets
+            .iter()
+            .find(|p| p.file.is_none())
+            .unwrap()
+            .net_colors;
+        for group in crate::bus::groups(s) {
+            if let Some((_, color)) = group
+                .drawings
+                .iter()
+                .filter_map(|id| colors.get(id).map(|c| (*id, *c)))
+                .min()
+            {
+                out.extend(group.drawings.into_iter().map(|id| (id, color)));
+            }
+        }
         for net in connectivity::compile(s) {
             if let Some(color) = net_color(s, &net) {
                 out.extend(net.drawing_ids.into_iter().map(|id| (id, color)));
+            }
+        }
+        // Power ports and flags can target a net without inheriting its ink.
+        for label in &crate::channels::expanded(s).schematic.labels {
+            if label.power.is_some() {
+                out.remove(&label.id);
             }
         }
     }
@@ -209,14 +240,25 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
             }
             Edit::Net { wire_id, color } => {
                 let expanded = crate::channels::expanded(s);
-                let wires: HashSet<_> = expanded.schematic.wires.iter().map(|w| w.id).collect();
-                if !wires.contains(&wire_id) {
+                let wires = anchors(&expanded);
+                let bus = crate::bus::groups(&expanded)
+                    .into_iter()
+                    .find(|g| g.drawings.contains(&wire_id));
+                if bus.is_none() && !wires.contains(&wire_id) {
                     return Err(EngineError::UnknownId);
                 }
-                let net = connectivity::compile(&expanded)
-                    .into_iter()
-                    .find(|n| n.drawing_ids.contains(&wire_id))
-                    .ok_or(EngineError::UnknownId)?;
+                let mut targets = bus.as_ref().map(|g| g.drawings.clone()).unwrap_or_default();
+                for n in connectivity::compile(&expanded) {
+                    if n.drawing_ids.iter().any(|id| {
+                        bus.as_ref()
+                            .map_or(*id == wire_id, |g| g.members.contains(id))
+                    }) {
+                        targets.extend(n.drawing_ids);
+                    }
+                }
+                if targets.is_empty() {
+                    return Err(EngineError::UnknownId);
+                }
                 let colors = &mut s
                     .schematic
                     .sheets
@@ -225,7 +267,7 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
                     .ok_or(EngineError::UnknownId)?
                     .net_colors;
                 colors.retain(|id, _| wires.contains(id));
-                for id in net.drawing_ids.into_iter().filter(|id| wires.contains(id)) {
+                for id in targets.into_iter().filter(|id| wires.contains(id)) {
                     if let Some(c) = color {
                         colors.insert(id, c);
                     } else {

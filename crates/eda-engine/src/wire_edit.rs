@@ -47,6 +47,9 @@ fn nodes(s: &ProjectState) -> Vec<(Id, Point)> {
 }
 
 pub fn segments(s: &ProjectState, w: &Wire) -> Vec<Span> {
+    if crate::bus::find(s, w.id).is_some() {
+        return spans(w, &nodes(&crate::bus::geometry(s)));
+    }
     spans(w, &nodes(s))
 }
 
@@ -54,7 +57,19 @@ pub(crate) fn remove(
     s: &mut ProjectState,
     selected: Vec<Span>,
 ) -> Result<ApplyEffects, EngineError> {
-    let mut pending: HashSet<_> = selected.into_iter().collect();
+    let (buses, scalar): (Vec<_>, Vec<_>) = selected
+        .into_iter()
+        .partition(|span| crate::bus::find(s, span.wire).is_some());
+    if !buses.is_empty() {
+        let mut view = crate::bus::geometry(s);
+        let mut result = remove(&mut view, buses)?;
+        if !scalar.is_empty() {
+            result.0.extend(remove(s, scalar)?.0);
+        }
+        crate::bus::store_geometry(s, view);
+        return Ok(result);
+    }
+    let mut pending: HashSet<_> = scalar.into_iter().collect();
     if pending.is_empty() {
         return Err(EngineError::InvalidGeometry);
     }
@@ -194,6 +209,9 @@ pub fn preview_gap(
     center: Point,
     length: Option<i64>,
 ) -> Result<(Point, Point), EngineError> {
+    if crate::bus::find(state, span.wire).is_some() {
+        return preview_gap(&crate::bus::geometry(state), span, center, length);
+    }
     let wire = state
         .schematic
         .wires
@@ -213,6 +231,12 @@ pub(crate) fn cut(
     center: Point,
     length: Option<i64>,
 ) -> Result<ApplyEffects, EngineError> {
+    if crate::bus::find(state, span.wire).is_some() {
+        let mut view = crate::bus::geometry(state);
+        let result = cut(&mut view, span, center, length)?;
+        crate::bus::store_geometry(state, view);
+        return Ok(result);
+    }
     let s = &state.schematic;
     let index = s
         .wires

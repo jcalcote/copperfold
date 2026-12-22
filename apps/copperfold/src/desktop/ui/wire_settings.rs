@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Settings {
     pub automatic_entries: bool,
     pub entry_direction: bool,
+    pub bus_defaults: [Option<buses::Draft>; 2],
     pub permanent: bool,
     pub power_default: Option<(String, eda_model::schematic::PowerPort)>,
     pub interface_names: [String; 3],
@@ -34,6 +35,7 @@ impl Default for Settings {
         Self {
             automatic_entries: false,
             entry_direction: true,
+            bus_defaults: Default::default(),
             permanent: false,
             power_default: None,
             interface_names: ["Port1".into(), "Entry1".into(), "Sheet1".into()],
@@ -113,7 +115,7 @@ impl Settings {
         ui.checkbox(&mut self.crossover, "Show wire crossovers");
         ui.checkbox(
             &mut self.permanent,
-            "Permanent · preserve sheet symbol, entry, port and power defaults",
+            "Permanent · preserve sheet symbol, entry, port, bus and power defaults",
         );
         ui.checkbox(&mut self.mark_manual, "Mark Manual Parameters");
         ui.checkbox(&mut self.in_place, "Enable in-place editing");

@@ -738,6 +738,8 @@ pub enum Command {
         color: Option<[u8; 3]>,
     },
     SetSchematicBus {
+        #[serde(default)]
+        split: bool,
         sheet_id: Id,
         bus_id: Option<Id>,
         entry: bool,
@@ -1754,6 +1756,15 @@ impl Engine {
                 .reverses(prior)
                 .then_some((&tip.state.schematic, changed))
         });
+        let split_bus = matches!(
+            &command,
+            Command::SetSchematicBus {
+                split: true,
+                entry: false,
+                bus_id: None,
+                ..
+            }
+        );
         let prior_nodes = matches!(
             command,
             Command::PlaceBranchedWire { .. } | Command::PlaceInterfaceWire { split: true, .. }
@@ -1832,6 +1843,15 @@ impl Engine {
         }
         if optimize_wires && cleanup && inverse.is_none() {
             crate::wire_cleanup::normalize(&self.state, &mut next, &mut objects);
+        }
+        if cleanup && inverse.is_none() && (optimize_wires || split_bus) {
+            crate::bus::cleanup(
+                &self.state,
+                &mut next,
+                &mut objects,
+                optimize_wires,
+                split_bus,
+            );
         }
         if let Some(previous) = prior_nodes {
             crate::wire_edit::split_new_branches(&mut next, &previous, &mut objects);
@@ -5511,6 +5531,7 @@ fn apply_with_binding(
             let (mut ids, docs, eco) = apply(
                 state,
                 Command::SetSchematicBus {
+                    split: false,
                     sheet_id,
                     vertices,
                     bus_id: None,
@@ -5533,6 +5554,7 @@ fn apply_with_binding(
             Ok((ids, docs, eco))
         }
         Command::SetSchematicBus {
+            split: _,
             sheet_id,
             bus_id,
             entry,
@@ -5558,7 +5580,14 @@ fn apply_with_binding(
                     .map(Coordinate::to_native)
                     .collect::<Result<_, _>>()?,
             };
-            if !bus.valid() {
+            if !bus.valid()
+                || bus
+                    .vertices
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    != bus.vertices.len()
+            {
                 return Err(EngineError::InvalidGeometry);
             }
             if bus_id.is_some() {
