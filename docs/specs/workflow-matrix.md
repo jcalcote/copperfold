@@ -2596,3 +2596,5 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | V1d | Hidden grid reopened independently of child | Wayland menu, Properties and shortcut, Linux desktop smoke with test compositor caveat |
 | [V2a–b](visual-v2.md) | Document edit survived group close and reopen | Linux X11 and Wayland focus, dropdown and tabs. X11 Float, maximize, Dock and reorder. Wayland popup pin and submenu |
 | V2c–d | Search and panel arrangement left design files intact | X11 and Wayland clear and focus transfer. Narrow caption and overflow via focused tests |
+| [V3a–c](visual-v3.md) | Two-sheet Power IO child, board, libraries and project retained identities | X11 open and modified indicators and clean Git distinguished, Wayland inactive project Options switched to correct owner |
+| V3d–e | Grid edit saved and reopened on its own sheet | X11 tree, tab and File icons, collapsed parent restored after search. Wayland empty project, context add, startup File → New and cancel |

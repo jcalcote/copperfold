@@ -338,7 +338,13 @@ impl DesktopApp {
             })
     }
     pub(super) fn library_file_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Open Schematic Library…").clicked() {
+        if ui
+            .button((
+                surface::gutter("Schematic Library"),
+                "Open Schematic Library…",
+            ))
+            .clicked()
+        {
             ui.close();
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Schematic Library", &["edaschlib"])
@@ -358,7 +364,10 @@ impl DesktopApp {
                 }
             }
         }
-        if ui.button("Open PCB Library…").clicked() {
+        if ui
+            .button((surface::gutter("PCB Library"), "Open PCB Library…"))
+            .clicked()
+        {
             ui.close();
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter("PCB Library", &["edapcblib"])

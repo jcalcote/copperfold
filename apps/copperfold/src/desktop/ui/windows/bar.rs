@@ -158,12 +158,20 @@ impl Bar<'_> {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &i.label)
         });
         surface::document_icon(ui.painter(), icon.center(), i.kind, visuals.text_color());
-        let label = egui::WidgetText::from(&i.label).into_galley(
+        let label = if i.label.contains(" *") {
+            format!("* {}", i.label.replacen(" *", "", 1))
+        } else {
+            i.label.clone()
+        };
+        let label = egui::WidgetText::from(label).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
             (rect.width() - 27.).max(1.),
             egui::TextStyle::Button,
         );
+        if label.elided && !self.paths && face.hover_pos().is_some_and(|pt| !icon.contains(pt)) {
+            face.clone().on_hover_text(&i.label);
+        }
         ui.painter().galley(
             icon.right_center() - vec2(0., label.size().y / 2.),
             label,

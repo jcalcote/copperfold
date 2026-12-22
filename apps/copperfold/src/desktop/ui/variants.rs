@@ -202,38 +202,53 @@ impl DesktopApp {
             return;
         };
         let mut raise = false;
-        egui::CollapsingHeader::new("Variants").show(ui, |ui| {
-            let previous = self.variants.active;
-            let mut entry = |id, label: &str, description: &str| {
-                let current = previous == id;
-                let text = egui::RichText::new(label);
-                let r = ui
-                    .selectable_label(current, if current { text.strong() } else { text })
+        if s.manifest.variants.is_empty() {
+            return;
+        }
+        project_row::folder(
+            ui,
+            "Variants",
+            "",
+            self.preferences.files.expansion == 3,
+            |ui| {
+                let previous = self.variants.active;
+                let mut entry = |id, label: &str, description: &str| {
+                    let current = previous == id;
+                    let r = project_row::indent(ui, id, |ui| {
+                        project_row::Row {
+                            kind: "Variant",
+                            name: label,
+                            strong: current,
+                            ..Default::default()
+                        }
+                        .show(ui, ui.make_persistent_id("variant"))
+                    })
                     .on_hover_text(description);
-                if r.clicked() || r.double_clicked() {
-                    self.variants.active = id;
-                }
-                r.context_menu(|ui| {
-                    if ui.button("Set as current").clicked() {
+                    if r.clicked() || r.double_clicked() {
                         self.variants.active = id;
-                        ui.close();
                     }
-                });
-            };
-            entry(None, BASE, "Base design");
-            for (id, v) in sorted(s) {
-                entry(Some(id), &v.name, &v.description);
-            }
-            if previous != self.variants.active {
-                self.variants.form = None;
-                self.variants.message.clear();
-                self.variants.load_comment(s);
-            }
-            if ui.button("Variant Management…").clicked() {
-                self.variants.open_all();
-                raise = true;
-            }
-        });
+                    r.context_menu(|ui| {
+                        if ui.button("Set as current").clicked() {
+                            self.variants.active = id;
+                            ui.close();
+                        }
+                    });
+                };
+                entry(None, BASE, "Base design");
+                for (id, v) in sorted(s) {
+                    entry(Some(id), &v.name, &v.description);
+                }
+                if previous != self.variants.active {
+                    self.variants.form = None;
+                    self.variants.message.clear();
+                    self.variants.load_comment(s);
+                }
+                if ui.button("Variant Management…").clicked() {
+                    self.variants.open_all();
+                    raise = true;
+                }
+            },
+        );
         if raise {
             self.show_owner();
         }

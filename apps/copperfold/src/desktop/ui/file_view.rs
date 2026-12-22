@@ -12,7 +12,7 @@ pub(super) struct Options {
     folders: bool,
     group: u8,
     pub sort: u8,
-    expansion: u8,
+    pub expansion: u8,
     pub components: bool,
     pub nets: bool,
     pub grouping: u8,
@@ -105,71 +105,19 @@ impl Options {
     }
 }
 impl DesktopApp {
-    pub(super) fn project_header(&mut self, ui: &mut egui::Ui) -> bool {
-        let id = ui.make_persistent_id(("expanded", self.session()));
-        let mut expanded = ui
-            .data(|d| d.get_temp(id))
-            .unwrap_or(self.preferences.files.expansion != 0);
-        ui.horizontal(|ui| {
-            if ui.small_button(if expanded { "−" } else { "+" }).clicked() {
-                expanded = !expanded
-            }
-            let (area, icon) = ui.allocate_exact_size(egui::vec2(21., 18.), egui::Sense::hover());
-            let folder = area.shrink(2.);
-            let color = if icon.hovered() {
-                Color32::GOLD
-            } else {
-                Color32::from_rgb(224, 166, 69)
-            };
-            ui.painter().rect_filled(
-                Rect::from_min_size(folder.min, egui::vec2(8., 5.)),
-                1.,
-                color,
-            );
-            ui.painter().rect_filled(
-                Rect::from_min_max(folder.min + egui::vec2(0., 3.), folder.max),
-                1.,
-                color,
-            );
-            if self.preferences.previews[0]
-                && let Some(v) = self.insight(&icon, icon.rect, None)
-            {
-                self.activate_row(v);
-            } else if !self.preferences.previews[0] {
-                icon.on_hover_text("Project");
-            }
-            ui.strong("File View");
-        });
-        ui.data_mut(|d| d.insert_temp(id, expanded));
-        expanded || !self.documents.nav.search.is_empty()
-    }
-    pub(super) fn decorate(&self, id: Id, path: &str, label: &mut String) {
+    pub(super) fn decorate(&self, id: Id, label: &mut String) {
         let f = self.preferences.files;
         if f.position
             && let Some(i) = self.documents.nav.insight.positions.get(&id)
         {
             label.insert_str(0, &format!("{i}  "));
         }
-        if f.vcs {
-            label.push_str(&format!("  [{}]", self.git.badge(path)))
-        }
-    }
-    pub(super) fn parent_name(&self, id: Id) -> Option<&str> {
-        let s = self.state.as_ref()?;
-        let index = &self.documents.nav.insight;
-        let parent = *index.parents.get(&id)?;
-        let tab = if self.document_id(Tab::Schematic) == Some(parent) {
-            Tab::Schematic
-        } else {
-            Tab::Child(parent)
-        };
-        Some(&index.member(s, Document(tab))?.path)
     }
     fn folders(&self, m: &Member) -> Vec<String> {
         let f = self.preferences.files;
         let (class, kind) = match m.view {
-            Document(Tab::Symbols) => ("Libraries", "Schematic Libraries"),
-            Document(Tab::Footprints) => ("Libraries", "PCB Libraries"),
+            Document(Tab::Symbols) => ("Libraries", "Schematic Library Documents"),
+            Document(Tab::Footprints) => ("Libraries", "PCB Library Documents"),
             Document(Tab::OutputJob) => ("Settings", "Output Job Files"),
             Constraint(_) => ("Settings", "Constraints"),
             Document(Tab::Drawing(_)) if f.group != 3 => ("Documentation", "Draftsman Documents"),
@@ -206,18 +154,6 @@ impl DesktopApp {
         };
         if f.group == 2 || f.group == 3 && (class == "Libraries" || kind == "Output Job Files") {
             out.push(kind.to_owned())
-        }
-        if f.hierarchy && f.group != 3 && matches!(m.view,Document(t) if t.is_schematic()) {
-            let mut parent = m.id;
-            let mut ancestors = vec![];
-            while let Some(name) = self.parent_name(parent) {
-                if ancestors.len() >= 64 {
-                    break;
-                }
-                ancestors.push(format!("From {name}"));
-                parent = self.documents.nav.insight.parents[&parent];
-            }
-            out.extend(ancestors.into_iter().rev());
         }
         self.path_folders(m, &mut out);
         out
@@ -270,17 +206,51 @@ impl DesktopApp {
         }
         let search = self.documents.nav.search.trim().to_lowercase();
         let mut root = Folder::default();
+        let empty = items.is_empty() && self.documents.nav.generated.is_empty();
+        let create = self.free.active.is_none()
+            && search.is_empty()
+            && s.active_bom.is_none()
+            && !self
+                .documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&s.schematic)
+                .components
+                .is_empty();
         if f.group == 3 {
-            root.child("Source Documents");
-            root.child("Settings");
+            for title in ["Source Documents", "Settings", "Libraries"] {
+                root.child(title);
+            }
         }
-        for m in items {
+        for branch in hierarchy(
+            items,
+            &self.documents.nav.insight.parents,
+            f.hierarchy,
+            &search,
+        ) {
             let mut folder = &mut root;
-            for name in self.folders(&m) {
+            for name in self.folders(&branch.member) {
                 folder = folder.child(&name)
             }
-            folder.rows.push(m);
+            folder.rows.push(branch);
         }
+        if f.group == 3 {
+            root.child("Libraries")
+                .children
+                .sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        if create {
+            if f.group == 0 {
+                root.create = true;
+            } else {
+                root.child("Source Documents").create = true;
+            }
+        }
+        let matched = !root.rows.is_empty()
+            || root
+                .children
+                .iter()
+                .any(|(_, f)| !f.rows.is_empty() || !f.children.is_empty());
         self.folder(ui, &root, &search, true);
         let generated = self
             .documents
@@ -290,50 +260,31 @@ impl DesktopApp {
             .filter(|p| p.to_string_lossy().to_lowercase().contains(&search))
             .collect::<Vec<_>>();
         if !generated.is_empty() {
-            navigation::header("Generated", &search)
-                .default_open(f.expansion == 3)
-                .show(ui, |ui| {
-                    for path in generated {
-                        let label = path.file_name().unwrap_or_default().to_string_lossy();
-                        let r = ui
-                            .horizontal(|ui| {
-                                let (area, _) = ui.allocate_exact_size(
-                                    egui::vec2(12., 12.),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().arrow(
-                                    area.left_bottom(),
-                                    egui::vec2(10., -10.),
-                                    (1., ui.visuals().text_color()),
-                                );
-                                ui.weak(label);
-                            })
-                            .response;
-                        if f.paths {
-                            r.on_hover_text(path.display().to_string());
-                        }
+            project_row::folder(ui, "Generated", &search, f.expansion == 3, |ui| {
+                for path in generated {
+                    let label = path.file_name().unwrap_or_default().to_string_lossy();
+                    let r = ui
+                        .horizontal(|ui| {
+                            let (area, _) =
+                                ui.allocate_exact_size(egui::vec2(12., 12.), egui::Sense::hover());
+                            ui.painter().arrow(
+                                area.left_bottom(),
+                                egui::vec2(10., -10.),
+                                (1., ui.visuals().text_color()),
+                            );
+                            ui.weak(label);
+                        })
+                        .response;
+                    if f.paths {
+                        r.on_hover_text(path.display().to_string());
                     }
-                });
-        }
-        if self.free.active.is_none()
-            && search.is_empty()
-            && self.state.as_ref().is_some_and(|s| {
-                s.active_bom.is_none()
-                    && !self
-                        .documents
-                        .full_schematic
-                        .as_ref()
-                        .unwrap_or(&s.schematic)
-                        .components
-                        .is_empty()
-            })
-        {
-            ui.horizontal(|ui| {
-                ui.label("ActiveBOM");
-                if ui.button("+ Create").clicked() {
-                    self.new_bom();
-                    self.show_owner();
                 }
+            });
+        } else if !matched && !create {
+            ui.weak(if empty {
+                "No Documents Added"
+            } else {
+                "No matching documents"
             });
         }
     }
@@ -341,7 +292,7 @@ impl DesktopApp {
         for (title, child) in &folder.children {
             let mut items = vec![];
             child.collect(&mut items);
-            if !search.is_empty() && !items.iter().any(|m| visible(m, search)) {
+            if items.is_empty() && !child.create {
                 continue;
             }
             let parent = self.begin_group(ui, title, search);
@@ -351,37 +302,80 @@ impl DesktopApp {
                     title.as_str(),
                     "Settings" | "Libraries" | "Other" | "Documentation" | "Attachments"
                 );
-            let row = navigation::header(title, search)
-                .default_open(expansion == 3 || source && expansion == 2)
-                .show(ui, |ui| self.folder(ui, child, search, source))
-                .header_response;
+            let row = project_row::folder(
+                ui,
+                title,
+                search,
+                expansion == 3 || source && expansion == 2,
+                |ui| self.folder(ui, child, search, source),
+            );
             self.end_group(&row, parent);
             if !items.is_empty() {
                 self.folder_menu(&row, &items);
             }
         }
-        for m in folder.rows.iter().filter(|m| visible(m, search)) {
-            match m.view {
-                Document(t) => self.document_entry(ui, t, m),
-                Free(id) => self.attachment_entry(ui, id, &m.name),
-                _ => {
-                    let response = self.member_row(
-                        ui,
-                        m.view,
-                        if self.flow.dirty(0) {
-                            "Constraints *"
-                        } else {
-                            "Constraints"
-                        }
-                        .into(),
-                    );
-                    membership::context(&response, |ui| {
-                        self.member_actions(ui, m.view);
-                        rename::buttons(ui, Some("Constraints are part of the project file."));
-                    });
-                }
-            }
+        for branch in &folder.rows {
+            self.branch(ui, branch, search);
         }
+        if folder.create {
+            project_row::indent(ui, "create", |ui| {
+                if ui
+                    .button((surface::gutter("ActiveBOM"), "ActiveBOM + Create"))
+                    .clicked()
+                {
+                    self.new_bom();
+                    self.show_owner();
+                }
+            });
+        }
+    }
+    fn branch(&mut self, ui: &mut egui::Ui, branch: &Branch, search: &str) {
+        let m = &branch.member;
+        if let Document(t) = m.view
+            && !branch.children.is_empty()
+        {
+            let id = ui.make_persistent_id(("children", m.id));
+            let (row, expanded) = project_row::disclosure(
+                ui,
+                id,
+                self.preferences.files.expansion >= 2,
+                !search.is_empty(),
+                |ui| self.document_entry(ui, t, m),
+            );
+            self.documents.nav.panel.sheet_disclosure(id);
+            if expanded {
+                let previous = self.documents.nav.panel.sheet_parent.replace(row.id);
+                project_row::indent(ui, m.id, |ui| {
+                    for child in &branch.children {
+                        self.branch(ui, child, search);
+                    }
+                });
+                self.documents.nav.panel.sheet_parent = previous;
+            }
+            return;
+        }
+        project_row::indent(ui, m.id, |ui| match m.view {
+            Document(t) => {
+                self.document_entry(ui, t, m);
+            }
+            Free(id) => self.attachment_entry(ui, id, &m.name),
+            _ => {
+                let response = self.member_row(
+                    ui,
+                    m.view,
+                    if self.flow.dirty(0) {
+                        "Constraints *"
+                    } else {
+                        "Constraints"
+                    }
+                    .into(),
+                );
+                membership::context(&response, |ui| {
+                    self.member_actions(ui, m.view);
+                    rename::buttons(ui, Some("Constraints are part of the project file."));
+                });
+            }
+        });
     }
 }
 fn visible(m: &Member, search: &str) -> bool {
@@ -397,10 +391,80 @@ fn visible(m: &Member, search: &str) -> bool {
     .to_lowercase()
     .contains(search)
 }
+struct Branch {
+    member: Member,
+    children: Vec<Branch>,
+}
+impl Branch {
+    fn collect(&self, out: &mut Vec<Member>) {
+        out.push(self.member.clone());
+        for child in &self.children {
+            child.collect(out);
+        }
+    }
+}
+
+// Attach after sorting so a child is independent of the parent's display
+// position. The insight index already coalesces repeated instances by file.
+fn hierarchy(
+    items: Vec<Member>,
+    parents: &HashMap<Id, Id>,
+    enabled: bool,
+    search: &str,
+) -> Vec<Branch> {
+    let sheets = items
+        .iter()
+        .filter(|m| matches!(m.view,Document(t) if t.is_schematic()))
+        .map(|m| m.id)
+        .collect::<HashSet<_>>();
+    let mut children = HashMap::<Id, Vec<Member>>::new();
+    let mut roots = vec![];
+    for m in items {
+        let mut current = m.id;
+        let mut depth = 0;
+        while enabled
+            && sheets.contains(&current)
+            && let Some(&parent) = parents.get(&current)
+            && sheets.contains(&parent)
+        {
+            current = parent;
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+        }
+        if (1..=64).contains(&depth) {
+            children.entry(parents[&m.id]).or_default().push(m);
+        } else {
+            roots.push(m);
+        }
+    }
+    fn build(
+        items: Vec<Member>,
+        children: &mut HashMap<Id, Vec<Member>>,
+        search: &str,
+    ) -> Vec<Branch> {
+        items
+            .into_iter()
+            .filter_map(|member| {
+                let nested = children
+                    .remove(&member.id)
+                    .map(|items| build(items, children, search))
+                    .unwrap_or_default();
+                (!nested.is_empty() || visible(&member, search)).then_some(Branch {
+                    member,
+                    children: nested,
+                })
+            })
+            .collect()
+    }
+    build(roots, &mut children, search)
+}
 #[derive(Default)]
 struct Folder {
     children: Vec<(String, Folder)>,
-    rows: Vec<Member>,
+    rows: Vec<Branch>,
+    create: bool,
 }
 impl Folder {
     fn child(&mut self, name: &str) -> &mut Self {
@@ -415,7 +479,9 @@ impl Folder {
         &mut self.children[i].1
     }
     fn collect(&self, out: &mut Vec<Member>) {
-        out.extend(self.rows.iter().cloned());
+        for row in &self.rows {
+            row.collect(out);
+        }
         for (_, child) in &self.children {
             child.collect(out)
         }
@@ -463,4 +529,23 @@ mod tests {
         }
         assert!(status_key(10, true, true, "Clean") < status_key(10, true, false, "Clean"));
     }
+}
+
+#[test]
+fn project_tree_search_keeps_matching_chain_in_manual_reverse_order() {
+    let sheet = |i| Member {
+        id: Id::from_u128(i),
+        name: format!("folder/{i}.edasch"),
+        view: Document(Tab::Child(Id::from_u128(i))),
+    };
+    let files = vec![sheet(3), sheet(2), sheet(1), sheet(4)];
+    let parents = HashMap::from([(sheet(3).id, sheet(2).id), (sheet(2).id, sheet(1).id)]);
+    let nested = hierarchy(files.clone(), &parents, true, "3.eda");
+    assert_eq!(nested.len(), 1);
+    assert_eq!(nested[0].member.id, sheet(1).id);
+    assert_eq!(nested[0].children[0].children[0].member.id, sheet(3).id);
+    let flat = hierarchy(files.clone(), &parents, false, "3.eda");
+    assert_eq!(flat[0].member.id, sheet(3).id);
+    assert_eq!(hierarchy(files.clone(), &parents, false, "").len(), 4);
+    assert!(hierarchy(files, &parents, true, "absent").is_empty());
 }

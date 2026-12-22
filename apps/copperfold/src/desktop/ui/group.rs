@@ -248,6 +248,49 @@ impl DesktopApp {
     }
     pub(super) fn projects(&mut self, ui: &mut egui::Ui) {
         let paths = self.ordered_paths();
+        let active = self.session();
+        if self.group.order.is_empty() {
+            self.group.order.push(active);
+        }
+        let focus = self.group.focus.unwrap_or(active);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            if self.free.workspace.focused && self.free.focus.is_none() {
+                if project_row::action(ui, "Save", "Save Project Group") {
+                    self.free.workspace.save = Some(false);
+                }
+            } else if self.free.focus.is_some() {
+                self.free.project_button(ui);
+            } else if project_row::action(ui, "Save", "Save focused document or project") {
+                self.save_focused();
+            }
+            if project_row::action(ui, "Save All", "Save All") {
+                self.group.close = Some(Scope::Save);
+            }
+            if let Some(a) = self.owner_mut(focus) {
+                if project_row::action(ui, "Open Project", "Explore project folder") {
+                    a.explore_project();
+                }
+                if project_row::action(ui, "Validate", "Validate PCB Project") {
+                    a.check(Operation::ErcRun);
+                    a.show_owner();
+                }
+                if project_row::action(
+                    ui,
+                    "Git",
+                    &format!("Version Control · {}", a.git.summary_text()),
+                ) {
+                    a.git.show(0);
+                    a.show_owner();
+                }
+                if project_row::action(ui, "Options", "Project Options…") {
+                    a.show_project_options = true;
+                    a.show_owner();
+                }
+            }
+        });
+        panel_tools::search(ui, &mut self.documents.nav.search);
+        ui.spacing_mut().item_spacing.y = 0.;
         let row = self.free.workspace.row(ui, &paths);
         if row.clicked() || row.secondary_clicked() {
             self.free.focus = None;
@@ -263,32 +306,29 @@ impl DesktopApp {
             self.free.workspace.menu(ui, &mut self.free.requests);
             self.group_save_button(ui);
         });
-        let active = self.session();
-        if self.group.order.is_empty() {
-            self.group.order.push(active);
-        }
-        let focus = self.group.focus.unwrap_or(active);
-        if self.free.workspace.focused && self.free.focus.is_none() {
-            if ui.small_button("Save").clicked() {
-                self.free.workspace.save = Some(false)
-            }
-        } else if self.free.focus.is_some() {
-            self.free.project_button(ui);
-        } else if ui.small_button("Save").clicked() {
-            self.save_focused();
-        }
-        panel_tools::search(ui, &mut self.documents.nav.search);
         let search = self.documents.nav.search.clone();
         let group_focus = self.free.workspace.focused;
 
-        for id in self.group.order.clone() {
+        for (index, id) in self.group.order.clone().into_iter().enumerate() {
+            let prefix = self
+                .editors()
+                .find(|a| a.session() == id)
+                .filter(|a| {
+                    self.editors().any(|b| {
+                        b.session() != id
+                            && b.client.record.manifest_path.file_name()
+                                == a.client.record.manifest_path.file_name()
+                    })
+                })
+                .map(|a| format!("{} · {} / ", index + 1, self.owner_suffix(a)))
+                .unwrap_or_default();
             let Some(a) = self.owner_mut(id) else {
                 continue;
             };
 
             a.group.selected = focus == id && !group_focus;
             a.documents.nav.search.clone_from(&search);
-            ui.push_id(id, |ui| a.project_rows(ui));
+            ui.push_id(id, |ui| a.project_rows(ui, &prefix));
             if a.group.selected && (focus != id || self.free.workspace.focused) {
                 self.focus_owner(id);
             }
@@ -350,7 +390,7 @@ impl DesktopApp {
         self.sync_navigation();
     }
     pub(super) fn group_save_button(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Save All").clicked() {
+        if ui.button((surface::gutter(""), "Save All")).clicked() {
             self.group.close = Some(Scope::Save);
             ui.close();
         }
@@ -404,7 +444,10 @@ impl DesktopApp {
         }
     }
     pub(super) fn new_group_button(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Design Project Group").clicked() {
+        if ui
+            .button((surface::gutter("Group"), "Design Project Group"))
+            .clicked()
+        {
             self.group.close = Some(Scope::All);
             ui.close();
         }
@@ -429,13 +472,14 @@ impl DesktopApp {
             .collect()
     }
     pub(super) fn group_file_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("New", |ui| {
-            self.new_group_button(ui);
-            if ui.button("Project…").clicked() {
+        ui.menu_button((surface::gutter(""), "New"), |ui| {
+            if ui.button((surface::gutter(""), "Project…")).clicked() {
                 self.new_project
                     .begin(&mut self.new_project_open, &self.preferences.document_path);
                 ui.close();
             }
+            ui.separator();
+            self.new_group_button(ui);
         });
         self.saved_menu(ui);
         self.copy_button(ui, false);

@@ -74,54 +74,198 @@ fn desktop_style_preserves_theme_and_scale() {
     assert_eq!(ctx.zoom_factor(), 1.5);
 }
 
-pub(super) fn document_icon(painter: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
+pub(super) fn gutter(kind: &'static str) -> egui::Atom<'static> {
+    egui::Atom::paint(vec2(17., 16.), move |ui, args| {
+        if !kind.is_empty() {
+            document_icon(
+                ui.painter(),
+                args.rect.center(),
+                kind,
+                args.fallback_text_color,
+            );
+        }
+    })
+}
+
+pub(super) fn document_icon(p: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
     let at = |x, y| center + vec2(x, y);
-    let stroke = Stroke::new(1.4, color);
+    let block = |x, y, w, h, c| {
+        p.rect_filled(Rect::from_min_size(at(x, y), vec2(w, h)), 0.5, c);
+    };
+    let line = |x, y, u, v, c| {
+        p.line_segment([at(x, y), at(u, v)], (1., c));
+    };
+    let gold = Color32::from_rgb(255, 225, 134);
+    let bronze = Color32::from_rgb(140, 112, 52);
+    let green = Color32::from_rgb(7, 140, 98);
+    let mint = Color32::from_rgb(166, 220, 148);
+    let blue = Color32::from_rgb(100, 147, 212);
+    let white = Color32::from_rgb(242, 246, 254);
+    let ink = Color32::from_gray(80);
+    let page = |x, y| {
+        block(x, y, 10., 13., ink);
+        block(x + 1., y + 1., 9., 12., white);
+    };
     match kind {
         "Schematic" => {
-            // A resistor with leads.
-            painter.line(
-                vec![
-                    at(-8., 0.),
-                    at(-5., 0.),
-                    at(-3., -4.),
-                    at(0., 4.),
-                    at(3., -4.),
-                    at(5., 0.),
-                    at(8., 0.),
-                ],
-                stroke,
-            );
+            block(-8., -6., 16., 12., bronze);
+            block(-7., -5., 14., 10., gold);
+            for y in [1., 3.] {
+                line(1., y, 7., y, bronze);
+            }
+            line(1., 1., 1., 5., bronze);
         }
-        "PCB" => {
-            painter.rect_stroke(
-                Rect::from_center_size(center, vec2(15., 15.)),
-                2.,
-                stroke,
-                egui::StrokeKind::Inside,
+        "CAM" => {
+            block(-7., -7., 14., 14., green);
+            p.circle_stroke(center, 4., (1., white));
+            line(-7., 0., 7., 0., white);
+            line(0., -7., 0., 7., white);
+        }
+        "Component" => {
+            for x in [-7., 4.] {
+                for y in [-5., -1., 3.] {
+                    block(x, y, 3., 2., gold);
+                }
+            }
+            block(-4., -7., 8., 14., blue);
+            p.circle_filled(at(-1.5, -4.), 1., white);
+        }
+        "Library" => {
+            page(-3., -7.);
+            for y in [-4., -2.] {
+                line(0., y, 5., y, blue);
+            }
+            block(-7., 0., 11., 7., blue);
+            block(-3., 0., 3., 3., gold);
+            line(-7., 0., 4., 0., white);
+        }
+        "PCB" | "Project" | "Variant" => {
+            if kind == "Project" {
+                page(-2., -8.);
+            }
+            let y = if kind == "Project" { -2. } else { -5. };
+            block(-8., y, 15., 11., green);
+            for i in [0., 3., 6.] {
+                block(-7., y + 2. + i, 1.5, 1.5, gold);
+                line(-5., y + 3. + i, -2., y + 3. + i, white);
+                block(i - 1., y + 8., 1.5, 2., gold);
+            }
+            block(
+                1.,
+                y + 1.,
+                5.,
+                5.,
+                if kind == "Variant" {
+                    Color32::LIGHT_RED
+                } else {
+                    white
+                },
             );
-            painter.line(
-                vec![at(-3., 3.), at(-3., 0.), at(0., -3.), at(3., -3.)],
-                stroke,
+            if kind == "Variant" {
+                line(-6., 4., 0., -4., Color32::RED);
+                line(0., 4., -6., -4., Color32::RED);
+            }
+        }
+        "Folder" | "Open" | "Open Project" => {
+            let fill = if kind == "Folder" { mint } else { gold };
+            block(-7., -6., 6., 4., fill);
+            block(-7., -4., 14., 10., fill);
+            if kind == "Open Project" {
+                block(-5., -7., 9., 10., white);
+                for y in [-5., -3.] {
+                    line(-4., y, 3., y, blue);
+                }
+            }
+            if kind != "Folder" {
+                p.add(egui::Shape::convex_polygon(
+                    vec![at(-7., 6.), at(-4., -1.), at(8., -1.), at(5., 6.)],
+                    gold,
+                    (1., bronze),
+                ));
+            }
+        }
+        "PCB Library" | "Schematic Library" | "Group" => {
+            for i in [0., 4., 8.] {
+                block(
+                    i - 7.,
+                    -6.,
+                    3.,
+                    12.,
+                    if kind == "Group" { blue } else { green },
+                );
+                block(i - 7., -4., 3., 1., white);
+            }
+            if kind == "PCB Library" {
+                block(-1., -1., 9., 8., ink);
+                for x in [0., 5.] {
+                    for y in [0., 4.] {
+                        block(x, y, 2., 2., gold);
+                    }
+                }
+            } else if kind == "Group" {
+                block(-1., -2., 8., 8., white);
+                line(1., 1., 5., 1., blue);
+            } else {
+                block(-2., 0., 10., 6., bronze);
+                block(-1., 1., 8., 4., gold);
+            }
+        }
+        "Save" | "Save All" => {
+            if kind == "Save All" {
+                block(-4., -8., 12., 12., white);
+            }
+            block(-7., -6., 13., 13., Color32::from_rgb(128, 137, 185));
+            block(-5., -5., 8., 4., ink);
+            block(0., -5., 2., 3., white);
+            block(-5., 2., 9., 4., white);
+        }
+        "Validate" => {
+            page(-6., -7.);
+            p.line(vec![at(-3., 1.), at(0., 5.), at(7., -4.)], (2., green));
+        }
+        "Git" => {
+            line(-4., -5., -4., 5., color);
+            line(-4., 3., 4., -3., color);
+            for (x, y) in [(-4., -5.), (-4., 5.), (4., -3.)] {
+                p.circle_filled(at(x, y), 2., color);
+            }
+        }
+        "Options" => {
+            for i in 0..8 {
+                let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                p.line_segment([at(4. * s, 4. * c), at(7. * s, 7. * c)], (2.5, color));
+            }
+            p.circle_stroke(center, 4., (2., color));
+        }
+        "ActiveBOM" | "Constraints" => {
+            block(-7., -6., 14., 12., white);
+            block(
+                -7.,
+                -6.,
+                14.,
+                3.,
+                if kind == "ActiveBOM" { green } else { blue },
             );
-            painter.circle_filled(at(-3., 3.), 2., color);
-            painter.circle_filled(at(3., -3.), 2., color);
+            for y in [0., 3.] {
+                line(-7., y, 7., y, ink);
+            }
+            line(-2., -3., -2., 6., ink);
+        }
+        "Output Job" | "Output Job File" => {
+            block(-7., -5., 12., 9., gold);
+            block(0., 0., 8., 7., blue);
+            p.circle_filled(at(4., 3.), 2., white);
+        }
+        "Draftsman Drawing" => {
+            page(-5., -7.);
+            p.line(vec![at(-7., 4.), at(5., -4.), at(2., 7.)], (2., blue));
+            line(-7., -1., 6., -1., Color32::RED);
         }
         _ => {
-            let symbol = match kind {
-                "PCB Library" | "Schematic Library" => "L",
-                "Constraints" => "C",
-                "Output Job" => "J",
-                "ActiveBOM" => "B",
-                _ => "D",
-            };
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                symbol,
-                egui::FontId::monospace(13.),
-                color,
-            );
+            page(-5., -7.);
+            for y in [-3., 0., 3.] {
+                line(-3., y, 3., y, blue);
+            }
         }
     }
 }
@@ -341,5 +485,51 @@ mod tests {
             }
         }
         check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop"));
+    }
+}
+
+#[test]
+fn file_menu_gutter_keeps_disabled_text_aligned_and_new_icons_distinct() {
+    let ctx = Context::default();
+    install(&ctx);
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        for (kind, label) in [
+            ("", "Project…"),
+            ("Schematic", "Schematic"),
+            ("", "Save Project As…"),
+        ] {
+            ui.add_enabled(
+                label != "Save Project As…",
+                egui::Button::new((gutter(kind), label)),
+            );
+        }
+    });
+    out.textures_delta.clear();
+    let labels = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.pos.x),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(labels.len(), 3);
+    assert!(labels.iter().all(|x| *x == labels[0]));
+    let mut icons = Vec::new();
+    for kind in [
+        "Library",
+        "Component",
+        "PCB",
+        "CAM",
+        "Schematic Library",
+        "PCB Library",
+    ] {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            document_icon(ui.painter(), egui::pos2(16., 16.), kind, Color32::WHITE)
+        });
+        out.textures_delta.clear();
+        let shapes = out.shapes.into_iter().map(|s| s.shape).collect::<Vec<_>>();
+        assert!(!icons.contains(&shapes), "{kind}");
+        icons.push(shapes);
     }
 }

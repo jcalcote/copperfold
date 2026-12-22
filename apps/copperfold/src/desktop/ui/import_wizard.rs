@@ -251,7 +251,7 @@ fn path_field(ui: &mut egui::Ui, value: &mut String, folder: Option<&str>) {
 
 impl ImportWizard {
     pub fn menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Import Wizard…").clicked() {
+        if ui.button((surface::gutter(""), "Import Wizard…")).clicked() {
             self.open = true;
             ui.close();
         }

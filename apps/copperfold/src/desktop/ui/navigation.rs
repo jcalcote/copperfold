@@ -541,14 +541,27 @@ impl DesktopApp {
         // Activation changes the number of controls above this row. Its
         // popup must survive the move, including a switch from a free tab.
         let row_id = egui::Id::unique(("project member", self.session(), v));
-        let row = ui
-            .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
-                ui.add(
-                    egui::Button::selectable(active, format!("     {name}"))
-                        .sense(egui::Sense::click_and_drag()),
-                )
-            })
-            .inner;
+        let path = match v {
+            Document(t) => self.document_name(t),
+            _ => self
+                .client
+                .record
+                .manifest_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        };
+        let row = project_row::Row {
+            kind: v.kind(),
+            name: name.strip_suffix(" *").unwrap_or(&name),
+            selected: active,
+            open,
+            dirty: name.ends_with(" *"),
+            vcs: self.preferences.files.vcs.then(|| self.git.badge(&path)),
+            ..Default::default()
+        }
+        .show(ui, row_id);
         let rect = insight::icon(&row);
         if self.preferences.previews[1]
             && let Some(to) = self.insight(&row, rect, Some(v))
@@ -564,16 +577,6 @@ impl DesktopApp {
                 path.set_file_name(self.document_name(t));
             }
             row.clone().on_hover_text(path.display().to_string());
-        }
-        let at = row.rect.left_top() + egui::vec2(9., 9.);
-        let tint = if active {
-            ui.visuals().strong_text_color()
-        } else {
-            ui.visuals().text_color()
-        };
-        ui.painter().circle_stroke(at, 3.5, (1., tint));
-        if open {
-            ui.painter().circle_filled(at, 3.5, tint);
         }
         if row.clicked() || row.secondary_clicked() || row.double_clicked() {
             self.group.selected = true;
@@ -1116,12 +1119,6 @@ impl DesktopApp {
         false
     }
 }
-pub(super) fn header(name: &str, search: &str) -> egui::CollapsingHeader {
-    egui::CollapsingHeader::new(name)
-        .id_salt((name, !search.is_empty()))
-        .default_open(true)
-        .open((!search.is_empty()).then_some(true))
-}
 #[derive(Clone)]
 pub(super) struct Member {
     pub view: EditorView,
@@ -1237,6 +1234,50 @@ mod tests {
         );
         app.preferences = Default::default();
         (root, app)
+    }
+    #[test]
+    fn project_tree_draws_power_io_child_once_and_preserves_parent_on_search() {
+        let (_dir, mut app) = fixture();
+        let before = app.revision;
+        let ctx = egui::Context::default();
+        surface::install(&ctx);
+        for (nested, query) in [(true, ""), (true, "io.eda"), (false, ""), (true, "absent")] {
+            app.preferences.files.hierarchy = nested;
+            app.documents.nav.search = query.into();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(440., 600.))),
+                    ..Default::default()
+                },
+                |ui| app.projects(ui),
+            );
+            output.textures_delta.clear();
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some((t.galley.text(), t.pos.x))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            if query == "absent" {
+                assert!(texts.iter().any(|t| t.0 == "No matching documents"));
+                continue;
+            }
+            let x = |name: &str| {
+                let xs = texts.iter().filter(|t| t.0 == name).collect::<Vec<_>>();
+                assert_eq!(xs.len(), 1, "{texts:?}");
+                xs[0].1
+            };
+            assert_eq!(
+                x("IO.edasch") - x("power_io.edasch"),
+                if nested { 14. } else { 0. }
+            );
+        }
+        assert_eq!(app.revision, before);
     }
     #[test]
     fn closing_messages_discards_transient_marker_even_when_reopened() {

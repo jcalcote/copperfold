@@ -969,7 +969,7 @@ fn choose(kind: usize, parent: &Path, copy: bool) -> Result<Option<PathBuf>> {
 
 pub(in crate::desktop::ui) fn save_menu(ui: &mut egui::Ui, editable: bool) -> Option<Action> {
     for (name, action) in [("Save", Save), ("Save As…", As), ("Save Copy As…", Copy)] {
-        if (editable || action != Save) && ui.button(name).clicked() {
+        if (editable || action != Save) && ui.button((surface::gutter(""), name)).clicked() {
             ui.close();
             return Some(action);
         }
@@ -1059,8 +1059,10 @@ impl Files {
     pub(in crate::desktop::ui) fn project_button(&mut self, ui: &mut egui::Ui) {
         if let Some(id) = self.focus
             && ui
-                .add_enabled(self.design(id), egui::Button::new("Save").small())
-                .clicked()
+                .add_enabled_ui(self.design(id), |ui| {
+                    project_row::action(ui, "Save", "Save focused free document")
+                })
+                .inner
         {
             self.execute(id, Save);
         }
@@ -1120,7 +1122,7 @@ impl Files {
         {
             self.active_action(a)
         }
-        if !mixed && ui.button("Save All").clicked() {
+        if !mixed && ui.button((surface::gutter(""), "Save All")).clicked() {
             ui.close();
             self.save_all()
         }

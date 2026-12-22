@@ -1110,32 +1110,38 @@ impl DesktopApp {
                 if free::menu(ui) {
                     self.pick_files();
                 }
-                if ui.button("Open Project…").clicked() {
+                if ui
+                    .button((surface::gutter("Open Project"), "Open Project…"))
+                    .clicked()
+                {
                     self.picker = Some(project_picker::Picker::recent(Some(
                         &self.client.record.manifest_path,
                     )));
                     ui.close();
                 }
                 if ui
-                    .button(if i == 0 {
-                        "Save    Ctrl+S"
-                    } else {
-                        "Save to PCB    Ctrl+S"
-                    })
+                    .button((
+                        surface::gutter(""),
+                        if i == 0 {
+                            "Save    Ctrl+S"
+                        } else {
+                            "Save to PCB    Ctrl+S"
+                        },
+                    ))
                     .clicked()
                 {
                     self.save_requirement(i);
                     ui.close();
                 }
-                if ui.button("Save All").clicked() {
+                if ui.button((surface::gutter(""), "Save All")).clicked() {
                     self.request(Operation::SaveAll);
                     ui.close();
                 }
-                if ui.button("Close").clicked() {
+                if ui.button((surface::gutter(""), "Close")).clicked() {
                     self.review_requirement(i, true);
                     ui.close();
                 }
-                if ui.button("Close Project").clicked() {
+                if ui.button((surface::gutter(""), "Close Project")).clicked() {
                     self.group.close = Some(group::Scope::Project(self.session()));
                     ui.close();
                 }

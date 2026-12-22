@@ -206,7 +206,18 @@ impl Workspace {
         if self.dirty(paths) {
             title.push_str(" *")
         }
-        let mut row = ui.selectable_label(self.focused, egui::RichText::new(title).strong());
+        let mut row = if ui.layout().main_dir.is_horizontal() {
+            ui.selectable_label(self.focused, (surface::gutter("Group"), title))
+        } else {
+            project_row::Row {
+                kind: "Group",
+                name: title.strip_suffix(" *").unwrap_or(&title),
+                dirty: self.dirty(paths),
+                selected: self.focused,
+                ..Default::default()
+            }
+            .show(ui, ui.make_persistent_id("workspace"))
+        };
         if let Some(path) = self.path() {
             row = row.on_hover_text(path.display().to_string())
         }
@@ -216,7 +227,10 @@ impl Workspace {
         row
     }
     pub(in crate::desktop::ui) fn menu(&mut self, ui: &mut egui::Ui, requests: &mut Vec<PathBuf>) {
-        if ui.button("Open Project Group…").clicked() {
+        if ui
+            .button((surface::gutter(""), "Open Project Group…"))
+            .clicked()
+        {
             if let Some(p) = rfd::FileDialog::new()
                 .set_title("Open Project Group")
                 .add_filter("Project group", &["edagroup"])
@@ -230,7 +244,7 @@ impl Workspace {
             ("Save Project Group", false),
             ("Save Project Group As…", true),
         ] {
-            let button=ui.button(label).on_hover_text("Saves project references only. Keep relative folders together when moving the group. Save As requires a new filename.");
+            let button=ui.button((surface::gutter(""),label)).on_hover_text("Saves project references only. Keep relative folders together when moving the group. Save As requires a new filename.");
             if button.clicked() {
                 self.save = Some(as_new);
                 ui.close()

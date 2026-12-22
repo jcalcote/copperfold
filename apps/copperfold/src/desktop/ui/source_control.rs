@@ -78,7 +78,7 @@ impl Panel {
             "Staged + modified"
         }
     }
-    fn summary_text(&self) -> String {
+    pub(super) fn summary_text(&self) -> String {
         let s = &self.status;
         if s.changed_on_disk {
             return "Files changed · Reload…".into();
@@ -100,14 +100,8 @@ impl Panel {
         };
         format!("Git · {branch} · {state}")
     }
-    pub(super) fn summary(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .small_button(self.summary_text())
-            .on_hover_text("Review saved project files and revision history")
-            .clicked()
-        {
-            self.show(0);
-        }
+    pub(super) fn changed_on_disk(&self) -> bool {
+        self.status.changed_on_disk
     }
     fn review(&mut self, ui: &mut egui::Ui, dirty: bool) -> Option<Action> {
         let mut action = None;
@@ -621,4 +615,33 @@ impl DesktopApp {
             ctx.request_repaint();
         }
     }
+}
+
+#[test]
+fn project_tree_disk_marks_require_positive_tracking_evidence() {
+    let mut panel = Panel::default();
+    let name = "Power.edasch";
+    assert_eq!(panel.badge(name), "Unknown");
+    panel.last = Some(Instant::now());
+    assert_eq!(panel.badge(name), "Standalone");
+    panel.status.root = "repo".into();
+    assert_eq!(panel.badge(name), "Unknown");
+    panel.status.ignored.insert(name.into());
+    assert_eq!(panel.badge(name), "Ignored");
+    panel.status.ignored.clear();
+    panel.status.tracked.insert(name.into());
+    assert_eq!(panel.badge(name), "Clean");
+    for (code, expected) in [
+        ("??", "Untracked"),
+        (" M", "Modified"),
+        ("M ", "Staged"),
+        ("MM", "Staged + modified"),
+        ("UU", "Conflict"),
+    ] {
+        panel.status.files.insert(name.into(), code.into());
+        assert_eq!(panel.badge(name), expected);
+    }
+    panel.status.files.clear();
+    panel.failed = true;
+    assert_eq!(panel.badge(name), "Unknown");
 }

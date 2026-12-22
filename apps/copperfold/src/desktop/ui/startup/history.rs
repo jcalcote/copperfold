@@ -250,7 +250,7 @@ fn menus(ui: &mut egui::Ui, files: &mut free::Files, current: &Layout) {
     .iter()
     .enumerate()
     {
-        ui.menu_button(*label, |ui| {
+        ui.menu_button((surface::gutter(""), *label), |ui| {
             match list(current) {
                 Ok(paths) => {
                     let mut count = 0;

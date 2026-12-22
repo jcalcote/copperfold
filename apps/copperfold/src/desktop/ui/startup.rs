@@ -1313,16 +1313,8 @@ impl Startup {
         egui::Panel::top("file").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
-                    if free::menu(ui) {
-                        self.files.requests = free::pick();
-                    }
-                    ui.menu_button("New", |ui| {
-                        if ui.button("Design Project Group").clicked() {
-                            self.files.workspace.reset = true;
-                            self.error.clear();
-                            ui.close();
-                        }
-                        if ui.button("Project…").clicked() {
+                    ui.menu_button((surface::gutter(""), "New"), |ui| {
+                        if ui.button((surface::gutter(""), "Project…")).clicked() {
                             self.error.clear();
                             self.new_project.begin(
                                 &mut self.creating,
@@ -1330,15 +1322,34 @@ impl Startup {
                             );
                             ui.close();
                         }
+                        ui.separator();
+                        if ui
+                            .button((surface::gutter("Group"), "Design Project Group"))
+                            .clicked()
+                        {
+                            self.files.workspace.reset = true;
+                            self.error.clear();
+                            ui.close();
+                        }
                     });
-                    self.import_wizard.menu(ui);
-                    self.files.standalone_menu(ui);
-                    ui.add_enabled(false, egui::Button::new("Save Project As…"))
-                        .on_disabled_hover_text("Open a project first.");
-                    if ui.button("Open Project…").clicked() {
+                    if free::menu(ui) {
+                        self.files.requests = free::pick();
+                    }
+                    ui.separator();
+                    if ui
+                        .button((surface::gutter("Open Project"), "Open Project…"))
+                        .clicked()
+                    {
                         open = true;
                         ui.close();
                     }
+                    self.import_wizard.menu(ui);
+                    self.files.standalone_menu(ui);
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new((surface::gutter(""), "Save Project As…")),
+                    )
+                    .on_disabled_hover_text("Open a project first.");
                 });
             });
         });

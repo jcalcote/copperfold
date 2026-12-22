@@ -163,7 +163,11 @@ impl DesktopApp {
             .as_ref()
             .is_some_and(|s| profile(s).folder().is_some_and(|f| !f.links.is_empty()))
     }
-    pub(super) fn run_button(&self, ui: &mut egui::Ui, label: &str) -> bool {
+    pub(super) fn run_button<'a>(
+        &self,
+        ui: &mut egui::Ui,
+        label: impl egui::IntoAtoms<'a>,
+    ) -> bool {
         ui.add_enabled(self.can_run(), egui::Button::new(label))
             .on_disabled_hover_text("Enable an output for this container")
             .clicked()

@@ -12,7 +12,7 @@ impl Editor {
             (false, "Import from DXF…"),
             (true, "Export Graphics to DXF…"),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button((surface::gutter(""), label)).clicked() {
                 self.clear_selection();
                 self.dxf = Some(Dialog {
                     export,

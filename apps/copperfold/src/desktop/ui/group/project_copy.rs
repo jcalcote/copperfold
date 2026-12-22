@@ -258,7 +258,7 @@ impl DesktopApp {
         if ui
             .add_enabled(
                 context || self.free.active.is_none(),
-                egui::Button::new("Save Project As…"),
+                egui::Button::new((surface::gutter(""), "Save Project As…")),
             )
             .on_disabled_hover_text("Use Save Project As on the project in the Projects panel.")
             .clicked()

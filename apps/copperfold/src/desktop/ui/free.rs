@@ -68,7 +68,7 @@ pub(super) fn quick(ui: &mut egui::Ui) -> bool {
 }
 pub(super) fn menu(ui: &mut egui::Ui) -> bool {
     if ui
-        .add(egui::Button::new("Open…").shortcut_text("Ctrl+O"))
+        .add(egui::Button::new((surface::gutter("Open"), "Open…")).shortcut_text("Ctrl+O"))
         .clicked()
     {
         ui.close();
@@ -797,7 +797,7 @@ impl Files {
         if self.tabs.is_empty() {
             return action;
         }
-        let root = navigation::header("Free Documents", search).show(ui, |ui| {
+        let root = project_row::folder(ui, "Free Documents", search, true, |ui| {
             for (kind, (_, name)) in TYPES.iter().enumerate() {
                 let items = self
                     .tabs
@@ -815,20 +815,20 @@ impl Files {
                 if visible.is_empty() {
                     continue;
                 }
-                let header = navigation::header(name, search).show(ui, |ui| {
+                let header = project_row::folder(ui, name, search, true, |ui| {
                     for s in visible {
-                        let r = ui
-                            .push_id(s.key, |ui| {
-                                ui.add(
-                                    egui::Button::selectable(
-                                        self.active == Some(s.key),
-                                        format!("     {}", self.short_label(s.key)),
-                                    )
-                                    .truncate()
-                                    .sense(egui::Sense::click_and_drag()),
-                                )
-                            })
-                            .inner;
+                        let label = self.short_label(s.key);
+                        let r = project_row::indent(ui, s.key, |ui| {
+                            project_row::Row {
+                                kind: name,
+                                name: label.strip_prefix("* ").unwrap_or(&label),
+                                open: true,
+                                dirty: s.dirty(),
+                                selected: self.active == Some(s.key),
+                                ..Default::default()
+                            }
+                            .show(ui, ui.make_persistent_id(s.key))
+                        });
                         let icon = insight::icon(&r);
                         if prefs.previews[1] && self.insight(s.key, &r, icon).is_some() {
                             action = Tree::Open(vec![s.key]);
@@ -839,11 +839,6 @@ impl Files {
                         {
                             r.clone().on_hover_text(s.label());
                         }
-                        ui.painter().circle_filled(
-                            r.rect.left_center() + egui::vec2(8., 0.),
-                            3.,
-                            ui.visuals().text_color(),
-                        );
                         if r.clicked() || r.secondary_clicked() {
                             focus = Some(s.key);
                             action = Tree::Focus;
@@ -890,13 +885,12 @@ impl Files {
                         });
                     }
                 });
-                header.header_response.context_menu(|ui| {
+                header.context_menu(|ui| {
                     action = category(ui, items.into_iter().map(|s| s.key).collect())
                 });
             }
         });
-        root.header_response
-            .context_menu(|ui| action = category(ui, self.tabs.iter().map(|s| s.key).collect()));
+        root.context_menu(|ui| action = category(ui, self.tabs.iter().map(|s| s.key).collect()));
         if request.is_some() {
             self.storage.request = request;
         }
@@ -1159,25 +1153,30 @@ impl DesktopApp {
                 });
                 egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button("File", |ui| {
+                        self.group_file_menu(ui);
                         self.free.file_menu(ui, true);
                         self.group_save_button(ui);
-                        self.group_file_menu(ui);
                         if menu(ui) {
                             self.pick_files();
                         }
-                        if ui.button("Open Project…").clicked() {
+                        if ui
+                            .button((surface::gutter("Open Project"), "Open Project…"))
+                            .clicked()
+                        {
                             self.picker = Some(project_picker::Picker::recent(Some(
                                 &self.client.record.manifest_path,
                             )));
                             ui.close();
                         }
-                        if ui.button("Close Document    Ctrl+F4").clicked()
+                        if ui
+                            .button((surface::gutter(""), "Close Document    Ctrl+F4"))
+                            .clicked()
                             && let Some(id) = self.free.active
                         {
                             self.close_view(ui.ctx(), Free(id));
                             ui.close();
                         }
-                        if ui.button("Close Project").clicked() {
+                        if ui.button((surface::gutter(""), "Close Project")).clicked() {
                             self.group.close = Some(group::Scope::Project(self.session()));
                             ui.close();
                         }
@@ -1421,13 +1420,17 @@ impl Files {
             egui::Panel::top("standalone").show(ui, |ui| {
                 egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button("File", |ui| {
-                        ui.menu_button("New", |ui| {
-                            if ui.button("Design Project Group").clicked() {
-                                self.close_matching(nav, prefs, None);
+                        ui.menu_button((surface::gutter(""), "New"), |ui| {
+                            if ui.button((surface::gutter(""), "Project…")).clicked() {
+                                self.new_project = true;
                                 ui.close();
                             }
-                            if ui.button("Project…").clicked() {
-                                self.new_project = true;
+                            ui.separator();
+                            if ui
+                                .button((surface::gutter("Group"), "Design Project Group"))
+                                .clicked()
+                            {
+                                self.close_matching(nav, prefs, None);
                                 ui.close();
                             }
                         });
@@ -1436,11 +1439,16 @@ impl Files {
                         if menu(ui) {
                             self.requests = pick();
                         }
-                        if ui.button("Open Project…").clicked() {
+                        if ui
+                            .button((surface::gutter("Open Project"), "Open Project…"))
+                            .clicked()
+                        {
                             *open = true;
                             ui.close();
                         }
-                        if ui.button("Close Document    Ctrl+F4").clicked()
+                        if ui
+                            .button((surface::gutter(""), "Close Document    Ctrl+F4"))
+                            .clicked()
                             && let Some(id) = self.active
                         {
                             self.close(nav, prefs, id);
@@ -1513,7 +1521,19 @@ impl Files {
                     self.history_body(ui, t, refresh);
                     return;
                 }
-                ui.heading("Projects");
+                ui.horizontal(|ui| {
+                    if self.workspace.focused && self.focus.is_none() {
+                        if project_row::action(ui, "Save", "Save Project Group") {
+                            self.workspace.save = Some(false);
+                        }
+                    } else {
+                        self.project_button(ui);
+                    }
+                    if project_row::action(ui, "Save All", "Save All") {
+                        self.save_all();
+                    }
+                });
+                panel_tools::search(ui, &mut nav.search);
                 let group = self.workspace.row(ui, &[]);
                 if group.clicked() || group.secondary_clicked() {
                     self.focus = None;
@@ -1530,14 +1550,6 @@ impl Files {
                         ui.close();
                     }
                 });
-                if self.workspace.focused && self.focus.is_none() {
-                    if ui.small_button("Save").clicked() {
-                        self.workspace.save = Some(false);
-                    }
-                } else {
-                    self.project_button(ui);
-                }
-                panel_tools::search(ui, &mut nav.search);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {

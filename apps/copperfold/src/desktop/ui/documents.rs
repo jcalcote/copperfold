@@ -108,18 +108,18 @@ impl DesktopApp {
         label
     }
 
-    pub(super) fn document_entry(&mut self, ui: &mut egui::Ui, tab: Tab, m: &navigation::Member) {
+    pub(super) fn document_entry(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: Tab,
+        m: &navigation::Member,
+    ) -> egui::Response {
         let mut label = m.name.clone();
         if self.documents.dirty.contains(&m.id) {
             label.push_str(" *");
         }
-        if self.preferences.files.hierarchy
-            && let Some(name) = self.parent_name(m.id)
-        {
-            label = format!("{label}  (from {name})");
-        }
         if self.documents.nav.insight.positions.contains_key(&m.id) {
-            self.decorate(m.id, &m.name, &mut label);
+            self.decorate(m.id, &mut label);
         }
         let row = self.member_row(ui, EditorView::Document(tab), label);
         membership::context(&row, |ui| {
@@ -137,6 +137,7 @@ impl DesktopApp {
             }
             self.rename_menu(ui, Some(tab));
         });
+        row
     }
 
     pub(super) fn save_tab(&mut self, tab: Tab) {
@@ -276,7 +277,7 @@ impl DesktopApp {
             (DocumentKind::Pcb, "PCB", Tab::Pcb),
             (DocumentKind::OutputJob, "Output Job File", Tab::OutputJob),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button((surface::gutter(label), label)).clicked() {
                 ui.close();
                 if !self.flush_drawing() || !self.finish_label_name() {
                     return;
@@ -327,11 +328,19 @@ impl DesktopApp {
                 }
             }
         }
-        if self.state.is_some() && ui.button("ActiveBOM Document…").clicked() {
+        if self.state.is_some()
+            && ui
+                .button((surface::gutter("ActiveBOM"), "ActiveBOM Document…"))
+                .clicked()
+        {
             self.new_bom();
             ui.close();
         }
-        if self.state.is_some() && ui.button("Draftsman Document…").clicked() {
+        if self.state.is_some()
+            && ui
+                .button((surface::gutter("Draftsman Drawing"), "Draftsman Document…"))
+                .clicked()
+        {
             self.begin_draftsman();
             ui.close();
         }
@@ -742,7 +751,7 @@ pub(super) fn confirm_copy(path: &std::path::Path, kind: usize, external: bool) 
 impl DesktopApp {
     pub(super) fn snapshot_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
         for (label, copy) in [("Save As…", false), ("Save Copy As…", true)] {
-            if ui.button(label).clicked() {
+            if ui.button((surface::gutter(""), label)).clicked() {
                 self.group.snapshot = Some((tab, copy));
                 ui.close();
             }

@@ -17,6 +17,7 @@ pub(super) struct Panel {
     anchor: Option<Id>,
     focus: Option<egui::Id>,
     group: Option<egui::Id>,
+    pub sheet_parent: Option<egui::Id>,
     reveal: bool,
     viewers: Vec<std::sync::mpsc::Receiver<String>>,
 }
@@ -31,8 +32,16 @@ struct DropOrigin {
 #[derive(Clone, Copy)]
 struct Row {
     widget: egui::Id,
+    disclosure: Option<egui::Id>,
     group: Option<egui::Id>,
     member: Option<(Id, Option<EditorView>)>,
+}
+impl Panel {
+    pub(super) fn sheet_disclosure(&mut self, id: egui::Id) {
+        if let Some(row) = self.rows.last_mut() {
+            row.disclosure = Some(id);
+        }
+    }
 }
 struct Review {
     transfer: Option<Transfer>,
@@ -549,25 +558,16 @@ impl DesktopApp {
         if self.documents.nav.insight.missing.contains(path) {
             label.push_str(" · Missing")
         }
-        self.decorate(id, path, &mut label);
-        label.insert_str(0, "     ");
-        let r = ui
-            .push_id(id, |ui| {
-                ui.add(
-                    egui::Button::selectable(
-                        self.documents.nav.panel.attachment == Some(id),
-                        label,
-                    )
-                    .sense(egui::Sense::click_and_drag()),
-                )
-            })
-            .inner;
+        self.decorate(id, &mut label);
+        let r = project_row::Row {
+            kind: "Attachment",
+            name: &label,
+            selected: self.documents.nav.panel.attachment == Some(id),
+            vcs: self.preferences.files.vcs.then(|| self.git.badge(path)),
+            ..Default::default()
+        }
+        .show(ui, ui.make_persistent_id(id));
         let icon = insight::icon(&r);
-        ui.painter().circle_stroke(
-            icon.left_top() + egui::vec2(9., 9.),
-            3.,
-            (1., ui.visuals().text_color()),
-        );
         if self.preferences.previews[1] {
             insight::trigger(
                 &r,
@@ -621,6 +621,7 @@ impl DesktopApp {
         let group = p.group.replace(widget);
         p.rows.push(Row {
             widget,
+            disclosure: None,
             group,
             member: None,
         });
@@ -666,7 +667,8 @@ impl DesktopApp {
         let widget = r.id;
         p.rows.push(Row {
             widget,
-            group: Some(group),
+            disclosure: None,
+            group: p.sheet_parent.or(Some(group)),
             member: Some((id, v)),
         });
         if r.clicked() || r.secondary_clicked() {
@@ -777,14 +779,20 @@ impl DesktopApp {
         } else if key(ArrowUp) {
             i.saturating_sub(1)
         } else if key(ArrowLeft) {
-            if row.member.is_none() && toggle(ui, row.widget, false) {
+            if self.documents.nav.search.trim().is_empty()
+                && (row.member.is_none() || row.disclosure.is_some())
+                && toggle(ui, row.disclosure.unwrap_or(row.widget), false)
+            {
                 return;
             }
             rows.iter()
                 .position(|r| Some(r.widget) == row.group)
                 .unwrap_or(i)
         } else if key(ArrowRight) {
-            if row.member.is_some() || toggle(ui, row.widget, true) {
+            if row.member.is_some() && row.disclosure.is_none()
+                || self.documents.nav.search.trim().is_empty()
+                    && toggle(ui, row.disclosure.unwrap_or(row.widget), true)
+            {
                 return;
             }
             if rows.get(i + 1).is_some_and(|r| r.group == Some(row.widget)) {

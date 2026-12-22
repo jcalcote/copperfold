@@ -9,7 +9,7 @@
 4bdee91 · [spec](../specs/visual-v2.md) 10d4abf2 · reviewed 0929f77e · panel chrome, docking commands, shared toolbars and search.
 
 ## V3 · Projects
-Pending V2 · compact hierarchy, file and status icons, focus and empty state.
+54e8aee · [spec](../specs/visual-v3.md) 1736596c · reviewed 14d34d9f · compact hierarchy, file and status icons, focus and empty state.
 
 ## V4 · Create Project
 Pending V3 · local template and destination selection, creation and first document.
@@ -25,3 +25,7 @@ Pending V6 · search, filtering and results with local and supplier capabilities
 
 ## V8 · Visual regression
 Pending V7 · repeatable screenshot checks across the integrated journey.
+
+### V5 interaction reference · 2026-12-22
+
+Apply the author's [Santos and Aguiar Drag-And-Dock pattern](https://plopcon.org/proceedings/plop/2006/Connection_to_the_Earth/a25-santos.pdf) sections 6–7. A mediator resolves the recipient, which validates placement, indicates the destination and supplies the precise drop. [Altium panel guides](https://www.altium.com/documentation/altium-designer/working-with-panels) apply to tools. [Visual Studio guides](https://learn.microsoft.com/en-us/visualstudio/ide/customizing-window-layouts-in-visual-studio) illustrate a provisional solution for document regions. Preserve separate tool and editor destinations. Give users a visible moving tab, center stacking, supported side splits, indicated insertion and honest outside-window feedback. Preserve DC-253 release authority and compositor limits. Use the V3 icons on matching toolbar actions per enlarged File screenshot.

@@ -78,6 +78,7 @@ mod file_view;
 mod insight;
 mod membership;
 mod navigation;
+mod project_row;
 mod rename;
 mod validated;
 use navigation::EditorView;
@@ -1980,38 +1981,42 @@ impl DesktopApp {
         let active = !self.documents.tabs.is_empty();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if free::menu(ui){self.pick_files();}
-                if let Some(e)=self.active_drawing(){e.dxf_menu(ui);}
-                if active && matches!(self.tab,Tab::Drawing(_)) && ui.button("Export to PDF…").clicked(){
-                    if self.flush_drawing() && let Some(e)=self.active_drawing(){e.export();}
-                    ui.close();
-                }
-                if active && self.tab==Tab::Pcb {ui.menu_button("Export",|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
-                if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && self.tab!=Tab::Stackup && ui.add(egui::Button::new("Print…").shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
-                ui.menu_button("New", |ui| {self.new_group_button(ui);
-                    self.new_documents(ui);
-                    if ui.button("Library…").clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
-                    if ui.button("CAM Document").clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
-
-                    if ui.button("Component…").clicked(){
-                        self.footprint_request(footprint_library::Request::Component);ui.close();
-                    }
-                    if !self.closing() && ui.button("Project…").clicked() {
+                ui.menu_button((surface::gutter(""),"New"), |ui| {
+                    if !self.closing() && ui.button((surface::gutter(""),"Project…")).clicked() {
                         self.new_project.begin(&mut self.new_project_open,&self.preferences.document_path);
                         ui.close();
                     }
+                    ui.separator();
+                    self.new_documents(ui);
+                    if ui.button((surface::gutter("Library"),"Library…")).clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
+                    if ui.button((surface::gutter("CAM"),"CAM Document")).clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
+
+                    if ui.button((surface::gutter("Component"),"Component…")).clicked(){
+                        self.footprint_request(footprint_library::Request::Component);ui.close();
+                    }
+                    ui.separator();
+                    self.new_group_button(ui);
                 });
-                if ui.button("Open Project…").clicked() {
+                if free::menu(ui){self.pick_files();}
+                ui.separator();
+                if ui.button((surface::gutter("Open Project"),"Open Project…")).clicked() {
                     ui.close();
                     self.picker = Some(project_picker::Picker::recent(Some(&self.client.record.manifest_path)));
                 }
+                if let Some(e)=self.active_drawing(){e.dxf_menu(ui);}
+                if active && matches!(self.tab,Tab::Drawing(_)) && ui.button((surface::gutter(""),"Export to PDF…")).clicked(){
+                    if self.flush_drawing() && let Some(e)=self.active_drawing(){e.export();}
+                    ui.close();
+                }
+                if active && self.tab==Tab::Pcb {ui.menu_button((surface::gutter(""),"Export"),|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
+                if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && self.tab!=Tab::Stackup && ui.add(egui::Button::new((surface::gutter(""),"Print…")).shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
                 self.saved_menu(ui);
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
-                        egui::Button::new(if self.tab==Tab::Stackup{"Save to PCB    Ctrl+S"}else{"Save    Ctrl+S"}),
+                        egui::Button::new((surface::gutter(""),if self.tab==Tab::Stackup{"Save to PCB    Ctrl+S"}else{"Save    Ctrl+S"})),
                     )
                     .clicked()
                 {
@@ -2023,18 +2028,18 @@ impl DesktopApp {
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
-                        egui::Button::new("Close Document    Ctrl+F4"),
+                        egui::Button::new((surface::gutter(""),"Close Document    Ctrl+F4")),
                     )
                     .clicked()
                 {
                     self.start_close(ui.ctx(), self.tab);
                     ui.close();
                 }
-                if ui.button("Close Project").clicked() {
+                if ui.button((surface::gutter(""),"Close Project")).clicked() {
                     self.group.close=Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
-                if ui.button("Save All").clicked() {
+                if ui.button((surface::gutter(""),"Save All")).clicked() {
                     self.request(Operation::SaveAll);
                     ui.close();
                 }
@@ -2044,7 +2049,7 @@ impl DesktopApp {
                         ("Fabrication Outputs", Stage::Fabrication),
                         ("Assembly Outputs", Stage::Assembly),
                     ] {
-                        ui.menu_button(label, |ui| {
+                        ui.menu_button((surface::gutter(""),label), |ui| {
                             if matches!(stage,Stage::Fabrication){self.direct_menu(ui);}
                             else if ui.button("Generates pick and place files…").clicked(){self.open_report(eda_model::outputs::Generator::PickPlace,true);ui.close();}
                             if ui.button("Test Point Report…").clicked() {
@@ -2054,7 +2059,7 @@ impl DesktopApp {
                         });
                     }
                 }
-                if self.run_button(ui,"Generate Outputs") {
+                if self.run_button(ui,(surface::gutter(""),"Generate Outputs")) {
                     self.generate_outputs();
                     ui.close();
                 }
@@ -2492,7 +2497,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
-    fn project_rows(&mut self, ui: &mut egui::Ui) {
+    fn project_rows(&mut self, ui: &mut egui::Ui, prefix: &str) {
         if self.group.inactive
             && manage_missing()
             && let Some(host) = &self._host
@@ -2559,49 +2564,68 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let pcb_count = state.pcb.components.len();
             let net_count = state.pcb.nets.len();
             let project_id = state.manifest.id;
-            let label = if self.documents.dirty.contains(&project_id) {
-                format!("{project_name} *")
-            } else {
-                project_name
-            };
-            self.git.summary(ui);
-            if !self.group.inactive {
-                if ui.small_button("Validate Project").clicked() {
-                    self.check(Operation::ErcRun);
-                }
-                if ui
-                    .add_enabled(
-                        self.free.focus.is_none()
-                            && self.documents.focus.is_none()
-                            && !self.documents.nav.constraint_focus,
-                        egui::Button::new("Project Options…").small(),
-                    )
-                    .on_disabled_hover_text("Select the project name below to edit Project Options")
-                    .clicked()
-                {
-                    self.show_project_options = true;
-                }
-            }
-            let label = if self.group.inactive {
-                label
-            } else {
-                format!("[Active] {label}")
-            };
-            let expanded = self.project_header(ui);
-            let project = ui.selectable_label(
-                self.group.selected
-                    && self.free.focus.is_none()
-                    && self.documents.focus.is_none()
-                    && self.documents.nav.panel.attachment.is_none()
-                    && !self.documents.nav.constraint_focus,
-                egui::RichText::new(label).strong(),
-            );
+            let manifest = &self.client.record.manifest_path;
+            let filename = manifest.file_name().unwrap_or_default().to_string_lossy();
+            let label = format!("{prefix}{filename}");
+            let selected = self.group.selected
+                && self.free.focus.is_none()
+                && self.documents.focus.is_none()
+                && self.documents.nav.panel.attachment.is_none()
+                && !self.documents.nav.constraint_focus;
+            let mut details = format!("{project_name} · {}", self.git.summary_text());
             if self.preferences.files.paths {
-                project
-                    .clone()
-                    .on_hover_text(self.client.record.manifest_path.display().to_string());
+                details.push_str(&format!("\n{}", manifest.display()));
             }
-            ui.small(self.client.record.manifest_path.display().to_string());
+            if !documents.iter().any(|d| d.kind == DocumentKind::Schematic) {
+                details.push_str("\nNo schematic");
+            } else if let Some(count) = physical_count {
+                details.push_str(&format!(
+                    "\n{schematic_count} symbols · {count} physical parts"
+                ));
+            } else {
+                details.push_str(&format!("\n{schematic_count} schematic parts"));
+            }
+            if documents.iter().any(|d| d.kind == DocumentKind::Pcb) {
+                details.push_str(&format!("\n{pcb_count} PCB parts · {net_count} nets"));
+            } else {
+                details.push_str("\nNo PCB");
+            }
+            let id = ui.make_persistent_id(("expanded", self.session()));
+            let (project, expanded) = project_row::disclosure(
+                ui,
+                id,
+                self.preferences.files.expansion != 0,
+                !self.documents.nav.search.trim().is_empty(),
+                |ui| {
+                    project_row::Row {
+                        kind: "Project",
+                        name: &label,
+                        selected,
+                        strong: !self.group.inactive,
+                        open: true,
+                        dirty: self.documents.dirty.contains(&project_id),
+                        vcs: self
+                            .preferences
+                            .files
+                            .vcs
+                            .then(|| self.git.badge(&filename)),
+                    }
+                    .show(ui, id.with("name"))
+                },
+            );
+            let icon = insight::icon(&project);
+            if self.preferences.previews[0]
+                && let Some(v) = self.insight(&project, icon, None)
+            {
+                self.activate_row(v);
+            }
+            if project.hover_pos().is_some_and(|h| h.x >= icon.right()) {
+                project.clone().on_hover_text(details);
+            }
+            if self.git.changed_on_disk() && ui.button("Files changed · Reload…").clicked() {
+                self.git.show(0);
+                self.show_owner();
+            }
             self.drop_free(&project);
             self.project_drop(&project);
             if project.clicked() || project.secondary_clicked() {
@@ -2613,7 +2637,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             project.context_menu(|ui| {
                 self.membership_buttons(ui);
-
+                if ui.button(self.git.summary_text()).clicked() {
+                    self.git.show(0);
+                    self.show_owner();
+                    ui.close();
+                }
                 if ui.button("Explore").clicked() {
                     self.explore_project();
                     ui.close();
@@ -2660,27 +2688,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             });
 
-            ui.separator();
-            if !expanded {
-                return;
-            }
-            self.member_tree(ui);
-            self.drc_tree(ui);
-            self.validated_tree(ui);
-            self.variant_project_tree(ui);
-            if !documents.iter().any(|d| d.kind == DocumentKind::Schematic) {
-                ui.small("No schematic");
-            } else if let Some(count) = physical_count {
-                ui.small(format!(
-                    "{schematic_count} symbols · {count} physical parts"
-                ));
-            } else {
-                ui.small(format!("{schematic_count} schematic parts"));
-            }
-            if documents.iter().any(|d| d.kind == DocumentKind::Pcb) {
-                ui.small(format!("{pcb_count} PCB parts · {net_count} nets"));
-            } else {
-                ui.small("No PCB");
+            if expanded {
+                project_row::indent(ui, "content", |ui| {
+                    self.variant_project_tree(ui);
+                    self.member_tree(ui);
+                    self.drc_tree(ui);
+                    self.validated_tree(ui);
+                });
             }
         }
     }

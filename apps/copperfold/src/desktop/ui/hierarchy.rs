@@ -155,7 +155,9 @@ impl DesktopApp {
     pub(super) fn add_child_button(&mut self, ui: &mut egui::Ui) {
         if self.tab.is_schematic()
             && self.document_id(Tab::Schematic).is_some()
-            && ui.button("Add Child Schematic…").clicked()
+            && ui
+                .button((surface::gutter("Schematic"), "Add Child Schematic…"))
+                .clicked()
         {
             self.documents.hierarchy.new_name = Some(String::new());
             ui.close();
