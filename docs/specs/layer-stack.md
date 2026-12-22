@@ -6,7 +6,7 @@ Implemented subset for 0.5.0. See [ADR 0045](../adr/0045-layer-stack.md) and [de
 
 [R03b-S](retro-03-stackup.md) revises the editor and material data using the public tutorial and chapter reviewed 2026-12-21. The PCB owns one **[Stackup]** document view. Open it with **Design → Layer Stack Manager** or right-click a visible layer tab. Use **Panels → Properties** for board settings and the selected row. Choose bottom tabs to see construction, via types and impedance. **Tools → Measurement Units** or Ctrl+Q cycles mil, inch, µm and mm for the construction grid. The engine stores integer µm. Estimates, via land overrides and total thickness have their own labelled units.
 
-Use Edit, the toolbar or a layer row's context menu to add an inner foil above Bottom, move an inner foil with its lower gap, or remove it. Top and Bottom stay outside. Remove drawing, copper, plane and drill references before deleting a referenced layer. Presets replace physical construction values. They keep compatible plane nets and via definitions by foil identity. A preset is unavailable if it would remove a plane, a via type or land override, break microvia adjacency or change the foils in a partial drill span. Review Signal / plane and Via Types before changing those dependencies.
+Use Edit, the toolbar or a layer row's context menu to insert a foil and its dielectric adjacent to the selected row, move an inner foil with its lower gap, or remove it. Top and Bottom stay outside. Remove drawing, copper, plane and drill references before deleting a referenced layer. Presets replace physical construction values. They keep compatible plane nets and via definitions by foil identity. A preset is unavailable if it would remove a plane, a via type or land override, break microvia adjacency or change the foils in a partial drill span. Review Signal / plane and Via Types before changing those dependencies.
 
 ### Materials and symmetry
 
@@ -22,9 +22,15 @@ Choose a board net in Signal / plane to dedicate an inner layer. The generated p
 
 ## Routing and pad stacks
 
-Use the layer tabs, Ctrl+L or keypad star. Single-layer display, visibility, layer sets and route pickup use the board stack. Switch layers at a waypoint to route through a via. A matching entry on **Via Types** selects that span in either direction. Otherwise the router creates a through via. A coincident via covering both foils can be reused. A plated through pad connects all foils. Crossing traces on separate foils remain separate.
+Use the layer tabs, Ctrl+L or keypad star. Single-layer display, visibility, layer sets and route pickup use the board stack. Switch layers at a waypoint to route through a via. For a new transition the router prefers the exact pair, then the shortest defined span reaching both layers, then the through barrel. A wider span requires clearance on every foil reached. A coincident via covering both foils can be reused. A plated through pad connects all foils. Crossing traces on separate foils remain separate.
 
-On Via Types, choose the upper start foil and the lower end foil. Select Microvia only for adjacent foils. A definition applies to all vias on that span, including their drill program. Select individual foils to override the round land diameter in µm. Other foils use the via size. Manual via placement can choose a defined span. A free round Multi-Layer pad with equal width and height has per-foil overrides under Pad stack. Each diameter must exceed the drill. Each plated stack has a common annulus, optional wider lands and one drill.
+On Via Types, choose the upper start foil and the lower end foil. Select Microvia only for adjacent foils. The definition supplies the default process on that span. Imported holes can carry an explicit drilling method. Physical order identifies the pair. It does not specify a laser entry direction. Select individual foils to override the round land diameter in µm. Other foils use the via size. Manual via placement can choose a defined span. A free round Multi-Layer pad with equal width and height has per-foil overrides under Pad stack. Each diameter must exceed the drill. Each plated stack has a common annulus, optional wider lands and one drill.
+
+### Editing a used stack · 2026-12-22
+
+See the [reviewed workflows](retro-v08-stack.md) and [occupied-pair decision](../adr/0138-occupied-drill-pairs.md). Use **Via Types** and select the row name to edit First and Last in Properties. The through pair is always available. Mirror is an optional symmetric-stack operation. To recover missing definitions in an older board use **Tools → Create Via Types from Used Vias** and inspect the draft before saving. Preserve the layer names, process and dimensions of used holes. If a stack change would reinterpret a hole, restore the draft definition or revise the affected vias explicitly before publishing.
+
+Choose **Insert Layer Below → Plane** and a net. Copperfold requires a net before publishing a plane. Activate its tab and double-click the plane copper to change **Connect to Net** in **Split Plane**. This changes the base plane assignment. Positive polygons still define separate areas.
 
 ## Lamination review
 

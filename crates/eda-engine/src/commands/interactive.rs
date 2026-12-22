@@ -289,11 +289,11 @@ impl Step {
                 return Err(bad);
             }
             let (diameter, drill) = via.dimensions()?;
-            let rules = crate::checks::physical::settings(s, net, s.pcb.board.expand(layer_mask));
-            crate::checks::via::validate(&rules, diameter, drill)?;
+            let rules = crate::checks::physical::via_settings(s, net, layer_mask);
+            crate::checks::via::validate_span(s, layer_mask, &rules, diameter, drill)?;
             if crate::geometry::lands(s)
                 .iter()
-                .any(|p| p.shape.center() == end)
+                .any(|p| p.shape.center() == end && p.layers & span != 0)
             {
                 return Err(EngineError::SlideBlocked(
                     "A pad or via already occupies this position",
@@ -380,11 +380,7 @@ pub(super) fn revise(
                 if via.locked {
                     return Err(crate::copper_lock::LOCKED);
                 }
-                let rules = crate::checks::physical::settings(
-                    s,
-                    via.net_id,
-                    s.pcb.board.expand(via.layer_mask),
-                );
+                let rules = crate::checks::via::placed_settings(s, via);
                 let (d, h) = crate::checks::via::size(
                     &rules,
                     rules
@@ -392,6 +388,7 @@ pub(super) fn revise(
                         .unwrap_or(rules.default_track_width),
                     crate::checks::via::SizeMode::Preferred,
                 )?;
+                crate::checks::via::validate_span(s, via.layer_mask, &rules, d, h)?;
                 if (d, h) != (via.diameter, via.drill) {
                     (via.diameter, via.drill) = (d, h);
                     changed.push(id)

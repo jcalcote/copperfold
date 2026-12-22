@@ -301,12 +301,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 ### W08-24
 
+**V08 · Linux X11 · 2026-12-22** · [Public sources](retro-v08-stack.md) · [Evidence and limits](../verification/retro-v08-stack.md)
+
+- Design check on routed Power IO copies. A new inner plane retained its GND assignment and neighbor identities through reorder and reopen. Output subsets followed their selected foils.
+- Interaction check. Layer tab context and Design menu, Presets, row context Insert Layer Below → Plane, history, Layer Down, Ctrl+S and saving both documents.
+
 **Define and revise a stack** · Linux X11, 2026-12-16–17. [Layer Stack Manager](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack), reviewed 2026-12-16.
 
 - **Design result.** Used a disposable routed Power IO copy. Applying the four-layer preset preserved 35 tracks and clean DRC. Both inner plots appeared in the output job. Engine tests check stable slots across ordering, rejected duplicate identities, output job undo, removal guards and the 64-layer mask boundary.
 - **Interaction.** Opened the PCB from Projects, chose Design → Layer Stack Manager → Presets → 4 Layers, inspected Impedance, added a via type, clicked Apply and Save All. The four tabs appeared in stack order. Rechecked name visibility and Up/Down captions. The manager is a window. Draft recovery, reorder mouse targets, context menus, alternate keys and custom material entry remain unverified.
 
 ### W08-25
+
+**V08 · Linux X11 · 2026-12-22** · [Public sources](retro-v08-stack.md) · [Evidence and limits](../verification/retro-v08-stack.md)
+
+- Design check on routed Power IO copies. Two new runs connected through one laser hit with distinct 1.00 and 0.65 mm lands and no other layer flashes. Open end reported.
+- Interaction check. Ctrl+W at J1, Ctrl+L, Shift+V, keypad minus, 6 cycle, 8 list and Esc, Backspace, Enter, Undo/Redo.
 
 **Route between foils** · Linux X11, 2026-12-16–17. [Routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) and [pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), reviewed 2026-12-16.
 
@@ -315,12 +325,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 ### W08-26
 
+**V08 · Linux X11 · 2026-12-22** · [Public sources](retro-v08-stack.md) · [Evidence and limits](../verification/retro-v08-stack.md)
+
+- Design check on routed Power IO copies. Positive copper joined GND and isolated VIN12 by 0.20 mm. Independent estimates matched 66.62 Ω and 42.28 Ω.
+- Interaction check. Double-click active plane copper, Split Plane net choice, Cancel, OK, Undo, Shift+S, 3. Impedance tab width and length edits.
+
 **Inspect internal planes and depth** · Linux X11, 2026-12-17. [Internal and split planes](https://www.altium.com/documentation/altium-designer/pcb/internal-power-split-planes) and [stack definition](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack), reviewed 2026-12-16.
 
 - **Design result.** Assigned GND to Mid-Layer 2 without a drawn polygon. Gerbonara decoded 43 objects on that foil, previously 19. No extra DRC findings. Renamed the layer through attached MCP, saved via desktop and compared identical PCB snapshots across restart. Engine tests cover separate plane and split nets, additional dielectric thickness changing scene depth, KiCad inner tracks and microvia import, and approximate impedance and delay. No hardware or manufacturing validation.
 - **Interaction.** Used Signal / plane → Plane · GND and Apply. Selected the tab, observed clearance rings and thermal spokes and used 3 to inspect the board. The impedance tab displayed Ω, ps/mm and total ps. Polygon-based split placement differs from Altium's plane tools. Split mouse editing, custom width entry, alternate keys and context menus remain unverified. See [current limits](layer-stack.md#electrical-estimates-and-limits).
 
 ### W08-27
+
+**V08 · Linux X11 · 2026-12-22** · [Public sources](retro-v08-stack.md) · [Evidence and limits](../verification/retro-v08-stack.md)
+
+- Design check on routed Power IO copies. Placed spans and their member IDs agreed with the exported report. Revised nested pairs cleared advisory findings.
+- Interaction check. Via Types and selected definition Properties, stack symmetry and optional Mirror. Stage and alternate entry evidence in V08.
 
 **Review via lamination** · Linux X11, 2026-12-17. [Altium stack manager](https://www.altium.com/documentation/altium-designer/pcb/defining-layer-stack) and [Eurocircuits build examples](https://www.eurocircuits.com/tips-tricks/blind-and-buried-vias/) reviewed the same day. [Process assumptions](layer-stack.md#lamination-review).
 

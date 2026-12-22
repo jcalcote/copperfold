@@ -21,6 +21,7 @@ pub(super) struct Gesture {
     pub revision: Option<ProjectRevision>,
     pub transition: Option<Layer>,
     pub mask: u64,
+    pub explicit: bool,
     pub following: bool,
     pub contour: Option<(Point, Point, i64)>,
 }
@@ -356,11 +357,25 @@ impl DesktopApp {
                 self.set_width_mode(self.width_mode)
             }
         } else {
+            let board = &s.pcb.board;
+            if self.gesture.transition.is_some() && self.gesture.explicit {
+                let m = self.gesture.mask;
+                if m != 3
+                    && (board.via_type(m).is_none()
+                        || m & target.bit() == 0
+                        || m & self.layer.bit() == 0)
+                {
+                    self.status="Chosen span cannot reach this layer. Select another via type or cancel the transition.".into();
+                    return;
+                }
+            } else {
+                self.gesture.explicit = false;
+                self.gesture.mask = board.transition(self.layer, target);
+            }
             self.gesture.transition = Some(target);
-            self.gesture.mask = s.pcb.board.transition(self.layer, target);
             self.status = format!(
-                "Click to place via to {} · 6 cycle · 8 list",
-                s.pcb.board.title(target)
+                "Click to place {} · 6 cycle · 8 list",
+                board.via_name(self.gesture.mask)
             );
         }
     }
@@ -405,6 +420,7 @@ impl DesktopApp {
             && let Some(s) = &self.state
         {
             let board = &s.pcb.board;
+            result[0].1 = board.via_name(3);
             for row in &board.stack {
                 for ty in &row.via_types {
                     if let Some(mask) = board.span(row.layer, ty.end)
@@ -412,10 +428,7 @@ impl DesktopApp {
                         && mask & target.bit() != 0
                         && mask & self.layer.bit() != 0
                     {
-                        result.push((
-                            mask,
-                            format!("{} – {}", board.title(row.layer), board.title(ty.end)),
-                        ))
+                        result.push((mask, board.via_name(mask)))
                     }
                 }
             }
@@ -431,9 +444,11 @@ impl DesktopApp {
                 ui.heading("Via Types");
                 for (mask, name) in self.spans() {
                     if ui
-                        .selectable_value(&mut self.gesture.mask, mask, name)
+                        .selectable_value(&mut self.gesture.mask, mask, &name)
                         .clicked()
                     {
+                        self.gesture.explicit = true;
+                        self.status = format!("Via type · {name}");
                         ui.close()
                     }
                 }
@@ -519,6 +534,7 @@ impl DesktopApp {
             .into()
         } else if key(M::NONE, Num2) && self.net.is_some() && !self.path.is_empty() {
             self.gesture.transition = Some(self.layer);
+            self.gesture.explicit = true;
             self.gesture.mask = 3;
             self.status = "Place via and continue on this layer".into()
         } else if self.gesture.transition.is_some() && key(M::NONE, Num8) {
@@ -531,6 +547,7 @@ impl DesktopApp {
                 .position(|x| x.0 == self.gesture.mask)
                 .unwrap_or(0);
             let (mask, name) = &types[(i + 1) % types.len()];
+            self.gesture.explicit = true;
             self.gesture.mask = *mask;
             self.status = format!("Via type · {name}")
         } else if self.corner_style.curved()

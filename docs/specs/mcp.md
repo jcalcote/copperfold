@@ -237,3 +237,7 @@ Read `result.parameters` and `project_revision` from `eda.project_get`. Pass the
 ### PCB drawing references
 
 For linear measurements use [PCB dimension references](pcb-primitives.md#pcb-linear-dimension-references--2026-12-22) with eda.pcb_edit_primitive. Read the project revision and current owners before editing. Explicitly detach or remove dependent measurements before deleting an owner. An automatic dimension update participates in the same board transaction and Undo as its owner edit.
+
+### Stack replacement · 2026-12-22
+
+Supply the complete ordered stack and current revision to `eda.pcb_set_stack`. Use stable layer keys for `via_types` on each first foil, `end` on the last foil, `micro` for adjacent laser drilling and optional `lands_um` pairs of layer and diameter. A change that alters an occupied hole's effective drilling method or lands fails as one operation. Read the affected vias and the current stack before repairing. Reordering or renaming rows cannot be used to change drill technology. Read [the stack contract](layer-stack.md) and [ADR 0138](../adr/0138-occupied-drill-pairs.md).

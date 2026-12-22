@@ -213,9 +213,76 @@ impl Board {
         })
     }
     pub fn transition(&self, a: Layer, b: Layer) -> u64 {
-        self.span(a, b)
-            .filter(|&m| self.via_type(m).is_some())
+        let required = a.bit() | b.bit();
+        self.stack
+            .iter()
+            .flat_map(|row| {
+                row.via_types
+                    .iter()
+                    .filter_map(move |ty| self.span(row.layer, ty.end))
+            })
+            .filter(|m| *m != 3 && *m & required == required)
+            .min_by_key(|m| m.count_ones())
             .unwrap_or(3)
+    }
+
+    pub fn terminals(&self, mask: u64) -> Option<[Layer; 2]> {
+        let mut layers = self.layers().into_iter().filter(|l| l.bit() & mask != 0);
+        Some([layers.next()?, layers.next_back()?])
+    }
+
+    pub fn via_name(&self, mask: u64) -> String {
+        let Some([a, b]) = self.terminals(mask) else {
+            return "Missing span".into();
+        };
+        let layers = self.layers();
+        let number = |l| layers.iter().position(|x| *x == l).unwrap() + 1;
+        let kind = if self.via_type(mask).is_some_and(|v| v.micro) {
+            "Micro"
+        } else if mask == 3 {
+            "Through"
+        } else if mask & 3 == 0 {
+            "Buried"
+        } else {
+            "Blind"
+        };
+        format!(
+            "{kind} {}:{} · {} to {}",
+            number(a),
+            number(b),
+            self.title(a),
+            self.title(b)
+        )
+    }
+
+    pub fn retains_drill(&self, old: &Self, via: &crate::Via) -> bool {
+        let mask = via.layer_mask;
+        let Some([a, b]) = old.terminals(mask) else {
+            return false;
+        };
+        if self.terminals(mask) != Some([a, b])
+            || self.span(a, b) != Some(mask)
+            || old.laser(via) != self.laser(via)
+            || (self.laser(via) && self.expand(mask).count_ones() != 2)
+        {
+            return false;
+        }
+        // A through barrel grows with the stack. Only compare lands on retained foils.
+        let before = old.via_type(mask);
+        let after = self.via_type(mask);
+        if before.is_some_and(|ty| ty.lands_um.iter().any(|(l, _)| self.mask() & l.bit() == 0)) {
+            return false;
+        }
+        if mask != 3 && before.is_some() && after.is_none() {
+            return false;
+        }
+        self.layers()
+            .into_iter()
+            .filter(|l| l.bit() & old.expand(mask) != 0)
+            .all(|l| {
+                before.map_or(via.diameter, |t| t.diameter(l, via.diameter))
+                    == after.map_or(via.diameter, |t| t.diameter(l, via.diameter))
+            })
     }
     pub fn title(&self, l: Layer) -> String {
         self.stack
@@ -363,7 +430,7 @@ pub fn estimate(er: f64, h: f64, w: f64, t: f64, strip: bool) -> Option<(f64, f6
             0.475 * er + 0.67,
         )
     };
-    (z.is_finite() && z > 0.).then_some((z, eff.sqrt() / 0.299792458))
+    (z.is_finite() && z > 0. && eff.is_finite()).then_some((z, eff.sqrt() / 0.299792458))
 }
 impl ViaType {
     pub fn diameter(&self, layer: Layer, base: i64) -> i64 {

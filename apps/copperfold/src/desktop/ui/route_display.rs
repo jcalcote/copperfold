@@ -208,7 +208,11 @@ impl DesktopApp {
                         if self.gesture.following {
                             "Follow".to_string()
                         } else if let Some(target) = self.gesture.transition {
-                            format!("Via to {}", s.pcb.board.title(target))
+                            format!(
+                                "{} → {}",
+                                s.pcb.board.via_name(self.gesture.mask),
+                                s.pcb.board.title(target)
+                            )
                         } else if self.corner_style.curved() {
                             format!("{} · {:.3} mm", self.corner_style.label(), self.radius_mm)
                         } else {

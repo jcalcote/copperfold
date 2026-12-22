@@ -57,14 +57,19 @@ impl DesktopApp {
             .map_or_else(|| l.key(), |s| s.pcb.board.title(l))
     }
     pub(super) fn next_layer(&self) -> Layer {
-        self.layer_in_direction(false)
+        self.layer_in_direction(false, false)
     }
     pub(super) fn step_layers(&mut self, steps: i32) {
         for _ in 0..steps.unsigned_abs() {
-            self.activate_layer(self.layer_in_direction(steps < 0));
+            self.activate_layer(self.layer_in_direction(steps < 0, false));
         }
     }
-    fn layer_in_direction(&self, reverse: bool) -> Layer {
+    pub(super) fn wheel_layers(&mut self, steps: i32) {
+        for _ in 0..steps.unsigned_abs() {
+            self.activate_layer(self.layer_in_direction(steps < 0, true));
+        }
+    }
+    fn layer_in_direction(&self, reverse: bool, signals_only: bool) -> Layer {
         let mut layers = self.board_layers();
         if reverse {
             layers.reverse();
@@ -81,7 +86,10 @@ impl DesktopApp {
                 self.layer_shown(l)
                     && (self.pcb_ui.mode == LayerMode::Normal
                         || self.pcb_ui.excluded & l.bit() == 0)
-                    && ((self.path.is_empty() && !self.placing_fixed())
+                    && ((!signals_only
+                        && self.tool != Tool::Route
+                        && self.path.is_empty()
+                        && !self.placing_fixed())
                         || self.state.as_ref().is_some_and(|s| s.pcb.board.signal(l)))
             })
             .unwrap_or(self.layer)
@@ -159,6 +167,7 @@ impl DesktopApp {
             e.undo.clear();
             e.redo.clear();
         }
+        e.nets = s.pcb.nets.iter().map(|n| (n.id, n.name.clone())).collect();
         e.protected = protected;
         e.revision = self.revision;
         e.owner = Some(s.pcb.id);
@@ -166,8 +175,12 @@ impl DesktopApp {
         e.effective = eda_engine::mechanical::rules(s)[0];
         e.base = next.clone();
         e.draft = next;
-        e.width = e.width.max(200);
-        e.length = e.length.max(100);
+        if e.width.is_empty() {
+            e.width = "200".into()
+        }
+        if e.length.is_empty() {
+            e.length = "100".into()
+        }
     }
     pub(super) fn stack_changes_job(&self) -> bool {
         let Some(s) = &self.state else { return false };
@@ -176,8 +189,10 @@ impl DesktopApp {
         }
         let mut b = s.pcb.board.clone();
         b.stack = self.stack_ui.draft.rows.clone();
-        eda_engine::commands::migrate_layers(&mut s.output_job.clone(), &s.pcb.board.layers(), &b)
-            .unwrap_or(true)
+        !matches!(
+            eda_engine::commands::migrated_job(s, &s.pcb.board.layers(), &b),
+            Ok(None)
+        )
     }
     // egui tracks modal layers per viewport. A pending Stackup decision
     // must own input in every host, including the shell and floating panels.
@@ -261,6 +276,7 @@ impl DesktopApp {
         }
         let mut save = false;
         let before = e.draft.clone();
+        let selected = e.via;
         let history = (e.undo.len(), e.redo.len());
         if !writable {
             ui.label("Read only · attach to a writable project to edit");
@@ -326,9 +342,16 @@ impl DesktopApp {
                                 s.pcb.vias.len()
                             ));
                             lamination(ui, s, &e.draft.rows);
-                            types(ui, &mut e.draft.rows)
+                            types(ui, e)
                         }
-                        _ => electrical(ui, &e.draft.rows, &mut e.width, &mut e.length),
+                        _ if e.draft.invalid.is_empty() => {
+                            electrical(ui, &e.draft.rows, &mut e.width, &mut e.length)
+                        }
+                        _ => {
+                            ui.label(
+                                "Correct the invalid stack values before estimating impedance.",
+                            );
+                        }
                     });
                 });
         } else {
@@ -341,6 +364,9 @@ impl DesktopApp {
             ui.ctx().request_repaint();
         }
 
+        if e.via.is_some() && e.via != selected && !properties {
+            self.reveal(PanelTab::Properties);
+        }
         if save {
             self.save_tab(Tab::Stackup);
         }
@@ -363,54 +389,75 @@ impl DesktopApp {
         }
     }
 }
-fn types(ui: &mut egui::Ui, rows: &mut [StackLayer]) {
-    ui.label(
-        "Routing uses a matching span when switching layers. Other transitions use through vias.",
-    );
-    ui.label("Land diameters in µm override the routing diameter on each selected layer.");
+fn types(ui: &mut egui::Ui, e: &mut Editor) {
+    ui.label("Routing uses the shortest defined span covering both layers, otherwise through. Laser microvias require adjacent layers.");
+    ui.label("Select a name for First / Last and Mirror in Properties. Land diameters override routing diameter in µm.");
+    let rows = &mut e.draft.rows;
     let names: Vec<_> = rows.iter().map(|r| (r.layer, r.name.clone())).collect();
-    for (i, r) in rows.iter_mut().enumerate() {
-        if i + 1 == names.len() && r.via_types.is_empty() {
-            continue;
-        }
+    for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
-            ui.menu_button(format!("Add via from {}", r.name), |ui| {
-                for (end, name) in &names[i + 1..] {
-                    if !r.via_types.iter().any(|v| v.end == *end) && ui.button(name).clicked() {
-                        r.via_types.push(ViaType {
-                            end: *end,
-                            micro: false,
-                            lands_um: vec![],
-                        });
-                        ui.close();
+            if i + 1 < names.len() {
+                ui.menu_button(format!("Add via from {}", row.name), |ui| {
+                    for (end, name) in &names[i + 1..] {
+                        if !row.via_types.iter().any(|v| v.end == *end) && ui.button(name).clicked()
+                        {
+                            e.via = Some((i, row.via_types.len()));
+                            row.via_types.push(ViaType {
+                                end: *end,
+                                micro: false,
+                                lands_um: vec![],
+                            });
+                            ui.close()
+                        }
                     }
-                }
-            });
-            r.via_types.retain_mut(|v| {
-                let mut keep = true;
-                ui.horizontal(|ui| {
-                    let j = names.iter().position(|(l, _)| *l == v.end);
-                    ui.strong(format!(
-                        "{} to {}",
-                        r.name,
-                        j.map_or("Missing", |j| names[j].1.as_str())
-                    ));
+                });
+            }
+            let mut remove = None;
+            for (k, v) in row.via_types.iter_mut().enumerate() {
+                let j = names.iter().position(|(l, _)| *l == v.end);
+                ui.horizontal_wrapped(|ui| {
+                    let name = if let Some(j) = j {
+                        let kind = if v.micro {
+                            "Micro"
+                        } else if i == 0 && j + 1 == names.len() {
+                            "Thru"
+                        } else if i == 0 || j + 1 == names.len() {
+                            "Blind"
+                        } else {
+                            "Buried"
+                        };
+                        format!(
+                            "{kind} {}:{} · {} to {}",
+                            i + 1,
+                            j + 1,
+                            row.name,
+                            names[j].1
+                        )
+                    } else {
+                        "Missing terminal".into()
+                    };
+                    ui.selectable_value(&mut e.via, Some((i, k)), name);
                     ui.add_enabled(
                         j == Some(i + 1) || v.micro,
                         egui::Checkbox::new(&mut v.micro, "Microvia"),
                     );
-                    if ui.button("Remove").clicked() {
-                        keep = false
+                    if ui
+                        .button(if i == 0 && j == Some(names.len() - 1) {
+                            "Reset overrides"
+                        } else {
+                            "Remove"
+                        })
+                        .clicked()
+                    {
+                        remove = Some(k);
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    for (l, name) in names
-                        .iter()
-                        .take_while(|(l, _)| *l != v.end)
-                        .skip(i)
-                        .chain(names.iter().filter(|(l, _)| *l == v.end))
-                    {
+                    for (n, (l, name)) in names.iter().enumerate() {
                         let mut over = v.lands_um.iter().any(|(k, _)| k == l);
+                        if !over && (n < i || j.is_none_or(|j| n > j)) {
+                            continue;
+                        }
                         if ui.checkbox(&mut over, name).changed() {
                             if over {
                                 v.lands_um.push((*l, 650))
@@ -423,19 +470,104 @@ fn types(ui: &mut egui::Ui, rows: &mut [StackLayer]) {
                         }
                     }
                 });
-                keep
-            });
+            }
+            if let Some(k) = remove {
+                row.via_types.remove(k);
+                e.via = None
+            }
         });
     }
 }
-fn electrical(ui: &mut egui::Ui, rows: &[StackLayer], width: &mut u32, length: &mut u32) {
+
+fn mirrored(rows: &[StackLayer], i: usize, v: &ViaType) -> Option<(usize, ViaType)> {
+    let reflect = |l| rows.iter().rev().position(|r| r.layer == l);
+    let first = reflect(v.end)?;
+    let mut other = v.clone();
+    other.end = rows[rows.len() - 1 - i].layer;
+    for (l, _) in &mut other.lands_um {
+        *l = rows[reflect(*l)?].layer
+    }
+    if first == i || rows[first].via_types.iter().any(|t| t.end == other.end) {
+        return None;
+    }
+    Some((first, other))
+}
+fn type_properties(ui: &mut egui::Ui, e: &mut Editor, i: usize, k: usize) {
+    let rows = &mut e.draft.rows;
+    let Some(v) = rows.get(i).and_then(|r| r.via_types.get(k)).cloned() else {
+        return;
+    };
+    let Some(j) = rows.iter().position(|r| r.layer == v.end) else {
+        return;
+    };
+    ui.heading(format!("Via Type {}:{}", i + 1, j + 1));
+    let (mut first, mut last) = (i, j);
+    for (label, index) in [("First", &mut first), ("Last", &mut last)] {
+        egui::ComboBox::from_label(label)
+            .selected_text(&rows[*index].name)
+            .show_ui(ui, |ui| {
+                for (n, row) in rows.iter().enumerate() {
+                    ui.selectable_value(index, n, &row.name);
+                }
+            });
+    }
+    if (first, last) != (i, j) {
+        if first >= last
+            || v.micro && last != first + 1
+            || rows[first]
+                .via_types
+                .iter()
+                .any(|t| t.end == rows[last].layer)
+            || v.lands_um
+                .iter()
+                .any(|(l, _)| !rows[first..=last].iter().any(|r| r.layer == *l))
+        {
+            e.error="Choose an unused ordered span containing all overrides. Microvias require adjacent layers.".into();
+        } else {
+            let mut item = rows[i].via_types.remove(k);
+            item.end = rows[last].layer;
+            e.via = Some((first, rows[first].via_types.len()));
+            rows[first].via_types.push(item);
+        }
+        return;
+    }
+    let pair = mirrored(rows, i, &v);
+    if ui
+        .add_enabled(
+            e.draft.details.symmetry && pair.is_some(),
+            egui::Button::new("Mirror"),
+        )
+        .on_disabled_hover_text(
+            "Enable Stack Symmetry and choose a distinct, unused opposite span.",
+        )
+        .clicked()
+        && let Some((n, item)) = pair
+    {
+        rows[n].via_types.push(item)
+    }
+}
+fn electrical(ui: &mut egui::Ui, rows: &[StackLayer], width: &mut String, length: &mut String) {
     ui.label("Estimates assume continuous adjacent reference planes and uniform dielectric. Verify with your fabricator.");
     ui.horizontal(|ui| {
-        ui.label("Trace width");
-        ui.add(egui::DragValue::new(width).range(1..=50000).suffix(" µm"));
-        ui.label("Length");
-        ui.add(egui::DragValue::new(length).range(1..=10000).suffix(" mm"));
+        ui.label("Trace width (µm)");
+        ui.add(egui::TextEdit::singleline(width).desired_width(72.));
+        ui.label("Length (mm)");
+        ui.add(egui::TextEdit::singleline(length).desired_width(72.));
     });
+    let parse = |value: &str, max: f64| {
+        value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|&x| x > 0. && x <= max)
+    };
+    let (Some(width), Some(length)) = (parse(width, 50000.), parse(length, 10000.)) else {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            "Enter positive width up to 50000 µm and length up to 10000 mm.",
+        );
+        return;
+    };
     for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.plane.is_none()) {
         let inner = i > 0 && i + 1 < rows.len();
         let d = if i == rows.len() - 1 { &rows[i - 1] } else { r };
@@ -452,19 +584,20 @@ fn electrical(ui: &mut egui::Ui, rows: &[StackLayer], width: &mut u32, length: &
         if let Some((z, delay)) = estimate(
             f64::from(d.dk_milli) / 1000.,
             d.dielectric_um.into(),
-            (*width).into(),
+            width,
             r.copper_um.into(),
             inner,
         ) {
             ui.label(format!(
-                "{} · {} · {z:.2} Ω · {delay:.2} ps/mm · {:.1} ps",
+                "{} · Dk {:.3} · {} · {z:.2} Ω · {delay:.2} ps/mm · {:.1} ps",
                 r.name,
+                f64::from(d.dk_milli) / 1000.,
                 if inner {
                     "Symmetric stripline"
                 } else {
                     "Microstrip"
                 },
-                delay * f64::from(*length)
+                delay * length
             ));
         } else {
             ui.label(format!("{} · outside estimate", r.name));

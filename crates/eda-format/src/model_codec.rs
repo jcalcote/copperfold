@@ -2101,6 +2101,15 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             },
         });
     }
+    if board_rows[0]
+        .fields
+        .iter()
+        .any(|f| f.id == 10 && !f.required)
+    {
+        return Err(FormatError::Invalid(
+            "Explicit PCB layer stack must be required".into(),
+        ));
+    }
     let stack: Vec<eda_model::stack::StackLayer> = optional(board_rows[0], 10, 5)?
         .map(serde_json::from_slice)
         .transpose()
@@ -2292,6 +2301,15 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     for row in stream(doc, "Vias/Data")? {
         if row.tag != 45 {
             continue;
+        }
+        if row
+            .fields
+            .iter()
+            .any(|f| matches!(f.id, 6 | 14) && !f.required)
+        {
+            return Err(FormatError::Invalid(
+                "Via span and explicit drill process must be required".into(),
+            ));
         }
         vias.push(Via {
             micro: read_optional_bool(row, 14)?,

@@ -1073,6 +1073,7 @@ impl EngineError {
 }
 
 struct HistoryItem {
+    pending_plots: Option<membership::DraftPlots>,
     drag: Option<(crate::schematic_selection::Translation, Vec<Id>)>,
     action: HistoryAction,
     state: ProjectState,
@@ -1088,6 +1089,7 @@ pub struct PreparedDiscard {
 pub struct Engine {
     drafts: [bool; 2],
     pending: std::collections::BTreeMap<Id, bool>,
+    pending_plots: membership::DraftPlots,
     saved: ProjectState,
     dirty: std::collections::BTreeSet<Id>,
     state: ProjectState,
@@ -1101,6 +1103,7 @@ impl Engine {
         Self {
             drafts: [false; 2],
             pending: Default::default(),
+            pending_plots: Default::default(),
             saved: state.clone(),
             dirty: Default::default(),
             state,
@@ -1522,7 +1525,9 @@ impl Engine {
         } = prepared;
         advance_document_revisions(&self.state, &mut next, &ids);
         self.redo.clear();
+        let pending_plots = self.record_plot_edits(&next);
         self.undo.push(HistoryItem {
+            pending_plots,
             drag: None,
             action: HistoryAction {
                 transaction_id: Id::new_v4(),
@@ -1706,6 +1711,11 @@ impl Engine {
             let mut item = from.pop().expect("checked history tip");
             advance_document_revisions(&self.state, &mut item.state, &item.changed_document_ids);
             std::mem::swap(&mut self.state, &mut item.state);
+            if self.pending.contains_key(&self.state.pcb.id)
+                && let Some(snapshot) = &mut item.pending_plots
+            {
+                std::mem::swap(&mut self.pending_plots, snapshot);
+            }
             let changed_document_ids = item.changed_document_ids.clone();
             to.push(item);
             self.update_dirty(&changed_document_ids);
@@ -1721,6 +1731,10 @@ impl Engine {
         }
         command.require_documents(&self.state.manifest)?;
         let mut next = self.state.clone();
+        let automatic_plots = matches!(
+            command,
+            Command::SetStack { .. } | Command::PublishStack { .. }
+        );
         let label = command.history_label();
         // A rigid translation changes absolute coordinates without editing
         // the generated routing. Keep trial membership for later reroutes.
@@ -1994,7 +2008,13 @@ impl Engine {
         advance_document_revisions(&self.state, &mut next, &documents);
         let transaction_id = Id::new_v4();
         self.redo.clear();
+        let pending_plots = if automatic_plots {
+            None
+        } else {
+            self.record_plot_edits(&next)
+        };
         self.undo.push(HistoryItem {
+            pending_plots,
             drag: translation.map(|t| {
                 (
                     t.after_cleanup(&self.state.schematic, &next.schematic),
@@ -3556,11 +3576,44 @@ fn apply_with_binding(
                 .as_ref()
                 .filter(|p| {
                     state.pcb.vias.iter().any(|v| {
-                        Some(v.id) == object_id && (p.width, p.drill) != (v.diameter, v.drill)
+                        Some(v.id) == object_id
+                            && ((p.width, p.drill) != (v.diameter, v.drill)
+                                || p.span.is_some_and(|[a, b]| {
+                                    state.pcb.board.span(a, b) != Some(v.layer_mask)
+                                }))
                     })
                 })
                 .map(|_| state.clone());
+            let requested = item.as_ref().is_some_and(|p| {
+                p.kind == eda_model::primitive::Kind::Via
+                    && (p.span.is_some()
+                        || !state
+                            .pcb
+                            .vias
+                            .iter()
+                            .any(|v| Some(v.id) == object_id && Some(v.net_id) == p.net_id))
+            });
             let id = crate::primitive::edit(state, object_id, item)?;
+            if requested {
+                if let Some(v) = state.pcb.vias.iter().find(|v| v.id == id) {
+                    let limits = crate::checks::via::placed_settings(state, v);
+                    crate::checks::via::validate_span(
+                        state,
+                        v.layer_mask,
+                        &limits,
+                        v.diameter,
+                        v.drill,
+                    )?;
+                    if v.layer_mask != 3 || state.pcb.board.routing.active.is_some() {
+                        crate::checks::physical::guard(state, &[id])?;
+                    }
+                } else if let Some(p) = state.pcb.board.primitives.iter().find(|p| p.id == id) {
+                    // Free no-net vias have no type or span overrides.
+                    let limits =
+                        crate::checks::physical::settings(state, Id::nil(), state.pcb.board.mask());
+                    crate::checks::via::validate(&limits, p.width, p.drill)?;
+                }
+            }
             if let Some(old) = before {
                 crate::checks::via::guard_resize(&old, state, &[id])?;
             }
@@ -4169,7 +4222,7 @@ fn apply_with_binding(
             }
             let b = &mut state.pcb.board;
             let before = b.layers();
-            let old_stack = b.stack.clone();
+            let previous = b.clone();
             b.copper_layers = stack.len() as u8;
             b.stack_details
                 .foils
@@ -4185,7 +4238,7 @@ fn apply_with_binding(
             if let Some(top) = stack.first() {
                 implicit[0].material.clone_from(&top.material)
             }
-            if old_stack.is_empty() && stack == implicit {
+            if previous.stack.is_empty() && stack == implicit {
                 b.stack_details.implicit_gap = Some(stack[0].material.clone());
                 if !state.pcb.valid_stack() {
                     return Err(EngineError::InvalidGeometry);
@@ -4193,36 +4246,32 @@ fn apply_with_binding(
                 return Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]));
             }
             b.stack = stack;
-            for v in &state.pcb.vias {
-                if v.layer_mask == 3 {
-                    continue;
-                }
-                let ends = |stack: &[eda_model::stack::StackLayer]| {
-                    let mut layers = stack
-                        .iter()
-                        .map(|r| r.layer)
-                        .filter(|l| l.bit() & v.layer_mask != 0);
-                    layers.next().zip(layers.next_back())
-                };
-                if ends(&old_stack) != ends(&b.stack) {
-                    return Err(EngineError::SlideBlocked(
-                        "Layer change would alter an existing drill span",
-                    ));
-                }
+            let affected: Vec<_> = state
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| !b.retains_drill(&previous, v))
+                .map(|v| v.id.to_string())
+                .collect();
+            if !affected.is_empty() {
+                return Err(EngineError::Signal(format!(
+                    "Stack change would alter drill span, process or lands. Revise these vias first in Properties or restore their definitions: {}",
+                    affected.join(", ")
+                )));
             }
             if b.stack.is_empty() || !state.pcb.valid_stack() {
                 return Err(EngineError::SlideBlocked(
                     "Invalid stack or a layer is in use. Check layer names, copper, dielectric thickness, net assignments and via spans.",
                 ));
             }
-            let b = &state.pcb.board;
             let mut docs = vec![state.pcb.id];
             if state.manifest.has(eda_model::DocumentKind::OutputJob)
-                && migrate_layers(&mut state.output_job, &before, b)?
+                && let Some(job) = migrated_job(state, &before, &state.pcb.board)?
             {
+                state.output_job = job;
                 docs.push(state.output_job.id);
             }
-            Ok((vec![b.id], docs, vec![]))
+            Ok((vec![state.pcb.board.id], docs, vec![]))
         }
         Command::SetPolygons { polygons } => {
             if !crate::pours::valid_references(&state.pcb, &polygons) {
@@ -6348,23 +6397,33 @@ fn apply_with_binding(
                     })
                 {
                     let transition_mask = state.pcb.board.transition(*layer, parsed[index + 1].0);
-                    let rules = crate::checks::physical::settings(
-                        state,
-                        net_id,
-                        state.pcb.board.expand(transition_mask),
-                    );
+                    if state.pcb.vias.iter().any(|v| {
+                        v.position == transition
+                            && state.pcb.board.expand(v.layer_mask)
+                                & state.pcb.board.expand(transition_mask)
+                                != 0
+                    }) {
+                        return Err(EngineError::SlideBlocked(
+                            "Existing via does not connect both layers on this net",
+                        ));
+                    }
+                    let rules =
+                        crate::checks::physical::via_settings(state, net_id, transition_mask);
                     let (diameter, drill) = match &legs[index].via {
-                        Some(via) => {
-                            let (d, h) = via.dimensions()?;
-                            crate::checks::via::validate(&rules, d, h)?;
-                            (d, h)
-                        }
+                        Some(via) => via.dimensions()?,
                         None => crate::checks::via::size(
                             &rules,
                             *leg_width,
                             crate::checks::via::SizeMode::Preferred,
                         )?,
                     };
+                    crate::checks::via::validate_span(
+                        state,
+                        transition_mask,
+                        &rules,
+                        diameter,
+                        drill,
+                    )?;
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
                         micro: None,
@@ -6376,7 +6435,7 @@ fn apply_with_binding(
                         position: transition,
                         diameter,
                         drill,
-                        layer_mask: state.pcb.board.transition(*layer, parsed[index + 1].0),
+                        layer_mask: transition_mask,
                     });
                     changed.push(id);
                 }
@@ -6476,7 +6535,9 @@ impl Engine {
         ids.extend(state.manifest.documents.iter().map(|d| d.id));
         advance_document_revisions(&self.state, &mut state, &ids);
         self.redo.clear();
+        let pending_plots = self.record_plot_edits(&state);
         self.undo.push(HistoryItem {
+            pending_plots,
             drag: None,
             action: HistoryAction {
                 transaction_id: Id::new_v4(),
@@ -6491,12 +6552,37 @@ impl Engine {
     }
 }
 
-pub fn migrate_layers(
-    job: &mut eda_model::OutputJob,
+pub fn migrated_job(
+    state: &ProjectState,
     before: &[Layer],
     b: &eda_model::Board,
-) -> Result<bool, EngineError> {
+) -> Result<Option<eda_model::OutputJob>, EngineError> {
+    let mut job = state.output_job.clone();
     let mut changed = false;
+    // On shrink a legacy subset can suddenly look complete. Remember intent
+    // before the missing layers disappear, including inactive profiles.
+    let ambiguous = |j: &eda_model::OutputJob| {
+        let includes = |l: &Layer| j.gerber_layers.contains(&l.gerber());
+        !before.iter().all(includes) && b.layers().iter().all(includes)
+    };
+    if job.layout.is_none() && ambiguous(&job) {
+        job.layout = Some(eda_model::outputs::Layout {
+            active: crate::outputs::profile(state),
+            inactive: vec![],
+        });
+    }
+    if let Some(layout) = job.layout.as_mut() {
+        if layout.active.all_copper.is_none() && ambiguous(&state.output_job) {
+            layout.active.all_copper = Some(false);
+            changed = true;
+        }
+        for (p, j) in &mut layout.inactive {
+            if p.all_copper.is_none() && ambiguous(j) {
+                p.all_copper = Some(false);
+                changed = true;
+            }
+        }
+    }
     let mut adjust = |job: &mut eda_model::OutputJob,
                       intent: Option<bool>|
      -> Result<(), EngineError> {
@@ -6504,11 +6590,22 @@ pub fn migrate_layers(
         job.gerber_layers
             .retain(|s| Layer::from_plot(s).is_none_or(|l| l.bit() & b.mask() != 0));
         if intent.unwrap_or_else(|| before.iter().all(|l| old.contains(&l.gerber()))) {
-            for l in b.layers() {
-                if !job.gerber_layers.contains(&l.gerber()) {
-                    job.gerber_layers.push(l.gerber());
+            let mut ordered = b.layers().into_iter().map(|l| l.gerber());
+            for name in &mut job.gerber_layers {
+                if Layer::from_plot(name).is_some()
+                    && let Some(layer) = ordered.next()
+                {
+                    *name = layer;
                 }
             }
+            // Keep new foils beside the last copper slot. Appending after
+            // unrelated films moves Bottom past them when a draft is discarded.
+            let end = job
+                .gerber_layers
+                .iter()
+                .rposition(|name| Layer::from_plot(name).is_some())
+                .map_or(job.gerber_layers.len(), |i| i + 1);
+            job.gerber_layers.splice(end..end, ordered);
         }
         if job.gerber_layers != old {
             if job.gerber_layers.is_empty() {
@@ -6521,12 +6618,12 @@ pub fn migrate_layers(
         Ok(())
     };
     let intent = job.layout.as_ref().and_then(|l| l.active.all_copper);
-    adjust(job, intent)?;
+    adjust(&mut job, intent)?;
     if let Some(layout) = &mut job.layout {
         for (p, j) in &mut layout.inactive {
             adjust(j, p.all_copper)?
         }
     }
 
-    Ok(changed)
+    Ok(changed.then_some(job))
 }

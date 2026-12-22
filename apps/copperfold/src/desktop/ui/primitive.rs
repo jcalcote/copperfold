@@ -116,17 +116,29 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
     ui.strong(label(o.kind));
     if o.kind == Kind::Via {
         egui::ComboBox::from_id_salt("manual-span")
-            .selected_text(o.span.map_or("Through".into(), |[a, b]| {
-                format!("{} to {}", s.pcb.board.title(a), s.pcb.board.title(b))
-            }))
+            .selected_text(o.span.map_or_else(
+                || s.pcb.board.via_name(3),
+                |[a, b]| {
+                    s.pcb
+                        .board
+                        .span(a, b)
+                        .map_or_else(|| "Missing span".into(), |m| s.pcb.board.via_name(m))
+                },
+            ))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut o.span, None, "Through");
+                ui.selectable_value(&mut o.span, None, s.pcb.board.via_name(3));
                 for r in &s.pcb.board.stack {
                     for v in &r.via_types {
+                        let Some(mask) = s.pcb.board.span(r.layer, v.end) else {
+                            continue;
+                        };
+                        if mask == 3 {
+                            continue;
+                        }
                         ui.selectable_value(
                             &mut o.span,
                             Some([r.layer, v.end]),
-                            format!("{} to {}", r.name, s.pcb.board.title(v.end)),
+                            s.pcb.board.via_name(mask),
                         );
                     }
                 }

@@ -81,6 +81,36 @@ pub fn validate(rules: &RuleSettings, diameter: i64, drill: i64) -> Result<(), E
     Ok(())
 }
 
+/// Check span-specific annuli as well as the nominal routing diameter.
+pub fn validate_span(
+    state: &ProjectState,
+    mask: u64,
+    rules: &RuleSettings,
+    diameter: i64,
+    drill: i64,
+) -> Result<(), EngineError> {
+    validate(rules, diameter, drill)?;
+    let b = &state.pcb.board;
+    if let Some(ty) = b.via_type(if mask == b.mask() { 3 } else { mask }) {
+        for (_, d) in &ty.lands_um {
+            validate(rules, eda_model::stack::native_um(*d), drill)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn placed_settings(state: &ProjectState, v: &eda_model::Via) -> RuleSettings {
+    let board = &state.pcb.board;
+    physical::resolve_process(
+        state,
+        v.net_id,
+        board.expand(v.layer_mask),
+        &constraints(state),
+        board.laser(v),
+    )
+    .settings
+}
+
 pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut Vec<Finding>) {
     for item in state
         .pcb
@@ -157,14 +187,24 @@ pub(crate) fn guard_resize(
             |value: i64, bound: Option<i64>| bound.map_or(0, |n| n.saturating_sub(value).max(0));
         let high =
             |value: i64, bound: Option<i64>| bound.map_or(0, |n| value.saturating_sub(n).max(0));
+        let (small, large) = s
+            .pcb
+            .board
+            .via_type(v.layer_mask)
+            .into_iter()
+            .flat_map(|t| &t.lands_um)
+            .map(|(_, d)| eda_model::stack::native_um(*d))
+            .fold((v.diameter, v.diameter), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
         [
-            low(v.diameter, r.via_diameter[0]),
-            high(v.diameter, r.via_diameter[2]),
+            low(small, r.via_diameter[0]),
+            high(large, r.via_diameter[2]),
             low(v.drill, r.via_drill[0]),
             high(v.drill, r.via_drill[2]),
             low(v.drill, r.minimum_hole),
             high(v.drill, r.maximum_hole),
-            low((v.diameter - v.drill) / 2, r.annular_ring),
+            low((small - v.drill) / 2, r.annular_ring),
         ]
     };
     for v in after.pcb.vias.iter().filter(|v| ids.contains(&v.id)) {
@@ -174,6 +214,9 @@ pub(crate) fn guard_resize(
             .iter()
             .find(|o| o.id == v.id)
             .ok_or(EngineError::UnknownId)?;
+        if old.locked && v != old {
+            return Err(crate::copper_lock::LOCKED);
+        }
         if deficits(before, old, &old_rules)
             .into_iter()
             .zip(deficits(after, v, &rules))
@@ -184,7 +227,9 @@ pub(crate) fn guard_resize(
     }
     crate::route_edit::preserve(before, after, ids, &HashMap::new())?;
     let affected = |f: &Finding| {
-        f.rule_id != "DRC_ROUTING_VIA_STYLE" && f.object_ids.iter().any(|id| ids.contains(id))
+        f.rule_id != "DRC_ROUTING_VIA_STYLE"
+            && (f.rule_id != "DRC_VIA_LAMINATION" || f.severity == eda_model::Severity::Error)
+            && f.object_ids.iter().any(|id| ids.contains(id))
     };
     let deficit = |f: &Finding| f.measured.zip(f.required).map(|(x, y)| x.abs_diff(y));
     let mut existing: Vec<_> = drc(before).into_iter().filter(affected).collect();

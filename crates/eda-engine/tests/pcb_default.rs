@@ -374,3 +374,149 @@ fn unchanged_subset_job_remains_independently_dirty() -> anyhow::Result<()> {
     assert!(e.dirty_documents().contains(&id));
     Ok(())
 }
+
+#[test]
+fn discarding_board_restores_reversed_plot_order_but_keeps_job_edits() -> anyhow::Result<()> {
+    for edit_after in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("jobs.edaproj");
+        let mut e = Engine::new(fixture::project_only("Jobs first"));
+        save_all(&path, e.snapshot())?;
+        let id = e.add_document(&path, OutputJob, Some("Fab"), None)?.id;
+        let layers = vec![
+            "bottom_copper".into(),
+            "top_mask".into(),
+            "top_copper".into(),
+            "board_outline".into(),
+        ];
+        for edit in [
+            Edit::ConfigurePlots {
+                registration: Default::default(),
+                layers: layers.clone(),
+            },
+            Edit::DuplicateJob {
+                name: "Review".into(),
+            },
+        ] {
+            e.execute(e.revision(), Command::EditOutputs { edit })?;
+        }
+        e.resolve_pending(&path, &[id], &[], &Default::default())?;
+        let before = e.snapshot().output_job.clone();
+        let pcb = e.add_pcb(&path, &shape())?.id;
+        if edit_after {
+            for edit in [
+                Edit::RenameJob {
+                    name: "Edited".into(),
+                },
+                Edit::ConfigurePlots {
+                    registration: Default::default(),
+                    layers: vec!["top_copper".into()],
+                },
+            ] {
+                e.execute(e.revision(), Command::EditOutputs { edit })?;
+            }
+        }
+        let staged = e.stage_pending_discard(&path, &[pcb])?;
+        e.resolve_pending(&path, &[], &[pcb], &Default::default())?;
+        let j = &e.snapshot().output_job;
+        assert_eq!(&staged.snapshot().output_job, j);
+        assert_eq!(e.dirty_documents().contains(&id), edit_after);
+        assert_eq!(j.layout, before.layout);
+        if edit_after {
+            assert_eq!(j.name, "Edited");
+            assert_eq!(j.gerber_layers, ["top_copper"]);
+        } else {
+            assert_eq!(j.gerber_layers, layers);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_stack_migrations_keep_draft_plot_order_through_history() -> anyhow::Result<()> {
+    for (initial, last) in [(2, 6), (4, 2), (4, 4), (4, 6)] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("draft.edaproj");
+        let mut e = Engine::new(fixture::project_only("Jobs first"));
+        save_all(&path, e.snapshot())?;
+        let id = e.add_document(&path, OutputJob, Some("Fab"), None)?.id;
+        let plots = |layers| Command::EditOutputs {
+            edit: Edit::ConfigurePlots {
+                registration: Default::default(),
+                layers,
+            },
+        };
+        e.execute(
+            e.revision(),
+            plots(vec![
+                "bottom_copper".into(),
+                "top_mask".into(),
+                "top_copper".into(),
+                "board_outline".into(),
+            ]),
+        )?;
+        e.execute(
+            e.revision(),
+            Command::EditOutputs {
+                edit: Edit::DuplicateJob {
+                    name: "Review".into(),
+                },
+            },
+        )?;
+        e.resolve_pending(&path, &[id], &[], &Default::default())?;
+        let prior = e.snapshot().output_job.clone();
+        let mut board = fixture::power_io().pcb.board;
+        board.stack = preset(initial);
+        board.copper_layers = initial;
+        let pcb = e.add_pcb(&path, &board)?.id;
+        e.execute(
+            e.revision(),
+            Command::PublishStack {
+                stack: preset(6),
+                details: Default::default(),
+            },
+        )?;
+        let mut rows = preset(last);
+        if last > 2 {
+            rows.swap(1, 2);
+        }
+        e.execute(e.revision(), Command::SetStack { stack: rows })?;
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )?;
+        e.execute(
+            e.revision(),
+            Command::Redo {
+                transaction_id: e.redo_tip().unwrap(),
+            },
+        )?;
+        e.execute(e.revision(), plots(vec!["bottom_copper".into()]))?;
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )?;
+        let staged = e.stage_pending_discard(&path, &[pcb])?;
+        assert_eq!(staged.snapshot().output_job.layout, prior.layout);
+        assert_eq!(
+            staged.snapshot().output_job.gerber_layers,
+            prior.gerber_layers
+        );
+        assert!(!staged.dirty_documents().contains(&id));
+        e.execute(
+            e.revision(),
+            Command::Redo {
+                transaction_id: e.redo_tip().unwrap(),
+            },
+        )?;
+        e.resolve_pending(&path, &[], &[pcb], &Default::default())?;
+        assert_eq!(e.snapshot().output_job.gerber_layers, ["bottom_copper"]);
+        assert_eq!(e.snapshot().output_job.layout, prior.layout);
+        assert!(e.dirty_documents().contains(&id));
+    }
+    Ok(())
+}

@@ -70,6 +70,11 @@ pub(crate) fn edit(
         .and_then(|p| p.span)
         .map(|[a, b]| pcb.board.span(a, b).ok_or(EngineError::InvalidGeometry))
         .transpose()?;
+    if mask.is_some_and(|m| m != 3 && pcb.board.via_type(m).is_none()) {
+        return Err(EngineError::SlideBlocked(
+            "Missing via type. Create Via Types from Used Vias or define this span first.",
+        ));
+    }
     let ordinary_through = pcb
         .board
         .via_type(3)
@@ -124,7 +129,10 @@ pub(crate) fn edit(
                 pcb.board.primitives.push(p);
                 return Ok(id);
             }
-            if let Some(mask) = mask {
+            if let Some(mask) = mask
+                && mask != v.layer_mask
+            {
+                v.micro = None;
                 v.layer_mask = mask;
             }
             v.position = p.points[0];

@@ -163,10 +163,12 @@ pub(in crate::desktop::ui) struct Editor {
     pub(super) reviewed: bool,
     pub(super) tab: usize,
     pub(super) unit: usize,
-    pub(super) width: u32,
-    pub(super) length: u32,
+    pub(super) width: String,
+    pub(super) length: String,
     dialog: Option<Pending>,
     selected: Role,
+    pub(super) nets: Vec<(Id, String)>,
+    pub(super) via: Option<(usize, usize)>,
 }
 fn native_scale(unit: usize, dk: bool) -> f64 {
     if dk { 1000. } else { UNITS[unit].1 }
@@ -206,6 +208,7 @@ impl Editor {
 
     pub(super) fn clear_selection(&mut self) {
         self.selected = Role::Foil(0);
+        self.via = None;
         self.dialog = None;
     }
     #[cfg(test)]
@@ -262,7 +265,7 @@ impl Editor {
             to.push(std::mem::replace(&mut self.draft, d));
             self.reviewed = false;
             self.error.clear();
-            self.selected = Role::Foil(0);
+            self.clear_selection();
         }
     }
     pub(in crate::desktop::ui) fn history_button(&mut self, ui: &mut egui::Ui, redo: bool) {
@@ -306,8 +309,47 @@ impl Editor {
             self.error = "Correct invalid values before switching units".into()
         }
     }
-    pub(in crate::desktop::ui) fn tools(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::desktop::ui) fn tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: Option<&ProjectState>,
+    ) {
         self.presets(ui);
+        if let Some(s) = state
+            && ui.button("Create Via Types from Used Vias").clicked()
+        {
+            let before = self.draft.clone();
+            let mut board = s.pcb.board.clone();
+            board.stack = self.draft.rows.clone();
+            let mut added = 0;
+            for v in &s.pcb.vias {
+                if v.layer_mask == 3 || board.via_type(v.layer_mask).is_some() {
+                    continue;
+                }
+                if !board.retains_drill(&s.pcb.board, v) {
+                    self.error = "Restore the used spans before creating types.".into();
+                    ui.close();
+                    return;
+                }
+                if let Some([a, end]) = board.terminals(v.layer_mask)
+                    && let Some(row) = board.stack.iter_mut().find(|r| r.layer == a)
+                {
+                    row.via_types.push(ViaType {
+                        end,
+                        micro: s.pcb.board.laser(v),
+                        lands_um: vec![],
+                    });
+                    added += 1;
+                }
+            }
+            self.draft.rows = board.stack;
+            self.tab = 1;
+            self.record(before);
+            if added == 0 {
+                self.error = "All used spans already have definitions.".into()
+            }
+            ui.close();
+        }
         if ui.button("Measurement Units    Ctrl+Q").clicked() {
             self.cycle();
             ui.close()
@@ -334,7 +376,7 @@ impl Editor {
                             if self.draft.details.symmetry {
                                 self.draft.reflect(true);
                             }
-                            self.selected = Role::Foil(0);
+                            self.clear_selection();
                             self.record(before);
                             ui.close()
                         }
@@ -368,12 +410,39 @@ impl Editor {
                             v.end == r.layer || v.lands_um.iter().any(|(l, _)| *l == r.layer)
                         })
                 });
+        for (op, enabled) in [
+            ("Insert Layer Above", i > 0),
+            ("Insert Layer Below", i < last),
+        ] {
+            ui.add_enabled_ui(
+                enabled
+                    && last + 1 + if sym { 2 } else { 1 } <= 64
+                    && self.draft.invalid.is_empty(),
+                |ui| {
+                    ui.menu_button(op, |ui| {
+                        let mut insert = ui.button("Signal").clicked().then_some(None);
+                        ui.menu_button("Plane", |ui| {
+                            for (id, name) in &self.nets {
+                                if ui.button(name).clicked() {
+                                    insert = Some(Some(*id));
+                                }
+                            }
+                        });
+                        if let Some(net) = insert {
+                            let before = self.draft.clone();
+                            self.alter(op, i);
+                            if self.draft.rows.len() > last + 1 {
+                                let k = self.selected.index();
+                                self.draft.rows[k].plane = net;
+                                self.record(before);
+                            }
+                            ui.close();
+                        }
+                    });
+                },
+            );
+        }
         for (op, enabled, reason) in [
-            (
-                "Add Layer",
-                last + 1 + if sym { 2 } else { 1 } <= 64,
-                "Maximum 64 foils",
-            ),
             (
                 "Layer Up",
                 inner && i > 1 && !sym,
@@ -405,11 +474,14 @@ impl Editor {
         }
     }
     fn alter(&mut self, op: &str, i: usize) {
+        self.via = None;
         let rows = &mut self.draft.rows;
         let last = rows.len() - 1;
         let sym = self.draft.details.symmetry;
         match op {
-            "Add Layer" => {
+            "Add Layer" | "Insert Layer Above" | "Insert Layer Below" => {
+                let at = if op == "Insert Layer Above" { i } else { i + 1 };
+                let opposite = rows.len() - at;
                 let mut next = rows.clone();
                 for index in 0..if sym { 2 } else { 1 } {
                     let Some(mut foil) = self.protected.next(&next) else {
@@ -417,13 +489,23 @@ impl Editor {
                         return;
                     };
                     foil.dielectric_um = 200;
-                    next.insert(if index == 1 { 1 } else { next.len() - 1 }, foil);
+                    next.insert(
+                        if !sym {
+                            at
+                        } else if index == 1 {
+                            at.min(opposite)
+                        } else {
+                            at.max(opposite)
+                        },
+                        foil,
+                    );
                 }
                 if sym {
-                    swap_gap(&mut next, 0, 1);
+                    let upper = at.min(opposite);
+                    swap_gap(&mut next, upper - 1, upper);
                 }
                 *rows = next;
-                self.selected = Role::Foil(if sym { 1 } else { last });
+                self.selected = Role::Foil(if sym && at > opposite { at + 1 } else { at });
             }
             "Delete Layer" => {
                 let mut indexes = vec![i];
@@ -674,6 +756,14 @@ impl Editor {
             }
         }
         ui.separator();
+        if self.tab == 1 {
+            if let Some((i, k)) = self.via {
+                type_properties(ui, self, i, k);
+            } else {
+                ui.label("Select a via type to edit its span.");
+            }
+            return;
+        }
         egui::Grid::new("stack-properties").show(ui, |ui| self.row(ui, s, self.selected, true));
     }
     pub(super) fn modal(&mut self, ctx: &egui::Context) -> bool {
@@ -795,12 +885,21 @@ mod tests {
             lands_um: vec![(Layer::TopCopper, 900)],
         };
         d.rows[0].via_types.push(through.clone());
-        engine.execute(
-            engine.revision(),
-            Command::SetStack {
-                stack: d.rows.clone(),
-            },
-        )?;
+        // A new override cannot resize already placed vias. Start the preset
+        // check from an authored board with that override already present.
+        assert!(
+            engine
+                .execute(
+                    engine.revision(),
+                    Command::SetStack {
+                        stack: d.rows.clone()
+                    }
+                )
+                .is_err()
+        );
+        let mut authored = engine.snapshot().clone();
+        authored.pcb.board.stack = d.rows.clone();
+        let mut engine = eda_engine::Engine::new(authored);
         d.rows = d.preset_rows(4).unwrap();
         engine.execute(
             engine.revision(),
@@ -856,6 +955,41 @@ mod tests {
             assert!(draft.details.mismatch(&draft.rows).is_empty());
             assert_eq!(draft.rows[3].layer, Layer::BottomCopper);
         }
+    }
+    #[test]
+    fn stackup_insert_next_to_inner_and_mirror_via_by_physical_position() {
+        let mut e = Editor::default();
+        e.draft.rows = preset(4);
+        e.draft.rows.swap(1, 2);
+        let old = e.draft.rows.clone();
+        e.alter("Insert Layer Below", 1);
+        assert_eq!(e.draft.rows[1], old[1]);
+        assert_eq!(e.draft.rows[3], old[2]);
+        assert_eq!(e.draft.rows[2].dielectric_um, 200);
+        e.alter("Delete Layer", 2);
+        assert_eq!(e.draft.rows, old);
+        let v = ViaType {
+            end: old[1].layer,
+            micro: true,
+            lands_um: vec![(old[1].layer, 650)],
+        };
+        let (first, other) = mirrored(&old, 0, &v).unwrap();
+        assert_eq!(first, 2);
+        assert_eq!(other.end, Layer::BottomCopper);
+        assert_eq!(other.lands_um, [(old[2].layer, 650)]);
+        e.draft.rows[first].via_types.push(other);
+        assert!(mirrored(&e.draft.rows, 0, &v).is_none());
+        assert!(
+            mirrored(
+                &old,
+                1,
+                &ViaType {
+                    end: old[2].layer,
+                    ..v
+                }
+            )
+            .is_none()
+        );
     }
     #[test]
     fn stackup_paired_add_delete_preserves_center_and_undo() {

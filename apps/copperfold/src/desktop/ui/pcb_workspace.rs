@@ -150,6 +150,7 @@ pub(super) struct PcbWorkspace {
     pub cycle: bool,
     pub picker_toggle: bool,
     pub last_pick: Option<Point>,
+    pub plane: Option<(Layer, Id, ProjectRevision)>,
     pub layer_list: bool,
     pub click_to_place: bool,
 }
@@ -176,6 +177,7 @@ impl Default for PcbWorkspace {
             cycle: false,
             picker_toggle: false,
             last_pick: None,
+            plane: None,
             layer_list: false,
             click_to_place: false,
         }
@@ -307,7 +309,7 @@ impl DesktopApp {
                     continue;
                 }
                 let active = self.artwork.is_none() && self.layer == layer;
-                let text = egui::RichText::new(self.layer_title(layer));
+                let text = egui::RichText::new(self.numbered_title(layer));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
                     let color = self
@@ -406,6 +408,56 @@ impl DesktopApp {
         }
     }
 
+    pub(super) fn visible_signals(&self) -> Vec<Layer> {
+        self.board_layers()
+            .into_iter()
+            .filter(|&l| {
+                self.layer_shown(l)
+                    && (self.pcb_ui.mode == LayerMode::Normal
+                        || self.pcb_ui.excluded & l.bit() == 0)
+                    && self.state.as_ref().is_some_and(|s| s.pcb.board.signal(l))
+            })
+            .collect()
+    }
+    fn numbered_title(&self, l: Layer) -> String {
+        self.visible_signals()
+            .iter()
+            .position(|&x| x == l)
+            .map_or_else(
+                || self.layer_title(l),
+                |n| format!("{} · {}", n + 1, self.layer_title(l)),
+            )
+    }
+    pub(super) fn keypad_layer(&mut self, ui: &egui::Ui) -> bool {
+        use egui::Key::*;
+        let Some(index) = ui.input(|i| {
+            i.events.iter().find_map(|event| {
+                if let egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                    && modifiers.is_none()
+                {
+                    [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9]
+                        .iter()
+                        .position(|x| x == key)
+                } else {
+                    None
+                }
+            })
+        }) else {
+            return false;
+        };
+        if let Some(&layer) = self.visible_signals().get(index) {
+            self.activate_layer(layer)
+        } else {
+            self.status = format!("No visible signal layer {}", index + 1)
+        }
+        true
+    }
     pub(super) fn pcb_shortcuts(&mut self, ui: &mut egui::Ui) {
         if self.routing_keys(ui) {
             return;
@@ -697,6 +749,41 @@ impl DesktopApp {
                 self.pcb_ui.grid_dialog = false;
             }
         }
+        if let Some((layer, mut net, revision)) = self.pcb_ui.plane.take()
+            && self.tab == Tab::Pcb
+            && let Some(s) = &self.state
+        {
+            let mut apply = false;
+            let mut cancel = false;
+            let dialog = surface::dialog(ctx, "split-plane").show(ctx, |ui| {
+                ui.heading("Split Plane");
+                ui.label(s.pcb.board.title(layer));
+                egui::ComboBox::from_label("Connect to Net")
+                    .selected_text(fixed::label(s, Some(net)))
+                    .show_ui(ui, |ui| {
+                        for n in &s.pcb.nets {
+                            ui.selectable_value(&mut net, n.id, &n.name);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    apply = ui.button("OK").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if Some(revision) != self.revision {
+                self.status = "Board changed · open Split Plane again".into()
+            } else if apply {
+                let mut stack = s.pcb.board.stack.clone();
+                if let Some(row) = stack.iter_mut().find(|r| r.layer == layer)
+                    && row.plane != Some(net)
+                {
+                    row.plane = Some(net);
+                    self.execute(Command::SetStack { stack });
+                }
+            } else if !cancel && !dialog.should_close() {
+                self.pcb_ui.plane = Some((layer, net, revision))
+            }
+        }
         if self.tab == Tab::Pcb && self.pcb_ui.layer_list {
             let mut open = true;
             surface::tool("Choose Routing Layer")
@@ -704,9 +791,9 @@ impl DesktopApp {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    for layer in self.board_layers() {
+                    for layer in self.visible_signals() {
                         if ui
-                            .selectable_label(self.layer == layer, self.layer_title(layer))
+                            .selectable_label(self.layer == layer, self.numbered_title(layer))
                             .clicked()
                         {
                             self.activate_layer(layer);

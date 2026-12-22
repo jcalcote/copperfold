@@ -258,6 +258,17 @@ fn plane_id(board: Id, bit: u64) -> Id {
     Id::from_u128(board.as_u128() ^ u128::from(bit))
 }
 
+pub fn plane_at(s: &ProjectState, layer: eda_model::Layer, at: Point) -> Option<Id> {
+    let id = plane_id(s.pcb.board.id, layer.bit());
+    let net = s.pcb.board.stack.iter().find(|r| r.layer == layer)?.plane?;
+    fill(s)
+        .iter()
+        .any(|island| {
+            island.polygon == id && touches(Shape::Circle(at.into(), 0.), &island.outline())
+        })
+        .then_some(net)
+}
+
 fn planes(s: &ProjectState) -> Vec<eda_model::pcb::Polygon> {
     let b = &s.pcb.board;
     b.stack

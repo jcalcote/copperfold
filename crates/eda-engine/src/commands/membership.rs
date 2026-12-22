@@ -34,7 +34,35 @@ fn jobs(job: &eda_model::OutputJob) -> impl Iterator<Item = &eda_model::OutputJo
     )
 }
 
+// Keep the pre-draft order through every automatic stack migration. Only
+// deliberate changes to that profile's plot list relinquish its prior order.
+pub(super) type DraftPlots = BTreeMap<Id, Vec<String>>;
+
+fn plot_lists(job: &eda_model::OutputJob) -> impl Iterator<Item = (Id, &Vec<String>)> {
+    let active = job.layout.as_ref().map_or(job.id, |l| l.active.id);
+    std::iter::once((active, &job.gerber_layers)).chain(
+        job.layout
+            .iter()
+            .flat_map(|l| l.inactive.iter().map(|(p, j)| (p.id, &j.gerber_layers))),
+    )
+}
+
 impl Engine {
+    pub(super) fn record_plot_edits(&mut self, next: &ProjectState) -> Option<DraftPlots> {
+        if self.pending_plots.is_empty() || self.state.output_job == next.output_job {
+            return None;
+        }
+        let previous = plot_lists(&self.state.output_job).collect::<BTreeMap<_, _>>();
+        let mut old = None;
+        for (id, layers) in plot_lists(&next.output_job) {
+            if self.pending_plots.contains_key(&id) && previous.get(&id) != Some(&layers) {
+                old.get_or_insert_with(|| self.pending_plots.clone());
+                self.pending_plots.remove(&id);
+            }
+        }
+        old
+    }
+
     pub fn pending(&self) -> &BTreeMap<Id, bool> {
         &self.pending
     }
@@ -315,18 +343,26 @@ impl Engine {
                 );
             }
         }
-        let migrated = matches!(kind, Pcb | OutputJob)
+        let migrated = if matches!(kind, Pcb | OutputJob)
             && next.manifest.has(Pcb)
             && next.manifest.has(OutputJob)
-            && migrate_layers(
-                &mut next.output_job,
+            && let Some(job) = migrated_job(
+                &next,
                 &[Layer::TopCopper, Layer::BottomCopper],
                 &next.pcb.board,
-            )?;
-        if migrated {
+            )? {
+            next.output_job = job;
             next.output_job.revision += 1;
-        }
+            true
+        } else {
+            false
+        };
         project_io::validate_project(&next)?;
+        if kind == Pcb && self.saved.manifest.has(OutputJob) {
+            self.pending_plots = plot_lists(&self.state.output_job)
+                .map(|(id, layers)| (id, layers.clone()))
+                .collect();
+        }
         if migrated {
             self.dirty.insert(next.output_job.id);
         }
@@ -373,6 +409,7 @@ impl Engine {
         let mut next = Self::new(self.saved.clone());
         next.state = self.state.clone();
         next.pending = self.pending.clone();
+        next.pending_plots = self.pending_plots.clone();
         next.dirty = self.dirty.clone();
         next.revision = self.revision;
         next.drafts = self.drafts;
@@ -444,11 +481,28 @@ impl Engine {
                     "Discard the Output Job with the new PCB or save both together"
                 );
                 // Keep unrelated job edits when closing only the board tab.
-                migrate_layers(
-                    &mut s.output_job,
-                    &s.pcb.board.layers(),
-                    &self.saved.pcb.board,
-                )?;
+                if let Some(job) = migrated_job(s, &s.pcb.board.layers(), &self.saved.pcb.board)? {
+                    s.output_job = job;
+                }
+            }
+            if board && !self.pending_plots.is_empty() && !discard.contains(&s.output_job.id) {
+                // Match by profile ID, even if the active job changed. Preserve
+                // edits to other fields and any user-modified plot selection.
+                let restore = |id: Id, layers: &mut Vec<String>| {
+                    if let Some(prior) = self.pending_plots.get(&id) {
+                        layers.clone_from(prior);
+                    }
+                };
+                let job = &mut s.output_job;
+                restore(
+                    job.layout.as_ref().map_or(job.id, |l| l.active.id),
+                    &mut job.gerber_layers,
+                );
+                if let Some(layout) = &mut job.layout {
+                    for (p, j) in &mut layout.inactive {
+                        restore(p.id, &mut j.gerber_layers);
+                    }
+                }
             }
             if !sheet {
                 for &id in removed.keys() {
@@ -483,7 +537,9 @@ impl Engine {
             }
             s.manifest.update_membership();
             candidate.update_dirty(&[root]);
-            if self.pending_job() && !discard.contains(&candidate.state.output_job.id) {
+            if (self.pending_job() || !self.pending_plots.is_empty())
+                && !discard.contains(&candidate.state.output_job.id)
+            {
                 candidate.update_dirty(&[candidate.state.output_job.id]);
             }
         } else if keep || self.related_documents(save).contains(&root) {
@@ -586,6 +642,7 @@ impl Engine {
             }
         }
         self.pending.clear();
+        self.pending_plots.clear();
         self.saved = candidate.saved;
         self.state = candidate.state;
         self.dirty = candidate.dirty;

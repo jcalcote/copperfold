@@ -2331,7 +2331,7 @@ self.requirement_menu(ui,active);
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
             ui.menu_button("Tools", |ui| {if active&&self.tab.is_schematic()&&ui.button("Up/Down Hierarchy").clicked(){self.begin_hierarchy_navigation();ui.close();}
                 if active&&self.tab==Tab::Pcb&&self.mechanical.active {ui.menu_button("3D Body Placement",|ui|{if ui.button("Measure Distances").clicked(){self.vertex_3d();ui.close();}});}
-                if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui));return;}
+                if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui,self.state.as_ref()));return;}
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
@@ -4046,6 +4046,40 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     }
                                 }
                             });
+                        let board = &state.pcb.board;
+                        egui::ComboBox::from_label("Name")
+                            .selected_text(board.via_name(via.layer_mask))
+                            .show_ui(ui, |ui| {
+                                let masks =
+                                    std::iter::once(3).chain(board.stack.iter().flat_map(|row| {
+                                        row.via_types
+                                            .iter()
+                                            .filter_map(move |v| board.span(row.layer, v.end))
+                                            .filter(|m| *m != 3)
+                                    }));
+                                for m in masks {
+                                    if ui
+                                        .selectable_label(m == via.layer_mask, board.via_name(m))
+                                        .clicked()
+                                        && m != via.layer_mask
+                                    {
+                                        self.execute(Command::EditPrimitive {
+                                            object_id: Some(via.id),
+                                            item: Some(eda_model::primitive::Primitive {
+                                                kind: eda_model::primitive::Kind::Via,
+                                                face: eda_model::primitive::Face::Multi,
+                                                net_id: Some(via.net_id),
+                                                points: vec![via.position],
+                                                width: via.diameter,
+                                                drill: via.drill,
+                                                tented: via.tented,
+                                                span: board.terminals(m),
+                                                ..Default::default()
+                                            }),
+                                        });
+                                    }
+                                }
+                            });
                         self.via_dimensions(ui, via);
                         self.via_tenting(ui, &[via]);
                     }
@@ -5057,7 +5091,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tab == Tab::Pcb && !self.placement_paused && !self.command_help {
-            self.step_layers(step_layer);
+            self.wheel_layers(step_layer);
         }
         if self.tab == Tab::Pcb
             && self.tool == Tool::Select
@@ -6855,6 +6889,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                     (Tab::Pcb, Tool::Select) => {
+                        if response.double_clicked()
+                            && self.layer_shown(self.layer)
+                            && let Some(net) = eda_engine::pours::plane_at(
+                                &state,
+                                self.layer,
+                                view.native(pointer, 0.),
+                            )
+                            && let Some(revision) = self.revision
+                        {
+                            self.pcb_ui.picker = None;
+                            self.pcb_ui.plane = Some((self.layer, net, revision));
+                            return;
+                        }
                         self.choose_object(
                             &state,
                             &view,
@@ -7201,6 +7248,15 @@ impl DesktopApp {
         if self.tab == Tab::Stackup {
             return self.stack_keys(ui);
         }
+        if self.pcb_ui.plane.is_some() {
+            return;
+        }
+        if self.pcb_ui.layer_list {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.pcb_ui.layer_list = false
+            }
+            return;
+        }
         if self.size_picker.is_some()
             || self.via_list
             || self.copper_edit.is_some()
@@ -7260,6 +7316,15 @@ impl DesktopApp {
             return;
         }
         if self.polygon_delete(ui) {
+            return;
+        }
+        if self.tab == Tab::Pcb
+            && !self.mechanical.active
+            && !self.dragging
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && self.keypad_layer(ui)
+        {
             return;
         }
         if self.primitive_keys(ui) || self.fixed_keys(ui) {

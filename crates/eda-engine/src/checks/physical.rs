@@ -147,7 +147,7 @@ pub fn apply_profile(p: &Pcb, r: &mut RuleSettings) {
 pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Effective {
     resolve_process(s, net, mask, base, false)
 }
-pub(super) fn resolve_process(
+pub(crate) fn resolve_process(
     s: &ProjectState,
     net: Id,
     mask: u64,
@@ -201,6 +201,15 @@ pub(super) fn resolve_process(
         drill,
     }
 }
+/// Resolve the process for a newly requested drill. Callers may pass either
+/// the through marker or its expanded physical mask.
+pub fn via_settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
+    let board = &s.pcb.board;
+    let span = if mask == board.mask() { 3 } else { mask };
+    let laser = board.via_type(span).is_some_and(|ty| ty.micro);
+    resolve_process(s, net, board.expand(span), &constraints(s), laser).settings
+}
+
 pub fn settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
     resolve(s, net, mask, &constraints(s)).settings
 }
