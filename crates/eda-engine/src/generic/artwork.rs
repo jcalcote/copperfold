@@ -52,7 +52,8 @@ pub(super) fn generate(
     fp: &mut Footprint,
     body: &PackageBody,
     boxes: &[(Point, i64, i64)],
-    key: &str,
+    key: &mut String,
+    physical: bool,
 ) -> Result<()> {
     ensure!(
         (200..=500000).contains(&body.width_um)
@@ -109,22 +110,62 @@ pub(super) fn generate(
     );
     if body.mark != PackageMark::None {
         let first = &fp.pads[0];
-        let p = if body.mark == PackageMark::PinOne {
-            fp.pads.iter().find(|p| p.number == "1").unwrap_or(first)
+        let numbered = body.mark == PackageMark::PinOne;
+        let one = fp.pads.iter().find(|p| numbered && p.number == "1");
+        let legacy = one.unwrap_or(first);
+        let p = if physical {
+            legacy
         } else {
-            first
+            one.or_else(|| fp.pads.iter().find(|p| numbered && p.number == "A1"))
+                .unwrap_or(first)
         };
         let (px, py) = (p.position.x, p.position.y);
+        // Prefer the legacy side when visible, otherwise try the opposite
+        // edge and then the nearer and farther vertical directions.
         let side = if px - l <= r - px { -1 } else { 1 };
-        let cx = if side < 0 { l } else { r } + side * (gap + mm(0.50));
+        let vertical = if t - py <= py - b { 1 } else { -1 };
         let d = mm(0.30);
-        let q = |dx, dy| Point::new(cx + side * dx, py + dy);
+        // Physical recipes have their own fixed artwork contract, including
+        // fine-pitch QFN banks. Only the array wizard offers manual corrections.
+        let (dx, dy) = if physical {
+            (side, 0)
+        } else {
+            [(side, 0), (-side, 0), (0, vertical), (0, -vertical)]
+                .into_iter()
+                .find(|&(dx, dy)| !arrays::blocked(p, boxes, dx, dy, 2 * d))
+                .context("No clear path for package mark. Select No mark or edit the array.")?
+        };
+        let offset = gap + mm(0.50);
+        let cx = match dx {
+            -1 => l - offset,
+            1 => r + offset,
+            _ => px,
+        };
+        let cy = match dy {
+            -1 => b - offset,
+            1 => t + offset,
+            _ => py,
+        };
+        // Keep the existing identity unless the target or side changed.
+        if (dx, dy) != (side, 0) || p.position != legacy.position {
+            arrays::rekey(fp, key);
+        }
+        let q = |u, v| {
+            if dx != 0 {
+                Point::new(cx + dx * u, cy + v)
+            } else {
+                Point::new(cx + v, cy + dy * u)
+            }
+        };
         match body.mark {
             PackageMark::PinOne => silk.push(vec![q(d, -d), q(-d, 0), q(d, d), q(d, -d)]),
             PackageMark::Positive | PackageMark::Negative => {
-                silk.push(vec![q(-d, 0), q(d, 0)]);
+                silk.push(vec![
+                    Point::new(cx - side * d, cy),
+                    Point::new(cx + side * d, cy),
+                ]);
                 if body.mark == PackageMark::Positive {
-                    silk.push(vec![q(0, -d), q(0, d)]);
+                    silk.push(vec![Point::new(cx, cy - d), Point::new(cx, cy + d)]);
                 }
             }
             PackageMark::None => {}

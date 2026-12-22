@@ -136,3 +136,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0131](0131-generic-review-intent.md) | Require fresh confirmation when revising approved generic requirements. |
 | [0132](0132-schematic-print-modes.md) | Resolve inherited presentation on the desktop print snapshot while keeping output jobs reproducible. |
 | [0133](0133-manual-terminal-marks.md) | Preserve existing placements when correcting terminal marks on manual arrays. |
+| [0134](0134-package-mark-validation.md) | Check polarity and clear directions for explicit package marks. |

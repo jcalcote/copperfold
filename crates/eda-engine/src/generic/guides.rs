@@ -22,6 +22,17 @@ pub fn guide_name(g: PackageGuide) -> &'static str {
     }
 }
 
+pub(super) fn eligible(f: &Family, g: PackageGuide) -> bool {
+    let dynamic = f.pins == "*";
+    let count = f.pins.split_whitespace().count();
+    match g {
+        Header | Socket | Terminal => dynamic,
+        Axial | Radial => !dynamic && count == 2,
+        Sip => dynamic || count >= 3,
+        _ => !dynamic && count >= 4 && count.is_multiple_of(2),
+    }
+}
+
 /// Fixed symbols keep their electrical pin inventory. Dynamic strips use the
 /// selected package count where possible, including for the SIP guide.
 pub fn guides(f: &Family, package: &str) -> Vec<PadArray> {
@@ -39,12 +50,7 @@ pub fn guides(f: &Family, package: &str) -> Vec<PadArray> {
     };
     GUIDES
         .into_iter()
-        .filter(|g| match g {
-            Header | Socket | Terminal => dynamic,
-            Axial | Radial => !dynamic && count == 2,
-            Sip => dynamic || count >= 3,
-            _ => !dynamic && count >= 4 && count.is_multiple_of(2),
-        })
+        .filter(|g| eligible(f, *g))
         .map(|g| {
             let mut a = guide_template(g, count as u16);
             // Retain the selected lead spacing and drill when adding a body

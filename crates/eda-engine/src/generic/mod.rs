@@ -274,6 +274,14 @@ impl Spec {
             return f.part(&self.package);
         }
         let fp = array_pattern(&self.arrays)?;
+        if let Some(guide) = self.arrays[0].guide {
+            ensure!(
+                guides::eligible(f, guide),
+                "{} is unavailable for {}. Edit as arrays or select another pattern.",
+                guide_name(guide),
+                f.name
+            );
+        }
         if f.pins != "*" {
             let count = f.pins.split_whitespace().count();
             ensure!(
@@ -282,7 +290,27 @@ impl Spec {
                 "This family needs pads numbered 1 through {count}"
             );
         }
-        f.build(fp, vec![])
+        let part = f.build(fp, vec![])?;
+        self.check_mark(&part)?;
+        Ok(part)
+    }
+    fn check_mark(&self, part: &LibraryPart) -> Result<()> {
+        if let Some(body) = self.arrays.first().and_then(|a| a.body.as_ref())
+            && matches!(body.mark, PackageMark::Positive | PackageMark::Negative)
+            && let Some(first) = part.footprint.pads.first()
+            && let Some(pin) = part.symbol.pins.iter().find(|p| p.number == first.number)
+        {
+            ensure!(
+                !matches!(
+                    (body.mark, pin.name.as_str()),
+                    (PackageMark::Positive, "-") | (PackageMark::Negative, "+")
+                ),
+                "Polarity mark conflicts with pad {} ({}). Change the mark or pad order.",
+                pin.number,
+                pin.name
+            );
+        }
+        Ok(())
     }
     pub fn footprint(&self) -> Result<eda_model::Footprint> {
         if let Some(p) = &self.physical {
@@ -296,7 +324,7 @@ impl Spec {
         if self.arrays.is_empty() {
             pattern(&self.package)
         } else {
-            array_pattern(&self.arrays)
+            Ok(self.part()?.footprint)
         }
     }
     pub fn custom_copy(&self, iec: bool) -> Result<LibraryPart> {
@@ -321,6 +349,7 @@ impl Spec {
                 "Missing or incompatible project symbol origin"
             );
             part.symbol.clone_from(symbol);
+            self.check_mark(&part)?;
         }
         Ok(part)
     }

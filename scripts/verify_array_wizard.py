@@ -158,6 +158,17 @@ def main():
     check(!document.getElementById("recipe").value,"invalid silk");
     setBody("clearance_um",0.2);
     check(JSON.parse(document.getElementById("recipe").value)[0].body.x_um===1000,"recovery");
+    input('columns',3);
+    for(const names of ['2 1 3','A2 A1 A3']){
+        input('names',names);
+        const tip=artwork(layout(arrays),arrays[0].body).silk.at(-1)[1];
+        check(tip[0]===0&&tip[1]>1750,'vertical mark '+names);
+    }
+    input('rows',3);
+    input('names','2 3 4 5 1 6 7 8 9');
+    check(!recipe.value&&document.getElementById('error').textContent.includes('No clear path'),'enclosed mark');
+    setBody('mark','none');
+    check(recipe.value,'remove enclosed mark');
     const guided=document.getElementById('guides');
     for(const model of GUIDE_DATA){
         guided.value=model.label;guided.onchange();
@@ -177,6 +188,11 @@ def main():
         document.querySelector('#tabs button').click();
         check(!arrays[0].guide&&layout(arrays).length===pads.length,'manual');
     }
+    guided.value="TSSOP";guided.onchange();
+    input('pitch_y_um',0.8);input('height_um',0.4);
+    const edited=arrays[0],tip=artwork(layout(arrays),edited.body).silk.at(-1)[1];
+    check(edited.body.width_um===4400&&edited.body.height_um===5900,'TSSOP housing');
+    check(Math.abs(tip[0]+4125)<0.025&&tip[1]===2400,'TSSOP native mark clearance');
     guided.value="Pin header";guided.onchange();input("columns",6);
     check(arrays[0].body.width_um===15240,"nominal width");
     setBody("width_um",16);input("columns",7);

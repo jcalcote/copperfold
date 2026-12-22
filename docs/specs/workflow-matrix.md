@@ -2280,3 +2280,10 @@ CMP-011 · [Dated Altium references and scope](retro-u06-generics.md) · [Linux 
 
 - Design. By-column 2×5, integer coordinates, bank edits, missing sites, ring rotation refusal, orientation on reordered pins, raw footprint history, native reopen and ECO. Checked actual copper and legend on both sides with slots and a separate non-plated bore. Stock package artwork and guided bodies continue in U09.
 - Interaction. Components → Pin header → Footprint Wizard, count and pitch, pad highlight, invalid pattern recovery, review, placement and Properties → Configure Generic. Copperfold uses an integrated metric editor. General replication, standalone wizard and oblique lands remain DC-194–196. No licensed comparison.
+
+## 2026-12-22 · U09 guided packages and mechanical artwork
+
+[Contract and dated public sources](retro-u09-guides.md) · [Linux evidence](../verification/retro-u09-guides.md) · CMP-013.
+
+- Design. Ten guide recipes, original 61 stock fingerprints, polarity and reordered terminals, assembly SVG on both faces, fabrication separation and KiCad mechanical paths. RC3 stock Row2 reopened with identical six files and empty ECO.
+- Interaction. Components → Footprint Wizard → Pattern. X11 radial conflict and correction, header 24-column preview, 5×2, no silk → restore gap, review and place, Esc, Save All, Configure Generic and cancel. Browser comparison and stdio mapping. Other families exercised through generation and automation. Standalone routes, more patterns and reports tracked in DC-195, DC-197–199.

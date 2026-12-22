@@ -126,6 +126,7 @@ pub(super) fn materialize_keyed(
     let mut fp = crate::fixture::two_pad("", "1", ("1", "1"), "0", PadShape::Rectangle);
     let proto = fp.pads.pop().unwrap();
     fp.pads.clear();
+    let physical = physical_key.is_some();
     let mut key = if let Some(name) = stock {
         fp.name = format!("CF_{name}");
         fp.id = packages::pattern_id(name);
@@ -374,16 +375,7 @@ pub(super) fn materialize_keyed(
             let mark = terminal_mark(&fp, &bounds);
             if mark != legacy {
                 // Never overwrite an older project's materialized definition.
-                key = format!("array-v2-{:x}", Sha256::digest(&key));
-                fp.id = id("fp", &key, 0);
-                let mut slots = fp.details.slots.iter_mut().peekable();
-                for (i, pad) in fp.pads.iter_mut().enumerate() {
-                    let new_id = id("pad", &key, i);
-                    if let Some(slot) = slots.next_if(|s| s.pad == pad.id) {
-                        slot.pad = new_id;
-                    }
-                    pad.id = new_id;
-                }
+                rekey(&mut fp, &mut key);
             }
             mark
         }
@@ -402,12 +394,25 @@ pub(super) fn materialize_keyed(
         "Set the common package body on the first array only"
     );
     if let Some(body) = &arrays[0].body {
-        super::artwork::generate(&mut fp, body, &bounds, &key)?;
+        super::artwork::generate(&mut fp, body, &bounds, &mut key, physical)?;
     }
     if stock.is_none() {
         fp.name = format!("CF_Array_{}P_{}", fp.pads.len(), &key[9..21]);
     }
     Ok(fp)
+}
+
+pub(super) fn rekey(fp: &mut Footprint, key: &mut String) {
+    *key = format!("array-v2-{:x}", Sha256::digest(key.as_bytes()));
+    fp.id = id("fp", key, 0);
+    let mut slots = fp.details.slots.iter_mut().peekable();
+    for (i, pad) in fp.pads.iter_mut().enumerate() {
+        let new_id = id("pad", key, i);
+        if let Some(slot) = slots.next_if(|s| s.pad == pad.id) {
+            slot.pad = new_id;
+        }
+        pad.id = new_id;
+    }
 }
 
 /// Look outward from the intended pad. Require a clear corridor to the
@@ -420,18 +425,10 @@ fn terminal_mark(fp: &Footprint, bounds: &[(Point, i64, i64)]) -> Vec<Point> {
     let center = target.position;
     let half = mm(0.28);
     for (dx, dy) in [(0, 1), (0, -1), (-1, 0), (1, 0)] {
-        let along = |w: i64, h: i64| if dx == 0 { (h, w) } else { (w, h) };
-        let edge = along(target.width, target.height).0 / 2;
-        if bounds.iter().any(|&(pos, w, h)| {
-            let x = pos.x - center.x;
-            let y = pos.y - center.y;
-            let (depth, width) = along(w, h);
-            pos != center
-                && depth / 2 + x * dx + y * dy >= edge
-                && (x * dy - y * dx).abs() <= width / 2 + half + mm(0.30)
-        }) {
+        if blocked(target, bounds, dx, dy, half + mm(0.30)) {
             continue;
         }
+        let edge = if dx == 0 { target.height } else { target.width } / 2;
         let d = edge + mm(0.42);
         let endpoints = [-half, half]
             .map(|t| Point::new(center.x + d * dx + t * dy, center.y + d * dy + t * dx));
@@ -454,4 +451,24 @@ pub fn array_mark_warning(fp: &Footprint) -> Option<&'static str> {
     .then_some(
         "Terminal mark omitted. No clear path to the edge. Verify orientation by pad number.",
     )
+}
+
+pub(super) fn blocked(
+    target: &eda_model::schematic::FootprintPad,
+    bounds: &[(Point, i64, i64)],
+    dx: i64,
+    dy: i64,
+    half: i64,
+) -> bool {
+    let center = target.position;
+    let along = |w: i64, h: i64| if dx == 0 { (h, w) } else { (w, h) };
+    let edge = along(target.width, target.height).0 / 2;
+    bounds.iter().any(|&(pos, w, h)| {
+        let x = pos.x - center.x;
+        let y = pos.y - center.y;
+        let (depth, width) = along(w, h);
+        pos != center
+            && depth / 2 + x * dx + y * dy >= edge
+            && (x * dy - y * dx).abs() <= width / 2 + half
+    })
 }

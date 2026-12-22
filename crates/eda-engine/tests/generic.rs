@@ -1260,7 +1260,13 @@ fn array_mechanical_artwork_isolated_in_cam() {
     assert_eq!(fp.details.assembly[0], *fp.details.assembly.last().unwrap());
     assert!((fp.details.courtyard[0].x + mm(4.25)).abs() <= 1);
     assert_eq!(fp.legend.len(), 66);
-    let mut e = Engine::new(fixture::empty_project("art"));
+    let mut state = fixture::empty_project("art");
+    state.output_job.gerber_layers.extend([
+        "top_paste".into(),
+        "bottom_paste".into(),
+        "bottom_silkscreen".into(),
+    ]);
+    let mut e = Engine::new(state);
     add(&mut e, s, "C1");
     let proposal = eco::propose(e.snapshot(), e.revision());
     let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
@@ -1272,49 +1278,83 @@ fn array_mechanical_artwork_isolated_in_cam() {
         },
     )
     .unwrap();
-    e.execute(
-        e.revision(),
-        Command::MovePcbComponent {
-            component_id: e.snapshot().pcb.components[0].id,
-            position: at(6_000_000, 6_000_000),
-            rotation: 90,
-            bottom: false,
-        },
-    )
-    .unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("test.edaproj");
-    save_all(&file, e.snapshot()).unwrap();
-    let mut state = load_project(&file).unwrap();
-    assert!(state.footprints.footprints.contains(&fp));
-    assert!(eda_engine::assembly_drawing::drawing(&state, false).contains("assembly-body"));
-    let cam = |state: &eda_model::ProjectState, name: &str| {
-        let out = tmp.path().join(name);
-        export::generate(state, e.revision(), &out).unwrap();
-        [
-            "top_copper.gbr",
-            "bottom_copper.gbr",
-            "plated.drl",
-            "top_silkscreen.gbr",
-        ]
-        .map(|f| std::fs::read(out.join(f)).unwrap())
-    };
-    let original = cam(&state, "one");
-    let lookup = |s: &eda_model::ProjectState| {
-        s.footprints
-            .footprints
+    for bottom in [false, true] {
+        e.execute(
+            e.revision(),
+            Command::MovePcbComponent {
+                component_id: e.snapshot().pcb.components[0].id,
+                position: at(6_000_000, 6_000_000),
+                rotation: 90,
+                bottom,
+            },
+        )
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("test.edaproj");
+        save_all(&file, e.snapshot()).unwrap();
+        let mut state = load_project(&file).unwrap();
+        assert!(state.footprints.footprints.contains(&fp));
+        // At 90 degrees, mirror the local X on bottom before rotating.
+        // The bottom drawing also reflects the board about its X midpoint.
+        let xs = state.pcb.board.outline.iter().map(|p| p.x);
+        let sum = xs.clone().min().unwrap() + xs.max().unwrap();
+        let points = fp
+            .details
+            .assembly
             .iter()
-            .position(|f| f.id == fp.id)
-            .unwrap()
-    };
-    let i = lookup(&state);
-    state.footprints.footprints[i].details.assembly.clear();
-    state.footprints.footprints[i].details.courtyard.clear();
-    assert_eq!(original, cam(&state, "two"));
-    state.footprints.footprints[i].legend.clear();
-    let no_silk = cam(&state, "three");
-    assert_eq!(original[..3], no_silk[..3]);
-    assert_ne!(original[3], no_silk[3]);
+            .map(|p| {
+                let x = 6_000_000 - p.y;
+                let y = 6_000_000 + if bottom { -p.x } else { p.x };
+                let x = if bottom { sum - x } else { x };
+                format!(
+                    "{:.6},{:.6}",
+                    x as f64 * 0.00000254,
+                    -(y as f64) * 0.00000254
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let svg = eda_engine::assembly_drawing::drawing(&state, bottom);
+        assert!(svg.contains(&format!(r#"class="assembly-body" points="{points}""#)));
+        assert!(!eda_engine::assembly_drawing::drawing(&state, !bottom).contains("assembly-body"));
+        let cam = |state: &eda_model::ProjectState, name: &str| {
+            let out = tmp.path().join(name);
+            export::generate(state, e.revision(), &out).unwrap();
+            [
+                "top_copper.gbr",
+                "bottom_copper.gbr",
+                "plated.drl",
+                "top_mask.gbr",
+                "bottom_mask.gbr",
+                "top_paste.gbr",
+                "bottom_paste.gbr",
+                "top_silkscreen.gbr",
+                "bottom_silkscreen.gbr",
+            ]
+            .map(|f| std::fs::read(out.join(f)).unwrap())
+        };
+        let original = cam(&state, "one");
+        let lookup = |s: &eda_model::ProjectState| {
+            s.footprints
+                .footprints
+                .iter()
+                .position(|f| f.id == fp.id)
+                .unwrap()
+        };
+        let i = lookup(&state);
+        state.footprints.footprints[i].details.assembly.clear();
+        state.footprints.footprints[i].details.courtyard.clear();
+        assert_eq!(original, cam(&state, "two"));
+        state.footprints.footprints[i].legend.clear();
+        let no_silk = cam(&state, "three");
+        for (i, (before, after)) in original.iter().zip(no_silk).enumerate() {
+            assert_eq!(
+                before != &after,
+                i == 7 + usize::from(bottom),
+                "side {bottom} output {i}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1433,24 +1473,44 @@ fn guided_presets_match_inventory_and_reopen() {
         }
     }
     let mut e = Engine::new(fixture::empty_project("guided"));
-    let mut s = generic::family("quadamp").unwrap().draft();
-    s.arrays = vec![
-        generic::guides(generic::family("quadamp").unwrap(), &s.package)
-            .into_iter()
-            .find(|a| a.guide == Some(generic::PackageGuide::Tssop))
-            .unwrap(),
-    ];
-    s.ratings.reviewed = true;
-    add(&mut e, s.clone(), "U1");
+    use generic::PackageGuide::*;
+    let mut expected = Vec::new();
+    for (i, a) in generic::guide_examples().into_iter().enumerate() {
+        let family = generic::family(match a.guide.unwrap() {
+            Header | Socket | Terminal | Sip => "header",
+            Axial => "r",
+            Radial => "electro",
+            Dip | Tssop => "quadamp",
+            Soic | Sop => "555",
+        })
+        .unwrap();
+        let mut s = family.draft();
+        s.arrays = vec![a];
+        s.ratings.reviewed = true;
+        let id = add(&mut e, s.clone(), &format!("{}{}", family.prefix, i + 1));
+        expected.push((id, s));
+    }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("guided.edaproj");
     save_all(&file, e.snapshot()).unwrap();
     let state = load_project(&file).unwrap();
-    let saved = Spec::from_component(&state, &state.schematic.components[0]).unwrap();
-    assert_eq!(saved.arrays, s.arrays);
-    assert_eq!(saved.footprint().unwrap(), s.footprint().unwrap());
-    s.arrays[0].rows = 8;
-    assert!(s.part().is_err());
+    for (id, s) in expected {
+        let component = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap();
+        let mut saved = Spec::from_component(&state, component).unwrap();
+        assert_eq!(saved.arrays, s.arrays);
+        let fp = s.footprint().unwrap();
+        assert_eq!(saved.footprint().unwrap(), fp);
+        assert!(state.footprints.footprints.contains(&fp));
+        if saved.arrays[0].guide == Some(Tssop) {
+            saved.arrays[0].rows = 8;
+            assert!(saved.part().is_err());
+        }
+    }
 }
 
 #[test]
@@ -3348,4 +3408,137 @@ fn array_reopened_edit_reviews_sheet_and_both_libraries() {
             s.arrays
         );
     }
+}
+
+#[test]
+fn guided_polarity_follows_symbol_pin_number() {
+    use generic::{PackageGuide, PackageMark};
+    let mut s = generic::family("electro").unwrap().draft();
+    s.arrays = generic::guide_examples()
+        .into_iter()
+        .filter(|a| a.guide == Some(PackageGuide::Radial))
+        .collect();
+    let mut e = Engine::new(fixture::empty_project("polar"));
+    let component_id = add(&mut e, s.clone(), "C1");
+    s.arrays[0].body.as_mut().unwrap().mark = PackageMark::Negative;
+    assert!(s.footprint().unwrap_err().to_string().contains("pad 1 (+)"));
+    assert!(s.project_part(e.snapshot()).is_err());
+    assert!(s.project_copy(e.snapshot(), false).is_err());
+    let before = e.snapshot().clone();
+    let rev = e.revision();
+    assert!(
+        e.execute(
+            rev,
+            Command::PutGeneric {
+                spec: Box::new(s.clone()),
+                target: Target::Edit {
+                    component_id,
+                    reselected_order: false
+                }
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(rev, e.revision());
+    assert_eq!(&before, e.snapshot());
+    s.arrays[0].guide = None;
+    s.arrays[0].names = "2 1".into();
+    let fp = s.footprint().unwrap();
+    assert_eq!(fp.pads[0].number, "2");
+    assert!(fp.legend.last().unwrap().vertices[0].x < fp.pads[0].position.x);
+    edit(&mut e, s.clone(), component_id);
+    s.arrays[0].body.as_mut().unwrap().mark = PackageMark::Positive;
+    assert!(s.footprint().unwrap_err().to_string().contains("pad 2 (-)"));
+    s.family = "header".into();
+    assert!(s.part().is_ok());
+}
+
+#[test]
+fn guided_family_and_topology_checked_before_authoring() {
+    use generic::PackageGuide::*;
+    let mut s = generic::family("header").unwrap().draft();
+    let e = Engine::new(fixture::empty_project("family"));
+    for a in generic::guide_examples() {
+        let guide = a.guide.unwrap();
+        s.arrays = vec![a];
+        if matches!(guide, Header | Socket | Terminal | Sip) {
+            assert!(s.validate().is_ok());
+            s.arrays[0].mirror = true;
+        }
+        assert!(s.project_part(e.snapshot()).is_err());
+        assert!(s.validate().is_err());
+        s.arrays[0].guide = None;
+        s.validate().unwrap();
+    }
+}
+
+#[test]
+fn guided_package_mark_needs_clear_corridor() {
+    use generic::{PackageMark, PadArray, array_pattern};
+    let mut a = PadArray {
+        columns: 3,
+        names: "2 1 3".into(),
+        body: Some(Default::default()),
+        ..Default::default()
+    };
+    for names in ["2 1 3", "A2 A1 A3", "A1 1 A3"] {
+        a.names = names.into();
+        for rotation in [0, 90, 180, 270] {
+            a.rotation = rotation;
+            a.mirror = rotation >= 180;
+            let fp = array_pattern(&[a.clone()]).unwrap();
+            let tip = fp.legend.last().unwrap().vertices[1];
+            let p = fp.pads[1].position;
+            assert_eq!(tip.x == p.x, rotation.is_multiple_of(180));
+            assert_eq!(tip.y == p.y, !rotation.is_multiple_of(180));
+        }
+    }
+    a.rows = 3;
+    a.names = "2 3 4 5 1 6 7 8 9".into();
+    assert!(
+        array_pattern(&[a.clone()])
+            .unwrap_err()
+            .to_string()
+            .contains("No mark")
+    );
+    a.body.as_mut().unwrap().mark = PackageMark::None;
+    array_pattern(&[a]).unwrap();
+}
+
+#[test]
+fn physical_qfn_preserves_side_mark_and_identity() {
+    use eda_model::physical::Lands;
+    for (index, id) in [(0, "faf3c3ba"), (1, "f2decafa")] {
+        let mut s = physical_spec("qfn", index);
+        for wide in [false, true] {
+            if wide {
+                let Lands::Surface { width_um, .. } = &mut s.physical.as_mut().unwrap().lands
+                else {
+                    unreachable!()
+                };
+                *width_um = 350;
+            }
+            let fp = s.footprint().unwrap();
+            if !wide {
+                assert!(fp.id.to_string().starts_with(id), "{}", fp.id);
+            }
+            let tip = fp.legend.last().unwrap().vertices[1];
+            assert_eq!(tip.y, fp.pads[0].position.y);
+            assert!(tip.x < fp.pads[0].position.x - fp.pads[0].width / 2);
+        }
+    }
+}
+
+#[test]
+fn guided_tssop_uses_native_grid_for_mark_clearance() {
+    use eda_engine::library::authoring::mm;
+    let mut a = generic::guide_examples().remove(9);
+    let before = a.clone();
+    a.pitch_y_um = 800;
+    a.height_um = 400;
+    generic::follow_pitch(&before, &mut a);
+    let fp = generic::array_pattern(&[a]).unwrap();
+    let tip = fp.legend.last().unwrap().vertices[1];
+    assert!((tip.x - mm(-4.125)).abs() <= 4);
+    assert_eq!(tip.y, mm(2.4));
 }

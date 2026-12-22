@@ -14,7 +14,7 @@ Baseline 472fc88. 33 commits and 149 paths from eebd17e through 13a3817. Test or
 | U06 | 3579b4b, 84fabf0. Generic component sourcing, placement, mapping, verification and transfer through output. | Accepted |
 | U07 | 3981e7e, 735949d, 0f4f328, 5d2d859, eaad00d, a396f5d, 995c4dd. ANSI and IEC modes, artwork, overrides and pin clearances. | Accepted |
 | U08 | 54613d9, 94b7e9a, f42e05a. Pad arrays, numbering, omitted positions and editable templates. | Accepted |
-| U09 | 864c1d5, 2184e79, 9a06917. Package wizard families, clipped silk, assembly, courtyard and generated presets. DC-017. | After U08 |
+| U09 | 864c1d5, 2184e79, 9a06917. Package wizard families, clipped silk, assembly, courtyard and generated presets. DC-017. | Accepted |
 | U10 | 3875014, 0b2a5c5, 13a3817. Generic RC tutorial, offline atlas, preset links, release package, upgrade and reconciliation. | After U09 |
 
 ## U01 · Supply connections
@@ -48,3 +48,7 @@ Baseline 10e6a55. [Contract](../specs/retro-u07-artwork.md) · [Evidence](../ver
 ## U08 · Pad arrays
 
 Baseline a5c76e4. [Contract](../specs/retro-u08-arrays.md) · [Evidence](../verification/retro-u08-arrays.md). Design returned d58277fd, approved 6b6e621f after D1–5. Returned bf06407f for linked save and inactive input checks. Accepted 1b8d13ea. Proceed to U09.
+
+## U09 · Package guides and artwork
+
+Baseline e3618b4. [Contract](../specs/retro-u09-guides.md) · [Evidence](../verification/retro-u09-guides.md). Returned 5b7da351, approved faaac27f after D1–5. Returned 8a397174 for physical identity and rounded Atlas geometry. Accepted bebaede3. Proceed to U10.

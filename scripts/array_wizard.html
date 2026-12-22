@@ -40,7 +40,7 @@
 <div id="summary" aria-live="polite"></div>
 <p>+X right · +Y up · rotations counterclockwise · center offsets relative to the footprint origin</p>
 </div>
-<p>Offline simulation. Changes stay on this page. Check the symbol pin map, mechanical fit and clearances in Copperfold before manufacturing.</p>
+<p>Offline simulation. Changes stay on this page. This preview has no symbol mapping. Verify polarity, pin numbers, mechanical fit and clearances in your Copperfold project.</p>
 <details style="margin-top:12px"><summary>Array settings for MCP · spec.arrays</summary>
 <p>Lengths in micrometers. Select the text to copy it into a generic specification.</p>
 <textarea id="recipe" readonly aria-label="Pad array JSON"></textarea></details>
@@ -304,12 +304,24 @@ function layout(list){
  check(seen.size,'Include at least one electrical pad.');
  return result;
 }
+// The engine rounds each center and size to its 2.54 nm grid before
+// halving pad dimensions. At the clearance limit this can change the side.
+const nativeUnits=u=>Math.sign(u)*Math.round(Math.abs(u)/1000*50000000/127);
+const nativeHalf=u=>Math.floor(nativeUnits(u)/2);
+function markBlocked(pads,p,dx,dy,half){
+ const x=nativeUnits(p.x),y=nativeUnits(p.y),edge=nativeHalf(dx?p.w:p.h);
+ return pads.some(q=>{
+   if(q===p)return false;
+   const a=nativeUnits(q.x)-x,b=nativeUnits(q.y)-y;
+   return nativeHalf(dx?q.w:q.h)+a*dx+b*dy>=edge&&
+          Math.abs(a*dy-b*dx)<=nativeHalf(dx?q.h:q.w)+half;
+ });
+}
 function terminalMark(pads){
  const p=pads.find(p=>p.name==='1')||pads.find(p=>p.name==='A1')||pads.find(p=>p.name);
  for(const [dx,dy] of [[0,1],[0,-1],[-1,0],[1,0]]){
    const edge=(dx?p.w:p.h)/2;
-   if(pads.some(q=>q!==p&&(dx?q.w:q.h)/2+(q.x-p.x)*dx+(q.y-p.y)*dy>=edge&&
-      Math.abs((q.x-p.x)*dy-(q.y-p.y)*dx)<=(dx?q.h:q.w)/2+580))continue;
+   if(markBlocked(pads,p,dx,dy,nativeUnits(280)+nativeUnits(300)))continue;
    const x=p.x+dx*(edge+420),y=p.y+dy*(edge+420);
    if(Math.max(Math.abs(x)+280*Math.abs(dy),Math.abs(y)+280*Math.abs(dx))+75<=500000)
      return {x1:x-280*dy,x2:x+280*dy,y1:-y+280*dx,y2:-y-280*dx};
@@ -345,10 +357,20 @@ function artwork(pads,b){
  }
  if(!silk.length)throw Error('No silk remains. Increase body size or reduce silk clearance.');
  if(b.mark!=='none'){
-   const p=(b.mark==='pin_one'&&pads.find(p=>p.name==='1'))||pads.find(p=>p.name);
-   const side=p.x-l<=r-p.x?-1:1,cx=(side<0?l:r)+side*(gap+500),q=(i,j)=>[cx+side*i,p.y+j];
+   const p=(b.mark==='pin_one'&&(pads.find(p=>p.name==='1')||pads.find(p=>p.name==='A1')))||pads.find(p=>p.name);
+   const left=Math.min(nativeUnits(x)-nativeHalf(width),...pads.map(q=>nativeUnits(q.x)-nativeHalf(q.w)));
+   const right=Math.max(nativeUnits(x)+nativeHalf(width),...pads.map(q=>nativeUnits(q.x)+nativeHalf(q.w)));
+   const bottom=Math.min(nativeUnits(y)-nativeHalf(height),...pads.map(q=>nativeUnits(q.y)-nativeHalf(q.h)));
+   const top=Math.max(nativeUnits(y)+nativeHalf(height),...pads.map(q=>nativeUnits(q.y)+nativeHalf(q.h)));
+   const side=2*nativeUnits(p.x)<=left+right?-1:1,vertical=2*nativeUnits(p.y)>=top+bottom?1:-1;
+   const direction=[[side,0],[-side,0],[0,vertical],[0,-vertical]].find(([dx,dy])=>
+     !markBlocked(pads,p,dx,dy,2*nativeUnits(300)));
+   if(!direction)throw Error('No clear path for package mark. Select None or edit the array.');
+   const [dx,dy]=direction;
+   const cx=dx?(dx<0?l:r)+dx*(gap+500):p.x,cy=dy?(dy<0?low:high)+dy*(gap+500):p.y;
+   const q=(i,j)=>dx?[cx+dx*i,cy+j]:[cx+j,cy+dy*i];
    if(b.mark==='pin_one')silk.push([q(300,-300),q(-300,0),q(300,300),q(300,-300)]);
-   else{silk.push([q(-300,0),q(300,0)]);if(b.mark==='positive')silk.push([q(0,-300),q(0,300)])}
+   else{silk.push([[cx-side*300,cy],[cx+side*300,cy]]);if(b.mark==='positive')silk.push([[cx,cy-300],[cx,cy+300]])}
  }
  const points=[courtyard,...silk].flat();
  if(points.some(([i,j])=>Math.max(Math.abs(i),Math.abs(j))>500000))throw Error('Artwork exceeds ±500 mm.');
