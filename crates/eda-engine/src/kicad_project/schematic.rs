@@ -32,24 +32,29 @@ fn power_stock<'a>(part: &'a PlacedSymbol, doc: &Node) -> Result<Option<&'a str>
     if stock.is_none() && (!part.reference.starts_with('#') || !part.footprint.is_empty()) {
         return Ok(None);
     }
-    let Some(def) = doc
+    let mut definitions = doc
         .children("lib_symbols")
         .flat_map(|l| l.children("symbol"))
-        .find(|n| n.atom(1).ok() == Some(part.embedded_symbol.as_str()))
-    else {
-        return Ok(stock);
-    };
-    let Some(power) = def.children("power").next() else {
+        .filter(|n| n.atom(1).ok() == Some(part.embedded_symbol.as_str()));
+    let Some(def) = definitions.next() else {
         return Ok(stock);
     };
     ensure!(
-        power.items().len() == 1 || power.atom(1)? == "global",
+        definitions.next().is_none(),
+        "Ambiguous embedded symbol {}",
+        part.embedded_symbol
+    );
+    if stock.is_none() && def.children("power").next().is_none() {
+        return Ok(None);
+    }
+    let power = def.one("power")?;
+    ensure!(
+        power.items().len() == 1 || (power.items().len() == 2 && power.atom(1)? == "global"),
         "Local power symbol {} needs sheet-specific scope",
         part.lib_id
     );
-    if stock.is_some() {
-        return Ok(stock);
-    }
+    // An embedded definition overrides the library prefix. Never promote
+    // a supply input to an ERC driver based on a name alone.
     let pins: Vec<_> = def
         .children("symbol")
         .flat_map(|s| s.children("pin"))
@@ -59,24 +64,47 @@ fn power_stock<'a>(part: &'a PlacedSymbol, doc: &Node) -> Result<Option<&'a str>
         "Expected one power pin at origin for {}",
         part.lib_id
     );
-    match pins[0].atom(1)? {
-        "power_in" => Ok(part.lib_id.rsplit(':').next()),
-        "power_out" if part.lib_id.rsplit(':').next() == Some("PWR_FLAG") => Ok(Some("PWR_FLAG")),
-        _ => bail!("Review custom power pin {}", part.lib_id),
-    }
+    let name = part.lib_id.rsplit(':').next().unwrap_or_default();
+    let expected = if name.eq_ignore_ascii_case("PWR_FLAG") {
+        "power_out"
+    } else {
+        "power_in"
+    };
+    ensure!(
+        pins[0].atom(1)? == expected,
+        "Expected {expected} for {}",
+        part.lib_id
+    );
+    Ok(Some(name))
 }
 
-fn power_style(stock: &str, value: &str) -> eda_model::schematic::PowerStyle {
+fn power_style(stock: &str, notices: &mut BTreeSet<String>) -> eda_model::schematic::PowerStyle {
     use eda_model::schematic::PowerStyle::*;
     let upper = stock.to_ascii_uppercase();
     match upper.as_str() {
         "PWR_FLAG" => Flag,
-        s if s.contains("CHASSIS") => Chassis,
-        s if s.contains("EARTH") || s == "PE" => Earth,
+        "CHASSIS" => Chassis,
+        "EARTH" | "EARTH_CLEAN" | "EARTH_PROTECTIVE" | "PE" => Earth,
         "GNDA" | "AGND" | "GNDS" | "GNDREF" => AnalogGround,
-        s if s.contains("GND") || s == "VSS" => Ground,
-        s if s.starts_with('-') || s == "VEE" || value.starts_with('-') => Negative,
-        _ => Positive,
+        "GND" | "GNDD" | "GNDPWR" | "GNDSHIELD" | "VSS" => Ground,
+        "VEE" => Negative,
+        "VCC" | "VDD" | "VBUS" | "VAA" | "VBAT" => Positive,
+        s if s.starts_with(['+', '-'])
+            && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+            && s[1..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, 'V' | '.')) =>
+        {
+            if s.starts_with('-') {
+                Negative
+            } else {
+                Positive
+            }
+        }
+        _ => {
+            notices.insert(format!("Unknown power glyph {stock} shown as Positive Rail. Review orientation and appearance."));
+            Positive
+        }
     }
 }
 fn xy(node: &Node) -> Result<Point> {
@@ -623,7 +651,16 @@ impl Source {
             let position = at(node)?;
             if let Some(stock) = power_stock(part, doc)? {
                 use eda_model::schematic::{PowerPort, PowerStyle};
-                let style = power_style(stock, &part.value);
+                let style = power_style(stock, notices);
+                ensure!(
+                    style == PowerStyle::Flag
+                        || (!crate::bus::indexed(&part.value)
+                            && !part.value.trim().is_empty()
+                            && part.value.trim() == part.value
+                            && !part.value.contains(char::is_control)),
+                    "Expected a scalar power name for {}",
+                    part.lib_id
+                );
                 let angle = node
                     .one("at")?
                     .atom(3)
@@ -658,6 +695,8 @@ impl Source {
                     },
                     global: !flag,
                     power: Some(PowerPort {
+                        mirrored: mirror.is_some(),
+                        hide_name: false,
                         caption_offset: None,
                         style,
                         rotation,
@@ -1141,6 +1180,12 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
     let exact = connectivity::power_names(&state);
     let mut names = BTreeMap::new();
     for label in state.schematic.labels.iter().filter(|l| !l.is_power_flag()) {
+        ensure!(
+            label.power.is_none()
+                || !connectivity::ambiguous_crossing(&state, label.sheet_id, label.position),
+            "Power port {} at an unjoined wire crossing requires an explicit junction",
+            label.name
+        );
         let key = connectivity::name_key(&label.name, &exact);
         for scope in [Some(label.sheet_id), None]
             .into_iter()

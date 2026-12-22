@@ -233,7 +233,7 @@ impl DesktopApp {
                     "Place Component · Space rotates · X/Y mirror · Tab edits properties".into()
                 }
                 Tool::Label if self.power_port.is_some() => format!(
-                    "{} · Space rotates · Tab edits · click to place",
+                    "{} · Space rotates · X/Y mirror · Alt locks axis · Tab edits · click or Enter to place",
                     self.label
                 ),
                 Tool::Label if eda_engine::bus::indexed(&self.label) => {

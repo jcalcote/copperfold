@@ -45,6 +45,8 @@ fn global_ports_keep_exact_names_and_no_physical_entities() {
             e.execute(
                 e.revision(),
                 Command::PlacePowerPort {
+                    mirrored: false,
+                    hide_name: false,
                     sheet_id,
                     style,
                     rotation: 90,
@@ -85,6 +87,8 @@ fn global_ports_keep_exact_names_and_no_physical_entities() {
     e.execute(
         e.revision(),
         Command::SetPowerPort {
+            mirrored: None,
+            hide_name: None,
             label_id: id,
             position: None,
             style: Some(AnalogGround),
@@ -147,7 +151,49 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
         assert_eq!(l.name, ["CUSTOM_5V", "RETURN", "PWR_FLAG"][i]);
         assert_eq!(l.global, i != 2);
     }
+    let mirrored = sheet
+        .replace("(at 10 10 90)", "(at 10 10 90)(mirror y)")
+        .replace("power:+5V", "power:Custom")
+        .replace("CUSTOM_5V", "-CUSTOM");
+    std::fs::write(project.with_extension("kicad_sch"), mirrored).unwrap();
+    let (s, report) = kicad_project::convert_schematic(&project).unwrap();
+    let port = s.schematic.labels[0].power.unwrap();
+    assert_eq!(port.style, Positive);
+    assert_eq!(port.rotation, 270);
+    assert!(port.mirrored);
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("Unknown power glyph Custom"))
+    );
+    let stock = sheet.replace("Local:", "power:");
+    std::fs::write(project.with_extension("kicad_sch"), &stock).unwrap();
+    let (stock_state, _) = kicad_project::convert_schematic(&project).unwrap();
+    assert_eq!(stock_state.schematic.labels[1].power.unwrap().style, Ground);
+    assert!(stock_state.schematic.labels[2].is_power_flag());
+    std::fs::write(
+        project.with_extension("kicad_sch"),
+        sheet.replace("Local:GND", "Local:NAMEGND123"),
+    )
+    .unwrap();
+    let (fallback, report) = kicad_project::convert_schematic(&project).unwrap();
+    assert_eq!(fallback.schematic.labels[1].power.unwrap().style, Positive);
+    assert_eq!(fallback.schematic.labels[1].name, "RETURN");
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("Unknown power glyph NAMEGND123"))
+    );
     for bad in [
+        sheet
+            .replace("power_out", "power_in")
+            .replace("Value \"PWR_FLAG\"", "Value \"CUSTOM_VCC\""),
+        stock.replace("power_in", "power_out"),
+        stock.replace("power_out", "power_in"),
+        stock.replace("(power)", ""),
+        stock.replace("(pin power_in line (at 0 0", "(pin power_in line (at 1 0"),
         sheet.replace("(power)", "(power local)"),
         sheet.replace("(power)", ""),
         sheet.replace("(pin power_in line (at 0 0", "(pin power_in line (at 1 0"),
@@ -178,6 +224,8 @@ fn converting_an_existing_global_preserves_real_parts_and_routing() {
         .execute(
             engine.revision(),
             Command::SetPowerPort {
+                mirrored: None,
+                hide_name: None,
                 label_id,
                 style: Some(Ground),
                 name: None,
@@ -295,6 +343,8 @@ fn caption_group_is_atomic_and_undo_restores_automatic_positions() {
     let label = &mut state.schematic.labels[0];
     label.global = true;
     label.power = Some(eda_model::schematic::PowerPort {
+        mirrored: false,
+        hide_name: false,
         style: Ground,
         rotation: 90,
         caption_offset: None,
@@ -355,4 +405,160 @@ fn caption_group_is_atomic_and_undo_restores_automatic_positions() {
         state.schematic.components
     );
     assert_eq!(engine.snapshot().schematic.labels, state.schematic.labels);
+}
+
+#[test]
+fn conversion_checks_all_islands_and_is_graphical_only() {
+    for modern in [false, true] {
+        let mut s = fixture::empty_project("Convert");
+        if !modern {
+            s.manifest.extensions.clear();
+        }
+        for (index, name) in ["VCC", "vcc", "VCC"].into_iter().enumerate() {
+            s.schematic.labels.push(eda_model::NetLabel {
+                id: Id::new_v4(),
+                sheet_id: s.schematic.sheets[0].id,
+                global: index != 2,
+                name: name.into(),
+                position: mm(10 + index as i32 * 10).to_native().unwrap(),
+                color: None,
+                style: Default::default(),
+                power: None,
+            });
+        }
+        let id = s.schematic.labels[0].id;
+        let convert = |label_id, name, position| Command::SetPowerPort {
+            label_id,
+            name,
+            position,
+            rotation: None,
+            style: Some(Bar),
+            hide_name: Some(true),
+            mirrored: Some(true),
+        };
+        let mut e = Engine::new(s.clone());
+        let rev = e.revision();
+        for bad in [
+            convert(s.schematic.labels[2].id, None, None),
+            convert(id, Some("other".into()), None),
+            convert(id, None, Some(mm(50))),
+        ] {
+            assert!(e.execute(rev, bad).is_err());
+            assert_eq!(e.revision(), rev);
+            assert_eq!(e.snapshot().schematic, s.schematic);
+        }
+        let before = connectivity::compile(&s);
+        let result = e.execute(rev, convert(id, None, None));
+        if !modern {
+            assert_eq!(before.len(), 1);
+            assert!(result.is_err());
+            assert_eq!(e.revision(), rev);
+            assert!(e.undo_tip().is_none());
+            assert_eq!(e.snapshot().schematic, s.schematic);
+        } else {
+            result.unwrap();
+            assert_eq!(before.len(), 3);
+            let after = connectivity::compile(e.snapshot());
+            assert_eq!(before.len(), after.len());
+            assert!(before.iter().all(|net| after.contains(net)));
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("Convert.edaproj");
+            save_all(&path, e.snapshot()).unwrap();
+            let reopened = load_project(&path).unwrap();
+            let p = reopened
+                .schematic
+                .labels
+                .iter()
+                .find(|l| l.id == id)
+                .unwrap()
+                .power
+                .unwrap();
+            assert!(p.mirrored && p.hide_name && p.style == Bar);
+        }
+    }
+}
+
+#[test]
+fn power_edits_reject_role_changes_and_non_scalar_names_atomically() {
+    let s = fixture::empty_project("Role");
+    let sheet_id = s.schematic.sheets[0].id;
+    let mut e = Engine::new(s);
+    for (x, style, other) in [(10, Flag, Ground), (20, Ground, Flag)] {
+        let before = e.revision();
+        let label_id = e
+            .execute(
+                before,
+                Command::PlacePowerPort {
+                    sheet_id,
+                    position: mm(x),
+                    style,
+                    rotation: 0,
+                    name: None,
+                    mirrored: false,
+                    hide_name: false,
+                },
+            )
+            .unwrap()
+            .changed_object_ids[0];
+        let current = e.revision();
+        let saved = e.snapshot().schematic.clone();
+        let edit = |style, name| Command::SetPowerPort {
+            label_id,
+            style,
+            name,
+            position: None,
+            rotation: None,
+            mirrored: None,
+            hide_name: None,
+        };
+        assert!(e.execute(before, edit(None, None)).is_err());
+        assert!(
+            e.execute(
+                current,
+                edit(Some(other), Some(other.default_name().into()))
+            )
+            .is_err()
+        );
+        for name in ["", " GND", "A[2..0]", "A\nB"] {
+            assert!(e.execute(current, edit(None, Some(name.into()))).is_err());
+        }
+        if style == Flag {
+            assert!(
+                e.execute(current, edit(None, Some("SUPPLY".into())))
+                    .is_err()
+            );
+        }
+        assert_eq!(current, e.revision());
+        assert_eq!(saved, e.snapshot().schematic);
+    }
+}
+
+#[test]
+fn printed_earth_is_distinguishable_without_a_name() {
+    use eda_engine::publishing::{Print, schematic_page};
+    let s = fixture::empty_project("Returns");
+    let sheet_id = s.schematic.sheets[0].id;
+    let render = |style| {
+        let mut engine = Engine::new(s.clone());
+        engine
+            .execute(
+                engine.revision(),
+                Command::PlacePowerPort {
+                    sheet_id,
+                    position: mm(20),
+                    style,
+                    mirrored: true,
+                    rotation: 90,
+                    hide_name: true,
+                    name: Some("HIDDEN_RAIL".into()),
+                },
+            )
+            .unwrap();
+        let svg = schematic_page(engine.snapshot(), &Print::default(), 0)
+            .unwrap()
+            .svg;
+        assert!(!svg.contains("HIDDEN_RAIL"));
+        svg.matches("<circle ").count()
+    };
+    assert_eq!(render(Earth), render(Ground) + 1);
 }

@@ -365,6 +365,8 @@ mod tests {
             ..Default::default()
         };
         let port = PowerPort {
+            mirrored: false,
+            hide_name: false,
             style: PowerStyle::Ground,
             rotation: 0,
             caption_offset: Some(Point::new(0, 3_000_000)),

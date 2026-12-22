@@ -115,43 +115,57 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             let mut at = [x, y - 0.45];
             if let Some(power) = &l.power {
                 use PowerStyle::*;
-                let angle = power.rotation;
+                let color = l.color.map(rgb).unwrap_or_else(|| RED.into());
+                let angle = -i32::from(power.rotation);
+                let mirror = if power.mirrored { -1. } else { 1. };
                 let _ = write!(
                     p.svg,
-                    r#"<g transform="translate({x} {y}) rotate({angle})">"#
+                    r#"<g transform="translate({x} {y}) rotate({angle}) scale({mirror} 1)">"#
                 );
-                let up = matches!(power.style, Positive | Negative | Flag);
+                let up = matches!(power.style, Positive | Negative | Bar | Flag);
                 let v = if up { -3. } else { 3. };
-                p.line([0., 0.], [0., v], RED, 0.25);
+                p.line([0., 0.], [0., v], &color, 0.25);
                 match power.style {
-                    Positive | Negative => p.line([-2., v], [2., v], RED, 0.36),
+                    Positive | Negative => p.path(
+                        &[[-1.5, v + 1.5], [0., v], [1.5, v + 1.5]],
+                        &color,
+                        0.3,
+                        "none",
+                    ),
+                    Bar => p.line([-2., v], [2., v], &color, 0.36),
                     Flag => p.path(
                         &[[0., v], [2., v - 1.], [0., v - 2.], [-2., v - 1.], [0., v]],
-                        RED,
+                        &color,
                         0.22,
                         "none",
                     ),
                     AnalogGround => p.path(
                         &[[-2., v], [2., v], [0., v + 2.], [-2., v]],
-                        RED,
+                        &color,
                         0.25,
                         "none",
                     ),
                     Chassis => {
-                        p.line([-2., v], [2., v], RED, 0.25);
+                        p.line([-2., v], [2., v], &color, 0.25);
                         for i in [-1.5, 0., 1.5] {
-                            p.line([i, v], [i - 0.8, v + 1.5], RED, 0.2);
+                            p.line([i, v], [i - 0.8, v + 1.5], &color, 0.2);
                         }
                     }
                     Ground | Earth => {
+                        if power.style == Earth {
+                            p.circle([0., v + 0.65], 2.4, &color, "none");
+                        }
                         for i in 0..3 {
                             let w = 2. - i as f64 * 0.65;
                             let y = v + i as f64 * 0.85;
-                            p.line([-w, y], [w, y], RED, 0.26);
+                            p.line([-w, y], [w, y], &color, 0.26);
                         }
                     }
                 }
                 p.end();
+                if power.hide_name {
+                    continue;
+                }
                 let theta = (angle as f64).to_radians();
                 at = [
                     x - 2. - v * 2.2 * theta.sin(),
@@ -159,7 +173,10 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                 ];
                 if let Some(d) = power.caption_offset {
                     let [a, b] = xy(d);
-                    at = [x + a, y + b];
+                    at = [
+                        x + mirror * a * theta.cos() - b * theta.sin(),
+                        y + mirror * a * theta.sin() + b * theta.cos(),
+                    ];
                 }
             }
             let text = crate::bus::Harness::read(&l.name)

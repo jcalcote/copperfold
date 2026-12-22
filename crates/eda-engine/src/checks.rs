@@ -212,6 +212,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
     let pins: HashSet<_> = nets
         .iter()
         .flat_map(|net| &net.pins)
+        .filter(|pin| !pin.hidden)
         .map(|pin| (sheets[&pin.component_id], pin.position))
         .collect();
     let wire_nets: HashMap<_, _> = nets
@@ -245,7 +246,9 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                     attached.insert(i);
                 }
             }
-            if attached.len() == 1 {
+            if attached.len() == 1
+                && !crate::connectivity::ambiguous_crossing(state, label.sheet_id, label.position)
+            {
                 driven.extend(attached);
             } else {
                 findings.push(located(

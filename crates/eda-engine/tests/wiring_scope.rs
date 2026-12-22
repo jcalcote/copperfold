@@ -108,6 +108,8 @@ fn scoped_aliases_and_styles_survive_native_roundtrip() {
         e.execute(
             e.revision(),
             Command::PlacePowerPort {
+                mirrored: false,
+                hide_name: false,
                 sheet_id,
                 position: at(10, 30),
                 style: PowerStyle::AnalogGround,

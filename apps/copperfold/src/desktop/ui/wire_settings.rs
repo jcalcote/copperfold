@@ -6,6 +6,7 @@ pub(super) struct Settings {
     pub automatic_entries: bool,
     pub entry_direction: bool,
     pub permanent: bool,
+    pub power_default: Option<(String, eda_model::schematic::PowerPort)>,
     pub interface_names: [String; 3],
     pub interface_io: [eda_model::schematic::PortDirection; 2],
     pub port_facing: eda_model::schematic::PortFacing,
@@ -33,6 +34,7 @@ impl Default for Settings {
             automatic_entries: false,
             entry_direction: true,
             permanent: false,
+            power_default: None,
             interface_names: ["Port1".into(), "Entry1".into(), "Sheet1".into()],
             interface_io: Default::default(),
             port_facing: Default::default(),
@@ -109,7 +111,7 @@ impl Settings {
         ui.checkbox(&mut self.crossover, "Show wire crossovers");
         ui.checkbox(
             &mut self.permanent,
-            "Permanent · preserve sheet symbol, entry and port defaults",
+            "Permanent · preserve sheet symbol, entry, port and power defaults",
         );
         ui.checkbox(&mut self.in_place, "Enable in-place editing");
         ui.add(

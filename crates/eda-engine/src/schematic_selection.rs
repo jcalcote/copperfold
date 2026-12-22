@@ -240,6 +240,7 @@ impl Block {
         for label in &mut self.labels {
             if let Some(power) = &mut label.power {
                 power.rotation = (360 - power.rotation % 360) % 360;
+                power.mirrored = !power.mirrored;
             }
         }
         for p in self
@@ -270,7 +271,8 @@ impl Block {
         }
         for label in &mut self.labels {
             if let Some(power) = &mut label.power {
-                power.rotation = (power.rotation + t.rotation) % 360;
+                // Power orientations count counterclockwise, unlike sheet transforms.
+                power.rotation = (power.rotation + 360 - t.rotation) % 360;
             }
         }
         for p in self

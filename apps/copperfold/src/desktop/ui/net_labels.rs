@@ -36,6 +36,7 @@ impl DesktopApp {
             self.label = "NET".into();
         }
         self.reset_editor_interaction();
+        self.power_axis = None;
         self.tool = Tool::Label;
         self.status = "Net Label · Tab to set name · click to place · Esc to finish".into();
     }
@@ -62,9 +63,11 @@ impl DesktopApp {
                 "Net label changed in the session. Reload its properties before renaming.".into();
             return false;
         }
-        if draft.name.trim().is_empty() {
+        if draft.name.trim().is_empty()
+            || (draft.source.power.is_some() && !valid_name(&draft.name))
+        {
             draft.name.clone_from(&draft.source.name);
-            self.status = "Net name cannot be empty. Original name restored.".into();
+            self.status = "Invalid net name. Original name restored.".into();
             return true;
         }
         let name = draft.name.clone();
@@ -122,6 +125,8 @@ impl DesktopApp {
                 for &(style, title) in STYLES {
                     if style != PowerStyle::Flag && ui.button(title).clicked() {
                         self.execute(Command::SetPowerPort {
+                            mirrored: None,
+                            hide_name: None,
                             label_id: label.id,
                             style: Some(style),
                             rotation: None,
@@ -137,6 +142,8 @@ impl DesktopApp {
             appearance(ui, &mut port);
             if Some(port) != label.power {
                 self.execute(Command::SetPowerPort {
+                    mirrored: Some(port.mirrored),
+                    hide_name: Some(port.hide_name),
                     label_id: label.id,
                     style: Some(port.style),
                     rotation: Some(port.rotation),
@@ -196,7 +203,12 @@ impl DesktopApp {
         ui.text_edit_singleline(&mut draft.y);
         ui.weak("Override either coordinate with a mil or mm suffix.");
         let position = position(draft);
-        let valid = !draft.name.trim().is_empty() && position.is_some();
+        let valid = !draft.name.trim().is_empty()
+            && position.is_some()
+            && (label.power.is_none() || valid_name(&draft.name));
+        if !valid {
+            ui.colored_label(Color32::DARK_RED, "Check net name and anchor coordinates.");
+        }
         if ui
             .add_enabled(valid, egui::Button::new("Apply Properties"))
             .clicked()
@@ -254,7 +266,38 @@ impl DesktopApp {
             && let Some(label) = state.schematic.labels.iter().find(|label| label.id == *id)
         {
             self.selection.replace(Some(*id));
+            if label.power.is_some() {
+                self.start_power_drag(
+                    label,
+                    view.screen(label.position) - origin,
+                    true,
+                    ui.input(|i| i.modifiers.ctrl),
+                );
+                return true;
+            }
             self.label_drag = Some((label.clone(), view.screen(label.position) - origin));
+        }
+        if !planting
+            && self.next_drag_mode.is_some()
+            && response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && let Some((id, _)) = bounds
+                .iter()
+                .rev()
+                .find(|(id, r)| self.allows(*id) && r.contains(at))
+            && let Some(label) = state
+                .schematic
+                .labels
+                .iter()
+                .find(|l| l.id == *id && l.power.is_some())
+        {
+            self.start_power_drag(
+                label,
+                view.screen(label.position) - at,
+                false,
+                ui.input(|i| i.modifiers.ctrl),
+            );
+            return true;
         }
         let Some(pointer) = response
             .interact_pointer_pos()
@@ -290,9 +333,17 @@ impl DesktopApp {
                 f32::from(self.preferences.wiring.radius.clamp(1, 64)),
             )
         };
-        let point = attached.unwrap_or_else(|| view.native(anchor, self.snap_step()));
+        let mut point = attached.unwrap_or_else(|| view.native(anchor, self.snap_step()));
+        if planting && self.power_port.is_some() {
+            if ui.input(|i| i.modifiers.alt) {
+                let (origin, axis) = self.power_axis.get_or_insert((point, None));
+                lock_axis(&mut point, *origin, axis);
+            } else {
+                self.power_axis = None;
+            }
+        }
         let at = view.screen(point);
-        let color = if attached.is_some() {
+        let color = if attached == Some(point) {
             Color32::from_rgb(15, 103, 55)
         } else {
             Color32::from_rgb(156, 56, 37)
@@ -342,35 +393,92 @@ const STYLES: &[(PowerStyle, &str)] = &[
     (PowerStyle::AnalogGround, "Signal Ground"),
     (PowerStyle::Chassis, "Chassis"),
     (PowerStyle::Earth, "Earth"),
-    (PowerStyle::Positive, "Positive Rail"),
+    (PowerStyle::Bar, "Bar"),
+    (PowerStyle::Positive, "Arrow · Positive Rail"),
     (PowerStyle::Negative, "Negative Rail"),
     (PowerStyle::Flag, "ERC Power Flag"),
 ];
 
 impl DesktopApp {
+    fn start_power(&mut self, name: &str, style: PowerStyle) {
+        self.start_label();
+        self.power_port = Some(PowerPort {
+            style,
+            rotation: 0,
+            caption_offset: None,
+            mirrored: false,
+            hide_name: false,
+        });
+        self.label = name.into();
+        self.status = "Power Port · Space rotates · X/Y mirror · Tab edits · Esc finishes".into();
+    }
+    pub(super) fn power_bar(&mut self, ui: &mut egui::Ui) {
+        for (name, style) in [("VCC", PowerStyle::Bar), ("GND", PowerStyle::Ground)] {
+            let button = ui
+                .button(name)
+                .on_hover_text("Place Power Port · right-click for presets");
+            if button.clicked() {
+                self.start_power(name, style);
+            }
+            button.context_menu(|ui| self.power_presets(ui));
+        }
+        let dropdown = ui
+            .menu_button("  ", |ui| self.power_presets(ui))
+            .response
+            .on_hover_text("Power Port presets");
+        let center = dropdown.rect.center();
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                center + Vec2::new(-4., -2.),
+                center + Vec2::new(4., -2.),
+                center + Vec2::new(0., 3.),
+            ],
+            ui.style().interact(&dropdown).fg_stroke.color,
+            Stroke::NONE,
+        ));
+    }
     pub(super) fn power_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Power Port", |ui| {
-            for &(style, title) in STYLES {
-                let names: &[&str] = match style {
-                    PowerStyle::Positive => &["+3V3", "+5V", "HVAC_5V", "COIL_5V"],
-                    _ => &[style.default_name()],
-                };
-                for &name in names {
-                    if ui.button(format!("{name}   {title}")).clicked() {
-                        self.start_label();
-                        self.power_port = Some(PowerPort {
-                            caption_offset: None,
-                            style,
-                            rotation: 0,
-                        });
-                        self.label = name.into();
-                        self.status = format!("{title} · Space rotates · Tab edits · Esc finishes");
-                        ui.close();
-                    }
+        ui.menu_button("Power Port", |ui| self.power_presets(ui));
+    }
+    fn power_presets(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Place Power Port").clicked() {
+            self.start_power("VCC", PowerStyle::Bar);
+            if let Some((name, port)) = self.preferences.wiring.power_default.clone() {
+                self.label = name;
+                self.power_port = Some(port);
+            }
+            ui.close();
+        }
+        ui.separator();
+        for &(style, title) in STYLES {
+            let names: &[&str] = match style {
+                PowerStyle::Positive => &["+3V3", "+5V", "HVAC_5V", "COIL_5V"],
+                _ => &[style.default_name()],
+            };
+            for &name in names {
+                if ui.button(format!("{name}   {title}")).clicked() {
+                    self.start_power(name, style);
+                    ui.close();
                 }
             }
-        });
+        }
     }
+}
+pub(super) fn lock_axis(point: &mut Point, origin: Point, axis: &mut Option<bool>) {
+    if *point != origin {
+        if *axis.get_or_insert_with(|| point.x.abs_diff(origin.x) >= point.y.abs_diff(origin.y)) {
+            point.y = origin.y;
+        } else {
+            point.x = origin.x;
+        }
+    }
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name.contains(char::is_control)
+        && !eda_engine::bus::indexed(name)
 }
 
 pub(super) fn appearance(ui: &mut egui::Ui, port: &mut PowerPort) {
@@ -385,12 +493,29 @@ pub(super) fn appearance(ui: &mut egui::Ui, port: &mut PowerPort) {
                 }
             });
     }
-    ui.horizontal(|ui| {
+    let mut show = !port.hide_name;
+    if ui.checkbox(&mut show, "Show name").changed() {
+        port.hide_name = !show;
+    }
+    ui.checkbox(&mut port.mirrored, "Mirrored");
+    ui.horizontal_wrapped(|ui| {
         ui.label("Rotation");
         for r in [0, 90, 180, 270] {
             ui.selectable_value(&mut port.rotation, r, format!("{r}°"));
         }
     });
+    let (preview, _) = ui.allocate_exact_size(Vec2::new(66., 56.), egui::Sense::hover());
+    power_glyph(
+        ui.painter(),
+        preview.center(),
+        6.,
+        PowerPort {
+            hide_name: true,
+            ..*port
+        },
+        "",
+        ui.visuals().text_color(),
+    );
 }
 
 pub(super) fn power_glyph(
@@ -409,8 +534,8 @@ pub(super) fn power_glyph(
         270 => -Vec2::X,
         _ => Vec2::Y,
     };
-    let right = Vec2::new(down.y, -down.x);
-    let dir = if matches!(port.style, Positive | Negative | Flag) {
+    let right = Vec2::new(down.y, -down.x) * if port.mirrored { -1. } else { 1. };
+    let dir = if matches!(port.style, Bar | Positive | Negative | Flag) {
         -down
     } else {
         down
@@ -445,6 +570,7 @@ pub(super) fn power_glyph(
                 line(x, 1.6, x - 0.65, 2.6);
             }
         }
+        Bar => line(-1.4, 1.6, 1.4, 1.6),
         Positive | Negative => {
             line(-1., 1.6, 0., 2.6);
             line(0., 2.6, 1., 1.6);
@@ -456,6 +582,12 @@ pub(super) fn power_glyph(
             line(0., 2.9, 1.3, 2.25);
             line(1.3, 2.25, 0., 1.6);
         }
+    }
+    if port.style == Earth {
+        bounds = bounds.union(Rect::from_center_size(at(0., 2.), Vec2::splat(unit * 3.1)));
+    }
+    if port.hide_name {
+        return (bounds.expand(2.), Rect::NOTHING);
     }
     let align = if dir.y > 0. {
         egui::Align2::CENTER_TOP
@@ -579,7 +711,7 @@ impl DesktopApp {
         ui: &mut egui::Ui,
         response: &egui::Response,
         state: &ProjectState,
-        bounds: &[(Id, Rect)],
+        hits: &captions::SheetHits,
     ) -> bool {
         if !self.preferences.wiring.in_place
             || self.tool != Tool::Select
@@ -590,37 +722,56 @@ impl DesktopApp {
             self.last_label_click = None;
             return false;
         }
+        let bounds = || {
+            hits.captions
+                .iter()
+                .filter(|h| h.field == captions::CaptionField::Power)
+                .map(|h| (h.id, h.rect))
+                .chain(hits.labels.iter().copied())
+        };
         let now = ui.input(|i| i.time);
         let mut start = false;
+        if self.inline_label.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && let Some(id) = self.selection.single()
+            && let Some(l) =
+                state.schematic.labels.iter().find(|l| {
+                    l.id == id && l.power.is_some() && !l.is_power_flag() && self.allows(id)
+                })
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            self.inline_label = Some((l.clone(), l.name.clone()));
+            start = true;
+        }
         if self.inline_label.is_none()
             && response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let previous = self.last_label_click.take();
-            if let Some((id, _)) = bounds
-                .iter()
+            if let Some((id, _)) = bounds()
                 .rev()
                 .find(|(id, r)| self.allows(*id) && r.contains(pointer))
             {
-                if self.selection.single() == Some(*id)
-                    && previous.is_some_and(|(last, t)| last == *id && now - t > 0.45)
+                if self.selection.single() == Some(id)
+                    && previous.is_some_and(|(last, t)| last == id && now - t > 0.45)
                     && let Some(l) = state
                         .schematic
                         .labels
                         .iter()
-                        .find(|l| l.id == *id && l.power.is_none())
+                        .find(|l| l.id == id && !l.is_power_flag())
                 {
                     self.inline_label = Some((l.clone(), l.name.clone()));
                     start = true;
                 } else {
-                    self.last_label_click = Some((*id, now));
+                    self.last_label_click = Some((id, now));
                 }
             }
         }
         let Some((label, mut name)) = self.inline_label.take() else {
             return false;
         };
-        let Some((_, r)) = bounds.iter().find(|(id, _)| *id == label.id) else {
+        let Some((_, r)) = bounds().find(|(id, _)| *id == label.id) else {
             return false;
         };
         if !state.schematic.labels.contains(&label) {
@@ -667,6 +818,7 @@ mod tests {
             .run_ui(Default::default(), |ui| {
                 let anchor = Pos2::new(200., 200.);
                 for style in [
+                    Bar,
                     Ground,
                     AnalogGround,
                     Chassis,
@@ -676,6 +828,8 @@ mod tests {
                     Flag,
                 ] {
                     let mut port = PowerPort {
+                        mirrored: false,
+                        hide_name: false,
                         style,
                         rotation: 0,
                         caption_offset: None,
@@ -691,7 +845,7 @@ mod tests {
                         )
                     };
                     let (glyph, text) = draw(port);
-                    if matches!(style, Positive | Negative | Flag) {
+                    if matches!(style, Bar | Positive | Negative | Flag) {
                         assert!(text.bottom() < glyph.top() && glyph.center().y < anchor.y);
                     } else {
                         assert!(text.top() > glyph.bottom() && glyph.center().y > anchor.y);
@@ -706,6 +860,76 @@ mod tests {
             })
             .textures_delta
             .clear();
+    }
+
+    #[test]
+    fn power_placement_keyboard_and_inline_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power.edaproj");
+        eda_format::project_io::save_all(&path, &eda_engine::fixture::empty_project("Power"))
+            .unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.preferences.wiring.permanent = true;
+        app.preferences.wiring.in_place = true;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.editor_keys(ui);
+                    app.editor(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let key = |app: &mut DesktopApp, key| {
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::Key {
+                        key,
+                        pressed,
+                        physical_key: None,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        app.start_power("VCC", PowerStyle::Bar);
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(Pos2::new(600., 400.))],
+        );
+        key(&mut app, egui::Key::Tab);
+        assert!(app.placement_paused);
+        app.label = "+3V3".into();
+        key(&mut app, egui::Key::Escape);
+        assert!(!app.placement_paused);
+        assert!(app.client.snapshot().unwrap().schematic.labels.is_empty());
+        key(&mut app, egui::Key::Space);
+        key(&mut app, egui::Key::X);
+        key(&mut app, egui::Key::Enter);
+        key(&mut app, egui::Key::Escape);
+        let l = &app.client.snapshot().unwrap().schematic.labels[0];
+        assert_eq!(l.name, "+3V3");
+        let port = l.power.unwrap();
+        assert_eq!((port.rotation, port.mirrored), (270, true));
+        app.selection.replace(Some(l.id));
+        key(&mut app, egui::Key::Enter);
+        app.inline_label.as_mut().unwrap().1 = "GND".into();
+        key(&mut app, egui::Key::Escape);
+        assert!(app.inline_label.is_none());
+        assert_eq!(&app.client.snapshot().unwrap().schematic.labels[0], l);
+        app.preferences.wiring.in_place = false;
+        key(&mut app, egui::Key::Enter);
+        assert!(app.inline_label.is_none());
     }
 
     #[test]

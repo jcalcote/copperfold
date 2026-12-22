@@ -1,0 +1,22 @@
+# Requalifying 0.4.0
+
+[Audit policy](retrospective.md) · [Release](../releases/0.4.0.md) · [Prior exit](../verification/retro-t12-exit.md) · [Deferrals](deferred-capabilities.md)
+
+Baseline 472fc88. 33 commits and 149 paths from eebd17e through 13a3817. Test original tasks on current main with disposable examples. Keep the legacy project and its source unchanged. Local commits only.
+
+| ID | Tagged workflows | Stage |
+| --- | --- | --- |
+| U01 | 5df2dc6. Place and edit power ports and flags, global supply connections, conversion, KiCad import, ERC and ECO. | Accepted |
+| U02 | 4d278d9, 29e62cb, a1aedc6, 8764001. Independent and grouped caption movement, grid override, rotation and zoom. | After U01 |
+| U03 | dabea44, d98d0ac. Group drag of connected parts, ports, sheet symbols and branches, recovery, Select All. | After U02 |
+| U04 | 65aa121, dcb6d04, 27f7eeb, 24d04d9, 6458c56. Schematic styles, imported fills and colors, mixed-library normalization and outlines. | After U03 |
+| U05 | 1779ebc, 90ef21d, 4d70868. Wire placement, junction editing, normalization and port transformations, preserving later bus behavior. | After U04 |
+| U06 | 3579b4b, 84fabf0. Generic component sourcing, placement, mapping, verification and transfer through output. | After U05 |
+| U07 | 3981e7e, 735949d, 0f4f328, 5d2d859, eaad00d, a396f5d, 995c4dd. ANSI and IEC modes, artwork, overrides and pin clearances. | After U06 |
+| U08 | 54613d9, 94b7e9a, f42e05a. Pad arrays, numbering, omitted positions and editable templates. | After U07 |
+| U09 | 864c1d5, 2184e79, 9a06917. Package wizard families, clipped silk, assembly, courtyard and generated presets. DC-017. | After U08 |
+| U10 | 3875014, 0b2a5c5, 13a3817. Generic RC tutorial, offline atlas, preset links, release package, upgrade and reconciliation. | After U09 |
+
+## U01 · Supply connections
+
+Baseline 472fc88. [Contract](../specs/retro-u01-power.md) · [Evidence](../verification/retro-u01-power.md). Design returned af51012a, approved de3f70f1 after D1–5. Accepted 1f47a7c9 after P2 and P5 corrections. Proceed to U02.

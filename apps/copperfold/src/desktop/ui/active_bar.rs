@@ -200,13 +200,14 @@ impl DesktopApp {
             }
             let sheet = self.tab.is_schematic();
             if sheet {
+                self.power_bar(ui);
                 ui.menu_button("Sheets", |ui| self.terminal_menu(ui));
                 ui.menu_button("Move", |ui| {
                     for (name, keep) in [("Move", false), ("Drag", true)] {
                         if ui.button(name).clicked() {
                             self.bar_tool(Tool::Select);
                             self.next_drag_mode = Some(keep);
-                            self.status = format!("{name} · click a component");
+                            self.status = format!("{name} · click a component or power port");
                             ui.close();
                         }
                     }

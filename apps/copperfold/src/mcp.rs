@@ -692,7 +692,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         tool,
         "eda.schematic_place_power_port" | "eda.schematic_set_power_port"
     ) {
-        properties.insert("style".into(),json!({"enum":["ground","analog_ground","chassis","earth","positive","negative","flag"]}));
+        properties.insert("mirrored".into(), json!({"type":"boolean"}));
+        properties.insert("hide_name".into(), json!({"type":"boolean"}));
+        properties.insert("style".into(),json!({"enum":["ground","analog_ground","chassis","earth","positive","negative","bar","flag"]}));
         properties.insert("rotation".into(), json!({"enum":[0,90,180,270]}));
         properties.insert("name".into(),json!({"type":"string","description":"Exact global name. Omit for stock default or flag."}));
         properties.insert(

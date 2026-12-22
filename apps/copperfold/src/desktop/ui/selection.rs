@@ -222,7 +222,7 @@ fn screen_shape(view: &View, shape: Shape) -> Shape {
 }
 
 #[derive(Default)]
-struct PickGeometry(BTreeMap<Id, Vec<Shape>>);
+struct PickGeometry(BTreeMap<Id, Vec<Shape>>, HashSet<Id>);
 
 fn type_button(ui: &mut egui::Ui, label: &str, clear: bool) -> bool {
     let response = ui.button(format!("      {label}"));
@@ -326,10 +326,19 @@ impl PickGeometry {
         }
     }
     fn handles(&self, painter: &egui::Painter, ids: &[Id], color: Color32) {
-        for shapes in ids.iter().filter_map(|id| self.0.get(id)) {
+        for (id, shapes) in ids.iter().filter_map(|id| self.0.get(id).map(|v| (id, v))) {
             let bounds = shapes
                 .iter()
                 .fold(Rect::NOTHING, |r, &s| r.union(extent(s)));
+            if self.1.contains(id) {
+                painter.rect_stroke(
+                    bounds,
+                    0.,
+                    Stroke::new(1.5, color),
+                    egui::StrokeKind::Outside,
+                );
+                continue;
+            }
             for point in [
                 bounds.left_top(),
                 bounds.right_top(),
@@ -412,6 +421,14 @@ impl DesktopApp {
                 }
             }
             if f.labels {
+                geom.1.extend(
+                    state
+                        .schematic
+                        .labels
+                        .iter()
+                        .filter(|l| l.power.is_some())
+                        .map(|l| l.id),
+                );
                 for &(id, rect) in labels {
                     geom.add(id, rect_shape(rect));
                 }

@@ -164,6 +164,8 @@ fn dragging_a_flag_cannot_silently_mark_a_different_net_driven() {
     wire(&mut s, p(0, 5), p(10, 5));
     let a = label(&mut s, p(4, 0));
     s.schematic.labels[0].power = Some(PowerPort {
+        mirrored: false,
+        hide_name: false,
         style: PowerStyle::Flag,
         caption_offset: None,
         rotation: 0,
@@ -790,6 +792,8 @@ fn realigning_ordinary_wire_ends_moves_only_free_labels() {
             wire(&mut s, p(12, 0), p(12, -8));
         } else if case == "ground" {
             s.schematic.labels[0].power = Some(PowerPort {
+                mirrored: false,
+                hide_name: false,
                 style: PowerStyle::Ground,
                 caption_offset: None,
                 rotation: 0,
@@ -949,5 +953,58 @@ fn alternate_bend_changes_the_lead_but_keeps_both_endpoints() {
     for path in [regular, alternate] {
         assert_eq!(path.first(), Some(&p(1, 8)));
         assert_eq!(path.last(), Some(&p(20, 0)));
+    }
+}
+
+#[test]
+fn power_glyph_drag_rotates_around_its_anchor_and_retains_the_wire() {
+    use eda_model::schematic::{PowerPort, PowerStyle};
+    for x in [0, 10] {
+        let mut s = sheet();
+        let lead = wire(&mut s, p(0, 0), p(20, 0));
+        let a = label(&mut s, p(x, 0));
+        let l = &mut s.schematic.labels[0];
+        l.global = true;
+        l.power = Some(PowerPort {
+            style: PowerStyle::Chassis,
+            rotation: 90,
+            mirrored: false,
+            caption_offset: Some(p(1, 2)),
+            hide_name: false,
+        });
+        let mut e = Engine::new(s.clone());
+        let tx = e
+            .execute(
+                e.revision(),
+                Command::OrientSchematicSelection {
+                    object_ids: vec![a],
+                    keep_connections: true,
+                    transform: eda_engine::schematic_selection::OrientedTransform {
+                        transform: Transform {
+                            anchor: p(x, 0),
+                            destination: p(x, 7),
+                            rotation: 270,
+                        },
+                        mirrored: true,
+                        alternate_bend: false,
+                    },
+                },
+            )
+            .unwrap();
+        let l = &e.snapshot().schematic.labels[0];
+        let port = l.power.unwrap();
+        assert_eq!(l.position, p(x, 7));
+        assert_eq!(port.rotation, 0);
+        assert!(port.mirrored);
+        assert!(connectivity::connected_drawing(e.snapshot(), a).contains(&lead));
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: tx.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(e.snapshot().schematic.labels, s.schematic.labels);
+        assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
     }
 }

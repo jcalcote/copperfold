@@ -1509,6 +1509,10 @@ pub struct FootprintLibrary {
 /// Schematic identifier glyph. Rotation is counterclockwise from the stock orientation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerPort {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption_offset: Option<Point>,
 
@@ -1526,6 +1530,7 @@ pub enum PowerStyle {
     Earth,
     Positive,
     Negative,
+    Bar,
     Flag,
 }
 
@@ -1538,6 +1543,7 @@ impl PowerStyle {
             Self::Earth => "EARTH",
             Self::Positive => "+5V",
             Self::Negative => "-5V",
+            Self::Bar => "VCC",
             Self::Flag => "PWR_FLAG",
         }
     }

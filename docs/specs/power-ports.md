@@ -21,3 +21,9 @@ See the [MCP tools](mcp.md#power-ports-and-flags), [native representation](nativ
 ## Caption and direction
 
 At zero rotation, all ground styles extend downward from the connection and both positive and negative rails extend upward. This convention applies to existing symbols too. Explicit rotations remain relative to this orientation. Drag a port or flag by its glyph to move its anchor. Drag its text to move only the caption. Double-click the text and choose **Auto-position caption** in Properties to restore the default. Independent caption placement is a Copperfold extension to the documented power-port workflow.
+
+## U01 revisions · 2026-12-22
+
+[Public sources and contract](retro-u01-power.md) · [conversion decision](../adr/0129-power-port-conversion.md). The Active Bar offers VCC and GND and preset menus. While paused with Tab, Esc or Resume returns to placement. Space and Shift+Space rotate in opposite directions and X/Y mirror. During editing, Enter or a delayed second click starts inline naming when enabled. Escape cancels inline edits. With Always Drag enabled, Ctrl inverts connected dragging to a detached move. Hiding a name retains its electrical identity.
+
+Conversion refuses a change in connectivity, including splitting case variants of an older global name. Resolve naming deliberately before retrying. A flag cannot be renamed or changed to a supply. KiCad import checks the definition and anchor of power symbols separately from their displayed value.

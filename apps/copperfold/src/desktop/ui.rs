@@ -573,6 +573,7 @@ pub struct DesktopApp {
     preview_pin: Option<String>,
     designator: String,
     value: String,
+    power_axis: Option<(Point, Option<bool>)>,
     power_port: Option<eda_model::schematic::PowerPort>,
     label: String,
     label_draft: Option<net_labels::LabelDraft>,
@@ -894,6 +895,7 @@ impl DesktopApp {
             preview_pin: None,
             designator: "U1".into(),
             value: String::new(),
+            power_axis: None,
             power_port: None,
             label: "NET".into(),
             label_draft: None,
@@ -3277,12 +3279,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     )));
                 edit.state.store(ui.ctx(), edit.response.id);
             }
+            if !self.can_resume() {
+                ui.colored_label(
+                    Color32::DARK_RED,
+                    "Enter a scalar net name without surrounding spaces.",
+                );
+            }
             if self.placement_paused
                 && ui
-                    .add_enabled(
-                        !self.label.trim().is_empty(),
-                        egui::Button::new("Resume Placement"),
-                    )
+                    .add_enabled(self.can_resume(), egui::Button::new("Resume Placement"))
                     .clicked()
             {
                 self.resume_interaction();
@@ -4920,15 +4925,22 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && !self.placement_paused
             && response.hovered()
             && !ui.ctx().text_edit_focused()
-            && ui.input(|i| i.key_pressed(egui::Key::Space))
+            && !ui.input(|i| i.modifiers.ctrl || i.modifiers.command)
         {
-            port.rotation = (port.rotation
-                + if ui.input(|i| i.modifiers.shift) {
-                    270
-                } else {
-                    90
-                })
-                % 360;
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::Space) {
+                    port.rotation =
+                        (port.rotation + if i.modifiers.shift { 270 } else { 90 }) % 360;
+                } else if i.key_pressed(egui::Key::X) || i.key_pressed(egui::Key::Y) {
+                    port.rotation = ((if i.key_pressed(egui::Key::X) {
+                        360
+                    } else {
+                        540
+                    }) - port.rotation)
+                        % 360;
+                    port.mirrored = !port.mirrored;
+                }
+            });
         }
         if (self.tab.is_schematic()
             && (matches!(self.tool, Tool::Component | Tool::Label | Tool::Wire) || self.dragging)
@@ -5735,7 +5747,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
             return;
         }
-        if self.inline_editor(ui, &response, &state, &sheet_hits.labels) {
+        if self.inline_editor(ui, &response, &state, &sheet_hits) {
             return;
         }
         self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
@@ -6329,13 +6341,27 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             && let Some(sheet) = state.schematic.sheets.first()
                         {
                             if let Some(port) = self.power_port {
-                                self.execute(Command::PlacePowerPort {
+                                let mut point = point;
+                                if let Some((origin, axis)) = &mut self.power_axis
+                                    && ui.input(|i| i.modifiers.alt)
+                                {
+                                    net_labels::lock_axis(&mut point, *origin, axis);
+                                }
+                                if self.execute_result(Command::PlacePowerPort {
+                                    mirrored: port.mirrored,
+                                    hide_name: port.hide_name,
                                     sheet_id: sheet.id,
                                     position: coordinate(point),
                                     style: port.style,
                                     rotation: port.rotation,
                                     name: Some(self.label.clone()),
-                                });
+                                }) && !self.preferences.wiring.permanent
+                                    && port.style != eda_model::schematic::PowerStyle::Flag
+                                {
+                                    let mut settings = self.preferences.wiring.clone();
+                                    settings.power_default = Some((self.label.clone(), port));
+                                    self.save_wiring(settings);
+                                }
                             } else {
                                 if self.execute_result(Command::PlaceStyledLabel {
                                     sheet_id: sheet.id,
@@ -6773,7 +6799,9 @@ impl DesktopApp {
     }
 
     fn can_resume(&self) -> bool {
-        (self.tool != Tool::Label || !self.label.trim().is_empty())
+        (self.tool != Tool::Label
+            || (!self.label.trim().is_empty()
+                && (self.power_port.is_none() || net_labels::valid_name(&self.label))))
             && (self.tool != Tool::Component
                 || (!self.designator.trim().is_empty()
                     && !self.designator.contains(char::is_control)))
@@ -9327,6 +9355,11 @@ fn draw_schematic(
                 &label.name,
                 label_color,
             );
+            if port.hide_name {
+                placed_labels.push(rect);
+                hit_rects.push((label.id, rect));
+                continue;
+            }
             placed_labels.extend([rect, caption]);
             captions.push(captions::Hit {
                 id: label.id,
@@ -10803,6 +10836,8 @@ mod workspace_tests {
                 position,
                 name: style.default_name().into(),
                 power: Some(PowerPort {
+                    mirrored: false,
+                    hide_name: false,
                     caption_offset: None,
                     style,
                     rotation: 90,

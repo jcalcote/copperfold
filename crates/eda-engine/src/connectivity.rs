@@ -249,6 +249,26 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     compile_islands(&crate::channels::expanded(state), true)
 }
 
+// Include unpopulated islands and all hierarchical occurrences. A graphical
+// conversion can change the legacy case comparison even on remote sheets.
+pub(crate) fn membership(state: &ProjectState) -> Vec<crate::schematic_selection::IslandMembers> {
+    let mut groups: Vec<_> = compile(state)
+        .into_iter()
+        .map(|mut net| {
+            net.drawing_ids.sort_unstable();
+            let mut pins: Vec<_> = net
+                .pins
+                .into_iter()
+                .map(|p| (p.component_id, p.symbol_pin_id))
+                .collect();
+            pins.sort_unstable();
+            (net.drawing_ids, pins)
+        })
+        .collect();
+    groups.sort_unstable();
+    groups
+}
+
 pub(crate) fn power_names(state: &ProjectState) -> std::collections::HashSet<String> {
     state
         .schematic

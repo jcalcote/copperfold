@@ -2224,3 +2224,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design. [Historical and current examples](../verification/retro-t12-exit.md). Two-save compatibility, retained TP3 attachments, STEP source removal and ten identical job files from desktop, CLI and MCP at one revision. Corrected package contains vendored windowing notices.
 - Interaction. Linux X11, 2026-12-22. Extracted local candidate, F9, AC sample, 3D orbit and projection, connected pad drag, cancel close, Undo, repeat and save at close. Opened fabrication job from Projects, generated content. [Original walkthrough](../releases/0.3.0.md). No native Windows or macOS run. Packaging is specific to Copperfold.
+
+## 2026-12-22 · U01 supply connections
+
+[Altium connectivity, preferences and editing sources](retro-u01-power.md) checked 2026-12-22 · [Linux evidence and limitations](../verification/retro-u01-power.md).
+
+- Design result. On an isolated Power IO U1, saved and recompiled three separate pin groups +5V, GND and +3V3. Safe legacy conversion survived reopen. Unsafe VCC/vcc split refused in desktop and MCP. Flags are a KiCad extension.
+- Interaction. Linux X11. Main and context Place → Power Port, Active Bar presets, Tab and resume, click, Enter, repeated placement, Ctrl+W, glyph drag, Ctrl detachment, inline cancel, Properties, spelling feedback and Undo exercised. Alternate preference combinations, Alt and other platforms remain unverified.

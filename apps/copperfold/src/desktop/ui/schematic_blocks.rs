@@ -16,6 +16,8 @@ struct Gesture {
     mirrored: bool,
     alternate_bend: bool,
     mouse_drag: bool,
+    power_grab: Option<Vec2>,
+    axis: Option<bool>,
     ids: Vec<Id>,
 }
 #[derive(Default)]
@@ -177,6 +179,8 @@ impl DesktopApp {
         if let Some(anchor) = anchor {
             self.tool = Tool::Select;
             self.block_editor.gesture = Some(Gesture {
+                power_grab: None,
+                axis: None,
                 revision: self.revision,
                 action,
                 anchor,
@@ -277,7 +281,8 @@ impl DesktopApp {
                 if ui.button(label).clicked() {
                     self.reset_editor_interaction();
                     self.next_drag_mode = Some(keep);
-                    self.status = format!("{label} · click a component to pick it up");
+                    self.status =
+                        format!("{label} · click a component or power port to pick it up");
                     ui.close();
                 }
             }
@@ -293,6 +298,32 @@ impl DesktopApp {
                     }
                 }
             });
+        });
+    }
+    pub(super) fn start_power_drag(
+        &mut self,
+        label: &eda_model::NetLabel,
+        grab: Vec2,
+        mouse_drag: bool,
+        ctrl: bool,
+    ) {
+        let keep = self
+            .next_drag_mode
+            .take()
+            .unwrap_or(self.preferences.always_drag)
+            ^ ctrl;
+        self.selection.replace(Some(label.id));
+        self.block_editor.gesture = Some(Gesture {
+            revision: self.revision,
+            action: Action::Move { keep },
+            anchor: label.position,
+            rotation: 0,
+            mirrored: false,
+            alternate_bend: false,
+            mouse_drag,
+            ids: vec![label.id],
+            power_grab: Some(grab),
+            axis: None,
         });
     }
     pub(super) fn begin_selection_move(&mut self, keep: bool) {
@@ -498,6 +529,8 @@ impl DesktopApp {
         {
             self.selection.replace(Some(id));
             self.block_editor.gesture = Some(Gesture {
+                power_grab: None,
+                axis: None,
                 revision: self.revision,
                 action: Action::Move {
                     keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
@@ -521,6 +554,8 @@ impl DesktopApp {
             && self.selection.hit_selected(at, self.revision)
         {
             self.block_editor.gesture = Some(Gesture {
+                power_grab: None,
+                axis: None,
                 revision: self.revision,
                 action: Action::Move {
                     keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
@@ -533,6 +568,7 @@ impl DesktopApp {
                 ids: self.selection.ids.clone(),
             });
         }
+        let step = self.snap_step();
         let Some(g) = &mut self.block_editor.gesture else {
             return false;
         };
@@ -601,7 +637,27 @@ impl DesktopApp {
             });
         }
         let mut destination = view.native(pointer, self.grid);
-        if ui.input(|i| i.modifiers.alt) {
+        if let Some(grab) = g.power_grab {
+            let pos = pointer + grab;
+            destination = if self.preferences.wiring.electrical {
+                schematic_hotspot_radius(
+                    s,
+                    view,
+                    pos,
+                    step,
+                    Some(g.ids[0]),
+                    f32::from(self.preferences.wiring.radius.clamp(1, 64)),
+                )
+            } else {
+                None
+            }
+            .unwrap_or_else(|| view.native(pos, step));
+            if ui.input(|i| i.modifiers.alt) {
+                net_labels::lock_axis(&mut destination, g.anchor, &mut g.axis);
+            } else {
+                g.axis = None;
+            }
+        } else if ui.input(|i| i.modifiers.alt) {
             if destination.x.abs_diff(g.anchor.x) >= destination.y.abs_diff(g.anchor.y) {
                 destination.y = g.anchor.y;
             } else {

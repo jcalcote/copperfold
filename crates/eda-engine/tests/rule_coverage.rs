@@ -595,6 +595,8 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
         name: "PWR_FLAG".into(),
         global: false,
         power: Some(PowerPort {
+            mirrored: false,
+            hide_name: false,
             caption_offset: None,
             style: PowerStyle::Flag,
             rotation: 0,
@@ -617,6 +619,12 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
             .object_ids
             .contains(&s.schematic.components[2].id)
     );
+    s.schematic
+        .labels
+        .push(flag(Point::new(1_050_000, 1_000_000)));
+    assert_eq!(sources(&s).len(), 1);
+    s.schematic.labels.remove(0);
+    assert_eq!(sources(&s).len(), 1);
     s.schematic.labels.push(flag(vertical[0]));
     assert!(sources(&s).is_empty());
     assert_eq!(original, eda_engine::connectivity::compile(&s));
@@ -643,6 +651,8 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
             sheet_id: c.sheet_id,
             position: c.position,
             power: Some(PowerPort {
+                mirrored: false,
+                hide_name: false,
                 caption_offset: None,
                 style: PowerStyle::Positive,
                 rotation: 0,
@@ -788,6 +798,8 @@ fn separate_port_nets_and_power_scope_are_independent() {
         name: "VCC".into(),
         global: true,
         power: Some(PowerPort {
+            mirrored: false,
+            hide_name: false,
             caption_offset: None,
             style: PowerStyle::Positive,
             rotation: 0,

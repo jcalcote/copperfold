@@ -44,7 +44,12 @@ pub fn set_text_position(
                 .find(|l| l.id == id)
                 .ok_or(EngineError::UnknownId)?;
             let port = l.power.as_mut().ok_or(EngineError::InvalidGeometry)?;
-            (l.position, port.rotation, false, &mut port.caption_offset)
+            (
+                l.position,
+                port.rotation,
+                port.mirrored,
+                &mut port.caption_offset,
+            )
         }
         CaptionField::Designator | CaptionField::Value => {
             let c = state
@@ -733,6 +738,10 @@ pub enum Command {
         position: Coordinate,
     },
     PlacePowerPort {
+        #[serde(default)]
+        mirrored: bool,
+        #[serde(default)]
+        hide_name: bool,
         sheet_id: Id,
         position: Coordinate,
         style: eda_model::schematic::PowerStyle,
@@ -741,6 +750,8 @@ pub enum Command {
         rotation: u16,
     },
     SetPowerPort {
+        mirrored: Option<bool>,
+        hide_name: Option<bool>,
         label_id: Id,
         position: Option<Coordinate>,
         style: Option<eda_model::schematic::PowerStyle>,
@@ -1646,6 +1657,19 @@ impl Engine {
                 ..
             }
         );
+        let converting = match &command {
+            Command::SetPowerPort { label_id, .. }
+                if self
+                    .state
+                    .schematic
+                    .labels
+                    .iter()
+                    .any(|l| l.id == *label_id && l.power.is_none()) =>
+            {
+                Some(*label_id)
+            }
+            _ => None,
+        };
         let translation = match &command {
             Command::RepositionSchematicSelection {
                 object_ids,
@@ -1699,6 +1723,14 @@ impl Engine {
             } else {
                 apply_with_options(&mut next, command, optimize_wires)?
             };
+        if converting.is_some()
+            && crate::connectivity::membership(&self.state)
+                != crate::connectivity::membership(&next)
+        {
+            return Err(EngineError::WireEdit(
+                "Conversion would split or join networks. Resolve differing supply spellings before converting.",
+            ));
+        }
         if next.manifest.constraints != self.state.manifest.constraints {
             crate::requirements::validate_source(&next).map_err(EngineError::Signal)?;
         }
@@ -1748,6 +1780,7 @@ impl Engine {
                 if crate::connectivity::ambiguous_crossing(&next, label.sheet_id, label.position)
                     && !self.state.schematic.labels.iter().any(|old| {
                         old.id == label.id
+                            && converting != Some(old.id)
                             && crate::connectivity::scalar_label(old)
                             && old.position == label.position
                             && old.sheet_id == label.sheet_id
@@ -5492,6 +5525,8 @@ fn apply_with_binding(
             Ok((vec![id], vec![state.schematic.id], vec![]))
         }
         Command::PlacePowerPort {
+            mirrored,
+            hide_name,
             sheet_id,
             position,
             style,
@@ -5511,18 +5546,22 @@ fn apply_with_binding(
                 name: name.unwrap_or_else(|| style.default_name().into()),
                 global: style != eda_model::schematic::PowerStyle::Flag,
                 power: Some(eda_model::schematic::PowerPort {
+                    mirrored,
+                    hide_name,
                     caption_offset: None,
                     style,
                     rotation,
                 }),
             };
-            if !label.valid_power() {
+            if !label.valid_power() || crate::bus::indexed(&label.name) {
                 return Err(EngineError::InvalidGeometry);
             }
             state.schematic.labels.push(label);
             Ok((vec![id], vec![state.schematic.id], vec![]))
         }
         Command::SetPowerPort {
+            mirrored,
+            hide_name,
             label_id,
             position,
             style,
@@ -5540,13 +5579,30 @@ fn apply_with_binding(
                 && label.global
                 && let Some(style) = style
             {
+                if name.as_ref().is_some_and(|n| n != &label.name)
+                    || position
+                        .as_ref()
+                        .is_some_and(|p| p.to_native().ok() != Some(label.position))
+                {
+                    return Err(EngineError::WireEdit(
+                        "Convert the label first, then move or rename the port separately.",
+                    ));
+                }
                 next.power = Some(eda_model::schematic::PowerPort {
+                    mirrored: false,
+                    hide_name: false,
                     caption_offset: None,
                     style,
                     rotation: 0,
                 });
             }
             let port = next.power.as_mut().ok_or(EngineError::InvalidGeometry)?;
+            if let Some(v) = hide_name {
+                port.hide_name = v;
+            }
+            if let Some(v) = mirrored {
+                port.mirrored = v;
+            }
             if let Some(style) = style {
                 if (style == eda_model::schematic::PowerStyle::Flag) != label.is_power_flag() {
                     return Err(EngineError::InvalidGeometry);
@@ -5562,7 +5618,7 @@ fn apply_with_binding(
             if let Some(p) = position {
                 next.position = p.to_native()?;
             }
-            if !next.valid_power() {
+            if !next.valid_power() || (next.power.is_some() && crate::bus::indexed(&next.name)) {
                 return Err(EngineError::InvalidGeometry);
             }
             if next == *label {
@@ -5622,7 +5678,7 @@ fn apply_with_binding(
                 name,
                 ..label.clone()
             };
-            if !next.valid_power() {
+            if !next.valid_power() || (next.power.is_some() && crate::bus::indexed(&next.name)) {
                 return Err(EngineError::InvalidGeometry);
             }
             *label = next;
