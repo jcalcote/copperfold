@@ -534,6 +534,12 @@ pub(super) fn preview_models(
                             Stroke::new(1., ink.pin()),
                         );
                     }
+                    if let Some(end) = p.shoulder() {
+                        painter.line_segment(
+                            [screen(p.position), screen(end)],
+                            Stroke::new(1.5, ink.pin()),
+                        );
+                    }
                     painter.circle_filled(screen(p.position), 4., ink.pin());
                 }
                 if let Some(pin) = symbol

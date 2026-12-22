@@ -404,7 +404,8 @@ impl DesktopApp {
                         geom.add(c.id, rect_shape(bounds));
                         for pin in &symbol.pins {
                             let tip = at(pin.position);
-                            geom.add(c.id, Shape::Capsule(p(tip), p(bounds.clamp(tip)), 1.));
+                            let end = pin.shoulder().map(at).unwrap_or_else(|| bounds.clamp(tip));
+                            geom.add(c.id, Shape::Capsule(p(tip), p(end), 1.));
                             geom.add(c.id, Shape::Circle(p(tip), 2.));
                         }
                     }

@@ -101,7 +101,10 @@ pub(super) fn resolve(
                 let at = connectivity::pin_position(c, pin.position);
                 item.pts = vec![
                     at,
-                    connectivity::pin_position(c, lead(symbol, pin.position)),
+                    connectivity::pin_position(
+                        c,
+                        pin.shoulder().unwrap_or_else(|| lead(symbol, pin.position)),
+                    ),
                 ];
                 item.name = format!("{} pin {}", c.designator, pin.number);
                 item.data["pin position"] = json!(at);
@@ -166,7 +169,11 @@ pub(super) fn resolve(
                     let point = scene
                         .get_mut(&format!("{key}/pins/{}", pin.id))
                         .context("Missing pin")?;
-                    point.pts = vec![pin.position, lead(&symbol, pin.position)];
+                    point.pts = vec![
+                        pin.position,
+                        pin.shoulder()
+                            .unwrap_or_else(|| lead(&symbol, pin.position)),
+                    ];
                 }
                 result.symbols.insert(key, (symbol, None));
             }

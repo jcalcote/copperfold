@@ -484,16 +484,17 @@ impl Page {
             if let Some(q) = &pin.inversion {
                 self.circle(at(q.center), q.radius as f64 * MM, &ink, "white");
             }
-            let lead = sym
-                .artwork
-                .iter()
-                .rev()
-                .find_map(|g| match g.vertices.as_slice() {
-                    [p, t] if !g.filled && *p == pin.position => Some(at(*t)),
-                    _ => None,
-                });
+            let lead = pin.shoulder().map(at).or_else(|| {
+                sym.artwork
+                    .iter()
+                    .rev()
+                    .find_map(|g| match g.vertices.as_slice() {
+                        [p, t] if !g.filled && *p == pin.position => Some(at(*t)),
+                        _ => None,
+                    })
+            });
             let [u, v] = lead.unwrap_or([a.clamp(x, x1), b.clamp(y, y1)]);
-            if generated && !resistor {
+            if (generated && !resistor) || pin.lead.is_some() {
                 self.line([a, b], [u, v], &ink, 0.17);
             }
             let vert = (a - u).abs() < (b - v).abs();
@@ -512,10 +513,10 @@ impl Page {
             if lead.is_some()
                 && !pin.name.is_empty()
                 && pin.name != "~"
-                && sym.pin_name_offset.is_some()
+                && (sym.pin_name_offset.is_some() || pin.lead.is_some())
             {
                 let width = pin.name.chars().count() as f64 * 1.05;
-                let d = sym.pin_name_offset.unwrap_or(0) as f64 * MM;
+                let d = sym.pin_name_offset.unwrap_or(200_000) as f64 * MM;
                 if vert {
                     let _ = write!(
                         self.svg,

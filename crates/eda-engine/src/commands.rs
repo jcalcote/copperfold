@@ -4386,6 +4386,15 @@ fn apply_with_binding(
             }
             crate::library::authoring::prepare_save(state, &part, previous.as_deref())
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            // A caller may send back the opened definition with only the edited
+            // fields changed. Never leave its old revision usable by another draft.
+            // View-only updates have already returned above.
+            if let Some(previous) = previous
+                && let Some(origin) = part.symbol.import.as_mut()
+                && origin.revision == previous
+            {
+                origin.revision = Id::new_v4().to_string();
+            }
             apply(state, Command::ImportLibraryPart { part })
         }
         Command::UpdateFromLibraries { plan } => {

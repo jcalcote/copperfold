@@ -210,6 +210,7 @@ impl DesktopApp {
                             .clicked()
                         {
                             current.pins.push(eda_model::Pin {
+                                lead: None,
                                 additional_pad_numbers: Vec::new(),
                                 id: Id::new_v4(),
                                 name: String::new(),

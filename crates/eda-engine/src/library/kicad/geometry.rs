@@ -373,6 +373,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                         None
                     };
                     pins.push(Pin {
+                        lead: None,
                         additional_pad_numbers: Vec::new(),
                         shared: n == 0,
                         hidden_net: None,

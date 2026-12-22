@@ -697,6 +697,7 @@ impl LibrarySource for LibrePcb {
             let mut numbers = numbers.into_iter();
             let number = numbers.next().context("empty signal pad mapping")?;
             pins.push(Pin {
+                lead: None,
                 additional_pad_numbers: numbers.collect(),
                 shared: false,
                 hidden_net: None,

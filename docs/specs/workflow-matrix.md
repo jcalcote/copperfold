@@ -2194,3 +2194,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t06-readiness.md). Five KiCad Gerber comparisons, selective diagonal contact, NC persistence, exact contact and Undo regression. Verified three to two groups, historical restore, recovery, blocked partial release and 40 connected terminals in the clean package.
 - Interaction. [Reference and substitutions](retro-t06-readiness.md). X11 Polygon Manager fixed angle and undo/redo, Projects validation, Messages navigation, Tools → Design Rule Check, duplicate via cleanup, Ctrl+W completion, Git history and tagged release. Alternate commands, all online timings and other platforms remain unverified.
+
+### T07 · CMP-002, CMP-007 and CMP-008 component authoring · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t07-authoring.md). Checked linked pin and pad identities, ECO mapping, both mounting faces, drill and copper, portable copy, stale save and asymmetric SPICE results. Prior reader opened new libraries.
+- Interaction. [Reference and differences](retro-t07-authoring.md). X11 File → New → Component, pin and pad placement with Tab and Resume, invalid mapping feedback, Undo, Make a copy, rotated placement, ECO and exact pad editing at low zoom. Unlisted alternates and other platforms remain unverified.

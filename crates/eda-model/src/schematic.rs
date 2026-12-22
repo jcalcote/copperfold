@@ -920,6 +920,10 @@ impl Symbol {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
+    /// Authored lead vector from the electrical hotspot toward the symbol body.
+    /// Older symbols and imported artwork retain their existing rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Point>,
     /// Additional numbered footprint lands belonging to this schematic terminal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_pad_numbers: Vec<String>,
@@ -940,6 +944,28 @@ pub struct Pin {
 }
 
 impl Pin {
+    pub fn valid_lead(&self) -> bool {
+        self.lead.is_none_or(|v| {
+            let in_range = |p: Point| {
+                [p.x, p.y]
+                    .iter()
+                    .all(|n| (-400_000_000..=400_000_000).contains(n))
+            };
+            (v.x == 0) != (v.y == 0)
+                && in_range(v)
+                && in_range(self.position)
+                && self.shoulder().is_some_and(in_range)
+        })
+    }
+
+    pub fn shoulder(&self) -> Option<Point> {
+        let v = self.lead?;
+        Some(Point::new(
+            self.position.x.checked_add(v.x)?,
+            self.position.y.checked_add(v.y)?,
+        ))
+    }
+
     pub fn pad_numbers(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.number).chain(&self.additional_pad_numbers)
     }

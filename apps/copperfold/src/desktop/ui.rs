@@ -2956,8 +2956,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             self.edit_styles(Some(symbol.id));
                             ui.close();
                         }
-                        if eda_engine::library::authoring::custom(symbol)
-                            && ui.button("Edit Component…").clicked()
+                        if ui.button("Create Component…").clicked() {
+                            self.footprint_request(footprint_library::Request::Component);
+                            ui.close();
+                        }
+                        let authored = eda_engine::library::authoring::custom(symbol);
+                        if ui
+                            .add_enabled(authored, egui::Button::new("Edit Component…"))
+                            .on_disabled_hover_text(
+                                "Only local authored components can be edited here",
+                            )
+                            .clicked()
                         {
                             if let Some(part) = eda_engine::library::authoring::open(&state, symbol)
                             {
@@ -2965,6 +2974,24 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             }
                             ui.close();
                         }
+                        ui.menu_button("Operations", |ui| {
+                            if ui
+                                .add_enabled(authored, egui::Button::new("Make a copy…"))
+                                .on_disabled_hover_text(
+                                    "Only local authored components support independent copies",
+                                )
+                                .clicked()
+                            {
+                                if let Some(part) =
+                                    eda_engine::library::authoring::open(&state, symbol)
+                                {
+                                    let mut editor = component_editor::Editor::edit(part);
+                                    editor.make_copy(self.revision);
+                                    self.component_editor = Some(editor);
+                                }
+                                ui.close();
+                            }
+                        });
                         if ui
                             .add_enabled(can_place, egui::Button::new("Place"))
                             .clicked()
@@ -7540,7 +7567,7 @@ impl eframe::App for DesktopApp {
             self.window_keys(ui);
             self.free.docks.keys(ui, self.panel_editor());
         }
-        if !self.free.docks.projects_floating() {
+        if self.component_editor.is_none() && !self.free.docks.projects_floating() {
             self.panel_keys(ui)
         }
         if self.free.active.is_some() {
@@ -8817,20 +8844,26 @@ fn draw_symbol(
             // Imported pin leads are stored as two-point artwork strokes
             // beginning at the electrical hotspot.
             if let Some(end) =
-                symbol
-                    .artwork
-                    .iter()
-                    .rev()
-                    .find_map(|stroke| match stroke.vertices.as_slice() {
-                        [start, end]
-                            if !stroke.filled && *start == pin.position && start != end =>
-                        {
-                            Some(*end)
+                pin.shoulder().or_else(|| {
+                    symbol.artwork.iter().rev().find_map(|stroke| {
+                        match stroke.vertices.as_slice() {
+                            [start, end]
+                                if !stroke.filled && *start == pin.position && start != end =>
+                            {
+                                Some(*end)
+                            }
+                            _ => None,
                         }
-                        _ => None,
                     })
+                })
             {
                 let lead_end = view.screen(symbol_world(position, end, rotation));
+                if pin.lead.is_some() {
+                    painter.line_segment(
+                        [at, lead_end],
+                        Stroke::new((0.15 * view.camera.scale).max(0.8), color),
+                    );
+                }
                 let shoulder = if let Some(bubble) = &pin.inversion {
                     let center = view.screen(symbol_world(position, bubble.center, rotation));
                     center + (center - lead_end)
@@ -8847,7 +8880,7 @@ fn draw_symbol(
                 ) {
                     numbers.push(bounds);
                 }
-                if let Some(offset) = symbol.pin_name_offset
+                if let Some(offset) = symbol.pin_name_offset.or(pin.lead.map(|_| 200_000))
                     && !pin.name.is_empty()
                     && pin.name != "~"
                 {

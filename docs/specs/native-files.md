@@ -410,3 +410,7 @@ path back to the source directory.
 ### Stack construction metadata · 2026-12-21
 
 [Stackup](layer-stack.md) extends Board/Data record 40. Field 10 holds the explicit ordered construction. Field 17 (wire 5, UTF-8 JSON) stores nondefault `stack_details`. The fields are `symmetry` (boolean), `masks` (top and bottom, each with a material label and optional positive `thickness_um`), `foils` (label by copper key), and `implicit_gap` (optional dielectric label only when field 10 is absent). Without field 17, symmetry is off and there are no additional labels or measurements. The implicit dielectric defaults to FR-4. No metadata defines new layers, process constraints or output apertures.
+
+### Custom terminal leads · 2026-12-22
+
+[Authoring](retro-t07-authoring.md) adds optional field 13 on symbol library Pins/Data record 21. The serialized point is a signed native vector from the electrical pin hotspot to the body. One axis must be zero and the other nonzero. A missing vector preserves automatic lead inference or supplied graphics. Changing orientation never relocates the hotspot. Preserve a backup when opening newer custom definitions with an older editor.

@@ -311,6 +311,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
         electrical_type: ElectricalType::Passive,
         position: point(x, 0),
         required: true,
+        lead: None,
         additional_pad_numbers: vec![],
         shared: false,
         hidden: false,

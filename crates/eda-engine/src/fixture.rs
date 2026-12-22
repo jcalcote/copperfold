@@ -18,6 +18,7 @@ fn at(x: &str, y: &str) -> Point {
 
 fn pin(number: &str, name: &str, electrical_type: ElectricalType, index: usize) -> Pin {
     Pin {
+        lead: None,
         additional_pad_numbers: Vec::new(),
         shared: false,
         hidden_net: None,

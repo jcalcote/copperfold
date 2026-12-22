@@ -159,10 +159,21 @@ fn create_place_transfer_roundtrip_and_reuse() {
         .standard[1]
         .visible = false;
     modified.symbol.name = "Renamed".into();
+    modified.symbol.pins[0].electrical_type = eda_model::ElectricalType::Input;
+    let wiring = e.snapshot().schematic.clone();
     let board = e.snapshot().pcb.clone();
     e.execute(e.revision(), save(modified.clone(), Some(previous)))
         .unwrap();
     assert_eq!(e.snapshot().pcb, board);
+    assert_eq!(e.snapshot().schematic, wiring);
+    assert_eq!(
+        owned(e.snapshot(), modified.symbol.id).unwrap().symbol.pins[0].electrical_type,
+        eda_model::ElectricalType::Input
+    );
+    let mut moved = modified.clone();
+    moved.symbol.pins[0].position.x += mm(1.);
+    let rev = moved.symbol.import.as_ref().unwrap().revision.clone();
+    assert!(e.execute(e.revision(), save(moved, Some(rev))).is_err());
     assert_eq!(
         open(e.snapshot(), &modified.symbol).unwrap().footprint,
         modified.footprint
@@ -427,4 +438,96 @@ fn library_retry_requires_matching_intent_and_exact_file_contents() {
     let reopened = load_project(&manifest).unwrap();
     assert_eq!(reopened.symbols, state.symbols);
     assert_eq!(reopened.footprints, state.footprints);
+}
+
+#[test]
+fn lead_from_hotspot_survives_both_formats_and_rejects_malformed_geometry() {
+    use eda_model::Point;
+    let mut part = blank();
+    let mut e = Engine::new(fixture::empty_project("Pins"));
+    let terminal = part.symbol.pins[0].position;
+    assert_eq!(
+        part.symbol.pins[0].shoulder(),
+        Some(Point::new(-1_000_000, 0))
+    );
+    for (x, y) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+        part.symbol.pins[0].lead = Some(Point::new(x * mm(3.), y * mm(3.)));
+        let portable: LibraryPart =
+            serde_json::from_slice(&serde_json::to_vec(&part).unwrap()).unwrap();
+        let previous = e
+            .snapshot()
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == part.symbol.id)
+            .map(|s| s.import.as_ref().unwrap().revision.clone());
+        part = portable;
+        part.symbol.import.as_mut().unwrap().revision = Id::new_v4().to_string();
+        e.execute(e.revision(), save(part.clone(), previous))
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pin.edaproj");
+        save_all(&path, e.snapshot()).unwrap();
+        let restored = owned(&load_project(&path).unwrap(), part.symbol.id).unwrap();
+        let p = &restored.symbol.pins[0];
+        assert_eq!(p.position, terminal);
+        assert_eq!(
+            p.shoulder(),
+            Some(Point::new(terminal.x + x * mm(3.), terminal.y + y * mm(3.)))
+        );
+    }
+    for (x, y) in [(0, 0), (1, 1), (i64::MIN, 0), (0, i64::MAX)] {
+        part.symbol.pins[0].lead = Some(Point::new(x, y));
+        assert!(validate(&part).is_err());
+    }
+}
+
+#[test]
+fn unchanged_revision_in_edit_cannot_authorize_an_obsolete_draft() {
+    let mut e = Engine::new(fixture::empty_project("Revision"));
+    let mut part = blank();
+    let rev = part.symbol.import.as_ref().unwrap().revision.clone();
+    e.execute(e.revision(), save(part.clone(), None)).unwrap();
+    let mut stale = part.clone();
+    part.symbol.name = "Second".into();
+    e.execute(e.revision(), save(part.clone(), Some(rev.clone())))
+        .unwrap();
+    let current = owned(e.snapshot(), part.symbol.id).unwrap();
+    assert_ne!(current.symbol.import.as_ref().unwrap().revision, rev);
+    stale.symbol.pins[0].required = false;
+    assert!(e.execute(e.revision(), save(stale, Some(rev))).is_err());
+    assert_eq!(owned(e.snapshot(), part.symbol.id).unwrap(), current);
+}
+
+#[test]
+fn portable_validation_rejects_duplicate_pin_ids_before_copy() {
+    let mut part = blank();
+    part.symbol.pins[0].id = part.symbol.pins[1].id;
+    assert!(
+        validate(&part)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate symbol pin identity")
+    );
+}
+
+#[test]
+fn native_lead_is_optional_and_absence_keeps_legacy_hotspots() {
+    use eda_format::model_codec::{decode_symbols, encode_symbols};
+    let mut state = fixture::empty_project("Legacy");
+    let part = blank();
+    state.symbols.symbols = vec![part.symbol.clone()];
+    let mut doc = encode_symbols(&state.symbols).unwrap();
+    let pins = doc.streams.get_mut("Pins/Data").unwrap();
+    assert_eq!(pins.len(), 2);
+    for record in pins {
+        let lead = record.fields.iter().find(|f| f.id == 13).unwrap();
+        assert!(!lead.required);
+        record.fields.retain(|f| f.id != 13);
+    }
+    let legacy = decode_symbols(&doc).unwrap();
+    for (new, old) in part.symbol.pins.iter().zip(&legacy.symbols[0].pins) {
+        assert_eq!(new.position, old.position);
+        assert_eq!(old.lead, None);
+    }
 }

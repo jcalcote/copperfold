@@ -65,8 +65,14 @@ pub fn blank() -> LibraryPart {
             alternate_footprint_ids: vec![],
         }),
         pins: vec![
-            pin("1", Point::new(-2_000_000, 0)),
-            pin("2", Point::new(2_000_000, 0)),
+            Pin {
+                lead: Some(Point::new(mm(2.54), 0)),
+                ..pin("1", Point::new(-2_000_000, 0))
+            },
+            Pin {
+                lead: Some(Point::new(mm(-2.54), 0)),
+                ..pin("2", Point::new(2_000_000, 0))
+            },
         ],
     };
     LibraryPart {
@@ -87,6 +93,7 @@ pub fn pin(number: &str, position: Point) -> Pin {
         hidden: false,
         shared: false,
         hidden_net: None,
+        lead: None,
         additional_pad_numbers: vec![],
         inversion: None,
         electrical_type: ElectricalType::Passive,
@@ -202,7 +209,18 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
             .all(|n| (-400_000_000..=400_000_000).contains(n))
     };
     let mut pins = HashSet::new();
+    let mut pin_ids = HashSet::new();
     for p in &sym.pins {
+        ensure!(
+            pin_ids.insert(p.id),
+            "Duplicate symbol pin identity at pin {}",
+            p.number
+        );
+        ensure!(
+            p.valid_lead(),
+            "Check length and orientation of pin {}",
+            p.number
+        );
         ensure!(
             valid(p.position) && pins.insert(p.position),
             "Invalid or stacked pin {}",
@@ -214,22 +232,26 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
         );
     }
     ensure!(!sym.artwork.is_empty(), "Draw a symbol outline");
-    for g in sym.artwork.iter().filter(|g| g.filled) {
-        super::librepcb::validate_symbol_fill(&mut g.vertices.clone())?;
-    }
-    for (width, vertices) in sym
+    for (layer, width, vertices) in sym
         .artwork
         .iter()
-        .map(|l| (l.width, &l.vertices))
-        .chain(fp.legend.iter().map(|l| (l.width, &l.vertices)))
+        .map(|l| ("Symbol artwork", l.width, &l.vertices))
+        .chain(
+            fp.legend
+                .iter()
+                .map(|l| ("PCB overlay", l.width, &l.vertices)),
+        )
     {
         ensure!(
             (1..=mm(10.)).contains(&width)
                 && vertices.len() >= 2
                 && vertices.iter().all(|p| valid(*p))
                 && vertices.windows(2).all(|w| w[0] != w[1]),
-            "Check line length, position and stroke width"
+            "{layer} · Check line length, position and stroke width"
         );
+    }
+    for g in sym.artwork.iter().filter(|g| g.filled) {
+        super::librepcb::validate_symbol_fill(&mut g.vertices.clone())?;
     }
     let mut pads = HashSet::new();
     for p in &fp.pads {
@@ -255,7 +277,8 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
             .map(|t| asset.pin_hints.get(t).cloned().unwrap_or_default())
             .collect();
         ensure!(
-            def.valid_mapping(&mapped)
+            asset.pin_hints.len() == mapped.len()
+                && def.valid_mapping(&mapped)
                 && mapped
                     .iter()
                     .all(|n| sym.pins.iter().any(|p| p.number == *n)),
@@ -352,6 +375,18 @@ pub(crate) fn prepare_save(
     part: &LibraryPart,
     previous: Option<&str>,
 ) -> Result<()> {
+    check_save(s, part, previous)?;
+    if previous.is_some() {
+        s.symbols.symbols.retain(|x| x.id != part.symbol.id);
+        s.footprints
+            .footprints
+            .retain(|x| x.id != part.footprint.id);
+    }
+    Ok(())
+}
+
+/// Check the draft in its project without changing library history.
+pub fn check_save(s: &ProjectState, part: &LibraryPart, previous: Option<&str>) -> Result<()> {
     validate(part)?;
     let sym = &part.symbol;
     let fp = &part.footprint;
@@ -373,14 +408,19 @@ pub(crate) fn prepare_save(
         );
         // A local view can change alongside metadata on a placed part.
         // Compare all other fields, including the footprint identity and pad map.
+        // Electrical function and ERC participation do not change connectivity.
+        for pin in &mut old.symbol.pins {
+            if let Some(new) = sym.pins.iter().find(|p| p.id == pin.id) {
+                pin.electrical_type = new.electrical_type;
+                pin.required = new.required;
+            }
+        }
         old.footprint.details.view.clone_from(&fp.details.view);
         let placed = in_use(s, sym.id, fp.id);
         ensure!(
             !placed || (old.symbol.pins == sym.pins && old.footprint == *fp),
             "Component in use. Save a copy for pin or footprint changes"
         );
-        s.symbols.symbols.retain(|x| x.id != sym.id);
-        s.footprints.footprints.retain(|x| x.id != fp.id);
     } else {
         ensure!(
             !s.symbols.symbols.iter().any(|x| x.id == sym.id)

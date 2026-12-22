@@ -33,6 +33,13 @@ pub(super) struct Editor {
     pub(super) general: Option<symbol_library::General>,
     all_pins: bool,
     pending_pin: bool,
+    pin: Option<eda_model::Pin>,
+    pad: Option<eda_model::FootprintPad>,
+    paused: bool,
+    exact: bool,
+    cursor: Option<Point>,
+    axis: Option<(Point, Option<bool>)>,
+    graphic: Option<Id>,
     new_symbol: bool,
     locked: bool,
     layers: layers::Panel,
@@ -50,6 +57,7 @@ pub(super) struct Editor {
     yaw: f32,
     message: String,
     discard: bool,
+    had_focus: bool,
     drag_recorded: bool,
     undo: Vec<Draft>,
     redo: Vec<Draft>,
@@ -59,7 +67,11 @@ impl Editor {
         self.tool != ToolMode::Select
             || self.pending_pin
             || self.start.is_some()
+            || self.pin.is_some()
+            || self.pad.is_some()
             || self.drag_recorded
+            || self.graphic.is_some()
+            || self.exact
     }
 
     pub(super) fn project(&mut self, pcb: bool, revision: Option<ProjectRevision>) {
@@ -117,6 +129,13 @@ impl Editor {
             general: None,
             all_pins: false,
             pending_pin: false,
+            pin: None,
+            pad: None,
+            paused: false,
+            exact: false,
+            cursor: None,
+            axis: None,
+            graphic: None,
             new_symbol: false,
             locked: false,
             layers: Default::default(),
@@ -134,6 +153,7 @@ impl Editor {
             yaw: 35.,
             message: String::new(),
             discard: false,
+            had_focus: false,
             drag_recorded: false,
             undo: vec![],
             redo: vec![],
@@ -154,12 +174,39 @@ impl Editor {
                 .split_whitespace()
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            o.spice_models.push(lib::model(&self.draft.source, &pins)?);
+            let mut model = lib::model(&self.draft.source, &pins)
+                .map_err(|err| anyhow::anyhow!("Simulation Model · {err:#}"))?;
+            if self.draft.source == self.initial.source
+                && let Some(old) = self.initial.part.simulation_models().first()
+            {
+                model.source.clone_from(&old.source);
+            }
+            o.spice_models.push(model);
         }
         lib::validate(&part)?;
         Ok(part)
     }
+    pub(super) fn make_copy(&mut self, revision: Option<ProjectRevision>) {
+        lib::duplicate(&mut self.draft.part);
+        self.opened = revision;
+        self.previous = None;
+        self.all_pins = false;
+        self.selected = usize::MAX;
+        self.reset_tool();
+        self.draft.part.symbol.name.push_str(" Copy");
+        self.draft.part.footprint.name.push_str(" Copy");
+        self.undo.clear();
+        self.redo.clear();
+        self.message = "Independent draft · Save to Project when ready".into();
+    }
     fn reset_tool(&mut self) {
+        self.pin = None;
+        self.pad = None;
+        self.paused = false;
+        self.exact = false;
+        self.cursor = None;
+        self.axis = None;
+        self.graphic = None;
         self.pending_pin = false;
         self.start = None;
         self.tool = ToolMode::Select;
@@ -169,6 +216,16 @@ impl Editor {
             self.canvas(ui, false);
             return;
         }
+        let (undo, redo) = if ui.ctx().egui_wants_keyboard_input() {
+            (false, false)
+        } else {
+            ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+                )
+            })
+        };
         ui.horizontal_wrapped(|ui| {
             ui.heading("Component Editor");
             if self.opened.is_some() && self.previous.is_none() {
@@ -189,6 +246,7 @@ impl Editor {
             if ui
                 .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
                 .clicked()
+                || (undo && !self.undo.is_empty())
             {
                 self.redo
                     .push(std::mem::replace(&mut self.draft, self.undo.pop().unwrap()));
@@ -198,6 +256,7 @@ impl Editor {
             if ui
                 .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
                 .clicked()
+                || (redo && !self.redo.is_empty())
             {
                 self.undo
                     .push(std::mem::replace(&mut self.draft, self.redo.pop().unwrap()));
@@ -206,6 +265,19 @@ impl Editor {
             }
         });
         ui.horizontal_wrapped(|ui| {
+            ui.label("Comment");
+            let params = &mut self.draft.part.symbol.import.as_mut().unwrap().parameters;
+            let mut value = params.get("Comment").cloned().unwrap_or_default();
+            if ui
+                .add(egui::TextEdit::singleline(&mut value).desired_width(112.))
+                .changed()
+            {
+                if value.is_empty() {
+                    params.remove("Comment");
+                } else {
+                    params.insert("Comment".into(), value);
+                }
+            }
             for (i, name) in [
                 "Symbol",
                 "PCB Footprint",
@@ -384,6 +456,13 @@ impl Editor {
             ui.close();
         }
     }
+    fn pad_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Pad").clicked() {
+            self.reset_tool();
+            self.tool = ToolMode::Terminal;
+            ui.close();
+        }
+    }
     fn canvas(&mut self, ui: &mut egui::Ui, standalone: bool) {
         let sch = self.tab == 0;
         if sch {
@@ -398,6 +477,7 @@ impl Editor {
         let options = self.draft.part.symbol.view.unwrap_or_default();
         if !sch {
             ui.horizontal(|ui| {
+                ui.menu_button("Place", |ui| self.pad_menu(ui));
                 ui.label("Footprint name");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.draft.part.footprint.name)
@@ -418,8 +498,9 @@ impl Editor {
                 (ToolMode::Line, "Line"),
                 (ToolMode::Box, "Rectangle"),
             ] {
-                if ui.selectable_value(&mut self.tool, mode, label).clicked() {
-                    self.start = None;
+                if ui.selectable_label(self.tool == mode, label).clicked() {
+                    self.reset_tool();
+                    self.tool = mode;
                 }
             }
             if standalone && !sch {
@@ -467,6 +548,52 @@ impl Editor {
                 self.zoom = 1.;
             }
         });
+        let keyboard = !ui.ctx().egui_wants_keyboard_input();
+        if self.tool == ToolMode::Terminal {
+            self.prepare_terminal();
+            if !self.paused
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+            {
+                // egui processes Tab before laying out this canvas. Clear its
+                // provisional keyboard target so Enter cannot trigger a toolbar action.
+                ui.memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::None);
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.paused = true;
+            }
+            if self.paused {
+                ui.push_id("pending", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Resume placement").clicked() {
+                            self.paused = false;
+                        }
+                        if let Some(p) = &mut self.pin {
+                            pin_properties(ui, p, options.metric, false);
+                        }
+                        if let Some(p) = &mut self.pad {
+                            pad_properties(ui, p, false);
+                        }
+                    });
+                });
+            } else {
+                ui.weak(if sch{"Tab · Properties    Space / Shift+Space · Rotate    X / Y · Mirror    Alt · Constrain"}else{"Tab · Properties    Drill 0 · Top SMT    Positive drill · Plated Multi-Layer"});
+            }
+        }
+        if self.exact
+            && !sch
+            && let Some(p) = self.draft.part.footprint.pads.get_mut(self.selected)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Pad {} center (mm) · X, Y", p.number));
+                xy(ui, &mut p.position);
+                if ui.button("Done").clicked() {
+                    self.exact = false;
+                }
+            });
+        }
         let (r, painter) =
             ui.allocate_painter(vec2(ui.available_width(), 244.), Sense::click_and_drag());
         if sch && self.tool == ToolMode::Select {
@@ -483,11 +610,14 @@ impl Editor {
                     ui.menu_button("Place", |ui| self.pin_menu(ui));
                 }
             });
-        } else if standalone && self.tool == ToolMode::Select {
+        } else if !sch && self.tool == ToolMode::Select {
             r.context_menu(|ui| {
-                ui.menu_button("Tools", |ui| {
-                    footprint_library::tools(ui, &mut self.request)
-                });
+                ui.menu_button("Place", |ui| self.pad_menu(ui));
+                if standalone {
+                    ui.menu_button("Tools", |ui| {
+                        footprint_library::tools(ui, &mut self.request)
+                    });
+                }
             });
         }
         let rect = r.rect;
@@ -519,7 +649,11 @@ impl Editor {
                     8.,
                     format!("{}?", sym.import.as_ref().map_or("U", |o| &o.prefix)),
                 ),
-                (options.comment, 26., sym.name.clone()),
+                (
+                    options.comment,
+                    26.,
+                    eda_engine::library::datasheets::placement_value(sym).to_owned(),
+                ),
             ] {
                 if show {
                     painter.text(
@@ -586,19 +720,21 @@ impl Editor {
                 }
                 let here = pos(p.position);
                 targets.push(here);
-                let edge = part
-                    .symbol
-                    .artwork
-                    .iter()
-                    .flat_map(|a| a.vertices.windows(2))
-                    .map(|v| {
-                        let a = pos(v[0]);
-                        let b = pos(v[1]);
-                        let dir = b - a;
-                        a + dir * ((here - a).dot(dir) / dir.length_sq().max(0.0001)).clamp(0., 1.)
-                    })
-                    .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
-                    .unwrap_or(here);
+                let edge = p.shoulder().map(pos).unwrap_or_else(|| {
+                    part.symbol
+                        .artwork
+                        .iter()
+                        .flat_map(|a| a.vertices.windows(2))
+                        .map(|v| {
+                            let a = pos(v[0]);
+                            let b = pos(v[1]);
+                            let dir = b - a;
+                            a + dir
+                                * ((here - a).dot(dir) / dir.length_sq().max(0.0001)).clamp(0., 1.)
+                        })
+                        .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
+                        .unwrap_or(here)
+                });
                 painter.line_segment([here, edge], Stroke::new(1.5, color));
                 painter.circle_filled(here, 4., Color32::DARK_GREEN);
                 if i == self.selected {
@@ -678,7 +814,9 @@ impl Editor {
                 );
             }
         }
-        if r.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if r.secondary_clicked()
+            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.reset_tool();
         }
         let snap = |n: f32| {
@@ -694,7 +832,69 @@ impl Editor {
             (distance / length(step)).round() as i64 * step
         };
         if let Some(mouse) = r.interact_pointer_pos().or_else(|| r.hover_pos()) {
-            let at = Point::new(snap(mouse.x - center.x), snap(center.y - mouse.y));
+            let mut at = Point::new(snap(mouse.x - center.x), snap(center.y - mouse.y));
+            if sch && ui.input(|i| i.modifiers.alt) {
+                let (origin, horizontal) =
+                    self.axis.get_or_insert((self.cursor.unwrap_or(at), None));
+                if at != *origin {
+                    if *horizontal.get_or_insert((at.x - origin.x).abs() >= (at.y - origin.y).abs())
+                    {
+                        at.y = origin.y;
+                    } else {
+                        at.x = origin.x;
+                    }
+                }
+            } else {
+                self.axis = None;
+            }
+            if !self.paused {
+                self.cursor = Some(at);
+            }
+            let mut place = false;
+            if (self.tool == ToolMode::Terminal || self.pin.is_some() || self.pad.is_some())
+                && !self.paused
+            {
+                let here = pos(at);
+                let style = Stroke::new(2., Color32::ORANGE);
+                let label = if let Some(pin) = &mut self.pin {
+                    if keyboard {
+                        orient(ui, pin);
+                    }
+                    pin.position = at;
+                    painter.line_segment([here, pos(pin.shoulder().unwrap_or(at))], style);
+                    let mut text = String::new();
+                    append_pin_label(&mut text, pin);
+                    text
+                } else if let Some(pad) = &self.pad {
+                    let size = vec2(length(pad.width) as f32, length(pad.height) as f32) * scale;
+                    let radius = match pad.shape {
+                        PadShape::Rectangle => 0.,
+                        PadShape::RoundedRectangle => size.min_elem() / 4.,
+                        _ => size.min_elem() / 2.,
+                    };
+                    painter.rect_stroke(
+                        egui::Rect::from_center_size(here, size),
+                        radius,
+                        style,
+                        egui::StrokeKind::Middle,
+                    );
+                    if pad.drill > 0 {
+                        painter.circle_stroke(here, length(pad.drill) as f32 * scale / 2., style);
+                    }
+                    pad.number.clone()
+                } else {
+                    String::new()
+                };
+                painter.text(
+                    here + vec2(5., -7.),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{label}  {:.3}, {:.3} mm", length(at.x), length(at.y)),
+                    egui::FontId::monospace(12.),
+                    color,
+                );
+                place = keyboard
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
             if let Some(a) = self.start {
                 let style = Stroke::new(2., Color32::ORANGE);
                 if self.tool != ToolMode::Line {
@@ -714,62 +914,105 @@ impl Editor {
             if self.tool == ToolMode::Select {
                 if r.clicked() || r.drag_started_by(egui::PointerButton::Primary) {
                     let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(mouse);
-                    self.selected = if sch {
-                        let part = &self.draft.part;
-                        // Give the closest hotspot priority on fine grids. The
-                        // pin table disambiguates coincident hidden terminals.
-                        targets
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, p)| p.distance(from) < 14.)
-                            .min_by(|(i, a), (j, b)| {
-                                a.distance(from).total_cmp(&b.distance(from)).then_with(|| {
-                                    part.symbol.pins[*i]
-                                        .hidden
-                                        .cmp(&part.symbol.pins[*j].hidden)
-                                })
-                            })
-                            .map(|(i, _)| i)
-                    } else {
-                        targets.iter().position(|p| p.distance(from) < 14.)
-                    }
+                    self.selected = nearest_terminal(&targets, from, |i| {
+                        sch && self.draft.part.symbol.pins[i].hidden
+                    })
                     .unwrap_or(usize::MAX);
+                    self.exact = !sch && r.double_clicked() && self.selected < targets.len();
+                    self.graphic = None;
+                    if !self.locked && self.selected == usize::MAX {
+                        let part = &self.draft.part;
+                        let near = |pts: &[Point]| {
+                            pts.windows(2).any(|w| {
+                                let a = pos(w[0]);
+                                let d = pos(w[1]) - a;
+                                (a + d
+                                    * ((from - a).dot(d) / d.length_sq().max(0.0001)).clamp(0., 1.))
+                                .distance(from)
+                                    < 6.
+                            })
+                        };
+                        self.graphic = if sch {
+                            part.symbol
+                                .artwork
+                                .iter()
+                                .rev()
+                                .find(|s| near(&s.vertices))
+                                .map(|s| s.id)
+                        } else {
+                            part.footprint
+                                .legend
+                                .iter()
+                                .rev()
+                                .find(|s| near(&s.vertices))
+                                .map(|s| s.id)
+                        };
+                    }
                 }
+                // Move a preview only. Escape and secondary click discard it without
+                // recording an edit or invalidating the draft's redo stack.
                 if !self.locked
-                    && r.dragged_by(egui::PointerButton::Primary)
+                    && r.drag_started_by(egui::PointerButton::Primary)
                     && self.selected < targets.len()
-                    && !(sch && self.draft.part.symbol.pins[self.selected].hidden)
                 {
                     if sch {
-                        self.draft.part.symbol.pins[self.selected].position = at;
+                        let pin = &self.draft.part.symbol.pins[self.selected];
+                        if !pin.hidden {
+                            self.pin = Some(pin.clone());
+                        }
                     } else {
-                        self.draft.part.footprint.pads[self.selected].position = at;
+                        self.pad = Some(self.draft.part.footprint.pads[self.selected].clone());
                     }
                 }
-            } else if r.clicked() {
-                let part = &mut self.draft.part;
-                if self.tool == ToolMode::Terminal {
-                    if sch {
-                        let n = (1..)
-                            .find(|n| !part.symbol.pins.iter().any(|p| p.number == n.to_string()))
-                            .unwrap();
-                        self.selected = part.symbol.pins.len();
-                        part.symbol.pins.push(lib::pin(&n.to_string(), at));
-                    } else {
-                        let n = part
+                if r.drag_stopped_by(egui::PointerButton::Primary) {
+                    if let Some(mut pin) = self.pin.take()
+                        && let Some(target) = self
+                            .draft
+                            .part
                             .symbol
                             .pins
-                            .iter()
-                            .find(|p| !part.footprint.pads.iter().any(|q| q.number == p.number))
-                            .map(|p| p.number.clone())
-                            .unwrap_or_else(|| (part.footprint.pads.len() + 1).to_string());
-                        let pads = &mut part.footprint.pads;
-                        self.selected = pads.len();
-                        let template = pads
-                            .last()
-                            .cloned()
-                            .unwrap_or_else(|| lib::blank().footprint.pads[0].clone());
-                        pads.push(lib::pad(&template, &n, at));
+                            .iter_mut()
+                            .find(|p| p.id == pin.id)
+                    {
+                        pin.position = at;
+                        *target = pin;
+                    }
+                    if let Some(mut pad) = self.pad.take()
+                        && let Some(target) = self
+                            .draft
+                            .part
+                            .footprint
+                            .pads
+                            .iter_mut()
+                            .find(|p| p.id == pad.id)
+                    {
+                        pad.position = at;
+                        *target = pad;
+                    }
+                }
+            } else if !self.paused && (r.clicked() || place) {
+                let part = &mut self.draft.part;
+                if self.tool == ToolMode::Terminal {
+                    if let Some(mut p) = self.pin.take() {
+                        p.position = at;
+                        self.selected = part.symbol.pins.len();
+                        let mut next = p.clone();
+                        next.id = Id::new_v4();
+                        next.number = increment(&p.number);
+                        while part.symbol.pins.iter().any(|x| x.number == next.number) {
+                            next.number = increment(&next.number);
+                        }
+                        next.name = if p.name == p.number {
+                            next.number.clone()
+                        } else {
+                            increment(&p.name)
+                        };
+                        part.symbol.pins.push(p);
+                        self.pin = Some(next);
+                    } else if let Some(mut p) = self.pad.take() {
+                        self.selected = part.footprint.pads.len();
+                        p.position = at;
+                        part.footprint.pads.push(p);
                     }
                 } else if let Some(a) = self.start.take() {
                     let vertices = if self.tool != ToolMode::Line {
@@ -809,6 +1052,33 @@ impl Editor {
                 }
             }
         }
+        if self.tool == ToolMode::Select && !ui.input(|i| i.pointer.primary_down()) {
+            self.pin = None;
+            self.pad = None;
+        }
+        if let Some(id) = self.graphic {
+            let delete = keyboard
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+            let part = &mut self.draft.part;
+            let mut edit = |points: &mut Vec<Point>, width: &mut i64| {
+                painter.add(egui::Shape::line(
+                    points.iter().copied().map(pos).collect(),
+                    Stroke::new(2., Color32::ORANGE),
+                ));
+                ui.push_id("selected_graphic", |ui| stroke(ui, id, points, width))
+                    .inner
+                    && !delete
+            };
+            if sch {
+                part.symbol
+                    .artwork
+                    .retain_mut(|s| s.id != id || edit(&mut s.vertices, &mut s.width));
+            } else {
+                part.footprint
+                    .legend
+                    .retain_mut(|s| s.id != id || edit(&mut s.vertices, &mut s.width));
+            }
+        }
         if sch {
             ui.weak("Click to place at the hotspot. Drag with Select. Right-click or Esc ends placement. Artwork in mm.");
         } else {
@@ -818,6 +1088,37 @@ impl Editor {
             ui.collapsing("Pad and overlay properties", |ui| self.rows(ui));
         } else {
             self.rows(ui);
+        }
+    }
+    fn prepare_terminal(&mut self) {
+        let part = &self.draft.part;
+        if self.tab == 0 && self.pin.is_none() {
+            let n = (1..)
+                .find(|n| !part.symbol.pins.iter().any(|p| p.number == n.to_string()))
+                .unwrap();
+            let mut pin = lib::pin(&n.to_string(), Point::new(0, 0));
+            pin.lead = Some(Point::new(mm(2.54), 0));
+            self.pin = Some(pin);
+        } else if self.tab == 1 && self.pad.is_none() {
+            let pads = &part.footprint.pads;
+            let number = part
+                .symbol
+                .pins
+                .iter()
+                .flat_map(|p| p.pad_numbers())
+                .find(|n| !pads.iter().any(|p| &p.number == *n))
+                .cloned()
+                .unwrap_or_else(|| {
+                    (1..)
+                        .map(|i| i.to_string())
+                        .find(|n| !pads.iter().any(|p| p.number == *n))
+                        .unwrap()
+                });
+            let template = pads
+                .last()
+                .cloned()
+                .unwrap_or_else(|| lib::blank().footprint.pads[0].clone());
+            self.pad = Some(lib::pad(&template, &number, Point::new(0, 0)));
         }
     }
     fn rows(&mut self, ui: &mut egui::Ui) {
@@ -833,8 +1134,8 @@ impl Editor {
                     .striped(true)
                     .show(ui, |ui| {
                         if sch {
-                            use ElectricalType::*;
-                            for t in ["", "Pin", "Name", "Type", "X", "Y", "Required", ""] {
+
+                            for t in ["", "Pin", "Name", "Type", "X", "Y", "Required", "Lead to", "Length", ""] {
                                 ui.label(t);
                             }
                             ui.end_row();
@@ -846,37 +1147,7 @@ impl Editor {
  ui.label(symbol_library::display(p.position.x,options.metric).to_string());ui.label(symbol_library::display(p.position.y,options.metric).to_string());ui.label(p.required.to_string());
  ui.label(if p.hidden{format!("Hidden · {}",p.hidden_net.as_deref().unwrap_or(""))}else{"Linked".into()});ui.end_row();continue;
  }
-                                field(ui, &mut p.number, 44.);
-                                field(ui, &mut p.name, 92.);
-                                egui::ComboBox::from_id_salt(("type", i))
-                                    .selected_text(format!("{:?}", p.electrical_type))
-                                    .show_ui(ui, |ui| {
-                                        for t in [
-                                            Input,
-                                            Output,
-                                            Bidirectional,
-                                            Passive,
-                                            PowerInput,
-                                            PowerOutput,
-                                            OpenCollector,
-                                            OpenEmitter,
-                                            TriState,
-                                            NoConnect,
-                                            Free,
-                                            Unspecified,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut p.electrical_type,
-                                                t,
-                                                format!("{t:?}"),
-                                            );
-                                        }
-                                    });
-                                for n in [&mut p.position.x,&mut p.position.y]{
- let mut x=symbol_library::display(*n,options.metric);
- if ui.add(egui::DragValue::new(&mut x).speed(if options.metric{0.01}else{1.}).max_decimals(8).suffix(symbol_library::units(options.metric))).changed()&&x.is_finite()&&x.abs()<=symbol_library::display(mm(1000.),options.metric){*n=symbol_library::native(x,options.metric);}
- }
-                                ui.checkbox(&mut p.required, "");
+                                pin_properties(ui,p,options.metric,true);
                                 if ui.button("Remove").clicked() {
                                     remove = Some(i);
                                 }
@@ -892,39 +1163,7 @@ impl Editor {
                             ui.end_row();
                             for (i, p) in part.footprint.pads.iter_mut().enumerate() {
                                 ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
-                                let (shape, width, drill) = (p.shape, p.width, p.drill);
-                                field(ui, &mut p.number, 40.);
-                                egui::ComboBox::from_id_salt(("shape", i))
-                                    .selected_text(format!("{:?}", p.shape))
-                                    .show_ui(ui, |ui| {
-                                        for t in [
-                                            PadShape::Circle,
-                                            PadShape::Rectangle,
-                                            PadShape::RoundedRectangle,
-                                            PadShape::Obround,
-                                        ] {
-                                            ui.selectable_value(&mut p.shape, t, format!("{t:?}"));
-                                        }
-                                    });
-                                xy(ui, &mut p.position);
-                                dim(ui, &mut p.width, 0.001);
-                                if p.shape == PadShape::Circle {
-                                    if (shape, width) != (p.shape, p.width) {
-                                        p.height = p.width;
-                                    }
-                                    ui.label("= W");
-                                } else {
-                                    dim(ui, &mut p.height, 0.001);
-                                }
-                                dim(ui, &mut p.drill, 0.);
-                                if drill != p.drill {
-                                    p.layer_mask = if p.drill > 0 { 3 } else { 1 };
-                                }
-                                ui.label(match p.layer_mask {
-                                    1 => "Top",
-                                    2 => "Bottom",
-                                    _ => "Multi",
-                                });
+                                pad_properties(ui,p,true);
                                 let details = &part.footprint.details;
                                 let linked = details.slots.iter().any(|s| s.pad == p.id)
                                     || details.copper.iter().any(|r| r.pad == Some(p.id));
@@ -937,7 +1176,7 @@ impl Editor {
                             }
                         }
                     });
-                if let Some(i) = remove {
+                if let Some(i) = remove {self.selected=usize::MAX;self.exact=false;
                     if sch {
                         part.symbol.pins.remove(i);
                     } else {
@@ -945,6 +1184,15 @@ impl Editor {
                     }
                 }
                 if self.locked{return}
+                if sch && ui.button("Add Pin").on_hover_text("Add a pin on the next free grid row and edit its properties").clicked(){
+                    let pins=&mut part.symbol.pins;
+                    let n=(1..).find(|n|!pins.iter().any(|p|p.number==n.to_string())).unwrap();
+                    let position=(0..).map(|i| Point::new(-mm(5.08),i*options.snap_step.max(1))).find(|at|!pins.iter().any(|p|p.position==*at)).unwrap();
+                    let mut pin=lib::pin(&n.to_string(),position);
+                    pin.lead=Some(Point::new(mm(2.54),0));
+                    self.selected=pins.len();pins.push(pin);
+                    self.pin=None;self.tool=ToolMode::Select;self.start=None;self.paused=false;
+                }
                 ui.collapsing(if sch { "Symbol artwork" } else { "Top overlay" }, |ui| {
                     if sch {
                         part.symbol.artwork.retain_mut(|s| {
@@ -988,7 +1236,18 @@ impl Editor {
         }
         let bodies = &mut part.symbol.import.as_mut().unwrap().bodies;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Place 3D Body").clicked() {
+            if ui.button("Place Extruded 3D Body").clicked()
+                || ui
+                    .menu_button("Place", |ui| {
+                        let add = ui.button("Extruded 3D Body").clicked();
+                        if add {
+                            ui.close();
+                        }
+                        add
+                    })
+                    .inner
+                    .unwrap_or(false)
+            {
                 bodies.push(lib::body());
             }
             ui.add(egui::Slider::new(&mut self.yaw, -180.0..=180.).text("Rotation"));
@@ -999,6 +1258,7 @@ impl Editor {
                 };
             }
         });
+        ui.weak("Z is standoff from the mounting face. Height is thickness above that base (mm).");
         let (r, painter) = ui.allocate_painter(vec2(ui.available_width(), 248.), Sense::drag());
         if r.dragged() {
             self.yaw = (self.yaw + r.drag_delta().x + 180.).rem_euclid(360.) - 180.;
@@ -1145,6 +1405,21 @@ impl Editor {
                 ui.colored_label(Color32::LIGHT_RED, e.to_string());
             }
         }
+        if let Ok(part) = &result
+            && let Some(model) = part.simulation_models().first()
+            && let Ok(def) = spice::definition(model)
+        {
+            ui.monospace(format!(
+                "{} · {} · {}",
+                model.source,
+                def.name,
+                def.terminals
+                    .iter()
+                    .map(|term| format!("{term} → {}", model.pin_hints[term]))
+                    .collect::<Vec<_>>()
+                    .join("   ")
+            ));
+        }
         ui.label("Check each assignment against the package drawing and data sheet.");
         egui::ScrollArea::vertical()
             .max_height(360.)
@@ -1197,6 +1472,192 @@ impl Editor {
                 });
             });
     }
+}
+// Click, double-click and drag all choose the nearest visible hotspot.
+// Coincident hidden pins remain accessible through the table.
+fn nearest_terminal(targets: &[Pos2], from: Pos2, hidden: impl Fn(usize) -> bool) -> Option<usize> {
+    targets
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.distance(from) < 14.)
+        .min_by(|(i, a), (j, b)| {
+            a.distance(from)
+                .total_cmp(&b.distance(from))
+                .then_with(|| hidden(*i).cmp(&hidden(*j)))
+        })
+        .map(|(i, _)| i)
+}
+fn increment(text: &str) -> String {
+    let prefix = text.trim_end_matches(|c: char| c.is_ascii_digit());
+    if let Ok(n) = text[prefix.len()..].parse::<u64>()
+        && let Some(next) = n.checked_add(1)
+    {
+        return format!("{prefix}{next:0width$}", width = text.len() - prefix.len());
+    }
+    if let Some(last) = text.chars().last()
+        && last.is_ascii_alphabetic()
+        && !matches!(last, 'Z' | 'z')
+    {
+        return format!("{}{}", &text[..text.len() - 1], (last as u8 + 1) as char);
+    }
+    format!("{text}1")
+}
+fn orient(ui: &mut egui::Ui, p: &mut eda_model::Pin) {
+    use egui::{Key, Modifiers};
+    let mut v = p
+        .lead
+        .filter(|_| p.valid_lead())
+        .unwrap_or(Point::new(mm(2.54), 0));
+    ui.input_mut(|i| {
+        if i.consume_key(Modifiers::SHIFT, Key::Space) {
+            v = Point::new(v.y, -v.x);
+        } else if i.consume_key(Modifiers::NONE, Key::Space) {
+            v = Point::new(-v.y, v.x);
+        } else if i.consume_key(Modifiers::NONE, Key::X) {
+            v.y = -v.y;
+        } else if i.consume_key(Modifiers::NONE, Key::Y) {
+            v.x = -v.x;
+        } else {
+            return;
+        }
+        p.lead = Some(v);
+    });
+}
+fn pin_properties(ui: &mut egui::Ui, p: &mut eda_model::Pin, metric: bool, position: bool) {
+    use ElectricalType::*;
+    if !position {
+        ui.label("Pin · Number, name, type, required, direction, length");
+    }
+    field(ui, &mut p.number, 44.);
+    field(ui, &mut p.name, 92.);
+    egui::ComboBox::from_id_salt(("type", p.id))
+        .selected_text(format!("{:?}", p.electrical_type))
+        .show_ui(ui, |ui| {
+            for t in [
+                Input,
+                Output,
+                Bidirectional,
+                Passive,
+                PowerInput,
+                PowerOutput,
+                OpenCollector,
+                OpenEmitter,
+                TriState,
+                NoConnect,
+                Free,
+                Unspecified,
+            ] {
+                ui.selectable_value(&mut p.electrical_type, t, format!("{t:?}"));
+            }
+        });
+    if position {
+        for n in [&mut p.position.x, &mut p.position.y] {
+            let mut x = symbol_library::display(*n, metric);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut x)
+                        .speed(if metric { 0.01 } else { 1. })
+                        .max_decimals(8)
+                        .suffix(symbol_library::units(metric)),
+                )
+                .changed()
+                && x.is_finite()
+                && x.abs() <= symbol_library::display(mm(1000.), metric)
+            {
+                *n = symbol_library::native(x, metric);
+            }
+        }
+    }
+    ui.checkbox(&mut p.required, "");
+
+    let v = p
+        .lead
+        .filter(|_| p.valid_lead())
+        .unwrap_or(Point::new(mm(2.54), 0));
+    let mut direction = if v.x > 0 {
+        0
+    } else if v.y > 0 {
+        1
+    } else if v.x < 0 {
+        2
+    } else {
+        3
+    };
+    let dirs = ["Right", "Up", "Left", "Down"];
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(("lead", p.id))
+        .width(64.)
+        .selected_text(if p.lead.is_none() {
+            "Auto"
+        } else {
+            dirs[direction]
+        })
+        .show_ui(ui, |ui| {
+            for (i, label) in dirs.into_iter().enumerate() {
+                changed |= ui.selectable_value(&mut direction, i, label).clicked();
+            }
+        });
+    let mut size = symbol_library::display(v.x.abs().max(v.y.abs()), metric);
+    if ui
+        .add(
+            egui::DragValue::new(&mut size)
+                .speed(if metric { 0.01 } else { 1. })
+                .max_decimals(8)
+                .suffix(symbol_library::units(metric)),
+        )
+        .changed()
+        || changed
+    {
+        let n = symbol_library::native(size, metric).clamp(1, mm(1000.));
+        p.lead = Some(
+            [
+                Point::new(n, 0),
+                Point::new(0, n),
+                Point::new(-n, 0),
+                Point::new(0, -n),
+            ][direction],
+        );
+    }
+}
+fn pad_properties(ui: &mut egui::Ui, p: &mut eda_model::FootprintPad, position: bool) {
+    if !position {
+        ui.label("Pad · Number, shape, width, height, drill (mm)");
+    }
+    let (shape, width, drill) = (p.shape, p.width, p.drill);
+    field(ui, &mut p.number, 40.);
+    egui::ComboBox::from_id_salt(("shape", p.id))
+        .selected_text(format!("{:?}", p.shape))
+        .show_ui(ui, |ui| {
+            for t in [
+                PadShape::Circle,
+                PadShape::Rectangle,
+                PadShape::RoundedRectangle,
+                PadShape::Obround,
+            ] {
+                ui.selectable_value(&mut p.shape, t, format!("{t:?}"));
+            }
+        });
+    if position {
+        xy(ui, &mut p.position);
+    }
+    dim(ui, &mut p.width, 0.001);
+    if p.shape == PadShape::Circle {
+        if (shape, width) != (p.shape, p.width) {
+            p.height = p.width;
+        }
+        ui.label("= W");
+    } else {
+        dim(ui, &mut p.height, 0.001);
+    }
+    dim(ui, &mut p.drill, 0.);
+    if drill != p.drill {
+        p.layer_mask = if p.drill > 0 { 3 } else { 1 };
+    }
+    ui.label(match p.layer_mask {
+        1 => "Top",
+        2 => "Bottom",
+        _ => "Multi",
+    });
 }
 fn append_pin_label(text: &mut String, p: &eda_model::Pin) {
     if !text.is_empty() {
@@ -1289,6 +1750,7 @@ impl DesktopApp {
         let modal = surface::dialog(ctx, "custom_component");
         modal.show(ctx,|ui|{
             ui.set_width((ctx.content_rect().width()-50.).clamp(300.,900.));
+            let escape=!e.had_focus && !e.gesture() && e.general.is_none() && !ctx.egui_wants_keyboard_input() && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape));
             let before=e.draft.clone();
             let stacks=(e.undo.len(),e.redo.len());
             let height=(ctx.content_rect().height()-165.).clamp(180.,540.);
@@ -1308,11 +1770,14 @@ impl DesktopApp {
             }
             ui.separator();
             if !e.message.is_empty(){ui.label(&e.message);}
+            if e.previous.is_some() && e.initial.part.symbol.pins.iter().zip(&e.draft.part.symbol.pins).any(|(a,b)|a.electrical_type!=b.electrical_type || a.required!=b.required){
+                ui.colored_label(Color32::ORANGE,"Saving updates electrical rules for every placed instance. Review ERC after saving.");
+            }
             if e.discard{
                 ui.horizontal(|ui|{
                     ui.label("Discard unsaved component edits?");
                     if ui.button("Discard").clicked(){close=true;}
-                    if ui.button("Keep Editing").clicked(){e.discard=false;}
+                    if ui.button("Keep Editing").clicked() || escape{e.discard=false;}
                 });
             }else{
                 ui.horizontal_wrapped(|ui|{
@@ -1336,12 +1801,7 @@ impl DesktopApp {
                     }
                     let tip="Start an independent draft with new identifiers";
                     if ui.button("Save as Copy").on_hover_text(tip).clicked(){
-                        lib::duplicate(&mut e.draft.part);e.opened=self.revision;
-                        e.previous=None;e.all_pins=false;e.selected=usize::MAX;e.reset_tool();
-                        e.draft.part.symbol.name.push_str(" Copy");
-                        e.draft.part.footprint.name.push_str(" Copy");
-                        e.undo.clear();e.redo.clear();
-                        e.message="Independent draft · Save to Project when ready".into();
+                        e.make_copy(self.revision);
                     }
                     if ui.button("Export Part…").clicked(){
                         e.message=match e.build().and_then(|p|Ok(serde_json::to_vec_pretty(&p)?)){
@@ -1349,12 +1809,23 @@ impl DesktopApp {
                             Err(err)=>err.to_string()
                         };
                     }
-                    if ui.button("Cancel").clicked(){
+                    if ui.button("Check Component").clicked(){
+                        e.message=match e.build().and_then(|part|{
+                            ensure!(!stale && (e.opened.is_none() || e.opened==self.revision),"Component changed. Reopen the component or save a copy.");
+                            if let Some(state)=self.state.as_ref(){lib::check_save(state,&part,e.previous.as_deref())?;}
+                            Ok(())
+                        }){
+                            Err(err)=>format!("{err:#}"),
+                            Ok(())=>"Component rules passed · Review Pin Mapping before saving".into()
+                        };
+                    }
+                    if ui.button("Cancel").clicked() || escape{
                         if e.draft==e.initial{close=true;}else{e.discard=true;}
                     }
                 });
             }
         });
+        e.had_focus = ctx.egui_wants_keyboard_input();
         if !close {
             self.component_editor = Some(e);
         }
@@ -1364,6 +1835,99 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn low_zoom_pad_pick_prefers_exact_center_over_earlier_nearby_pad() {
+        let pads = [Pos2::new(12., 24.), Pos2::new(20., 24.)];
+        assert_eq!(nearest_terminal(&pads, pads[1], |_| false), Some(1));
+        assert_eq!(
+            nearest_terminal(&pads, Pos2::new(17., 24.), |_| false),
+            Some(1)
+        );
+        assert_eq!(
+            nearest_terminal(&pads, Pos2::new(12., 40.), |_| false),
+            None
+        );
+        assert_eq!(
+            nearest_terminal(&[pads[0]; 2], pads[0], |i| i == 0),
+            Some(1)
+        );
+    }
+    #[test]
+    fn keyboard_places_a_rotated_pin_and_cancels_repeat() {
+        use egui::{Event, Key, Modifiers};
+        let mut e = Editor::new();
+        let ctx = egui::Context::default();
+        let run = |e: &mut Editor, keys: Vec<Key>| {
+            let mut events = vec![Event::PointerMoved(Pos2::new(400., 180.))];
+            events.extend(keys.into_iter().map(|key| Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }));
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(920., 700.))),
+                    ..Default::default()
+                },
+                |ui| e.canvas(ui, false),
+            )
+            .textures_delta
+            .clear();
+        };
+        run(&mut e, vec![]);
+        run(&mut e, vec![Key::P, Key::P]);
+        run(&mut e, vec![Key::Space]);
+        assert_eq!(e.pin.as_ref().unwrap().lead, Some(Point::new(0, mm(2.54))));
+        run(&mut e, vec![Key::Tab]);
+        assert!(e.paused);
+        run(&mut e, vec![Key::Enter]);
+        assert_eq!(e.draft.part.symbol.pins.len(), 2);
+        e.paused = false;
+        run(&mut e, vec![Key::X, Key::Enter]);
+        assert_eq!(
+            e.draft.part.symbol.pins[2].lead,
+            Some(Point::new(0, -mm(2.54)))
+        );
+        assert_eq!(e.pin.as_ref().unwrap().number, "4");
+        run(&mut e, vec![Key::Escape]);
+        assert!(e.pin.is_none());
+    }
+    #[test]
+    fn terminal_templates_and_copy_keep_models_independent() {
+        let mut e = Editor::new();
+        e.prepare_terminal();
+        let mut pin = e.pin.take().unwrap();
+        assert_eq!(pin.number, "3");
+        assert_eq!(increment("A09"), "A10");
+        pin.number = "A3".into();
+        pin.position = Point::new(0, mm(3.));
+        pin.lead = Some(Point::new(0, mm(-2.)));
+        e.draft.part.symbol.pins.push(pin);
+        e.tab = 1;
+        e.prepare_terminal();
+        let mut pad = e.pad.take().unwrap();
+        assert_eq!(pad.number, "A3");
+        assert_eq!(pad.width, e.draft.part.footprint.pads[1].width);
+        pad.position = Point::new(0, mm(2.2));
+        e.draft.part.footprint.pads.insert(0, pad);
+        e.draft.source =
+            ".subckt DIV HIGH MID LOW\nR1 HIGH MID 3k\nR2 MID LOW 1k\n.ends DIV".into();
+        e.draft.mapping = "1 A3 2".into();
+        let original = e.build().unwrap();
+        let mut copy = Editor::edit(original.clone());
+        copy.make_copy(None);
+        let part = copy.build().unwrap();
+        assert_ne!(part.symbol.id, original.symbol.id);
+        assert_eq!(part.simulation_models(), original.simulation_models());
+        assert_eq!(copy.draft.mapping, "1 A3 2");
+        copy.draft.mapping = "1 1 2".into();
+        assert!(copy.build().is_err());
+        copy.draft.source.clear();
+        assert!(copy.build().unwrap().simulation_models().is_empty());
+    }
     #[test]
     fn symbol_library_hotkeys_and_hidden_selection() {
         use egui::{Event, Key, Modifiers};
