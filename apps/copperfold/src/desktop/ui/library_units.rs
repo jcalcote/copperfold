@@ -228,10 +228,18 @@ impl DesktopApp {
                 });
                 ui.collapsing("Symbol strokes", |ui| {
                     let mut remove = None;
+                    colors::joined_controls(ui, current);
                     for (i, stroke) in current.artwork.iter_mut().enumerate() {
                         ui.push_id(stroke.id, |ui| {
                             ui.collapsing(format!("Stroke {}", i + 1), |ui| {
+                                let before = (stroke.ink, stroke.filled);
                                 colors::graphic(ui, stroke);
+                                if stroke.ink.frame_fill {
+                                    return;
+                                }
+                                if before != (stroke.ink, stroke.filled) {
+                                    stroke.ink.local = true;
+                                }
                                 for p in &mut stroke.vertices {
                                     point_edit(ui, "Vertex", p);
                                 }

@@ -17,3 +17,7 @@ the lowest colored wire ID wins deterministically. After a split each fragment
 uses its surviving anchors. A net without a wire has no anchor. Transfer color
 to PCB nets through a reviewable ECO without changing electrical identity.
 Visibility stays local to each editor. See [behavior and sources](../specs/schematic-colors.md).
+
+## Forward transfer qualification · 2026-12-22
+
+[U04 references](../specs/retro-u04-styles.md). Keep comparison and generation choices with the project. Both default on to retain existing projects' behavior. When either is disabled, an unrelated electrical change must not silently transfer a new color or erase an existing board color. Color visibility is a display choice. Printed schematic artwork uses persistent object styling and excludes temporary net highlighting. Copperfold retains ordinary undo for net color edits. AD's individual net visibility, reverse transfer, additional patterns and target types remain DC-183–186.

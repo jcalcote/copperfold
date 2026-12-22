@@ -2245,3 +2245,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Moved 12 child objects via a port. Reopened all four ports at the common delta and compared root coordinates, compiled pins and board bytes. Separate same-name T exercise confirmed one bridge when lifted, no bridge sliding and blocked physical merger. MCP rejected cross-sheet, locked, stale and unsupported transforms.
 - Interaction. Linux X11 S and X selection menus, Active Bar Move offset, Shift-box, G/Shift+G, Ctrl+Space, Escape, Ctrl+A port pickup and Ctrl+S. Baseline showed red conflict on both circuits and recovery by retreat. Unverified variants are recorded separately.
+
+## 2026-12-22 · U04 appearance and forward net colors
+
+[Public sources and design decisions](retro-u04-styles.md) · [Linux X11 evidence](../verification/retro-u04-styles.md).
+
+- Design result. Two Power IO nets transferred with unchanged board geometry, ERC, DRC, BOM, Gerbers and drill files. KiCad background recovery and inferred frame normalization touched separate graphics. Reopened without additional proposed fills.
+- Interaction. View → Set Net Colors, repeated pickup, Escape, F5, hidden prompt, Project Options comparison and generation combinations, Design → Update PCB Document, Validate, Execute, Save All and reopen. Tools recovery with ZIP and directory paths. Normalization preview and filtered selection warning, apply, Undo and Redo. Per-net visibility and reverse transfer remain open.

@@ -396,6 +396,8 @@ pub enum Command {
         enabled: bool,
     },
     SetProjectOptions {
+        #[serde(default)]
+        net_colors: Option<crate::appearance::NetColorOptions>,
         parameters: Option<Vec<eda_model::parameters::Parameter>>,
         modes: std::collections::BTreeMap<String, crate::reporting::ReportMode>,
     },
@@ -1853,6 +1855,7 @@ impl Engine {
         }
         if documents.contains(&next.schematic.id) {
             crate::channels::check_references(Some(&self.state.schematic), &next.schematic)?;
+            crate::appearance::prune_anchors(&mut next);
         }
         if next.pcb.board != self.state.pcb.board
             && !crate::board_shape::valid_cuts(&next.pcb.board)
@@ -3794,8 +3797,15 @@ fn apply_with_binding(
             crate::reporting::set_waiver(state, key, reason, enabled)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
-        Command::SetProjectOptions { parameters, modes } => {
+        Command::SetProjectOptions {
+            parameters,
+            modes,
+            net_colors,
+        } => {
             let mut next = state.manifest.clone();
+            if let Some(options) = net_colors {
+                options.store(&mut next);
+            }
             if let Some(rows) = parameters {
                 next.set_parameters(&rows)
                     .map_err(EngineError::InvalidParameters)?;

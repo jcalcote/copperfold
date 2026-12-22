@@ -134,3 +134,13 @@ CF_LIBREPCB=/path/to/local/collection cargo test -p copperfold preview_librepcb 
 The first rendering test removes known backgrounds in memory and compares
 the proposed primitive with the source. Both rendering tests tessellate the
 previews and check mesh indices and finite positions. [Results](workflow-matrix.md#2026-12-15--mixed-library-symbol-normalization)
+
+## U04 · Forward color transfer and recovery
+
+[Public sources and audit decisions](retro-u04-styles.md) checked 2026-12-22. Use **Project → Project Options → Comparator → Compare net colors** and **ECO Generation → Generate net color changes**. Both must be enabled to send schematic colors to the board. Save All persists these project settings. Both default on. F5 remains a visibility control. On the schematic, **View → Show Net Color Override** and **Preferences → Schematic → Graphical Editing** control the same display setting. Use **View Configuration** on the PCB. The connection lines retain their colors when overrides on routed features are hidden.
+
+Explicit object styles print independently of editor net highlighting. Color edits support Undo in Copperfold. All transferred net overrides are displayed together. AD's per-net display choice, PCB color editing, reverse synchronization, patterns and additional targets are tracked in DC-183 through DC-186. A wire between sheet symbols can carry a color in Copperfold without a separate label if its compiled identity resolves unambiguously.
+
+A change of recovery source invalidates the previous scan. Review exclusions before applying. Ambiguous embedded symbol definitions cannot authorize recovery. Use the shared outline controls for a filled frame composed of multiple strokes. Preserve its original stroke IDs. Render the common fill before inner graphics, including other background fills. Read-only inspection must leave the committed artwork unchanged.
+
+When comparison or ECO generation excludes color changes, the ECO dialog identifies that exclusion. An empty list in that state cannot be taken as proof that board and schematic colors match.

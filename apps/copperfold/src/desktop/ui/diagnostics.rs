@@ -610,6 +610,7 @@ impl DesktopApp {
                         "Connection Matrix",
                         "Parameters",
                         "Comparator",
+                        "ECO Generation",
                     ]
                     .into_iter()
                     .enumerate()
@@ -640,7 +641,12 @@ impl DesktopApp {
                         .clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
-                if self.diagnostics.page == 3 {
+                if self.diagnostics.page == 4 {
+                    ui.checkbox(&mut draft.net_colors.generate, "Generate net color changes");
+                    ui.label("Net colors transfer only when comparison and ECO generation are both enabled.");
+                } else if self.diagnostics.page == 3 {
+                    ui.checkbox(&mut draft.net_colors.compare, "Compare net colors");
+                    ui.separator();
                     if let Err(e) = self.comparator.ui(ui, &self.client.record.manifest_path) {
                         draft.error = format!("Cannot save comparator · {e:#}");
                     }
@@ -653,7 +659,7 @@ impl DesktopApp {
                 }
                 ui.separator();
                 ui.small(
-                    "OK applies parameters and ERC together. Save the project to persist them.",
+                    "OK applies parameters, ERC and net color options together. Save the project to persist them.",
                 );
             });
         draft.grid.properties(ctx);
@@ -664,8 +670,12 @@ impl DesktopApp {
         } else if apply {
             let parameters = draft.grid.rows.clone();
             let modes = draft.modes.clone();
-            if (!pending && modes.is_empty())
+            let net_colors = (draft.net_colors
+                != eda_engine::appearance::NetColorOptions::read(&state.manifest))
+            .then_some(draft.net_colors);
+            if (!pending && modes.is_empty() && net_colors.is_none())
                 || self.execute_result(Command::SetProjectOptions {
+                    net_colors,
                     parameters: pending.then_some(parameters),
                     modes,
                 })

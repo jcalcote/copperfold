@@ -2739,6 +2739,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
         ui.checkbox(&mut self.view_connections, "Connection lines");
+        let mut show = !self.colors.hide_board;
+        if ui.checkbox(&mut show, "Show Net Color Override").changed() {
+            self.colors.hide_board = !show;
+        }
         ui.checkbox(
             &mut self.pcb_ui.pickup.all_lines,
             "All Connections in Single Layer Mode",
@@ -9540,7 +9544,8 @@ fn draw_schematic(
 struct PcbViewOptions<'a> {
     swatches: &'a HashMap<u64, Color32>,
     inner: u64,
-    colors: Option<&'a HashMap<Id, Color32>>,
+    colors: &'a HashMap<Id, Color32>,
+    hide_colors: bool,
     dim: u8,
     probes: Option<eda_engine::testpoints::Stage>,
     variant: Option<Id>,
@@ -9563,7 +9568,10 @@ impl PcbViewOptions<'_> {
         self.inner | u64::from(self.top) | (u64::from(self.bottom) << 1)
     }
     fn override_color(self, net: Id) -> Option<Color32> {
-        self.colors?.get(&net).copied()
+        if self.hide_colors {
+            return None;
+        }
+        self.colors.get(&net).copied()
     }
     fn net_color(self, layer: Layer, net: Option<Id>) -> Color32 {
         let normal = net
@@ -9611,7 +9619,9 @@ fn draw_pcb(
                 Stroke::new(
                     1.0,
                     options
-                        .override_color(*net)
+                        .colors
+                        .get(net)
+                        .copied()
                         .unwrap_or(Color32::from_rgb(180, 180, 90)),
                 ),
             );

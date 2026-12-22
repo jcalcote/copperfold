@@ -42,6 +42,63 @@ pub enum Edit {
     ClearNets,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetColorOptions {
+    pub compare: bool,
+    pub generate: bool,
+}
+
+impl NetColorOptions {
+    const SECTION: &'static str = "extension.net_colors";
+    const OFF: &'static str = r#""false""#;
+    pub fn read(m: &eda_model::Manifest) -> Self {
+        let enabled = |key: &str| {
+            m.extensions
+                .get(Self::SECTION)
+                .and_then(|s| s.get(key))
+                .is_none_or(|v| v != Self::OFF)
+        };
+        Self {
+            compare: enabled("compare"),
+            generate: enabled("generate"),
+        }
+    }
+
+    pub(crate) fn store(self, m: &mut eda_model::Manifest) {
+        let values = m.extensions.entry(Self::SECTION.into()).or_default();
+        for (key, enabled) in [("compare", self.compare), ("generate", self.generate)] {
+            if enabled {
+                values.remove(key);
+            } else {
+                values.insert(key.into(), Self::OFF.into());
+            }
+        }
+        if values.is_empty() {
+            m.extensions.remove(Self::SECTION);
+        }
+    }
+}
+
+pub(crate) fn prune_anchors(s: &mut ProjectState) {
+    if !s
+        .schematic
+        .sheets
+        .iter()
+        .any(|sheet| !sheet.net_colors.is_empty())
+    {
+        return;
+    }
+    let wires: HashSet<_> = crate::channels::expanded(s)
+        .schematic
+        .wires
+        .iter()
+        .map(|w| w.id)
+        .collect();
+    for sheet in &mut s.schematic.sheets {
+        sheet.net_colors.retain(|id, _| wires.contains(id));
+    }
+}
+
 pub(crate) fn net_color(s: &ProjectState, n: &CompiledNet) -> Option<Rgb> {
     let colors = &s
         .schematic
@@ -119,16 +176,8 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
                 if !filled && (ink.background || ink.fill.is_some()) {
                     return Err(EngineError::InvalidGeometry);
                 }
-                for i in frame.sides {
-                    let g = &mut symbol.artwork[i];
-                    g.ink = SymbolInk {
-                        local: true,
-                        frame_fill: filled,
-                        source_hollow: g.ink.source_hollow,
-                        ..ink
-                    };
-                    objects.push(g.id);
-                }
+                frame.set_style(symbol, ink, filled);
+                objects.extend(frame.sides.iter().map(|&i| symbol.artwork[i].id));
                 (symbol_id, lib)
             }
             Edit::Graphic { id, ink, filled } => {
@@ -211,65 +260,112 @@ pub(crate) fn apply(s: &mut ProjectState, edits: Vec<Edit>) -> Result<ApplyEffec
 /// Re-read an explicitly chosen local KiCad package or project. Never replace
 /// geometry or guess a fill from closed outlines in the native library.
 pub fn recover(s: &ProjectState, source: &str) -> anyhow::Result<Vec<Edit>> {
+    Ok(recovery_review(s, source)?.edits)
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub struct RecoveryReview {
+    pub edits: Vec<Edit>,
+    pub skipped: Vec<String>,
+}
+pub fn recovery_review(s: &ProjectState, source: &str) -> anyhow::Result<RecoveryReview> {
     let provider = crate::library::open_source("kicad", source)?;
-    let mut edits = Vec::new();
+    let mut report = RecoveryReview::default();
+    let mut seen = HashSet::new();
+    let duplicate: HashSet<_> = s
+        .symbols
+        .symbols
+        .iter()
+        .flat_map(|sym| &sym.artwork)
+        .filter_map(|g| (!seen.insert(g.id)).then_some(g.id))
+        .collect();
     for symbol in &s.symbols.symbols {
-        if resistor(symbol) {
-            continue;
-        }
         let Some(origin) = symbol.import.as_ref().filter(|o| o.provider == "kicad") else {
             continue;
         };
+        let mut skip = |reason: &str| report.skipped.push(format!("{} · {reason}", symbol.name));
+        if resistor(symbol) {
+            skip("Resistor excluded");
+            continue;
+        }
         let Ok(part) = provider.resolve(&origin.device_key) else {
+            skip("Source definition unavailable");
             continue;
         };
-        let Some(fresh) = std::iter::once(&part.symbol)
+        let mut units = std::iter::once(&part.symbol)
             .chain(&part.other_units)
-            .find(|x| {
-                x.id == symbol.id
-                    && x.import
-                        .as_ref()
-                        .is_some_and(|v| v.revision == origin.revision)
-            })
-        else {
+            .filter(|x| x.id == symbol.id);
+        let Some(fresh) = units.next() else {
+            skip("Symbol identity changed");
             continue;
         };
-        for old in &symbol.artwork {
-            if old.filled || !old.ink.is_default() {
+        if units.next().is_some()
+            || !fresh.import.as_ref().is_some_and(|v| {
+                v.provider == origin.provider
+                    && v.device_key == origin.device_key
+                    && v.revision == origin.revision
+            })
+        {
+            skip("Conflicting source identity or revision");
+            continue;
+        }
+        let mut graphics = HashSet::new();
+        if fresh.artwork.iter().any(|g| !graphics.insert(g.id)) {
+            skip("Ambiguous source graphics");
+            continue;
+        }
+        let before = report.edits.len();
+        let mut mismatch = false;
+        for g in fresh
+            .artwork
+            .iter()
+            .filter(|g| g.filled && g.ink.background)
+        {
+            let Some(old) = symbol.artwork.iter().find(|a| a.id == g.id) else {
+                mismatch = true;
+                continue;
+            };
+            if duplicate.contains(&g.id)
+                || !same_contour(old, g)
+                || crate::library::check_fill(&g.vertices).is_err()
+            {
+                mismatch = true;
                 continue;
             }
-            if let Some(g) = fresh
-                .artwork
-                .iter()
-                .find(|g| g.id == old.id && same_contour(old, g) && g.ink.background)
-            {
-                edits.push(Edit::Graphic {
-                    id: old.id,
+            if !old.filled && old.ink.is_default() {
+                report.edits.push(Edit::Graphic {
+                    id: g.id,
                     ink: g.ink,
                     filled: true,
                 });
             }
         }
+        if mismatch {
+            skip("Missing, ambiguous or changed outline skipped");
+        } else if report.edits.len() == before {
+            skip("Already styled or no source background");
+        }
     }
-    Ok(edits)
+    Ok(report)
 }
 
-pub fn wire_for_hit(
+/// Multiple nearby objects are safe only if they resolve to the same net.
+pub fn unique_wire_for_hits(
     s: &ProjectState,
-    drawing: Option<Id>,
+    drawings: &HashSet<Id>,
     pin: impl Fn(&connectivity::CompiledPin) -> bool,
 ) -> Option<Id> {
     let full = crate::channels::expanded(s);
     let wires: HashSet<_> = full.schematic.wires.iter().map(|w| w.id).collect();
-    connectivity::compile(&full)
-        .into_iter()
-        .find(|n| match drawing {
-            Some(id) => n.drawing_ids.contains(&id),
-            None => n.pins.iter().filter(|p| !p.hidden).any(&pin),
-        })?
-        .drawing_ids
-        .into_iter()
-        .find(|id| wires.contains(id))
+    let mut nets = connectivity::compile(&full).into_iter().filter(|n| {
+        n.drawing_ids.iter().any(|id| drawings.contains(id))
+            || n.pins.iter().filter(|p| !p.hidden).any(&pin)
+    });
+    let net = nets.next()?;
+    if nets.next().is_some() || !drawings.iter().all(|id| net.drawing_ids.contains(id)) {
+        return None;
+    }
+    net.drawing_ids.into_iter().find(|id| wires.contains(id))
 }
 
 /// Trace a perimeter from exact stroke endpoints. Bounds only eliminate
@@ -370,7 +466,39 @@ pub fn body_frame(symbol: &Symbol) -> Option<Frame> {
     Some(Frame { sides, corners })
 }
 
+/// A joined display contour is first in the artwork and must precede
+/// background detail even when its own paint mode is Solid ink.
+pub fn paint_order(symbol: &Symbol) -> impl Iterator<Item = &SymbolStroke> {
+    let behind = |g: &SymbolStroke| g.ink.background || (g.filled && g.ink.frame_fill);
+    symbol
+        .artwork
+        .iter()
+        .filter(move |g| behind(g))
+        .chain(symbol.artwork.iter().filter(move |g| !behind(g)))
+}
+
 impl Frame {
+    pub fn set_style(&self, symbol: &mut Symbol, ink: SymbolInk, filled: bool) {
+        for &i in &self.sides {
+            let g = &mut symbol.artwork[i];
+            g.ink = SymbolInk {
+                local: true,
+                frame_fill: filled,
+                source_hollow: g.ink.source_hollow,
+                ..ink
+            };
+        }
+    }
+
+    /// Paint the shared interior before detail even for Solid ink.
+    /// The library retains the original order and individual graphics.
+    pub fn joined_for_display(&self, symbol: &Symbol) -> Symbol {
+        let mut result = self.joined(symbol);
+        result.artwork[..=self.sides[0]].rotate_right(1);
+        result.artwork[0].ink.frame_fill = result.artwork[0].filled;
+        result
+    }
+
     pub fn rectangle(&self) -> bool {
         self.corners.len() == 4
             && self
@@ -460,13 +588,18 @@ pub fn body_candidate(symbol: &Symbol) -> Result<BodyCandidate, &'static str> {
         if g.ink.frame_fill {
             return Err("Body already filled");
         }
-        if !g.ink.is_default() {
+        if !(SymbolInk {
+            source_hollow: false,
+            ..g.ink
+        })
+        .is_default()
+        {
             return Err("Project styling preserved");
         }
         return Ok(BodyCandidate {
             index,
             frame: true,
-            review_only: !frame.rectangle(),
+            review_only: g.ink.source_hollow || !frame.rectangle(),
         });
     }
     let index = found.ok_or("No single closed rectangle")?;

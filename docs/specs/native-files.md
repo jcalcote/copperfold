@@ -418,3 +418,7 @@ path back to the source directory.
 ### STEP overrides · 2026-12-22
 
 [T08](retro-t08-mechanical.md) retains the source alongside a PCB STEP override in the existing footprint details JSON, field 7. Optional `step_before_override` identifies an inherited fallback or holds the original embedded model and placement. The effective `step` remains readable without that metadata. Without a recorded override, Revert must preserve the current model. Older writers may drop the recovery information. An independent library copy starts its own override history.
+
+## U04 net color transfer settings · 2026-12-22
+
+The optional manifest section `[extension.net_colors]` stores `compare` and `generate`. An omitted setting is enabled for compatibility. The string `"false"` disables the corresponding step. Only when both steps are enabled can a forward ECO transfer or clear a stored net color. Toggling visibility in a view leaves the manifest unchanged. See [schematic colors](schematic-colors.md).

@@ -34,6 +34,7 @@ pub(super) struct Preferences {
     pub routing: interactive::Options,
     pub route_favorites: Vec<[String; 3]>,
     pub palette: Palette,
+    pub hide_sheet_colors: bool,
     pub reset_designators_on_paste: bool,
     pub numeric_unit_suffix: bool,
     pub clipboard_reference: bool,
@@ -80,6 +81,7 @@ impl Default for Preferences {
             route_favorites: vec![],
             routing: Default::default(),
             palette: Palette::default(),
+            hide_sheet_colors: false,
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,
             clipboard_reference: false,
@@ -556,6 +558,7 @@ impl Preferences {
                 self.drag_orthogonal = defaults.drag_orthogonal;
                 self.always_drag = defaults.always_drag;
                 self.iec_symbols = defaults.iec_symbols;
+                self.hide_sheet_colors = false;
             }
             PreferencePage::Routing => self.pin_swapping = true,
             PreferencePage::Wiring => {
@@ -697,6 +700,8 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                 }
                             } else if dialog.page == PreferencePage::Graphical {
                                 ui.heading("Graphical Editing");
+                                let mut show = !draft.hide_sheet_colors;
+                                if ui.checkbox(&mut show,"Show Net Color Override").changed() { draft.hide_sheet_colors = !show; }
                                 ui.label("Generic symbol mode");
                                 ui.horizontal(|ui|{
                                     ui.radio_value(&mut draft.iec_symbols,false,"ANSI · zigzag resistors");

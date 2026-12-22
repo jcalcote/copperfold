@@ -331,6 +331,7 @@ impl Grid {
 }
 
 pub(super) struct Draft {
+    pub net_colors: eda_engine::appearance::NetColorOptions,
     pub manifest: eda_model::Manifest,
     pub modes: std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>,
     pub selected: BTreeSet<usize>,
@@ -347,6 +348,7 @@ impl Draft {
         Self {
             revision,
             manifest: manifest.clone(),
+            net_colors: eda_engine::appearance::NetColorOptions::read(manifest),
             modes: Default::default(),
             selected: Default::default(),
             anchor: 0,

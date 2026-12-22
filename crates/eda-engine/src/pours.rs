@@ -38,6 +38,17 @@ impl Island {
             .collect()
     }
 }
+// Revision and display colors are not inputs to copper generation. Align
+// only those fields in the private key, then compare the entire board so
+// new geometry fields automatically participate in invalidation.
+fn same_pour_inputs(key: &mut eda_model::Pcb, pcb: &eda_model::Pcb) -> bool {
+    key.revision = pcb.revision;
+    for (cached, current) in key.nets.iter_mut().zip(&pcb.nets) {
+        cached.color = current.color;
+    }
+    key == pcb
+}
+
 struct Cache {
     pcb: eda_model::Pcb,
     parts: eda_model::FootprintLibrary,
@@ -65,8 +76,8 @@ impl PreparedFill {
         }
     }
 
-    pub fn install(self, current: &ProjectState) -> bool {
-        if self.pcb != current.pcb || self.parts != current.footprints {
+    pub fn install(mut self, current: &ProjectState) -> bool {
+        if !same_pour_inputs(&mut self.pcb, &current.pcb) || self.parts != current.footprints {
             return false;
         }
         LAST.with(|slot| {
@@ -87,8 +98,8 @@ pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
     }
     LAST.with(|c| {
         let mut slot = c.borrow_mut();
-        if let Some(hit) = slot.as_ref()
-            && hit.pcb == s.pcb
+        if let Some(hit) = slot.as_mut()
+            && same_pour_inputs(&mut hit.pcb, &s.pcb)
             && hit.parts == s.footprints
         {
             return hit.result.clone();

@@ -32,7 +32,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     } else {
         sheets.sort_by_key(|p| p.file.is_some());
     }
-    let colors = crate::appearance::resolved(s);
+
     // Hash-set iteration order must not change previews or manufacturing outputs.
     let mut dots = crate::connectivity::schematic_junctions(s);
     dots.extend(sch.junctions.iter().map(|j| (j.sheet_id, j.position)));
@@ -91,12 +91,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             );
         }
         for wire in sch.wires.iter().filter(|w| w.sheet_id == sheet.id) {
-            let color = colors
-                .get(&wire.id)
-                .copied()
-                .or(wire.color)
-                .map(rgb)
-                .unwrap_or_else(|| NET.into());
+            let color = wire.color.map(rgb).unwrap_or_else(|| NET.into());
             p.path(
                 &wire.vertices.iter().copied().map(xy).collect::<Vec<_>>(),
                 &color,
@@ -462,12 +457,13 @@ impl Page {
             && sym.pins.len() == 2
             && (crate::appearance::resistor(sym)
                 || crate::appearance::resistor_reference(&c.designator));
+        let pin_ink = local.map(|v| rgb(v.pins)).unwrap_or_else(|| INK.into());
         if resistor {
             let [a, b] = [at(sym.pins[0].position), at(sym.pins[1].position)];
             let (u, v) = (b[0] - a[0], b[1] - a[1]);
             let len = u.hypot(v).max(0.001);
             let map = |t: f64, d: f64| [a[0] + t * u - v * d / len, a[1] + t * v + u * d / len];
-            let mut pts = vec![a, map(0.25, 0.)];
+            let mut pts = vec![map(0.25, 0.)];
             if iec {
                 pts.extend([
                     map(0.25, 1.),
@@ -487,26 +483,46 @@ impl Page {
                     ));
                 }
             }
-            pts.extend([map(0.75, 0.), b]);
+            pts.push(map(0.75, 0.));
+            self.line(a, map(0.25, 0.), &pin_ink, 0.17);
+            self.line(b, map(0.75, 0.), &pin_ink, 0.17);
             self.path(&pts, &ink, 0.25, "none");
         } else if generated {
             self.rect([x, y], [x1 - x, y1 - y], &ink, &fill);
         }
-        for g in &sym.artwork {
-            let stroke = g.ink.line.map(rgb).unwrap_or_else(|| ink.clone());
-            let body = g.ink.fill.map(rgb).unwrap_or_else(|| {
-                if g.ink.background {
-                    fill.clone()
-                } else if g.filled {
-                    stroke.clone()
-                } else {
-                    "none".into()
-                }
-            });
+        let joined = crate::appearance::body_frame(sym)
+            .filter(|f| sym.artwork[f.sides[0]].ink.frame_fill)
+            .map(|f| f.joined_for_display(sym));
+        for g in crate::appearance::paint_order(joined.as_ref().unwrap_or(sym)) {
+            let pin = matches!(g.vertices.as_slice(),[start,_] if sym.pins.iter().any(|x| !x.hidden && x.position == *start));
+            let stroke = local
+                .map(|v| if pin { v.pins } else { v.lines })
+                .or(g.ink.line)
+                .map(rgb)
+                .unwrap_or_else(|| if pin { pin_ink.clone() } else { ink.clone() });
+            let body = if !g.filled {
+                "none".into()
+            } else if g.ink.background || g.ink.fill.is_some() {
+                local
+                    .map(|v| v.fill)
+                    .or(g.ink.fill)
+                    .map(rgb)
+                    .unwrap_or_else(|| fill.clone())
+            } else {
+                stroke.clone()
+            };
+            let mut vertices = g.vertices.clone();
+            if g.filled && vertices.first() != vertices.last() {
+                vertices.push(vertices[0]);
+            }
             self.path(
-                &g.vertices.iter().copied().map(at).collect::<Vec<_>>(),
+                &vertices.into_iter().map(at).collect::<Vec<_>>(),
                 &stroke,
-                (g.width as f64 * MM).max(0.08),
+                if g.filled && g.width == 0 {
+                    0.
+                } else {
+                    (g.width as f64 * MM).max(0.08)
+                },
                 &body,
             );
         }
@@ -516,7 +532,7 @@ impl Page {
         for pin in sym.pins.iter().filter(|p| !p.hidden) {
             let [a, b] = at(pin.position);
             if let Some(q) = &pin.inversion {
-                self.circle(at(q.center), q.radius as f64 * MM, &ink, "white");
+                self.circle(at(q.center), q.radius as f64 * MM, &pin_ink, "white");
             }
             let lead = pin.shoulder().map(at).or_else(|| {
                 sym.artwork
@@ -528,8 +544,8 @@ impl Page {
                     })
             });
             let [u, v] = lead.unwrap_or([a.clamp(x, x1), b.clamp(y, y1)]);
-            if (generated && !resistor) || pin.lead.is_some() {
-                self.line([a, b], [u, v], &ink, 0.17);
+            if !resistor && (generated || pin.lead.is_some()) {
+                self.line([a, b], [u, v], &pin_ink, 0.17);
             }
             let vert = (a - u).abs() < (b - v).abs();
             let (tx, ty) = if vert {

@@ -577,10 +577,17 @@ impl LibrarySource for Source {
             "Footprint links to a different designator"
         );
         let embedded = self.sheets[&symbol.sheet_file].one("lib_symbols")?;
-        let definition = embedded
+        let mut definitions = embedded
             .children("symbol")
-            .find(|s| s.atom(1).ok() == Some(&symbol.embedded_symbol))
+            .filter(|s| s.atom(1).ok() == Some(&symbol.embedded_symbol));
+        let definition = definitions
+            .next()
             .context("Missing embedded symbol definition")?;
+        ensure!(
+            definitions.next().is_none(),
+            "Ambiguous embedded symbol definition {}",
+            symbol.embedded_symbol
+        );
         let placed = self
             .footprints
             .get(&id)

@@ -143,13 +143,23 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
             simplify(w, &fixed);
         }
     }
-    let protected = |id| {
-        state
-            .schematic
-            .sheets
-            .iter()
-            .any(|s| s.net_colors.contains_key(&id))
-    };
+    let mut protected: HashSet<_> = state
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|s| s.net_colors.keys().copied())
+        .collect();
+    if !protected.is_empty() {
+        for page in &state.schematic.sheets {
+            for (instance, _) in crate::channels::views(&state.schematic, page.id) {
+                for wire in wires.iter().filter(|w| w.sheet_id == page.id) {
+                    if protected.contains(&crate::channels::scoped(instance, wire.id)) {
+                        protected.insert(wire.id);
+                    }
+                }
+            }
+        }
+    }
     let mut work: Vec<_> = next
         .iter()
         .filter(|w| active.contains(&w.id))
@@ -165,7 +175,7 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
         let Some((j, path)) = next
             .iter()
             .enumerate()
-            .filter(|(j, w)| *j != i && !protected(w.id))
+            .filter(|(j, w)| *j != i && !protected.contains(&w.id))
             .find_map(|(j, w)| join(&next[i], w, &fixed).map(|p| (j, p)))
         else {
             continue;

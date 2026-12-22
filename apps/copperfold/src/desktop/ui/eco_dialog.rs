@@ -4,6 +4,7 @@ use eda_engine::eco::{EcoRow, RowCheck};
 
 #[derive(Default)]
 pub(super) struct Review {
+    color_notice: Option<&'static str>,
     objects: HashMap<Id, (&'static str, String)>,
     selected: HashSet<Id>,
     anchor: Option<Id>,
@@ -14,9 +15,27 @@ pub(super) struct Review {
     error: Option<String>,
 }
 
+fn color_notice(options: eda_engine::appearance::NetColorOptions) -> Option<&'static str> {
+    match (options.compare, options.generate) {
+        (true, true) => None,
+        (false, true) => {
+            Some("Net colors excluded · comparison disabled in Project Options → Comparator.")
+        }
+        (true, false) => Some(
+            "Net color changes excluded · generation disabled in Project Options → ECO Generation.",
+        ),
+        (false, false) => {
+            Some("Net colors excluded · comparison and ECO generation disabled in Project Options.")
+        }
+    }
+}
+
 impl Review {
     pub(super) fn new(proposal: &EcoProposal, state: Option<&ProjectState>) -> Self {
         Self {
+            color_notice: state.and_then(|s| {
+                color_notice(eda_engine::appearance::NetColorOptions::read(&s.manifest))
+            }),
             objects: proposal
                 .rows
                 .iter()
@@ -360,6 +379,9 @@ impl DesktopApp {
             "Engineering Change Order · {doc} · revision {}\n\n",
             proposal.project_revision.sequence
         );
+        if let Some(message) = self.eco_view.color_notice {
+            writeln!(output, "{message}").unwrap();
+        }
         for row in &proposal.rows {
             let enabled = self.enabled.contains(&row.id);
             let s = row_status(
@@ -438,13 +460,16 @@ impl DesktopApp {
                 "Validation complete · {checked} passed · {failed} failed · {skipped} skipped"
             ));
         } else if proposal.rows.is_empty() {
-            ui.strong("No differences in supported ECO comparisons.");
+            ui.strong("No ECO changes generated.");
         } else {
             ui.strong(format!(
                 "{} of {} modifications enabled",
                 self.enabled.len(),
                 proposal.rows.len()
             ));
+        }
+        if let Some(message) = self.eco_view.color_notice {
+            ui.colored_label(ui.visuals().warn_fg_color, message);
         }
         if let Some(err) = &self.eco_view.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
@@ -881,6 +906,28 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_eco_notice_identifies_disabled_steps() {
+        for (compare, generate, expected) in [
+            (false, true, "Comparator"),
+            (true, false, "ECO Generation"),
+            (false, false, "comparison and ECO generation"),
+        ] {
+            assert!(
+                color_notice(eda_engine::appearance::NetColorOptions { compare, generate })
+                    .unwrap()
+                    .contains(expected)
+            );
+        }
+        assert!(
+            color_notice(eda_engine::appearance::NetColorOptions {
+                compare: true,
+                generate: true
+            })
+            .is_none()
+        );
+    }
 
     #[test]
     fn partial_receipt_keeps_checks_and_skips_distinct() {

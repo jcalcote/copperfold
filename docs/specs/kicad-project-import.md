@@ -193,3 +193,7 @@ Sheet polylines become individual native solid lines. The wizard reports default
 ## Rounded board transfer · 2026-12-20
 
 [IO-001.C7](cm5-c7.md) · [numerical limits and plot checks](../verification/cm5-c7-conversion.md). Full import accepts a single closed outline of lines and three-point arcs. It approximates the curves with straight segments including their extrema, with a 1 µm deviation budget. The wizard identifies registration targets separately. Review its exterior copper note before closing, since manufacturing text outside the board does not print on the copper. Plain unfilled silk rectangles become lines. Source class patterns use source names before schematic alias resolution. Compare memberships and inspect unmatched names, DRC and copper after repour before fabrication. KiCad generated tuning lengths remain physical routes without interactive tuning handles. Standalone overlay commands still require the registration they document.
+
+### Embedded symbol identity · 2026-12-22
+
+When resolving a placed part or recovering its background, require a single matching embedded definition on the source sheet. Duplicate matches in that sheet are ambiguous. Reuse on a different sheet does not create a conflict. [U04 design](retro-u04-styles.md).

@@ -18,7 +18,8 @@ impl DesktopApp {
                 } else {
                     u64::MAX
                 },
-            colors: (!self.colors.hide_board).then_some(&self.colors.board),
+            colors: &self.colors.board,
+            hide_colors: self.colors.hide_board,
             dim: self.views.dim,
             variant: self.variants.active,
             mask: self.mask_visible,
@@ -87,7 +88,7 @@ impl DesktopApp {
                 &self.preferences.wiring,
             ),
             |id| {
-                if self.colors.hide_sheet || self.colors.wires.is_empty() {
+                if self.preferences.hide_sheet_colors || self.colors.wires.is_empty() {
                     None
                 } else {
                     let physical = channel.map_or(id, |c| eda_engine::channels::scoped(c, id));

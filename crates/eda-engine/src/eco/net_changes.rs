@@ -94,9 +94,17 @@ impl NetChange {
         let pcb = &mut state.pcb;
         pcb.nets.retain(|n| !old_ids.contains(&n.id));
         let mut owners = HashMap::new();
+        let options = crate::appearance::NetColorOptions::read(&state.manifest);
         for proposed in &self.after {
             let mut net = proposed.clone();
             net.id = final_id(net.id);
+            if !options.compare || !options.generate {
+                net.color = self
+                    .before
+                    .iter()
+                    .find(|b| b.id == net.id)
+                    .and_then(|b| b.color);
+            }
             owners.extend(net.member_pad_ids.iter().map(|p| (*p, net.id)));
             pcb.nets.push(net);
         }
@@ -194,6 +202,8 @@ pub(super) fn compare(
     next_id: &mut impl FnMut() -> Id,
 ) -> Vec<EcoRow> {
     let old = &state.pcb.nets;
+    let options = crate::appearance::NetColorOptions::read(&state.manifest);
+    let transfer_colors = options.compare && options.generate;
     let mut by_pad = HashMap::new();
     for (i, net) in old.iter().enumerate() {
         by_pad.extend(net.member_pad_ids.iter().map(|p| (*p, i)));
@@ -264,6 +274,9 @@ pub(super) fn compare(
             .collect();
         let operation = if group.len() == 1 && past.len() <= 1 {
             let mut net = desired[i].net.clone();
+            if !transfer_colors {
+                net.color = past.first().and_then(|&j| old[j].color);
+            }
             if let Some(&j) = past.first() {
                 net.id = old[j].id;
                 net.preserve_loops = old[j].preserve_loops;
@@ -289,6 +302,12 @@ pub(super) fn compare(
                 .iter()
                 .map(|&k| {
                     let mut new = desired[k].net.clone();
+                    if !transfer_colors {
+                        new.color = before
+                            .iter()
+                            .find(|b| b.name == new.name)
+                            .and_then(|b| b.color);
+                    }
                     // Transfers preserve policy per identity. Only a split or
                     // merge inherits protection across different names.
                     new.preserve_loops = if transfer {
@@ -467,6 +486,10 @@ impl super::EcoProposal {
             let new = net.id;
             net.id = old.id;
             net.preserve_loops = old.preserve_loops;
+            let options = crate::appearance::NetColorOptions::read(&state.manifest);
+            if !options.compare || !options.generate {
+                net.color = old.color;
+            }
             rows.retain(|r| r.id != remove);
             for row in &mut rows {
                 row.dependencies.retain(|d| *d != remove);

@@ -1195,13 +1195,14 @@ impl Editor {
                 }
                 ui.collapsing(if sch { "Symbol artwork" } else { "Top overlay" }, |ui| {
                     if sch {
+                        colors::joined_controls(ui,&mut part.symbol);
                         part.symbol.artwork.retain_mut(|s| {
                             let style = (s.ink, s.filled);
                             colors::graphic(ui, s);
                             if style != (s.ink, s.filled) {
                                 s.ink.local = true;
                             }
-                            stroke(ui, s.id, &mut s.vertices, &mut s.width)
+                            s.ink.frame_fill || stroke(ui, s.id, &mut s.vertices, &mut s.width)
                         });
                     } else {
                         part.footprint

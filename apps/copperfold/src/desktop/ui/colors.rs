@@ -7,7 +7,6 @@ use eda_model::schematic::{Rgb, SymbolStroke};
 pub(super) struct Colors {
     pub wires: HashMap<Id, Rgb>,
     pub board: HashMap<Id, Color32>,
-    pub hide_sheet: bool,
     pub hide_board: bool,
     custom: Rgb,
     enable_override: Option<Rgb>,
@@ -16,6 +15,7 @@ pub(super) struct Colors {
 #[derive(Default)]
 struct Recovery {
     path: String,
+    review: Option<appearance::RecoveryReview>,
     message: String,
     rows: Vec<(bool, String, Vec<Edit>)>,
     revision: Option<ProjectRevision>,
@@ -25,13 +25,16 @@ impl Recovery {
     fn scan(&mut self, s: &ProjectState, revision: Option<ProjectRevision>) {
         self.rows.clear();
         self.revision = revision;
-        let edits = match appearance::recover(s, self.path.trim()) {
+        self.review = None;
+        let review = match appearance::recovery_review(s, self.path.trim()) {
             Err(e) => {
                 self.message = format!("Cannot read KiCad source · {e}");
                 return;
             }
             Ok(edits) => edits,
         };
+        let edits = review.edits.clone();
+        self.review = Some(review);
         let count = edits.len();
         let mut by_id: HashMap<_, _> = edits
             .into_iter()
@@ -89,7 +92,23 @@ fn optional(ui: &mut egui::Ui, title: &str, color: &mut Option<Rgb>, default: Rg
     }
 }
 
+pub(super) fn joined_controls(ui: &mut egui::Ui, symbol: &mut eda_model::Symbol) {
+    if let Some(frame) = appearance::body_frame(symbol) {
+        let mut joined = frame.graphic(symbol);
+        let before = (joined.ink, joined.filled);
+        ui.label("Joined outline");
+        ui.push_id("joined frame", |ui| graphic(ui, &mut joined));
+        if (joined.ink, joined.filled) != before {
+            frame.set_style(symbol, joined.ink, joined.filled);
+        }
+    }
+}
+
 pub(super) fn graphic(ui: &mut egui::Ui, g: &mut SymbolStroke) {
+    if g.ink.frame_fill && !g.filled {
+        ui.weak("Joined outline · choose Outline only above to edit sides");
+        return;
+    }
     let p = Palette::get(ui.painter());
     ui.push_id(("ink", g.id), |ui| {
         let mut mode = if !g.filled {
@@ -176,7 +195,7 @@ impl DesktopApp {
                 ui.label("Enable net color display before highlighting wires?");
                 ui.horizontal(|ui| {
                     if ui.button("Yes").clicked() {
-                        self.colors.hide_sheet = false;
+                        self.toggle_net_colors();
                         self.start_net_color(Some(c));
                         ui.close();
                     }
@@ -194,6 +213,7 @@ impl DesktopApp {
         };
         if draft.revision.is_some() && draft.revision != self.revision {
             draft.rows.clear();
+            draft.review = None;
             draft.message = "Project changed · scan the source again".into();
             draft.revision = None;
         }
@@ -221,6 +241,7 @@ impl DesktopApp {
                 }
                 if changed {
                     draft.rows.clear();
+                    draft.review = None;
                     draft.message.clear();
                 }
                 if ui
@@ -238,6 +259,11 @@ impl DesktopApp {
                     for (include, name, _) in &mut draft.rows {
                         ui.checkbox(include, name.as_str());
                     }
+                    if let Some(review) = &draft.review {
+                        for reason in &review.skipped {
+                            ui.weak(reason);
+                        }
+                    }
                 });
             ui.horizontal(|ui| {
                 apply = ui
@@ -248,6 +274,17 @@ impl DesktopApp {
                 }
             });
         });
+        if apply
+            && !self.state.as_ref().is_some_and(|s| {
+                appearance::recovery_review(s, draft.path.trim())
+                    .is_ok_and(|current| Some(&current) == draft.review.as_ref())
+            })
+        {
+            draft.rows.clear();
+            draft.review = None;
+            draft.message = "Source changed or unavailable · scan again".into();
+            apply = false;
+        }
         if apply {
             let edits = draft
                 .rows
@@ -261,10 +298,11 @@ impl DesktopApp {
         }
     }
     pub(super) fn toggle_net_colors(&mut self) {
+        let previous = self.preferences.clone();
         let hide = if self.tab == Tab::Pcb {
             &mut self.colors.hide_board
         } else {
-            &mut self.colors.hide_sheet
+            &mut self.preferences.hide_sheet_colors
         };
         *hide = !*hide;
         self.status = if *hide {
@@ -273,12 +311,17 @@ impl DesktopApp {
             "Net Color Override on"
         }
         .into();
+        if previous != self.preferences
+            && let Err(error) = self.preferences.save_checked(&previous)
+        {
+            self.status = format!("Net color display changed for this session only · {error}");
+        }
     }
     pub(super) fn net_color_menu(&mut self, ui: &mut egui::Ui) {
         let on = if self.tab == Tab::Pcb {
             !self.colors.hide_board
         } else {
-            !self.colors.hide_sheet
+            !self.preferences.hide_sheet_colors
         };
         if ui
             .selectable_label(on, "Show Net Color Override    F5")
@@ -324,7 +367,7 @@ impl DesktopApp {
                 ui.close();
             }
             if let Some(c) = chosen {
-                if c.is_some() && self.colors.hide_sheet {
+                if c.is_some() && self.preferences.hide_sheet_colors {
                     self.colors.enable_override = c;
                 } else {
                     self.start_net_color(c);
@@ -340,15 +383,10 @@ impl DesktopApp {
         self.status = "Click a wire, pin or net identifier · right-click or Esc to finish".into();
     }
     pub(super) fn color_channel(&self) -> Option<Id> {
-        let instance = self.documents.hierarchy.compiled?;
-        self.documents
-            .full_schematic
-            .as_ref()?
-            .sheets
-            .iter()
-            .flat_map(|p| &p.symbols)
-            .any(|s| s.id == instance && s.channel.is_some())
-            .then_some(instance)
+        eda_engine::channels::drawing_scope(
+            self.documents.full_schematic.as_ref()?,
+            self.documents.hierarchy.compiled,
+        )
     }
     pub(super) fn paint_net_tool(
         &mut self,
@@ -376,7 +414,10 @@ impl DesktopApp {
         {
             p.add(egui::Shape::line(
                 w.vertices.iter().map(|&x| v.screen(x)).collect(),
-                Stroke::new(3., rgb(color.unwrap_or(self.preferences.palette.wire))),
+                Stroke::new(
+                    3.,
+                    rgb(color.or(w.color).unwrap_or(self.preferences.palette.wire)),
+                ),
             ));
         }
         connection_hint(
@@ -394,46 +435,96 @@ impl DesktopApp {
         }
         let channel = self.color_channel();
         let physical = |id| channel.map_or(id, |c| eda_engine::channels::scoped(c, id));
-        let mut target = wire.map(physical);
-        if target.is_none() {
-            let drawing = hits
-                .labels
-                .iter()
-                .find(|(_, r)| r.contains(pos))
-                .map(|(id, _)| *id)
-                .or_else(|| {
-                    s.schematic.sheets.iter().find_map(|sheet| {
-                        sheet
-                            .ports
-                            .iter()
-                            .find(|t| hierarchy::port_rect(&p, v, s, t).contains(pos))
-                            .or_else(|| {
-                                sheet
-                                    .symbols
-                                    .iter()
-                                    .flat_map(|sym| &sym.entries)
-                                    .find(|t| v.screen(t.position).distance(pos) < 7.)
-                            })
-                            .map(|t| t.id)
-                    })
-                })
-                .map(physical);
-            let mut full = s.clone();
-            if let Some(all) = &self.documents.full_schematic {
-                full.schematic.clone_from(all);
+        let mut drawings = std::collections::HashSet::new();
+        for w in &s.schematic.wires {
+            if w.vertices
+                .windows(2)
+                .any(|edge| segment_snap(v, pos, 0., edge).is_some())
+            {
+                drawings.insert(physical(w.id));
             }
-            target = appearance::wire_for_hit(&full, drawing, |pin| {
-                s.schematic
-                    .components
-                    .iter()
-                    .any(|part| physical(part.id) == pin.component_id)
-                    && v.screen(pin.position).distance(pos) < 7.
-            });
         }
+        for (id, r) in &hits.labels {
+            if r.contains(pos) {
+                drawings.insert(physical(*id));
+            }
+        }
+        for h in &hits.captions {
+            if h.field == captions::CaptionField::Power && h.rect.contains(pos) {
+                drawings.insert(physical(h.id));
+            }
+        }
+        for sheet in &s.schematic.sheets {
+            for t in &sheet.ports {
+                if hierarchy::port_rect(&p, v, s, t).contains(pos) {
+                    drawings.insert(physical(t.id));
+                }
+            }
+            for t in sheet.symbols.iter().flat_map(|sym| &sym.entries) {
+                if v.screen(t.position).distance(pos) < 7. {
+                    drawings.insert(physical(t.id));
+                }
+            }
+        }
+        if drawings.is_empty()
+            && let Some(id) = wire
+        {
+            drawings.insert(physical(id));
+        }
+        let mut full = s.clone();
+        if let Some(all) = &self.documents.full_schematic {
+            full.schematic.clone_from(all);
+        }
+        let components: std::collections::HashSet<_> = s
+            .schematic
+            .components
+            .iter()
+            .map(|part| physical(part.id))
+            .collect();
+        let target = appearance::unique_wire_for_hits(&full, &drawings, |pin| {
+            components.contains(&pin.component_id) && v.screen(pin.position).distance(pos) < 7.
+        });
         if let Some(wire_id) = target {
             self.apply_color(Edit::Net { wire_id, color });
         } else {
-            self.status = "Choose a net containing a wire".into();
+            self.status = "Choose a single net containing a wire".into();
         }
     }
+}
+
+#[test]
+fn appearance_controls_preserve_joined_edges_and_styling() {
+    let mut symbol = eda_engine::library::authoring::blank().symbol;
+    let rect = symbol.artwork.remove(0);
+    let mut edges = rect
+        .vertices
+        .windows(2)
+        .map(|pair| pair.to_vec())
+        .collect::<Vec<_>>();
+    for pin in &symbol.pins {
+        edges.push(vec![pin.position, Point::new(pin.position.x / 2, 0)]);
+    }
+    for vertices in edges {
+        symbol.artwork.push(SymbolStroke {
+            id: Id::new_v4(),
+            vertices,
+            width: rect.width,
+            filled: false,
+            ink: Default::default(),
+        });
+    }
+    let frame = appearance::body_frame(&symbol).unwrap();
+    let mut ink = rect.ink;
+    ink.fill = Some([9, 8, 7]);
+    frame.set_style(&mut symbol, ink, true);
+    let original = symbol.clone();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        joined_controls(ui, &mut symbol);
+        for g in &mut symbol.artwork {
+            graphic(ui, g);
+        }
+    });
+    output.textures_delta.clear();
+    assert_eq!(symbol, original);
 }

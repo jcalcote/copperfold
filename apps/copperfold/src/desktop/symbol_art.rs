@@ -170,11 +170,7 @@ pub(super) fn artwork(
             fill,
         );
     }
-    let (back, front) = (
-        s.artwork.iter().filter(|g| g.ink.background),
-        s.artwork.iter().filter(|g| !g.ink.background),
-    );
-    for g in back.chain(front) {
+    for g in eda_engine::appearance::paint_order(s) {
         let pin = matches!(g.vertices.as_slice(),[start,_] if s.pins.iter().any(|x|!x.hidden && x.position==*start));
         let (line, fill) = ink.graphic(g, pin);
         let width = if g.filled && g.width == 0 {

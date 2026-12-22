@@ -347,6 +347,24 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     assert!(!part.footprint.legend.is_empty());
     let first = source.resolve(&p1.to_string()).unwrap();
     assert_ne!(part.footprint.id, first.footprint.id);
+    // Two placements can share one definition, but conflicting embedded
+    // definitions in the same source sheet cannot be resolved by order.
+    let original = fs::read_to_string(at("Channel.kicad_sch")).unwrap();
+    let conflict = original.replacen(
+        "(lib_symbols",
+        r#"(lib_symbols (symbol "CF-D2" (property "Reference" "Other"))"#,
+        1,
+    );
+    fs::write(at("Channel.kicad_sch"), conflict).unwrap();
+    let ambiguous = open_source("kicad", project.to_str().unwrap()).unwrap();
+    assert!(
+        ambiguous
+            .resolve(&key)
+            .unwrap_err()
+            .to_string()
+            .contains("Ambiguous embedded symbol")
+    );
+    fs::write(at("Channel.kicad_sch"), original).unwrap();
     let mut engine = Engine::new(fixture::empty_project("Recovered"));
     for def in [first.clone(), part.clone(), first.clone()] {
         engine

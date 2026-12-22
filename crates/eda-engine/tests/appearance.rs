@@ -188,6 +188,21 @@ fn legacy_fill_recovery_requires_source_and_geometry_match() {
     assert!(g.ink.background && g.filled);
     g.ink = Default::default();
     g.filled = false;
+    let mut duplicate = state.clone();
+    let artwork = &mut duplicate.symbols.symbols.last_mut().unwrap().artwork;
+    artwork.push(artwork[0].clone());
+    let review = appearance::recovery_review(&duplicate, locator).unwrap();
+    assert!(review.edits.is_empty() && review.skipped.iter().any(|s| s.contains("ambiguous")));
+    let mut closed = state.clone();
+    let g = &mut closed.symbols.symbols.last_mut().unwrap().artwork[0];
+    if g.vertices.first() == g.vertices.last() {
+        g.vertices.pop();
+    } else {
+        g.vertices.push(g.vertices[0]);
+    }
+    assert_eq!(appearance::recover(&closed, locator).unwrap().len(), 1);
+    closed.symbols.symbols.last_mut().unwrap().artwork[0].width += 1;
+    assert!(appearance::recover(&closed, locator).unwrap().is_empty());
     let mut legacy = Engine::new(state.clone());
     let edits = appearance::recover(&state, locator).unwrap();
     assert_eq!(edits.len(), 1);
@@ -590,6 +605,11 @@ fn separate_sides_keep_identity_and_internal_art_on_fill_and_reimport() {
 fn joined_shapes_require_closed_unambiguous_geometry_and_pin_contact() {
     use eda_model::Point;
     let symbol = split_outline().symbol;
+    let mut hollow = symbol.clone();
+    for i in [1, 3, 4, 5] {
+        hollow.artwork[i].ink.source_hollow = true;
+    }
+    assert!(appearance::body_candidate(&hollow).unwrap().review_only);
     let mut open = symbol.clone();
     open.artwork[1].vertices[0].y += 1;
     assert!(appearance::body_candidate(&open).is_err());
@@ -644,4 +664,217 @@ fn normalization_skips_iec_resistors_but_allows_manual_edits() {
         assert_eq!(stored.artwork[0].filled, filled);
         assert!(body_candidate(stored).is_err());
     }
+}
+
+#[test]
+fn color_target_must_be_unique_and_deleted_anchors_are_pruned() {
+    use eda_engine::connectivity::compile;
+    let state = fixture::power_io();
+    let wires: Vec<_> = compile(&state)
+        .into_iter()
+        .filter_map(|n| {
+            state
+                .schematic
+                .wires
+                .iter()
+                .find(|w| n.drawing_ids.contains(&w.id))
+                .map(|w| w.id)
+        })
+        .collect();
+    let id = wires[0];
+    assert!(appearance::unique_wire_for_hits(&state, &[id].into(), |_| false).is_some());
+    assert!(appearance::unique_wire_for_hits(&state, &[id, wires[1]].into(), |_| false).is_none());
+    let mut engine = Engine::new(state);
+    apply(
+        &mut engine,
+        vec![Edit::Net {
+            wire_id: id,
+            color: Some([5, 4, 3]),
+        }],
+    );
+    engine
+        .execute(
+            engine.revision(),
+            Command::DeleteSchematicWire { wire_id: id },
+        )
+        .unwrap();
+    assert!(
+        engine
+            .snapshot()
+            .schematic
+            .sheets
+            .iter()
+            .all(|s| !s.net_colors.contains_key(&id))
+    );
+    let transaction_id = engine.undo_tip().unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(appearance::resolved(engine.snapshot())[&id], [5, 4, 3]);
+}
+
+#[test]
+fn transfer_options_preserve_existing_pcb_color_even_during_a_rename() {
+    use appearance::NetColorOptions;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let mut s = load_project(&root).unwrap();
+    let net = &mut s.pcb.nets[0];
+    let id = net.id;
+    let old = Some([5, 6, 7]);
+    net.color = old;
+    let mut engine = Engine::new(s);
+    for (compare, generate) in [(false, true), (true, false), (true, true)] {
+        let options = NetColorOptions { compare, generate };
+        engine
+            .execute(
+                engine.revision(),
+                Command::SetProjectOptions {
+                    parameters: None,
+                    modes: Default::default(),
+                    net_colors: Some(options),
+                },
+            )
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("options.edaproj");
+        save_all(&path, engine.snapshot()).unwrap();
+        let mut s = load_project(&path).unwrap();
+        assert_eq!(NetColorOptions::read(&s.manifest), options);
+        assert_eq!(
+            eco::propose(&s, engine.revision()).rows.len(),
+            usize::from(compare && generate)
+        );
+        s.pcb.nets[0].name = "Other".into();
+        let proposal = eco::propose(&s, engine.revision());
+        assert_eq!(proposal.rows.len(), 1);
+        eco::execute(&mut s, &proposal, &[proposal.rows[0].id]);
+        assert_ne!(s.pcb.nets[0].name, "Other");
+        assert_eq!(
+            s.pcb.nets.iter().find(|n| n.id == id).unwrap().color,
+            if compare && generate { None } else { old }
+        );
+    }
+}
+
+#[test]
+fn net_color_and_revision_do_not_rebuild_poured_copper() {
+    use eda_engine::pours;
+    use eda_model::{
+        Layer,
+        pcb::{Polygon, Zone},
+    };
+    use std::rc::Rc;
+    let mut s = load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    let mut p = Polygon::new(
+        Layer::TopCopper,
+        Zone::Pour(s.pcb.nets[0].id),
+        s.pcb.board.outline.clone(),
+    );
+    p.remove_dead = false;
+    s.pcb.board.pours.polygons.push(p);
+    let filled = pours::fill(&s);
+    assert!(!filled.is_empty());
+    s.pcb.nets[0].color = Some([10, 20, 30]);
+    s.pcb.revision += 1;
+    assert!(Rc::ptr_eq(&filled, &pours::fill(&s)));
+    s.pcb.tracks[0].width += 1;
+    assert!(!Rc::ptr_eq(&filled, &pours::fill(&s)));
+}
+
+#[test]
+fn print_preserves_joined_background_local_colors_and_internal_detail() {
+    let mut s = fixture::power_io();
+    let mut sym = split_outline().symbol;
+    let frame = appearance::body_frame(&sym).unwrap();
+    for i in frame.sides {
+        let ink = &mut sym.artwork[i].ink;
+        ink.background = true;
+        ink.frame_fill = true;
+        ink.fill = Some([9, 8, 7]);
+    }
+    sym.artwork[2].ink.line = Some([4, 5, 6]);
+    sym.artwork.swap(0, 2);
+    let component = &mut s.schematic.components[0];
+    component.symbol_id = sym.id;
+    s.symbols.symbols.push(sym);
+    let wire = &mut s.schematic.wires[0];
+    wire.color = Some([22, 33, 44]);
+    s.schematic.sheets[0]
+        .net_colors
+        .insert(wire.id, [99, 88, 77]);
+    let print = |s: &eda_model::ProjectState| {
+        eda_engine::publishing::schematics(s, &Default::default())
+            .unwrap()
+            .remove(0)
+            .svg
+    };
+    let svg = print(&s);
+    assert!(svg.find("#090807").unwrap() < svg.find("#040506").unwrap());
+    assert!(svg.contains("#16212c") && !svg.contains("#63584d"));
+    let symbol = s.symbols.symbols.last_mut().unwrap();
+    let frame = appearance::body_frame(symbol).unwrap();
+    let mut ink = symbol.artwork[frame.sides[0]].ink;
+    ink.background = false;
+    frame.set_style(symbol, ink, true);
+    let preview = frame.joined_for_display(symbol);
+    assert_eq!(preview.artwork[0].ink.fill, Some([9, 8, 7]));
+    assert_eq!(preview.artwork[1].ink.line, Some([4, 5, 6]));
+    let svg = print(&s);
+    assert!(svg.find("#090807").unwrap() < svg.find("#040506").unwrap());
+    let symbol = s.symbols.symbols.last_mut().unwrap();
+    let detail = &mut symbol.artwork[0];
+    detail.vertices = vec![
+        eda_model::Point::new(0, 0),
+        eda_model::Point::new(500000, 0),
+        eda_model::Point::new(0, 500000),
+    ];
+    detail.filled = true;
+    detail.ink.background = true;
+    detail.ink.fill = Some([4, 5, 6]);
+    let preview = appearance::body_frame(symbol)
+        .unwrap()
+        .joined_for_display(symbol);
+    assert_eq!(
+        appearance::paint_order(&preview).next().unwrap().ink.fill,
+        Some([9, 8, 7])
+    );
+    let svg = print(&s);
+    assert!(svg.find("#090807").unwrap() < svg.find("#040506").unwrap());
+    s.schematic.components[0].part_options.local_colors = Some(LocalColors {
+        lines: [11, 12, 13],
+        pins: [14, 15, 16],
+        fill: [17, 18, 19],
+    });
+    let svg = print(&s);
+    for color in ["#0b0c0d", "#0e0f10", "#111213"] {
+        assert!(svg.contains(color));
+    }
+    assert!(!svg.contains("#090807") && !svg.contains("#040506"));
+}
+
+#[test]
+fn printed_resistor_keeps_two_pin_leads_distinct_from_body() {
+    let mut s = fixture::power_io();
+    let c = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    c.part_options.local_colors = Some(LocalColors {
+        lines: [101, 102, 103],
+        pins: [18, 52, 86],
+        fill: [90, 80, 70],
+    });
+    let svg = eda_engine::publishing::schematics(&s, &Default::default())
+        .unwrap()
+        .remove(0)
+        .svg;
+    assert_eq!(svg.matches("stroke=\"#123456\"").count(), 2);
+    assert_eq!(svg.matches("stroke=\"#656667\"").count(), 1);
 }

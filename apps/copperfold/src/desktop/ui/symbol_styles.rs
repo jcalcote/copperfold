@@ -75,11 +75,13 @@ impl DesktopApp {
             let frame_id = frame.as_ref().map(|f| symbol.artwork[f.sides[0]].id);
             let before = frame
                 .as_ref()
-                .map_or_else(|| symbol.clone(), |f| f.joined(symbol));
+                .map_or_else(|| symbol.clone(), |f| f.joined_for_display(symbol));
             let mut after = before.clone();
-            let index = frame
-                .as_ref()
-                .map_or_else(|| candidate.map_or(0, |c| c.index), |f| f.sides[0]);
+            let index = if frame.is_some() {
+                0
+            } else {
+                candidate.map_or(0, |c| c.index)
+            };
             let suggested = family.is_none() && candidate.is_ok_and(|c| !c.review_only);
             let reason = match candidate {
                 Ok(c) if c.frame && c.review_only => "Joined outline · review manually",
@@ -93,6 +95,7 @@ impl DesktopApp {
                 let g = &mut after.artwork[index];
                 g.filled = true;
                 g.ink.background = true;
+                g.ink.frame_fill = frame_id.is_some();
             }
             let title = symbol.unit.map_or_else(
                 || symbol.name.clone(),
@@ -153,7 +156,7 @@ impl DesktopApp {
                 .max_height(height + 12.)
                 .show(ui, |ui| {
                     ui.set_min_height(height);
-                    if draft.rows.len() > 1 {
+                    if draft.batch || draft.rows.len() > 1 {
                         ui.horizontal_top(|ui| {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(ui.available_width() * 0.32, height),
@@ -280,12 +283,7 @@ impl Styles {
                     }
                     ui.horizontal(|ui| {
                         let changed = row.changed();
-                        if ui
-                            .add_enabled(changed, egui::Checkbox::without_text(&mut row.include))
-                            .changed()
-                        {
-                            self.selected = i;
-                        }
+                        ui.add_enabled(changed, egui::Checkbox::without_text(&mut row.include));
                         let name = format!(
                             "{} ({}){}",
                             row.title,
@@ -354,6 +352,9 @@ impl Row {
         let g = &mut self.after.artwork[self.index];
         let old = g.clone();
         colors::graphic(ui, g);
+        if Some(g.id) == self.frame_id {
+            g.ink.frame_fill = g.filled;
+        }
         if *g != old {
             self.include = self.changed();
         }
