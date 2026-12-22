@@ -23,7 +23,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Accepted |
 | V16 | 2ca8c4d, f37bf0c. Constrained placement, escapes and reviewed pin, gate and pair swaps. DC-048. | Accepted |
 | V17 | 60c0c8c, e97c850, ebbe7fb, f96f5bd, 723829f. Portable KiCad dependencies, component metadata, notes, rules, groups, relocation and CAM comparison. | Accepted |
-| V18 | 8ebb487, b9bfcbc, 92d36bb, 0c71367. Generic component artwork follow-up and physical requirements handoff. | Queued |
+| V18 | 8ebb487, b9bfcbc, 92d36bb, 0c71367. Generic component artwork follow-up and physical requirements handoff. | Accepted |
 | V19 | 761a03a, 80fafea. README, examples, compatibility, release rehearsal and reconciliation. | Queued |
 
 ## V01 · Continuous leads
@@ -93,3 +93,7 @@ Baseline efd9c9e. [Contract](../specs/retro-v16-optimization.md) · [Evidence](.
 ## V17 · Portable project transfer
 
 Baseline 9246b81. [Contract](../specs/retro-v17-portability.md) · [Evidence](../verification/retro-v17-portability.md). Design returned 85604433 and approved c1c200ff after G1–5. Implementation returned fde3bdc6 and approved 56855e9c. DC-250–251. v17A passed. Next V18.
+
+## V18 · Generic terminal drawings
+
+Baseline d3bac5c. [Contract](../specs/retro-v18-terminals.md) · [Evidence](../verification/retro-v18-terminals.md). Design returned 0b0f3c2b and approved 434d8519 after G1–6. Implementation returned 2c5aefce and approved fd59093c after three corrections. DC-252. v18A passed. Next V19.

@@ -1368,11 +1368,11 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
     let spec:eda_engine::generic::Spec=strict::decode(&args["spec"])?;
     spec.validate().map_err(|e|e.to_string())?;
     let state=self.client.snapshot().map_err(|e|e.to_string())?;
-    let part=spec.project_part(&state).map_err(|e|e.to_string())?;
+    let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
+    let part=spec.project_part_for(&state,id).map_err(|e|e.to_string())?;
     let fp=spec.footprint().map_err(|e|e.to_string())?;
-    spec.check_geometry(&state).map_err(|e|e.to_string())?;
+    spec.check_geometry_for(&state,id).map_err(|e|e.to_string())?;
     let review=if spec.physical.is_some(){
-        let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
         Some(eda_engine::generic::physical::review(&state,id,&spec).map_err(|e|e.to_string())?)
     }else{None};
     let include_step=args.remove("include_step").map(|v|v.as_bool().ok_or("include_step must be boolean")).transpose()?.unwrap_or(false);

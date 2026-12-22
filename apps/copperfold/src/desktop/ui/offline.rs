@@ -207,7 +207,7 @@ impl DesktopApp {
                 }
                 for line in &self.offline.summary{ui.label(line);}
                 if self.offline.entry.as_ref().is_some_and(|e|e.spec!=spec){ui.colored_label(Color32::ORANGE,"Changed draft · applying as a local edit without importing library choices.");}
-                if family.mode_available(state) {
+                if family.mode_available_for(state, editing) {
                     mode(ui, &mut spec, self.preferences.iec_symbols);
                 }
                 let before = spec.clone();
@@ -298,7 +298,7 @@ impl DesktopApp {
                     self.offline.error.clear();
                     spec.ratings.invalidate();
                 }
-                let part = match spec.project_part(state) {
+                let part = match spec.project_part_for(state, editing) {
                     Ok(part) => part,
                     Err(e) => {
                         ui.colored_label(Color32::LIGHT_RED, e.to_string());
@@ -492,7 +492,7 @@ impl DesktopApp {
                     "I reviewed the value, ratings, dimensions and pin mapping",
                 );
                 ui.weak("Unchecked parts stay red and fail validation. Verify the exact device before manufacture.");
-                let validation = spec.validate().and_then(|_| spec.check_geometry(state));
+                let validation = spec.validate().and_then(|_| spec.check_geometry_for(state, editing));
                 if let Err(err) = &validation {
                     ui.colored_label(Color32::LIGHT_RED, err.to_string());
                 }
@@ -526,7 +526,7 @@ impl DesktopApp {
             return;
         }
         if custom {
-            match spec.project_copy(state, self.preferences.iec_symbols) {
+            match spec.project_copy_for(state, self.preferences.iec_symbols, editing) {
                 Ok(part) => {
                     self.component_editor = Some(component_editor::Editor::from_part(part, None))
                 }

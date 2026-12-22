@@ -78,16 +78,45 @@ pub fn family_of(symbol: &Symbol) -> Option<&'static Family> {
 impl Family {
     /// All families with alternate representations use a fixed pin set.
     pub fn mode_available(&self, state: &ProjectState) -> bool {
+        self.mode_available_for(state, None)
+    }
+
+    pub fn mode_available_for(&self, state: &ProjectState, editing: Option<Id>) -> bool {
         if !has_modes(self) {
             return false;
         }
-        let symbol_id = id("symbol", self.key, 0);
+        let symbol_id = if self.separate_terminals(state, editing) {
+            id("symbol", &symbols::current_key(self), 0)
+        } else {
+            id("symbol", self.key, 0)
+        };
+
         state
             .symbols
             .symbols
             .iter()
             .find(|s| s.id == symbol_id)
             .is_none_or(supports_modes)
+    }
+
+    fn separate_terminals(&self, state: &ProjectState, editing: Option<Id>) -> bool {
+        if !matches!(self.key, "triac" | "opto" | "tri") {
+            return false;
+        }
+        let current = id("symbol", &symbols::current_key(self), 0);
+        if let Some(component_id) = editing {
+            state
+                .schematic
+                .components
+                .iter()
+                .any(|c| c.id == component_id && c.symbol_id == current)
+        } else {
+            state
+                .symbols
+                .symbols
+                .iter()
+                .any(|s| s.id == current || symbols::prior_stock(s, self))
+        }
     }
 
     pub fn draft(&self) -> Spec {
@@ -217,6 +246,14 @@ impl Family {
         Ok(part)
     }
 }
+fn reuse_step(fp: &mut eda_model::Footprint, saved: &eda_model::Footprint) {
+    // A shared STEP override is independent of generated land geometry.
+    fp.details.step.clone_from(&saved.details.step);
+    fp.details
+        .step_before_override
+        .clone_from(&saved.details.step_before_override);
+}
+
 fn matches_origin(saved: &Symbol, stock: &Symbol) -> bool {
     matches!((&saved.import,&stock.import),(Some(o),Some(expected)) if o.provider == PROVIDER && o.device_key==expected.device_key)
 }
@@ -334,10 +371,38 @@ impl Spec {
             iec,
         )
     }
+    // A fresh placement beside a former template needs its own symbol, pin
+    // and stroke IDs. Configuring an occurrence keeps its original binding.
+    fn stock_part(&self, state: &ProjectState, editing: Option<Id>) -> Result<LibraryPart> {
+        let mut part = self.part()?;
+        let f = family(&self.family).context("Unknown family")?;
+        if f.separate_terminals(state, editing) {
+            symbols::use_current_key(&mut part.symbol, f);
+            // Importing a second drawing reuses the project's package. Leave
+            // all generated copper intact for the normal library equality check.
+            if let Some(saved) = state
+                .footprints
+                .footprints
+                .iter()
+                .find(|fp| fp.id == part.footprint.id)
+            {
+                reuse_step(&mut part.footprint, saved);
+            }
+        }
+        Ok(part)
+    }
+
     /// Resolve the same numbered project definition for all interactive
     /// previews and copies. A matching ID alone does not establish provenance.
     pub fn project_part(&self, state: &ProjectState) -> Result<LibraryPart> {
-        let mut part = self.part()?;
+        self.project_part_for(state, None)
+    }
+    pub fn project_part_for(
+        &self,
+        state: &ProjectState,
+        editing: Option<Id>,
+    ) -> Result<LibraryPart> {
+        let mut part = self.stock_part(state, editing)?;
         if let Some(symbol) = state
             .symbols
             .symbols
@@ -357,8 +422,16 @@ impl Spec {
     /// Freeze the project artwork (including local appearance edits) in an
     /// independently editable definition.
     pub fn project_copy(&self, state: &ProjectState, default_iec: bool) -> Result<LibraryPart> {
+        self.project_copy_for(state, default_iec, None)
+    }
+    pub fn project_copy_for(
+        &self,
+        state: &ProjectState,
+        default_iec: bool,
+        editing: Option<Id>,
+    ) -> Result<LibraryPart> {
         family(&self.family).context("Unknown family")?.custom_part(
-            self.project_part(state)?,
+            self.project_part_for(state, editing)?,
             self.footprint()?,
             self.mode.iec(default_iec),
         )
@@ -372,28 +445,24 @@ impl Spec {
     }
 
     pub fn check_geometry(&self, state: &ProjectState) -> Result<()> {
+        self.check_geometry_for(state, None)
+    }
+    pub fn check_geometry_for(&self, state: &ProjectState, editing: Option<Id>) -> Result<()> {
         let mut fp = self.footprint()?;
         if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp.id) {
-            // A shared STEP override is independent of generated land geometry.
-            fp.details.step.clone_from(&saved.details.step);
-            fp.details
-                .step_before_override
-                .clone_from(&saved.details.step_before_override);
+            reuse_step(&mut fp, saved);
             ensure!(
                 saved == &fp,
                 "Stored footprint has local changes. Choose a new package revision to regenerate separately."
             );
         }
-        let symbol = self.part()?.symbol;
+        let symbol = self.stock_part(state, editing)?.symbol;
         if let Some(saved) = state.symbols.symbols.iter().find(|s| s.id == symbol.id) {
             ensure!(
                 matches_origin(saved, &symbol)
                     && (supports_modes(saved)
-                        || (saved.pins == symbol.pins
-                            && saved.artwork == symbol.artwork
-                            && saved.annotations == symbol.annotations
-                            && saved.unit == symbol.unit
-                            && saved.pin_name_offset == symbol.pin_name_offset)),
+                        || symbols::same_geometry(saved, &symbol)
+                        || family_of(saved).is_some_and(|f| symbols::prior_stock(saved, f))),
                 "Stored symbol has local changes. Use a separate custom copy."
             );
         }
@@ -634,8 +703,12 @@ pub(crate) fn put(
 ) -> Result<ApplyEffects, EngineError> {
     let err = |e: anyhow::Error| EngineError::LibraryImport(e.to_string());
     spec.validate().map_err(err)?;
-    spec.check_geometry(state).map_err(err)?;
-    let part = spec.part().map_err(err)?;
+    let editing = match &target {
+        Target::Edit { component_id, .. } => Some(*component_id),
+        Target::Place { .. } => None,
+    };
+    spec.check_geometry_for(state, editing).map_err(err)?;
+    let part = spec.stock_part(state, editing).map_err(err)?;
     let symbol_id = part.symbol.id;
     let selected = spec.footprint().map_err(err)?;
     let fp = selected.id;

@@ -32,36 +32,103 @@ pub fn has_modes(f: &Family) -> bool {
     )
 }
 
+// The original three library keys predate the corrected terminal drawings.
+// Recognize only the exact former templates. A similarly shaped local symbol
+// must still go through the normal geometry guard.
+pub(super) fn prior_stock(symbol: &Symbol, f: &Family) -> bool {
+    static FORMER: std::sync::OnceLock<std::collections::HashMap<&str, Symbol>> =
+        std::sync::OnceLock::new();
+    if !matches!(f.key, "triac" | "opto" | "tri") {
+        return false;
+    }
+    let stock = FORMER.get_or_init(|| {
+        ["triac", "opto", "tri"]
+            .into_iter()
+            .map(|key| {
+                let f = family(key).unwrap();
+                let boxed = Family { glyph: "box", ..*f };
+                let mut former = if key == "tri" { f } else { &boxed }
+                    .part(f.packages)
+                    .unwrap()
+                    .symbol;
+                if key == "tri" {
+                    // Before 92d36bb the ANSI ring and end of the OE lead were two
+                    // drawing steps lower. Its electrical endpoint did not change.
+                    for p in &mut former.artwork[1].vertices {
+                        p.y += 200_000;
+                    }
+                    former.artwork[2].vertices[1].y += 200_000;
+                }
+                (key, former)
+            })
+            .collect()
+    });
+    stock.get(f.key).is_some_and(|former| {
+        symbol.id == former.id
+            && matches_origin(symbol, former)
+            && if has_modes(f) {
+                same_mode_geometry(symbol, former)
+            } else {
+                same_geometry(symbol, former)
+            }
+    })
+}
+
+fn same_mode_geometry(symbol: &Symbol, s: &Symbol) -> bool {
+    symbol.unit == s.unit
+        && symbol.pins == s.pins
+        && symbol.annotations == s.annotations
+        && symbol.pin_name_offset == s.pin_name_offset
+        && symbol
+            .artwork
+            .iter()
+            .map(|g| (&g.vertices, g.width))
+            .eq(s.artwork.iter().map(|g| (&g.vertices, g.width)))
+}
+
+pub(super) fn same_geometry(a: &Symbol, b: &Symbol) -> bool {
+    a.pins == b.pins
+        && a.artwork == b.artwork
+        && a.annotations == b.annotations
+        && a.unit == b.unit
+        && a.pin_name_offset == b.pin_name_offset
+}
+
+pub(super) fn current_key(f: &Family) -> String {
+    format!("{}:terminals", f.key)
+}
+
+pub(super) fn use_current_key(symbol: &mut Symbol, f: &Family) {
+    let key = current_key(f);
+    symbol.id = id("symbol", &key, 0);
+    symbol.import.as_mut().unwrap().device_key.clone_from(&key);
+    draw(symbol, f, &key, f.pins.split_whitespace().count());
+}
+
 /// Compare to the generated source, independent of the active display mode.
 /// Appearance edits may recolor or fill a stroke without moving its vertices.
 pub fn supports_modes(symbol: &Symbol) -> bool {
     let Some(f) = family_of(symbol).filter(|f| has_modes(f)) else {
         return false;
     };
-    static STOCK: std::sync::OnceLock<std::collections::HashMap<&str, Symbol>> =
+    static STOCK: std::sync::OnceLock<std::collections::HashMap<Id, Symbol>> =
         std::sync::OnceLock::new();
     let stock = STOCK.get_or_init(|| {
-        ALL.iter()
-            .filter(|f| has_modes(f))
-            .filter_map(|f| Some((f.key, f.draft().part().ok()?.symbol)))
-            .collect()
+        let mut stock = std::collections::HashMap::new();
+        for f in ALL.iter().filter(|f| has_modes(f)) {
+            let mut s = f.draft().part().unwrap().symbol;
+            if f.key == "tri" {
+                stock.insert(s.id, s.clone());
+                use_current_key(&mut s, f);
+            }
+            stock.insert(s.id, s);
+        }
+        stock
     });
-    stock.get(f.key).is_some_and(|s| {
-        symbol
-            .import
-            .as_ref()
-            .is_some_and(|o| o.device_key == f.key)
-            && symbol.id == s.id
-            && symbol.unit == s.unit
-            && symbol.pins == s.pins
-            && symbol.annotations == s.annotations
-            && symbol.pin_name_offset == s.pin_name_offset
-            && symbol
-                .artwork
-                .iter()
-                .map(|g| (&g.vertices, g.width))
-                .eq(s.artwork.iter().map(|g| (&g.vertices, g.width)))
-    })
+    prior_stock(symbol, f)
+        || stock
+            .get(&symbol.id)
+            .is_some_and(|s| matches_origin(symbol, s) && same_mode_geometry(symbol, s))
 }
 
 /// Only replace display primitives. A library definition with different pin

@@ -1675,22 +1675,58 @@ fn tri_state_enable_bubble_meets_lead_and_clears_body() {
     let s = f.part(&f.draft().package).unwrap().symbol;
     for iec in [false, true] {
         let d = generic::display_symbol(&s, iec);
+        use eda_model::ElectricalType::*;
+        assert_eq!(d.pins.len(), 5);
+        for (i, (name, role)) in [
+            ("~{OE}", Input),
+            ("A", Input),
+            ("GND", PowerInput),
+            ("Y", TriState),
+            ("VCC", PowerInput),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pin = &d.pins[i];
+            assert_eq!(pin.number, (i + 1).to_string());
+            assert_eq!((pin.name.as_str(), pin.electrical_type), (name, role));
+        }
         let pin = &d.pins[0];
         assert_eq!(pin.position, Point::new(-1_000_000, -3_000_000));
         let ring = d.artwork.iter().find(|a| a.vertices.len() == 33).unwrap();
         let top = *ring.vertices.iter().min_by_key(|p| p.y).unwrap();
         assert!(d.artwork.iter().any(|a| a.vertices == [pin.position, top]));
         let body = d.artwork.iter().find(|a| a.ink.background).unwrap();
-        let a = body.vertices[0];
-        let b = body.vertices[1];
-        let dx = (b.x - a.x) as f64;
-        let dy = (b.y - a.y) as f64;
-        let gap = ring
-            .vertices
-            .iter()
-            .map(|p| (dy * (p.x - a.x) as f64 - dx * (p.y - a.y) as f64) / dx.hypot(dy))
-            .fold(f64::INFINITY, f64::min);
-        assert!(gap.abs() <= body.width as f64 / 2.0, "gap {gap}");
+        assert!(!ring.filled);
+        let distance = |p: Point, a: Point, b: Point| {
+            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let (x, y) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+            let t = ((x * dx + y * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+            (x - t * dx).hypot(y - t * dy)
+        };
+        for rotation in [0, 90, 180, 270] {
+            for mirror in [false, true] {
+                let transform = |p| eda_engine::geometry::rotate(p, rotation, mirror);
+                let a = transform(body.vertices[0]);
+                let b = transform(body.vertices[1]);
+                let center = transform(Point::new(top.x, top.y + 200_000));
+                let gap = distance(center, a, b) - 200_000.;
+                assert!(gap.abs() <= body.width as f64 / 2., "gap {gap}");
+                assert!(
+                    ring.vertices
+                        .iter()
+                        .any(|&p| distance(transform(p), a, b) <= body.width as f64 / 2.)
+                );
+                for stroke in &d.artwork {
+                    for pair in stroke.vertices.windows(2) {
+                        assert!(
+                            distance(center, transform(pair[0]), transform(pair[1]))
+                                > stroke.width as f64 / 2.
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3541,4 +3577,457 @@ fn guided_tssop_uses_native_grid_for_mark_clearance() {
     let tip = fp.legend.last().unwrap().vertices[1];
     assert!((tip.x - mm(-4.125)).abs() <= 4);
     assert_eq!(tip.y, mm(2.4));
+}
+
+// V18. Reconstruct the project drawings shipped before 8ebb487, b9bfcbc
+// and 92d36bb without consulting the project's compatibility resolver.
+fn former_terminal(key: &str) -> eda_model::Symbol {
+    let f = *generic::family(key).unwrap();
+    if key != "tri" {
+        let boxed = generic::Family { glyph: "box", ..f };
+        let s = boxed.part(f.packages).unwrap().symbol;
+        assert_eq!(s.pins[0].position, Point::new(-3_000_000, -1_000_000));
+        assert_eq!(s.pins[1].position, Point::new(-3_000_000, 0));
+        assert_eq!(
+            s.pins[2].position,
+            Point::new(3_000_000, if key == "triac" { -1_000_000 } else { 0 })
+        );
+        assert_eq!(s.artwork.len(), s.pins.len() + 1);
+        return s;
+    }
+    let mut s = f.draft().part().unwrap().symbol;
+    for (i, p) in s.artwork[1].vertices.iter_mut().enumerate() {
+        let angle = std::f64::consts::TAU * (i % 32) as f64 / 32.;
+        *p = Point::new(
+            -1_000_000 + (200_000. * angle.cos()).round() as i64,
+            -1_300_000 + (200_000. * angle.sin()).round() as i64,
+        );
+    }
+    s.artwork[2].vertices[1] = Point::new(-1_000_000, -1_500_000);
+    s
+}
+
+fn wire_terminals(e: &mut Engine, component_id: Id) {
+    use eda_engine::connectivity::pin_position;
+    let c = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == component_id)
+        .unwrap()
+        .clone();
+    let s = e
+        .snapshot()
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == c.symbol_id)
+        .unwrap()
+        .clone();
+    for pin in &s.pins {
+        let a = pin_position(&c, pin.position);
+        let lead = s
+            .artwork
+            .iter()
+            .find(|l| l.vertices.first() == Some(&pin.position))
+            .unwrap();
+        let b = pin_position(&c, lead.vertices[1]);
+        let end = at(
+            a.x + (a.x - b.x).signum() * 2_000_000,
+            a.y + (a.y - b.y).signum() * 2_000_000,
+        );
+        e.execute(
+            e.revision(),
+            Command::PlaceWire {
+                sheet_id: c.sheet_id,
+                vertices: vec![at(a.x, a.y), end.clone()],
+            },
+        )
+        .unwrap();
+        e.execute(
+            e.revision(),
+            Command::PlaceNetLabel {
+                sheet_id: c.sheet_id,
+                position: end,
+                name: format!("{}_{}", c.designator, pin.number),
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn terminal_stock_survives_wired_sibling_eco_and_reopen() {
+    use generic::SymbolMode::{Ansi, Iec};
+    for key in ["triac", "opto", "tri"] {
+        let mut spec = generic::family(key).unwrap().draft();
+        spec.ratings.reviewed = true;
+        let mut e = Engine::new(fixture::empty_project(key));
+        let old = add(&mut e, spec.clone(), "U1");
+        let mut state = e.snapshot().clone();
+        let former = former_terminal(key);
+        *state
+            .symbols
+            .symbols
+            .iter_mut()
+            .find(|s| s.id == former.id)
+            .unwrap() = former.clone();
+        let mut e = Engine::new(state);
+        wire_terminals(&mut e, old);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prior.edaproj");
+        save_all(&path, e.snapshot()).unwrap();
+        let mut e = Engine::new(load_project(&path).unwrap());
+        assert_eq!(
+            spec.project_part_for(e.snapshot(), Some(old))
+                .unwrap()
+                .symbol,
+            former
+        );
+        let fresh = spec.project_part(e.snapshot()).unwrap().symbol;
+        assert_ne!(fresh.id, former.id);
+        assert_eq!(
+            fresh.pins[0].position,
+            spec.part().unwrap().symbol.pins[0].position
+        );
+        let sheet_id = e.snapshot().schematic.sheets[0].id;
+        e.execute(
+            e.revision(),
+            Command::PutGeneric {
+                spec: Box::new(spec.clone()),
+                target: Target::Place {
+                    sheet_id,
+                    designator: "U2".into(),
+                    position: at(40_000_000, 15_000_000),
+                    rotation: 90,
+                    mirrored: true,
+                    cut_wire: None,
+                },
+            },
+        )
+        .unwrap();
+        let new = e.snapshot().schematic.components.last().unwrap().id;
+        wire_terminals(&mut e, new);
+        for id in [old, new] {
+            let mut changed = spec.clone();
+            changed.value.push('X');
+            edit(&mut e, changed, id);
+        }
+        let proposal = eco::propose(e.snapshot(), e.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        e.execute(
+            e.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+        assert!(eda_engine::connectivity::schematic_junctions(e.snapshot()).is_empty());
+        let pcb = &e.snapshot().pcb;
+        assert_eq!(pcb.nets.len(), 2 * fresh.pins.len());
+        for c in &pcb.components {
+            assert_eq!(c.footprint_id, spec.footprint().unwrap().id);
+            for pin in &fresh.pins {
+                let pad = pcb
+                    .pads
+                    .iter()
+                    .find(|p| p.component_id == c.id && p.number == pin.number)
+                    .unwrap();
+                let net = pcb.nets.iter().find(|n| Some(n.id) == pad.net_id).unwrap();
+                assert_eq!(net.member_pad_ids, [pad.id]);
+                assert_eq!(net.name, format!("{}_{}", c.designator, pin.number));
+            }
+        }
+        let before = e.snapshot().clone();
+        let mode = |component_id, mode| Command::SetSymbolMode { component_id, mode };
+        let rev = e.revision();
+        if key == "tri" {
+            e.execute(rev, mode(new, Iec)).unwrap();
+            let tx = e.undo_tip().unwrap();
+            let after = e.snapshot().clone();
+            e.execute(e.revision(), Command::Undo { transaction_id: tx })
+                .unwrap();
+            assert_eq!(
+                e.snapshot().schematic.components,
+                before.schematic.components
+            );
+            assert!(e.execute(rev, mode(old, Ansi)).is_err());
+            assert_eq!(e.redo_tip(), Some(tx));
+            e.execute(e.revision(), Command::Redo { transaction_id: tx })
+                .unwrap();
+            assert_eq!(
+                e.snapshot().schematic.components,
+                after.schematic.components
+            );
+            e.execute(e.revision(), mode(old, Iec)).unwrap();
+            e.execute(e.revision(), mode(old, Ansi)).unwrap();
+            assert_eq!(generic::display_symbol(&former, false).as_ref(), &former);
+        } else {
+            let dirty = e.dirty_documents().clone();
+            let undo = e.undo_tip();
+            for id in [old, new] {
+                assert!(e.execute(rev, mode(id, Iec)).is_err());
+            }
+            assert_eq!(e.revision(), rev);
+            assert_eq!(e.undo_tip(), undo);
+            assert_eq!(e.dirty_documents(), &dirty);
+            assert_eq!(e.snapshot(), &before);
+        }
+        save_all(&path, e.snapshot()).unwrap();
+        let mut e = Engine::new(load_project(&path).unwrap());
+        assert_eq!(e.snapshot().pcb, before.pcb);
+        assert_eq!(e.snapshot().schematic.wires, before.schematic.wires);
+        assert!(e.snapshot().symbols.symbols.contains(&former));
+        assert!(e.snapshot().symbols.symbols.contains(&fresh));
+        assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+        add(&mut e, spec.clone(), "U3");
+        assert_eq!(
+            e.snapshot().schematic.components.last().unwrap().symbol_id,
+            fresh.id
+        );
+    }
+}
+
+#[test]
+fn terminal_opto_erc_tracks_disconnected_emitter_and_imported_mark() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Isolation.kicad_pro");
+    let path = dir.path().join("Isolation.edaproj");
+    let [root, symbol, footprint] = std::array::from_fn(|_| Id::new_v4());
+    fs::write(&project, "{}").unwrap();
+    fs::write(
+        project.with_extension("kicad_sch"),
+        format!(
+            r#"(kicad_sch (uuid {root})(paper "A4")
+        (lib_symbols (symbol "CF-Opto" (property Reference U)(property Footprint CF:DIP4)
+          (symbol "CF-Opto_1_1"
+            (rectangle (start -3 -1)(end 3 4)(stroke(width 0.15))(fill(type none)))
+            (pin passive line (at -7.62 2.54 0)(length 4.62)(name A)(number 1))
+            (pin passive line (at -7.62 0 0)(length 4.62)(name K)(number 2))
+            (pin open_emitter line (at 7.62 0 180)(length 4.62)(name E)(number 3))
+            (pin open_collector line (at 7.62 2.54 180)(length 4.62)(name C)(number 4)))))
+        (no_connect (at 45.72 38.1))
+        (symbol (at 38.1 38.1 0)(uuid {symbol})(lib_id CF:Opto)(lib_name CF-Opto)(on_board yes)
+          (property Reference U1)(property Value Opto)(property Footprint CF:DIP4)
+          (instances (project Isolation (path "/{root}"(reference U1)(unit 1))))))"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        project.with_extension("kicad_pcb"),
+        format!(
+            r#"(kicad_pcb (footprint CF:DIP4 (layer F.Cu)(uuid {footprint})(at 50 50 0)
+        (path "/{symbol}")(property Reference U1 (layer F.SilkS))
+        (pad 1 thru_hole circle(at 0 0)(size 1.6 1.6)(drill 0.8)(layers *.Cu *.Mask))
+        (pad 2 thru_hole circle(at 0 2.54)(size 1.6 1.6)(drill 0.8)(layers *.Cu *.Mask))
+        (pad 3 thru_hole circle(at 7.62 2.54)(size 1.6 1.6)(drill 0.8)(layers *.Cu *.Mask))
+        (pad 4 thru_hole circle(at 7.62 0)(size 1.6 1.6)(drill 0.8)(layers *.Cu *.Mask))))"#
+        ),
+    )
+    .unwrap();
+    let (state, _) = eda_engine::kicad_project::convert_schematic(&project).unwrap();
+    let mut e = Engine::new(state);
+    let c = &e.snapshot().schematic.components[0];
+    let component_id = c.id;
+    let sheet_id = c.sheet_id;
+    assert_eq!(c.part_options.no_connect, ["3"]);
+    let mut options = c.part_options.clone();
+    let flagged = |e: &Engine, rule: &str| {
+        checks::erc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == rule && f.position == Some(Point::new(18_000_000, 15_000_000)))
+    };
+    let nc = "ERC_NO_CONNECT_WIRED";
+    let open = "ERC_REQUIRED_PIN_UNCONNECTED";
+    assert!(!flagged(&e, nc) && !flagged(&e, open));
+    e.execute(
+        e.revision(),
+        Command::PlaceWire {
+            sheet_id,
+            vertices: vec![at(18_000_000, 15_000_000), at(20_000_000, 15_000_000)],
+        },
+    )
+    .unwrap();
+    assert!(flagged(&e, nc));
+    let wire_id = e.snapshot().schematic.wires[0].id;
+    e.execute(e.revision(), Command::DeleteSchematicWire { wire_id })
+        .unwrap();
+    assert!(!flagged(&e, nc) && !flagged(&e, open));
+    options.no_connect.clear();
+    let set = |options| Command::SetPartOptions {
+        component_id,
+        options,
+    };
+    e.execute(e.revision(), set(options.clone())).unwrap();
+    assert!(flagged(&e, open));
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert!(!flagged(&e, open));
+    save_all(&path, e.snapshot()).unwrap();
+    let marked = Engine::new(load_project(&path).unwrap());
+    assert_eq!(
+        marked.snapshot().schematic.components[0]
+            .part_options
+            .no_connect,
+        ["3"]
+    );
+    assert!(!flagged(&marked, open));
+    let before = e.snapshot().clone();
+    options.no_connect.push("99".into());
+    let rev = e.revision();
+    assert!(e.execute(rev, set(options)).is_err());
+    assert_eq!(e.snapshot(), &before);
+    assert_eq!(e.revision(), rev);
+    assert_eq!(e.redo_tip(), Some(transaction_id));
+    e.execute(rev, Command::Redo { transaction_id }).unwrap();
+    save_all(&path, e.snapshot()).unwrap();
+    assert!(flagged(&Engine::new(load_project(&path).unwrap()), open));
+}
+
+#[test]
+fn terminal_shared_step_survives_new_drawing_and_history() {
+    let mut e = Engine::new(fixture::empty_project("step"));
+    let spec = generic::family("triac").unwrap().draft();
+    add(&mut e, spec.clone(), "Q1");
+    let mut state = e.snapshot().clone();
+    let old = former_terminal("triac");
+    *state
+        .symbols
+        .symbols
+        .iter_mut()
+        .find(|s| s.id == old.id)
+        .unwrap() = old.clone();
+    let mut e = Engine::new(state);
+    let body = body_spec("terminal", 1).footprint().unwrap();
+    let model =
+        eda_engine::mechanical::package_model(body.details.physical.as_ref().unwrap()).unwrap();
+    let step = eda_model::schematic::StepModel {
+        additional_placements: vec![],
+        name: "override.step".into(),
+        contents: model.package_step("terminal").unwrap(),
+        placement: String::new(),
+    };
+    let footprint = spec.footprint().unwrap().id;
+    e.execute(
+        e.revision(),
+        Command::SetStepModel {
+            footprint,
+            model: Some(step),
+        },
+    )
+    .unwrap();
+    let saved = e.snapshot().footprints.clone();
+    spec.check_geometry(e.snapshot()).unwrap();
+    add(&mut e, spec, "Q2");
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(e.snapshot().footprints, saved);
+    assert_eq!(e.snapshot().schematic.components.len(), 1);
+    e.execute(e.revision(), Command::Redo { transaction_id })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("step.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(reopened.footprints, saved);
+    assert!(reopened.symbols.symbols.contains(&old));
+    let cs = &reopened.schematic.components;
+    assert_eq!(cs.len(), 2);
+    assert_ne!(cs[0].symbol_id, cs[1].symbol_id);
+    assert!(cs.iter().all(|c| c.footprint_id == Some(footprint)));
+}
+
+#[test]
+fn terminal_old_iec_style_preserves_mode() {
+    let mut e = Engine::new(fixture::empty_project("style"));
+    let spec = generic::family("tri").unwrap().draft();
+    let component_id = add(&mut e, spec.clone(), "U1");
+    let mut state = e.snapshot().clone();
+    let old = former_terminal("tri");
+    *state
+        .symbols
+        .symbols
+        .iter_mut()
+        .find(|s| s.id == old.id)
+        .unwrap() = old.clone();
+    let mut e = Engine::new(state);
+    e.execute(
+        e.revision(),
+        Command::SetSymbolMode {
+            component_id,
+            mode: generic::SymbolMode::Iec,
+        },
+    )
+    .unwrap();
+    let mut ink = old.artwork[0].ink;
+    ink.line = Some([4, 5, 6]);
+    e.execute(
+        e.revision(),
+        Command::SetSchematicAppearance {
+            edits: vec![eda_engine::appearance::Edit::Graphic {
+                id: old.artwork[0].id,
+                ink,
+                filled: true,
+            }],
+        },
+    )
+    .unwrap();
+    let changed = spec
+        .project_part_for(e.snapshot(), Some(component_id))
+        .unwrap()
+        .symbol;
+    let iec = generic::display_symbol(&changed, true);
+    assert_eq!(
+        iec.annotations,
+        generic::display_symbol(&old, true).annotations
+    );
+    assert_eq!(iec.artwork[0].ink.line, ink.line);
+    assert_ne!(spec.project_part(e.snapshot()).unwrap().symbol.id, old.id);
+    spec.check_geometry_for(e.snapshot(), Some(component_id))
+        .unwrap();
+}
+
+#[test]
+fn terminal_prior_local_edits_refuse_reconfiguration() {
+    for key in ["triac", "opto", "tri"] {
+        let mut e = Engine::new(fixture::empty_project(key));
+        let spec = generic::family(key).unwrap().draft();
+        let component_id = add(&mut e, spec.clone(), "U1");
+        let mut state = e.snapshot().clone();
+        let mut old = former_terminal(key);
+        old.artwork[1].vertices[0].x += 1;
+        *state
+            .symbols
+            .symbols
+            .iter_mut()
+            .find(|s| s.id == old.id)
+            .unwrap() = old.clone();
+        assert!(!generic::supports_modes(&old));
+        assert_eq!(spec.project_part(&state).unwrap().symbol, old);
+        assert!(spec.check_geometry(&state).is_err());
+        let mut e = Engine::new(state);
+        let before = e.snapshot().clone();
+        let rev = e.revision();
+        assert!(
+            e.execute(
+                rev,
+                Command::PutGeneric {
+                    spec: Box::new(spec),
+                    target: Target::Edit {
+                        component_id,
+                        reselected_order: false
+                    }
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(e.snapshot(), &before);
+        assert_eq!(e.revision(), rev);
+        assert!(e.undo_tip().is_none() && e.dirty_documents().is_empty());
+    }
 }
