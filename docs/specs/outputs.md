@@ -110,6 +110,8 @@ Implemented 2026-12-13. Copperfold automatically clips both silkscreen Gerbers t
 
 Clipping applies to the printed area of strokes, dots, designators and filled artwork, including stroke width and round ends. Marks outside the outline disappear. A notch can divide one stroke into separate regions. The exporter uses the plotted board outline at 1 µm resolution. For outlines containing sloped edges it reserves 1 µm when clipping to account for coordinate rounding. No component, library object or PCB primitive moves. Review text that straddles the edge since clipping can leave a partial character.
 
+Wide clipped round ends use finer chords as their diameter increases. See [film measurements](../verification/retro-q05-fabrication.md) for tolerance checks on both overlays.
+
 [Altium Silkscreen Preparation](https://www.altium.com/documentation/altium-designer/preparing-silkscreen-pcb), reviewed 2026-12-13, describes an undoable board edit under **Tools → Silkscreen Preparation**. Copperfold's export-only behavior is a deliberate difference. It does not set a fabrication clearance, move text or clear ink from solder mask apertures and holes. Those preparation controls remain open. See [ADR 0016](../adr/0016-silkscreen-export.md).
 
 ## Via tenting and mounting holes · 2026-12-13

@@ -69,7 +69,7 @@ Resolve nets by exact name, reflect Y and normalize the origin. Read straight bo
 
 ## Transfer solder mask settings · 2026-12-13
 
-Run `copperfold project import-kicad-masks native.edaproj source.kicad_pro new-directory` against a saved, registered copy. The adjacent KiCad board supplies the straight-edge extents and explicit setup tenting. This replaces tenting on **all** destination vias, including rerouted ones, and sets future routing defaults. Review any native overrides first. Source per-via overrides and nonzero global mask clearance stop transfer.
+Run `copperfold project import-kicad-masks native.edaproj source.kicad_pro new-directory` against a saved, registered copy. The adjacent KiCad board supplies the straight-edge extents and explicit setup tenting. This replaces tenting on **all** destination vias, including rerouted ones, and sets future routing defaults. Review any native overrides first. Source per-via overrides and nonzero global mask clearance stop transfer. The CLI requires a readable JSON project object and its sibling board. Duplicate or unsupported face settings stop transfer. Use a new folder under an existing parent. The staged project must reopen before the folder is published.
 
 Each native mounting hole must uniquely match a single round NPTH pad at its footprint origin by center and drill diameter within two native units. Both pad dimensions must equal the unoffset drill. Transfer front, back or both mask layers. Unmatched destination holes, duplicates and custom margins stop transfer before mutation. Other footprint bores and stencil artwork remain with the existing footprint definitions. Check registration separately. Matching extents alone cannot establish that the two layouts correspond.
 

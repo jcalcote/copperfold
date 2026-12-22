@@ -616,3 +616,38 @@ fn resize_cannot_mask_drill_failure_behind_existing_diameter_limit() {
     assert!(e.execute(e.revision(), resize("0.40")).is_err());
     e.execute(e.revision(), resize("0.33")).unwrap();
 }
+
+#[test]
+fn mounting_hole_sliver_follows_only_the_open_face_and_its_expansion() {
+    let mut s = board();
+    let via = &s.pcb.vias[0];
+    let id = Id::new_v4();
+    let via_id = via.id;
+    let mut position = via.position;
+    // Leave 0.127 mm between the nominal edges.
+    position.x += via.diameter / 2 + 150_000;
+    s.pcb
+        .board
+        .mounting_holes
+        .push(eda_model::pcb::MountingHole {
+            id,
+            position,
+            diameter: 200_000,
+            mask_open: [false, true],
+        });
+    let pair = |s: &mut ProjectState| {
+        check_rule(s, "DRC_MASK_SLIVER", "0.1")
+            .into_iter()
+            .filter(|f| f.object_ids.contains(&id) && f.object_ids.contains(&via_id))
+            .collect::<Vec<_>>()
+    };
+    check_rule(&mut s, "MASK_EXPANSION_TOP", "0.025");
+    check_rule(&mut s, "MASK_EXPANSION_BOTTOM", "0");
+    assert!(pair(&mut s).is_empty());
+    s.pcb.board.mounting_holes.last_mut().unwrap().mask_open = [true, false];
+    let hits = pair(&mut s);
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].explanation.starts_with("top"));
+    s.pcb.vias[0].tented[0] = true;
+    assert!(pair(&mut s).is_empty());
+}

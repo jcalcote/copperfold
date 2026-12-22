@@ -37,6 +37,22 @@ fn destination(folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Preserve the routed project's native document layout and validate the
+/// complete overlay before the exclusive directory rename.
+pub(crate) fn publish_overlay(folder: &Path, state: &ProjectState) -> Result<PathBuf> {
+    destination(folder)?;
+    let name = crate::manifest_filename(&state.manifest.name)?;
+    let folder = std::path::absolute(folder)?;
+    let stage = tempfile::tempdir_in(folder.parent().context("Missing project parent")?)?;
+    let manifest = stage.path().join(&name);
+    eda_format::project_io::save_all(&manifest, state)?;
+    eda_format::project_io::load_project(&manifest)?;
+    super::startup::publish(stage.path(), &folder)?;
+    // The staging name is free for reuse after publication.
+    let _ = stage.keep();
+    Ok(folder.join(name))
+}
+
 pub(crate) fn publish(folder: &Path, state: &ProjectState, report: &Conversion) -> Result<()> {
     stage_import(folder, state, report, None).map(drop)
 }

@@ -943,6 +943,8 @@ fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64
     {
         for tag in ["start", "end"] {
             let a = edge.one(tag)?;
+            ensure!(a.items().len() == 3, "Invalid edge coordinates");
+            layout::xy(a)?;
             let x = a.atom(1)?.parse()?;
             let y = a.atom(2)?.parse()?;
             bbox = [
@@ -982,6 +984,29 @@ pub fn import_masks(state: &mut eda_model::ProjectState, path: &Path) -> Result<
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     read_masks(state, &pcb)
 }
+fn zero_margin(node: &Node, key: &str) -> Result<()> {
+    if node.children(key).next().is_some() {
+        ensure!(
+            node.scalar(key)?.parse::<f64>()? == 0.,
+            "Nonzero {key} requires manual review"
+        );
+    }
+    Ok(())
+}
+
+fn hole_position(node: &Node) -> Result<(f64, f64)> {
+    let at = node.one("at")?;
+    ensure!(matches!(at.items().len(), 3 | 4), "Invalid hole position");
+    if at.items().len() == 4 {
+        ensure!(
+            at.atom(3)?.parse::<f64>()?.is_finite(),
+            "Invalid hole angle"
+        );
+    }
+    layout::xy(at)?;
+    Ok((at.atom(1)?.parse()?, at.atom(2)?.parse()?))
+}
+
 fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
     let (left, bottom) = board_origin(state, pcb)?;
     let setup = pcb.one("setup")?;
@@ -989,8 +1014,8 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
     let mut tent = [false; 2];
     for i in 1..flags.items().len() {
         match flags.atom(i)? {
-            "front" => tent[0] = true,
-            "back" => tent[1] = true,
+            "front" if !tent[0] => tent[0] = true,
+            "back" if !tent[1] => tent[1] = true,
             _ => bail!("Unsupported KiCad tenting setting"),
         }
     }
@@ -999,29 +1024,23 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
             .all(|via| via.children("tenting").next().is_none()),
         "Per-via tenting overrides require manual review"
     );
-    ensure!(
-        setup
-            .value("pad_to_mask_clearance")
-            .unwrap_or("0")
-            .parse::<f64>()?
-            == 0.,
-        "Nonzero source mask expansion requires manual review"
-    );
-    let mm = |v: f64| (v / 0.00000254).round() as i64;
+    zero_margin(setup, "pad_to_mask_clearance")?;
+    use layout::mm;
     let mut faces = BTreeMap::new();
     for fp in pcb.children("footprint") {
         let Ok(pad) = fp.one("pad") else { continue };
         if pad.atom(2)? != "np_thru_hole" || pad.atom(3)? != "circle" {
             continue;
         }
-        let origin = fp.one("at")?;
-        let loc = pad.one("at")?;
-        if loc.atom(1)?.parse::<f64>()? != 0. || loc.atom(2)?.parse::<f64>()? != 0. {
+        let (px, py) = hole_position(fp)?;
+        if hole_position(pad)? != (0., 0.) {
             continue;
         }
-        let x = mm(origin.atom(1)?.parse::<f64>()? - left);
-        let y = mm(bottom - origin.atom(2)?.parse::<f64>()?);
-        let dia = mm(pad.value("drill")?.parse()?);
+        let x = mm(px - left)?;
+        let y = mm(bottom - py)?;
+        let drill = pad.scalar("drill")?.parse::<f64>()?;
+        let dia = mm(drill)?;
+        ensure!(dia > 0, "Invalid mounting hole diameter");
         let mut matching = state.pcb.board.mounting_holes.iter().filter(|h| {
             h.position.x.abs_diff(x) <= 2
                 && h.position.y.abs_diff(y) <= 2
@@ -1031,25 +1050,26 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
             continue;
         };
         ensure!(matching.next().is_none(), "Ambiguous mounting hole");
+        let size = pad.one("size")?;
         ensure!(
-            mm(pad.value("size")?.parse()?) == dia
-                && mm(pad.one("size")?.atom(2)?.parse()?) == dia
-                && pad.one("drill")?.items().len() == 2
-                && [pad, fp].iter().all(|n| n
-                    .value("solder_mask_margin")
-                    .unwrap_or("0")
-                    .parse::<f64>()
-                    == Ok(0.)),
+            size.items().len() == 3
+                && size.atom(1)?.parse::<f64>()? == drill
+                && size.atom(2)?.parse::<f64>()? == drill,
             "Custom hole mask dimensions require manual review"
         );
+        for node in [pad, fp] {
+            zero_margin(node, "solder_mask_margin")?;
+        }
         let layers = pad.one("layers")?;
+        ensure!(layers.items().len() > 1, "Missing mounting hole layers");
         let mut mask = [false; 2];
         for i in 1..layers.items().len() {
             match layers.atom(i)? {
-                "*.Mask" => mask = [true; 2],
-                "F.Mask" => mask[0] = true,
-                "B.Mask" => mask[1] = true,
-                _ => (),
+                "*.Mask" if mask == [false; 2] => mask = [true; 2],
+                "F.Mask" if !mask[0] => mask[0] = true,
+                "B.Mask" if !mask[1] => mask[1] = true,
+                "*.Cu" | "F.Cu" | "B.Cu" => (),
+                name => bail!("Unsupported or duplicate mounting hole layer {name}"),
             }
         }
         ensure!(

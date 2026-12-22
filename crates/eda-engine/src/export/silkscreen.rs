@@ -20,6 +20,26 @@ fn point([x, y]: XY) -> P {
     P { x, y }
 }
 
+// Approximate round ends with at most 1/8 plot step of chord error.
+// A fixed angle loses material in proportion to the plotted line width.
+fn stroke(a: XY, b: XY, diameter: f64) -> Vec<XY> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let radius = diameter / 2.;
+    let angle = (b[1] - a[1]).atan2(b[0] - a[0]);
+    // r * (1 - cos(pi / (2n))) <= r * pi² / (8n²).
+    let count = ((PI * radius.sqrt()).ceil() as usize)
+        .max(32)
+        .next_multiple_of(2);
+    let mut path = Vec::with_capacity(2 * (count + 1));
+    for (center, start) in [(a, angle + FRAC_PI_2), (b, angle - FRAC_PI_2)] {
+        for i in 0..count + usize::from(a != b) {
+            let (y, x) = (start + PI * i as f64 / count as f64).sin_cos();
+            path.push([center[0] + x * radius, center[1] + y * radius]);
+        }
+    }
+    path
+}
+
 pub(super) fn clip(
     cam: Cam,
     items: Vec<Item>,
@@ -62,19 +82,15 @@ pub(super) fn clip(
                     out.push(item);
                     continue;
                 }
-                if a == b {
-                    let disk = (0..64)
-                        .map(|i| {
-                            let (y, x) = (i as f64 * std::f64::consts::TAU / 64.).sin_cos();
-                            [a[0] + x * diameter / 2., a[1] + y * diameter / 2.]
-                        })
-                        .collect::<Vec<_>>();
-                    vec![vec![disk]]
-                } else {
+                if a != b && diameter <= 400. {
+                    // Preserve legacy films where 0.1 radian caps are already
+                    // within a quarter step of the nominal stroke.
                     let style = StrokeStyle::new(diameter)
                         .start_cap(LineCap::Round(0.1))
                         .end_cap(LineCap::Round(0.1));
                     [a, b].stroke(style, false)
+                } else {
+                    vec![vec![stroke(a, b, diameter)]]
                 }
             }
             Item::Region(path) => vec![vec![
@@ -153,6 +169,34 @@ mod tests {
         })
         .collect()
     }
+    #[test]
+    fn large_clipped_round_marks_keep_their_radius_within_one_plot_step() {
+        let outline = [(0, 0), (10000, 0), (10000, 10000), (0, 10000)].map(|(x, y)| {
+            Point::new(
+                (x as f64 * UM).round() as i64,
+                (y as f64 * UM).round() as i64,
+            )
+        });
+        for x in [0., 2000.] {
+            let mark = Item::Draw {
+                from: p(0., 5000.),
+                to: p(x, 5000.),
+                width: 8000. * UM,
+            };
+            let parts = clip(Cam::default(), vec![mark], &outline).unwrap();
+            let [Item::Region(path)] = parts.as_slice() else {
+                panic!()
+            };
+            for edge in path.windows(2) {
+                let mx = (edge[0].x + edge[1].x) / (2. * UM);
+                let my = (edge[0].y + edge[1].y) / (2. * UM);
+                if mx > x {
+                    assert!(((mx - x).hypot(my - 5000.) - 4000.).abs() <= 1.);
+                }
+            }
+        }
+    }
+
     #[test]
     fn rounded_output_stays_inside_a_diagonal_edge() {
         let outline = [(0, 0), (0, 1000), (1000, 0)].map(|(x, y)| {

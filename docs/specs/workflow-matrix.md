@@ -2139,3 +2139,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux checks](../verification/retro-q04-pours.md) cover imported restrictions, island thresholds, pad and via contacts, cutouts, priority, DRC, independent film connectivity and saved rebuilds. Unsupported overlay restrictions stop before publication.
 - Interaction. [Public reference and differences](retro-q04-pours.md). X11 Place, Tools and context actions, vertex and draft feedback, closure, manager, visibility, shelf, repour and Undo on fixture copies. Unexercised alternatives and other platforms unverified. [DC-124 through DC-127](../plans/deferred-capabilities.md) retain broader editing, administration and pour policy gaps.
+
+### Q05 · MFG-005 fabrication films · 2026-12-22
+
+- Design result. [Linux fixture checks](../verification/retro-q05-fabrication.md) include registered overlays, routed and individually tented vias, slivers, two-sided edge and cutout clipping, slot endpoints, mask and paste geometry, identical direct and job output and failed publication recovery.
+- Interaction. [Public references and differences](retro-q05-fabrication.md). X11 Mounting Holes, face toggles and Undo, interactive layer changes and Properties, File → Fabrication Outputs with occupied-folder retry, double-click setup and F9. CLI transfer only. No alternate entry or non-Linux claim. See [DC-079 and DC-128–130](../plans/deferred-capabilities.md).

@@ -54,7 +54,7 @@ impl Default for NewProject {
     }
 }
 
-fn publish(staging: &Path, folder: &Path) -> Result<()> {
+pub(super) fn publish(staging: &Path, folder: &Path) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};

@@ -235,6 +235,27 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
         (pad "" np_thru_hole circle (at 0 0)(size 3.2 3.2)(drill 3.2)(layers "*.Cu" "B.Mask"))))"#;
     for bad in [
         source.replace("15.08", "15.2"),
+        source.replace("15.08", "NaN"),
+        source.replace("start 10 10", "start NaN 10"),
+        source.replace("25.24", "inf"),
+        source.replace("at 0 0", "at 0 1"),
+        source.replace("tenting front", "tenting front front"),
+        source.replace("(tenting front)", ""),
+        source.replace("B.Mask", "F.Masx"),
+        source.replace("B.Mask", "B.Mask B.Mask"),
+        source.replace(
+            "(drill",
+            "(solder_mask_margin 0)(solder_mask_margin 0.5)(drill",
+        ),
+        source.replace("(pad", "(solder_mask_margin 0)(solder_mask_margin 0)(pad"),
+        source.replace(
+            "(tenting",
+            "(pad_to_mask_clearance 0)(pad_to_mask_clearance 1)(tenting",
+        ),
+        source.replace("(tenting", "(pad_to_mask_clearance 0 1)(tenting"),
+        source.replace("40.48", "41.48"),
+        source.replace("(drill 3.2)", "(drill 3.2 (offset 0 1))"),
+        source.replace("(size 3.2", "(size 3.200001"),
         source.replace("(setup", "(via (tenting back))(setup"),
         source.replace("(size 3.2", "(size 3.3"),
     ] {
@@ -242,6 +263,16 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
         let before = s.pcb.clone();
         assert!(eda_engine::kicad_project::import_masks(&mut s, &file).is_err());
         assert_eq!(s.pcb, before);
+    }
+    for (flags, expected) in [
+        ("", [false; 2]),
+        ("back", [false, true]),
+        ("front back", [true; 2]),
+    ] {
+        std::fs::write(&pcb, source.replace("front", flags)).unwrap();
+        eda_engine::kicad_project::import_masks(&mut s, &file).unwrap();
+        assert_eq!(s.pcb.board.via_tenting, expected);
+        assert!(s.pcb.vias.iter().all(|v| v.tented == expected));
     }
     std::fs::write(&pcb, source).unwrap();
     eda_engine::kicad_project::import_masks(&mut s, &file).unwrap();
@@ -257,6 +288,77 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
     assert_eq!(mask(2).len(), 4);
     assert!(mask(2).iter().any(|m| m.object_id == id));
     assert!(eda_engine::solder_mask::paste_openings(&saved, &shapes, 2, 0).is_empty());
+
+    use eda_engine::{Coordinate, RouteVia, commands::interactive::Step};
+    use eda_model::Unit;
+    let transition = |from: Point, to: Point, layer, target| Command::RouteStep {
+        step: Box::new(Step {
+            net: Some(saved.pcb.nets[0].id),
+            layer,
+            width: "0.3".into(),
+            vertices: [from, to]
+                .map(|p| Coordinate {
+                    x: p.x.to_string(),
+                    y: p.y.to_string(),
+                    unit: Unit::Native,
+                })
+                .to_vec(),
+            radius_um: None,
+            transition: Some((
+                target,
+                RouteVia {
+                    diameter: "0.7".into(),
+                    drill: "0.3".into(),
+                    unit: Unit::Millimeter,
+                },
+                3,
+            )),
+            origin: (from, layer),
+            prior: vec![],
+            loop_removal: Default::default(),
+            trim: false,
+            walk: false,
+            push: false,
+            push_vias: false,
+            ignore: false,
+            auto_neck: false,
+            gloss: 0,
+            neighbor_gloss: 0,
+        }),
+    };
+    let mut e = Engine::new(saved.clone());
+    use Layer::{BottomCopper, TopCopper};
+    e.execute(
+        e.revision(),
+        transition(at(5, 10), at(8, 10), TopCopper, BottomCopper),
+    )
+    .unwrap();
+    let first = e.snapshot().pcb.vias.last().unwrap();
+    assert_eq!(first.tented, [true, false]);
+    let first = first.id;
+    e.execute(
+        e.revision(),
+        Command::SetViaTenting {
+            via_ids: vec![first],
+            top: Some(false),
+            bottom: Some(true),
+        },
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        transition(at(8, 10), at(11, 10), BottomCopper, TopCopper),
+    )
+    .unwrap();
+    let routed = e.snapshot();
+    assert_eq!(routed.pcb.vias.len(), 5);
+    assert_eq!(routed.pcb.board.via_tenting, [true, false]);
+    let second = routed.pcb.vias.last().unwrap().id;
+    for (layer, visible, hidden) in [(1, first, second), (2, second, first)] {
+        let marks = eda_engine::solder_mask::openings(routed, &geometry::copper(routed), layer, 0);
+        assert!(marks.iter().any(|m| m.object_id == visible));
+        assert!(!marks.iter().any(|m| m.object_id == hidden));
+    }
 }
 
 #[test]

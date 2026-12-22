@@ -172,19 +172,27 @@ async fn run() -> anyhow::Result<()> {
         [command, action, native, source, folder]
             if command == "project" && action == "import-kicad-masks" =>
         {
-            let mut state = eda_format::project_io::load_project(native.as_ref())?;
-            eda_engine::kicad_project::import_masks(&mut state, source.as_ref())?;
+            let mut state = eda_format::project_io::load_project(&std::path::absolute(native)?)?;
+            let source = std::path::Path::new(source);
+            anyhow::ensure!(
+                source.extension().is_some_and(|s| s == "kicad_pro") && source.is_file(),
+                "Choose an existing .kicad_pro project"
+            );
+            let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(source)?)?;
+            anyhow::ensure!(settings.is_object(), "Invalid KiCad project settings");
+            eda_engine::kicad_project::import_masks(&mut state, source)?;
+            let path = desktop::ui::import_wizard::publish_overlay(folder.as_ref(), &state)?;
             println!(
                 "Applied source tenting to {} vias and matched {} mounting holes",
                 state.pcb.vias.len(),
                 state.pcb.board.mounting_holes.len()
             );
-            println!("{}", save_import(folder.as_ref(), &state)?.display());
+            println!("{}", path.display());
         }
         [command, action, native, source, folder]
             if command == "project" && action == "import-kicad-pours" =>
         {
-            let mut state = eda_format::project_io::load_project(native.as_ref())?;
+            let mut state = eda_format::project_io::load_project(&std::path::absolute(native)?)?;
             for note in
                 eda_engine::kicad_project::import_pours_with_notices(&mut state, source.as_ref())?
             {
