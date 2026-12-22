@@ -2159,3 +2159,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-q08-probes.md). Signed divider, pulse, channel-specific probe, stale anchor rejection and Undo, persisted disable, offline solver selection, malformed package inputs.
 - Interaction. [Reference and differences](retro-q08-probes.md). X11 Simulate → Place Probe, Sources & probes, F9, trace context menu and Show on schematic, individual DC tag targets, pass selection, hide and restore. Unexercised alternative entries and other desktop platforms remain unverified.
+
+### Q09 · Upgrade, archive and notification controls · 2026-12-22
+
+- Design result. [Reconciliation](../verification/retro-q09-exit.md). Tagged fixtures, four published example copies and both current examples retained expected ERC, DRC and ECO through two saves. Offline simulation survived upgrade. [Register](../plans/deferred-capabilities.md) DC-139 records the outside-pad reporting gap.
+- Interaction. [Distribution contract](retro-q09-exit.md). Linux X11 packaged Power IO F9 → sample 30 → Phase → Show on schematic → tag return. Recovered from missing runtime. Copperfold-specific archive and notification controls exercised offline. No native Windows or macOS run or external notification.

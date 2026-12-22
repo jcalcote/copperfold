@@ -14,7 +14,7 @@ Compare d6f1e5f → 60d24fd with current main from 4e177a7. Work serially on dis
 | Q06 | 20a25bd, f99d9ca. PCB fine zoom and both editors' Page keys and modifiers, pointer anchoring. Recheck R03 navigation. | Accepted locally |
 | Q07 | e8e74b0. Dashboard, models, source limits, solver mapping and results, simulation_parts, simulation_fit_diode and simulation_run. | Accepted locally |
 | Q08 | 98c3906. Probe editing, navigation, annotations, F9 and packaged ngspice. | Accepted locally |
-| Q09 | 20560f9, 60d24fd, README and release diff. Offline walkthrough, upgrade, smoke checks and platform limitations. Reconcile Windows warning, package, community link and announcement workflow without publishing. | After Q08 |
+| Q09 | f9b4846, 2fee3f8, 20560f9, 2b13499, 5f09492, 60d24fd, README and release diff. Offline walkthrough, upgrade, smoke checks and platform limitations. Reconcile Windows warning, package, community link and announcement workflow without publishing. | Accepted locally |
 
 ## Q01 · Import a modern KiCad project
 
@@ -47,3 +47,7 @@ Baseline c655826. [Contract](../specs/retro-q07-simulation.md) · SIM-001–004.
 ## Q08 · Probe the working schematic offline
 
 Baseline ec04276. [Contract](../specs/retro-q08-probes.md) · SIM-003–004. Design approved at 5cc20ea5. [Evidence](../verification/retro-q08-probes.md). Accepted b9d09106 after independent retest. Continue to Q09.
+
+## Q09 · Reconcile 0.2.0 and rehearse offline
+
+Baseline 755078b. [Contract](../specs/retro-q09-exit.md) · [Evidence](../verification/retro-q09-exit.md). Implementation review only for Copperfold-specific distribution per author, 5cc37c0a. Accepted 59123cac after independent retest.

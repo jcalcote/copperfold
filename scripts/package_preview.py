@@ -100,12 +100,11 @@ def validate_solver(directory, platform, native, expected_sha256=None):
     exe = directory / binary
     if not native and not expected_sha256:
         raise ValueError("Cross-packaging requires --solver-sha256 from the tested target executable")
-    if expected_sha256:
-        data = exe.read_bytes()
-        if hashlib.sha256(data).hexdigest() != expected_sha256.lower():
-            raise ValueError(f"Unexpected executable digest for {exe}")
-        if not solver_format(data, platform):
-            raise ValueError(f"Invalid {platform} executable format for {exe}")
+    data = exe.read_bytes()
+    if expected_sha256 and hashlib.sha256(data).hexdigest() != expected_sha256.lower():
+        raise ValueError(f"Unexpected executable digest for {exe}")
+    if not solver_format(data, platform):
+        raise ValueError(f"Invalid {platform} executable format for {exe}")
     if native:
         result = subprocess.run([exe.resolve(), "--version"], capture_output=True, timeout=10)
         if result.returncode or b"ngspice-47 " not in result.stdout + result.stderr:

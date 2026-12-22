@@ -34,6 +34,9 @@ jobs:
       - name: Validate parity inventory and evidence links
         if: runner.os == 'Linux'
         run: python3 scripts/parity.py
+      - name: Check offline archive and announcement controls
+        if: runner.os == 'Linux'
+        run: python3 scripts/verify_preview.py
       - name: Run tests
         run: cargo test --locked --workspace
       - name: Run Clippy
@@ -92,11 +95,15 @@ jobs:
             sudo apt-get install -y automake autoconf libtool bison flex
           fi
           bash scripts/build_ngspice.sh target/solver
-      - name: Build and package native release candidate
+      - name: Build native release candidate
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          cargo build --locked --release -p copperfold
-          python scripts/package_preview.py --smoke
+        run: cargo build --locked --release -p copperfold
+      - name: Validate native solver packaging
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: python scripts/verify_preview.py --solver target/solver
+      - name: Package and smoke test native release candidate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: python scripts/package_preview.py --smoke
       - name: Retain tested candidate and checksum
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4

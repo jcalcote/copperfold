@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Run offline preview controls. Pass --solver DIR to test a native batch build."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+from package_preview import ROOT, validate_solver
+from smoke_package import verify
+
+
+class Preview(unittest.TestCase):
+    def test_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "preview.zip"
+            contents = b"sample archive"
+            digest = hashlib.sha256(contents).hexdigest()
+            sidecar = archive.with_suffix(".zip.sha256")
+            for data, name in [(contents[:-1], archive.name), (contents, "other.zip")]:
+                archive.write_bytes(data)
+                sidecar.write_text(f"{digest}  {name}\n")
+                with self.assertRaisesRegex(ValueError, "checksum"), patch("shutil.unpack_archive") as unpack:
+                    verify(archive)
+                unpack.assert_not_called()
+
+    def test_announcement(self):
+        workflow = (ROOT / ".github/workflows/announce.yml").read_text()
+        self.assertRegex(workflow, r"send:\n +description: .*\n +type: boolean\n +default: false")
+        self.assertIn("if: github.ref == 'refs/heads/main' && github.repository == 'jcalcote/copperfold'", workflow)
+        preview, send = workflow.split("      - name: Send once")
+        self.assertIn("\n        if: inputs.send\n", send)
+        self.assertNotIn("WEBHOOK", preview)
+        # Run only the preview body. Substitute a local release record for gh.
+        body = textwrap.dedent(preview.split("        run: |\n")[1])
+        tag = "v0.2.0"
+        url = f"https://github.com/jcalcote/copperfold/releases/tag/{tag}"
+        release = dict(draft=False, published_at="2026-12-14", tag_name=tag, html_url=url)
+        cases = [
+            ({"draft": True}, "draft"), ({"published_at": None}, "unpublished"),
+            ({"tag_name": "v0.1.0"}, "other tag"), ({"html_url": url + "1"}, "wrong URL"),
+            ({}, " "), ({}, "a" * 1501), ({}, "Highlights @everyone"),
+        ]
+        for changes, summary in cases:
+            with self.subTest(changes=changes, summary=summary[:20]), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "python3").symlink_to(sys.executable)
+                env = dict(PATH=tmp, GITHUB_REPOSITORY="jcalcote/copperfold", TAG=tag,
+                           SUMMARY=summary, RECORD=json.dumps(release | changes))
+                stub = 'gh() { printf "%s" "$RECORD"; }\n'
+                result = subprocess.run(["/bin/bash", "-c", stub + body], cwd=tmp, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                path = folder / "message.json"
+                if summary != "Highlights @everyone":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(path.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                message = json.loads(path.read_text())
+                self.assertEqual(message["allowed_mentions"], {"parse": []})
+                self.assertEqual(message["content"], f"**Copperfold {tag} is available**\n\n"
+                                 f"{summary}\n\nRelease notes and downloads: <{url}>")
+                self.assertEqual(result.stdout.strip(), message["content"])
+
+    def test_wrong_channel(self):
+        workflow = (ROOT / ".github/workflows/announce.yml").read_text()
+        send = workflow.split("      - name: Send once")[1]
+        body = textwrap.dedent(send.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
+        # Responses are local. Neither case has a message to deliver.
+        stub = """
+import http.client
+from unittest.mock import patch
+connection = patch("http.client.HTTPSConnection").start().return_value
+metadata = connection.getresponse.return_value
+metadata.status = 200
+metadata.read.return_value = b'{"channel_id":"other"}'
+"""
+        for url, reason in [
+            ("https://example.invalid/api/webhooks/1/example", "Check the Discord webhook"),
+            ("https://discord.com/api/webhooks/1/example", "does not resolve"),
+        ]:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run([sys.executable, "-c", stub + body],
+                                        cwd=tmp, env={"WEBHOOK": url}, timeout=10,
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+
+
+class Solver(unittest.TestCase):
+    def test_solver(self):
+        platform = {"linux": "linux", "darwin": "macos", "win32": "windows"}[sys.platform]
+        names = validate_solver(self.source, platform, True)
+        self.assertEqual(set(names[1:]), {"ngspice_47+ds.orig.tar.gz", "COPYING",
+                                         "README.txt", "build_ngspice.sh"})
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in names:
+                shutil.copy(self.source / name, folder)
+            binary = folder / names[0]
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            validate_solver(folder, platform, True, digest)
+            with self.assertRaisesRegex(ValueError, "executable digest"):
+                validate_solver(folder, platform, True, "0" * 64)
+            # Exercise cross-packaging with trusted native bytes, without running them.
+            with patch("subprocess.run") as run:
+                validate_solver(folder, platform, False, digest)
+                with self.assertRaisesRegex(ValueError, "requires --solver-sha256"):
+                    validate_solver(folder, platform, False)
+                with self.assertRaisesRegex(ValueError, "executable digest"):
+                    validate_solver(folder, platform, False, "0" * 64)
+                run.assert_not_called()
+            for name in names:
+                path = folder / name
+                for data in [b'#!/bin/sh\necho "ngspice-47 fake"\n', b"", None]:
+                    with self.subTest(name=name, data=data), self.assertRaises(ValueError):
+                        if data is None:
+                            path.unlink()
+                        else:
+                            path.write_bytes(data)
+                        validate_solver(folder, platform, True)
+                shutil.copy(self.source / name, path)
+            for data in [b"M", b"MZ" + bytes(100)]:
+                (folder / "ngspice.exe").write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "Invalid windows executable format"):
+                    validate_solver(folder, "windows", False, hashlib.sha256(data).hexdigest())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solver", type=Path)
+    args = parser.parse_args()
+    Solver.source = args.solver
+    unittest.main(argv=[sys.argv[0], "Solver" if args.solver else "Preview"], verbosity=2)

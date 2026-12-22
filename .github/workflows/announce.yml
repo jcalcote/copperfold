@@ -43,6 +43,8 @@ jobs:
           if not summary or len(summary) > 1500:
               raise SystemExit("Provide 1–1500 characters of highlights.")
           url = release["html_url"]
+          if url != f"https://github.com/jcalcote/copperfold/releases/tag/{tag}":
+              raise SystemExit("Unexpected release URL.")
           message = f"**Copperfold {tag} is available**\n\n{summary}\n\nRelease notes and downloads: <{url}>"
           print(message)
           pathlib.Path("message.json").write_text(json.dumps({

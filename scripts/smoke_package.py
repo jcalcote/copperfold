@@ -33,7 +33,9 @@ class Atlas(HTMLParser):
 
 def verify(archive):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    assert archive.with_name(archive.name + ".sha256").read_text().strip() == f"{digest}  {archive.name}"
+    checksum = archive.with_name(archive.name + ".sha256").read_text().strip()
+    if checksum != f"{digest}  {archive.name}":
+        raise ValueError(f"Archive checksum or filename mismatch for {archive}")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         shutil.unpack_archive(archive, folder)
