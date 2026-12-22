@@ -133,3 +133,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0128](0128-import-publication.md) | Publish the reviewed KiCad project and its report separately from activation. |
 | [0129](0129-power-port-conversion.md) | Guard power port conversion against changes in electrical membership. |
 | [0130](0130-manual-caption-rotation.md) | Retain upright legacy captions and store newly authored orientations with each instance. |
+| [0131](0131-generic-review-intent.md) | Require fresh confirmation when revising approved generic requirements. |

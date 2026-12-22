@@ -68,6 +68,7 @@ pub(super) struct Browser {
     pub(super) linked: Option<Product>,
     resolving: Option<(eda_engine::generic::Spec, Option<Id>)>,
     matched: bool,
+    prior_reselection: bool,
     pub(super) open: bool,
     query: Query,
     distributor: Source,
@@ -91,8 +92,16 @@ impl Browser {
     pub(super) fn set_query(&mut self, value: &str) {
         self.query.text = value.to_owned();
     }
-    pub(super) fn resolve(&mut self, spec: eda_engine::generic::Spec, id: Option<Id>) {
+    pub(super) fn resolve(
+        &mut self,
+        spec: eda_engine::generic::Spec,
+        id: Option<Id>,
+        owner: offline::Owner,
+        prior_reselection: bool,
+    ) {
         self.start(&spec.value);
+        self.owner = Some(owner);
+        self.prior_reselection = prior_reselection;
         self.distributor = Source::Local;
         self.public.submit_on_open = false;
         self.resolving = Some((spec, id));
@@ -561,6 +570,11 @@ impl Browser {
                     }
                 }
             });
+        if self.resolving.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            open = false;
+        }
         self.open = open && self.linked.is_none() && self.candidate.is_none();
         if !self.open {
             self.owner = None;
@@ -584,6 +598,11 @@ impl DesktopApp {
             .sourcing
             .owner
             .is_some_and(|previous| previous != owner)
+            || self
+                .sourcing
+                .resolving
+                .as_ref()
+                .is_some_and(|(_, id)| id.is_some() && *id != self.selection.single())
         {
             self.sourcing = Default::default();
             self.status = "Project or document changed. Search and review the part again.".into();
@@ -599,8 +618,9 @@ impl DesktopApp {
             && let Some((spec, id)) = self.sourcing.resolving.take()
         {
             self.sourcing.open = false;
-            self.offline.edit(spec, id);
-            self.offline.reselected_order = self.sourcing.matched;
+            self.offline.edit(spec, id, owner);
+            self.offline.reselected_order =
+                self.sourcing.matched || self.sourcing.prior_reselection;
             return;
         }
         if let Some((part, unit, place, value)) = self.sourcing.public.acquired.take() {
@@ -653,6 +673,9 @@ impl DesktopApp {
 
         self.cancel_foreign();
         self.offline.pending = None;
+        self.offline.pending_owner = Some((self.revision, self.tab));
+        self.placement_options = Default::default();
+        self.preview_pin = None;
         self.symbol = Some(p.symbol_id);
         self.placement_footprint = Some(p.footprint_id);
         self.placement_catalog = Some(p.id);

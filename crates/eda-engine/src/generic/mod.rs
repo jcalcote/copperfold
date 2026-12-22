@@ -46,7 +46,7 @@ pub struct Spec {
     pub ratings: GenericRatings,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     Place {
         sheet_id: Id,
@@ -273,6 +273,39 @@ impl Spec {
             iec,
         )
     }
+    pub fn requirements_changed(&self, c: &eda_model::Component, footprint: Id) -> bool {
+        let mut incoming = self.ratings.clone();
+        incoming.invalidate();
+        let mut previous = c.part_options.generic.clone().unwrap_or_default();
+        previous.invalidate();
+        previous != incoming || c.value != self.value || c.footprint_id != Some(footprint)
+    }
+
+    pub fn check_geometry(&self, state: &ProjectState) -> Result<()> {
+        let mut fp = self.footprint()?;
+        if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp.id) {
+            // A shared STEP override is independent of generated land geometry.
+            fp.details.step.clone_from(&saved.details.step);
+            fp.details
+                .step_before_override
+                .clone_from(&saved.details.step_before_override);
+            ensure!(
+                saved == &fp,
+                "Stored footprint has local changes. Choose a new package revision to regenerate separately."
+            );
+        }
+        let symbol = self.part()?.symbol;
+        if let Some(saved) = state.symbols.symbols.iter().find(|s| s.id == symbol.id) {
+            ensure!(
+                saved.pins == symbol.pins
+                    && saved.artwork == symbol.artwork
+                    && saved.annotations == symbol.annotations,
+                "Stored symbol has local changes. Use a separate custom copy."
+            );
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<&'static Family> {
         let f = family(&self.family).context("Unknown family")?;
         ensure!(
@@ -282,6 +315,10 @@ impl Spec {
         if self.physical.is_some() || !self.arrays.is_empty() {
             self.part()?;
         }
+        ensure!(
+            self.mode.is_default() || has_modes(f),
+            "No alternate display mode for this symbol"
+        );
         let r = &self.ratings;
         ensure!(
             !self.value.trim().is_empty()
@@ -308,6 +345,10 @@ impl Spec {
             "r" | "cap" | "polar" | "core" | "coil" | "pot" | "ntc" | "ptc" | "ldr"
         ) {
             let v = self.value.trim();
+            let v = v
+                .rsplit_once(' ')
+                .filter(|(_, rating)| rating.ends_with('V'))
+                .map_or(v, |(value, _)| value.trim());
             let unit = if v.ends_with('F') {
                 "C"
             } else if v.ends_with('H') {
@@ -321,7 +362,7 @@ impl Spec {
                 unit.is_empty() || f.prefix.starts_with(unit),
                 "Wrong unit for this component"
             );
-            crate::simulation::passive(v)?;
+            crate::simulation::passive(&self.value)?;
         }
         Ok(f)
     }
@@ -379,7 +420,29 @@ pub fn search(query: &str) -> Vec<Spec> {
     let mut mount = None;
     let mut package = None;
     let mut terms = Vec::new();
-    for token in query.split_whitespace() {
+    // Preserve multiplier case. A separated unit belongs to the number,
+    // never an independent substring filter on the default part value.
+    let package_named = |token: &str| {
+        ALL.iter()
+            .flat_map(|f| f.packages.split_whitespace())
+            .find(|p| p.eq_ignore_ascii_case(token))
+    };
+    let mut words = query.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let mut token = word.to_owned();
+        if word.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+            while let Some(unit) = words.peek() {
+                if unit.starts_with(|c: char| c.is_ascii_digit())
+                    || (unit.eq_ignore_ascii_case("r") && package_named(&token).is_some())
+                    || passive_query(&format!("{token}{unit}")).is_none()
+                {
+                    break;
+                }
+                token.push_str(unit);
+                words.next();
+            }
+        }
+        let token = token.as_str();
         let lower = token.to_lowercase();
         let through = match lower.as_str() {
             "tht" | "through-hole" => Some(true),
@@ -390,16 +453,16 @@ pub fn search(query: &str) -> Vec<Spec> {
             if mount.replace(hole).is_some_and(|v| v != hole) {
                 return vec![];
             }
-        } else if let Some(pkg) = ALL
-            .iter()
-            .flat_map(|f| f.packages.split_whitespace())
-            .find(|p| p.eq_ignore_ascii_case(token))
-        {
+        } else if let Some(pkg) = package_named(token) {
             if package.replace(pkg).is_some_and(|v| v != pkg) {
                 return vec![];
             }
         } else {
-            terms.push((lower, passive_query(token)))
+            terms.push((
+                lower,
+                passive_query(token),
+                token.starts_with(|c: char| c.is_ascii_digit() || c == '.'),
+            ))
         }
     }
     let mut matches: Vec<_> = ALL
@@ -418,14 +481,22 @@ pub fn search(query: &str) -> Vec<Spec> {
                 f.name, f.key, f.prefix, f.default, f.group
             )
             .to_lowercase();
-            for (term, passive) in &terms {
+            let mut inferred = false;
+            for (term, passive, numeric) in &terms {
                 if let Some((kind, value)) = passive
                     && matches!(f.key, "r" | "c" | "l")
                 {
-                    if *kind != f.key {
+                    if inferred || *kind != f.key {
                         return None;
                     }
+                    inferred = true;
                     spec.value = value.clone();
+                } else if *numeric && !term.contains('*') {
+                    // Numeric fragments must not turn 0Ω into a 600Ω bead,
+                    // or 1uF into a 100uF electrolytic. Keep exact IC names.
+                    if f.key != term && !f.default.eq_ignore_ascii_case(term) {
+                        return None;
+                    }
                 } else if !(text.contains(term)
                     || (term.contains('*')
                         && [f.name, f.key, f.prefix, f.default, f.group, pkg]
@@ -452,52 +523,45 @@ pub fn search(query: &str) -> Vec<Spec> {
     });
     matches
 }
+pub(crate) fn validate_value(symbol: &Symbol, value: &str) -> Result<(), EngineError> {
+    if let Some(f) = family_of(symbol) {
+        let mut spec = f.draft();
+        spec.value = value.into();
+        spec.validate()
+            .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn put(
     state: &mut ProjectState,
     spec: Spec,
     target: Target,
 ) -> Result<ApplyEffects, EngineError> {
     let err = |e: anyhow::Error| EngineError::LibraryImport(e.to_string());
-    let family = spec.validate().map_err(err)?;
-    if !spec.mode.is_default() && !has_modes(family) {
-        return Err(EngineError::LibraryImport(
-            "No alternate display mode for this symbol".into(),
-        ));
-    }
-    let mut part = spec.part().map_err(err)?;
+    spec.validate().map_err(err)?;
+    spec.check_geometry(state).map_err(err)?;
+    let part = spec.part().map_err(err)?;
     let symbol_id = part.symbol.id;
     let selected = spec.footprint().map_err(err)?;
     let fp = selected.id;
-    if let Some(recipe) = &spec.physical {
-        if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp) {
-            // An attached STEP is a shared override. Editing a value must
-            // neither discard it nor force a new physical package.
-            part.footprint.details.step.clone_from(&saved.details.step);
-            part.footprint
-                .details
-                .step_before_override
-                .clone_from(&saved.details.step_before_override);
-            if saved != &part.footprint {
-                return Err(EngineError::LibraryImport("Stored footprint has local changes. Choose a new package revision to regenerate separately.".into()));
-            }
-        }
-        if let Target::Edit { component_id, .. } = &target
-            && !spec.ratings.reviewed
-            && let Some(old) = state
-                .schematic
-                .components
-                .iter()
-                .find(|c| c.id == *component_id)
-                .and_then(|c| Spec::from_component(state, c))
-                .and_then(|s| s.physical)
-            && let eda_model::physical::Housing::RadialCan(a) = &old.housing
-            && let eda_model::physical::Housing::RadialCan(b) = &recipe.housing
-            && a.positive_right != b.positive_right
-        {
-            return Err(EngineError::LibraryImport(
-                "Review reversed polarity and pin mapping before applying".into(),
-            ));
-        }
+    if let Some(recipe) = &spec.physical
+        && let Target::Edit { component_id, .. } = &target
+        && !spec.ratings.reviewed
+        && let Some(old) = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == *component_id)
+            .and_then(|c| Spec::from_component(state, c))
+            .and_then(|s| s.physical)
+        && let eda_model::physical::Housing::RadialCan(a) = &old.housing
+        && let eda_model::physical::Housing::RadialCan(b) = &recipe.housing
+        && a.positive_right != b.positive_right
+    {
+        return Err(EngineError::LibraryImport(
+            "Review reversed polarity and pin mapping before applying".into(),
+        ));
     }
     let mut extra = ApplyEffects::default();
     if let Some(symbol) = state.symbols.symbols.iter_mut().find(|s| s.id == symbol_id) {
@@ -582,21 +646,10 @@ pub(crate) fn put(
             if let Some(old) = c.part_options.generic.as_ref() {
                 let has_order = !old.order_code.is_empty() || !old.mpn.is_empty();
                 let incoming = &spec.ratings;
-                let same_order = (&old.manufacturer, &old.mpn, &old.supplier, &old.order_code)
-                    == (
-                        &incoming.manufacturer,
-                        &incoming.mpn,
-                        &incoming.supplier,
-                        &incoming.order_code,
-                    );
-                let mut previous = old.clone();
-                previous.reviewed = incoming.reviewed;
                 if !reselected_order
                     && has_order
-                    && same_order
-                    && (previous != *incoming
-                        || c.value != spec.value
-                        || c.footprint_id != Some(fp))
+                    && (!incoming.order_code.is_empty() || !incoming.mpn.is_empty())
+                    && spec.requirements_changed(c, fp)
                 {
                     return Err(EngineError::LibraryImport("Requirements changed. Clear the previous ordering details or explicitly reselect the part.".into()));
                 }
@@ -764,6 +817,14 @@ mod tests {
     fn searches() {
         for (q, key, v) in [
             ("555", "555", "NE555"),
+            ("7805", "reg", "7805"),
+            ("1G08", "and", "1G08"),
+            ("20 k 0603", "r", "20k"),
+            ("2.2 k", "r", "2.2k"),
+            ("1 uF", "c", "1uF"),
+            ("1 M", "r", "1M"),
+            ("1 m", "r", "1m"),
+            ("1206 Ω", "r", "1206Ω"),
             ("4k7", "r", "4k7"),
             ("20k", "r", "20k"),
             ("47nf", "c", "47nF"),
@@ -773,12 +834,20 @@ mod tests {
             assert_eq!((&*s.family, &*s.value), (key, v));
             s.validate().unwrap();
         }
+        for query in ["10k 20k", "0 0603", "0Ω", "0 Ω", "1..5k", "0.0"] {
+            assert!(search(query).is_empty(), "{query}");
+        }
+        assert!(search("1 uF").iter().all(|s| s.value == "1uF"));
+        assert_eq!(search("1206Ω")[0].value, "1206Ω");
+        assert_eq!(search("1206")[0].package, "1206");
+        assert_eq!(search("1206 r")[0].package, "1206");
         assert!(search("20k tht")[0].package.starts_with("Axial"));
         assert!(search("20k 0805 tht").is_empty());
     }
     #[test]
     fn all_land_patterns_are_stable_and_complete() {
         let mut keys = std::collections::HashSet::new();
+        let mut patterns = std::collections::HashSet::new();
         let mut count = 0;
         for f in ALL {
             assert!(keys.insert(f.key));
@@ -786,6 +855,7 @@ mod tests {
                 .validate()
                 .unwrap_or_else(|e| panic!("{} {e}", f.key));
             for pkg in f.packages.split_whitespace() {
+                patterns.insert(pkg);
                 let part = f
                     .part(pkg)
                     .unwrap_or_else(|e| panic!("{} {pkg} {e}", f.key));
@@ -801,11 +871,26 @@ mod tests {
                 let copy = f
                     .custom_copy(pkg, false)
                     .unwrap_or_else(|err| panic!("{} {pkg} {err}", f.key));
+                let fp = pattern(pkg).unwrap();
+                for pin in &part.symbol.pins {
+                    assert_eq!(
+                        fp.pads
+                            .iter()
+                            .filter(|pad| pad.number == pin.number)
+                            .count(),
+                        1
+                    );
+                    assert!(copy.symbol.pins.iter().all(|p| p.id != pin.id));
+                }
+                for pad in &fp.pads {
+                    assert!(pad.width > 0 && pad.height > 0 && pad.drill >= 0);
+                    assert!(copy.footprint.pads.iter().all(|p| p.id != pad.id));
+                }
                 assert_ne!(copy.symbol.id, part.symbol.id);
                 assert_ne!(copy.footprint.id, pattern(pkg).unwrap().id);
                 count += 1;
             }
         }
-        eprintln!("{} families, {count} combinations", keys.len());
+        assert_eq!((keys.len(), patterns.len(), count), (98, 62, 214));
     }
 }

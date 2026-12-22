@@ -2970,6 +2970,18 @@ fn apply_unroute(
     Ok((changed, vec![state.pcb.id], vec![]))
 }
 
+// Catalog occurrences carry their requirements in the catalog record. When
+// the link breaks a generic symbol must become an ERC-visible placeholder.
+fn invalidate_order(c: &mut Component, generic_symbol: bool) {
+    c.part_options.catalog_part = None;
+    if generic_symbol {
+        c.part_options.generic.get_or_insert_default();
+    }
+    if let Some(r) = &mut c.part_options.generic {
+        r.invalidate();
+    }
+}
+
 fn edit_members<T>(
     items: &mut [T],
     ids: Vec<Id>,
@@ -4317,23 +4329,26 @@ fn apply_with_binding(
                     "A package member is locked".into(),
                 ));
             }
-            let ids = state
-                .schematic
-                .components
-                .iter()
-                .filter(|c| packages.contains(&c.physical_id()))
-                .map(|c| c.id)
-                .collect();
+            let mut ids = Vec::new();
+            let mut generic_symbols = std::collections::HashSet::new();
+            for c in &state.schematic.components {
+                if packages.contains(&c.physical_id()) {
+                    ids.push(c.id);
+                    if let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)
+                        && crate::generic::family_of(symbol).is_some()
+                        && generic_symbols.insert(c.symbol_id)
+                    {
+                        crate::generic::validate_value(symbol, &value)?;
+                    }
+                }
+            }
             let ids = edit_members(
                 &mut state.schematic.components,
                 ids,
                 |c| c.id,
                 |c| {
                     if c.value != value {
-                        c.part_options.catalog_part = None;
-                        if let Some(r) = &mut c.part_options.generic {
-                            r.invalidate();
-                        }
+                        invalidate_order(c, generic_symbols.contains(&c.symbol_id));
                     }
                     c.value.clone_from(&value)
                 },
@@ -4679,6 +4694,9 @@ fn apply_with_binding(
                 .ok_or(EngineError::MissingLibraryObject)?;
             let id = Id::new_v4();
             let is_generic = crate::generic::family_of(symbol).is_some();
+            if is_generic {
+                crate::generic::validate_value(symbol, &value)?;
+            }
             let mut changed = vec![id];
             if let Some(fp) = footprint_id
                 && symbol.import.as_ref().is_some_and(|o| {
@@ -5124,21 +5142,29 @@ fn apply_with_binding(
                 if component.part_options.mechanical.is_some() && footprint_id.flatten().is_some() {
                     return Err(EngineError::InvalidGeometry);
                 }
+                let symbol = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == component.symbol_id);
+                let generic_symbol = symbol.and_then(crate::generic::family_of).is_some();
                 if let Some(Some(fp)) = footprint_id
-                    && (component.package_id.is_some() || component.part_options.generic.is_some())
-                    && state
-                        .symbols
-                        .symbols
-                        .iter()
-                        .find(|s| s.id == component.symbol_id)
-                        .and_then(|s| s.import.as_ref())
-                        .is_some_and(|o| {
-                            o.footprint_id != fp && !o.alternate_footprint_ids.contains(&fp)
-                        })
+                    && (component.package_id.is_some()
+                        || generic_symbol
+                        || component.part_options.generic.is_some())
+                    && symbol.and_then(|s| s.import.as_ref()).is_some_and(|o| {
+                        o.footprint_id != fp && !o.alternate_footprint_ids.contains(&fp)
+                    })
                 {
                     return Err(EngineError::LibraryImport(
                         "Choose a footprint mapped to the package pin inventory".into(),
                     ));
+                }
+                if let Some(value) = &value
+                    && *value != component.value
+                    && let Some(symbol) = symbol
+                {
+                    crate::generic::validate_value(symbol, value)?;
                 }
                 let component_id = component.id;
                 changed.push(component_id);
@@ -5148,10 +5174,7 @@ fn apply_with_binding(
                 if value.as_ref().is_some_and(|v| v != &component.value)
                     || footprint_id.is_some_and(|fp| fp != component.footprint_id)
                 {
-                    component.part_options.catalog_part = None;
-                    if let Some(r) = &mut component.part_options.generic {
-                        r.invalidate();
-                    }
+                    invalidate_order(component, generic_symbol);
                 }
                 if let Some(value) = value.clone() {
                     component.value = value;

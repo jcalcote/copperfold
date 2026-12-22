@@ -933,7 +933,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.set_active_bom","Replace the ActiveBOM document settings returned by eda.active_bom.",vec!["expected_revision","settings"]),("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices. Supported families include physical_presets and a calculation_example in micrometres. Set calculation.density to most, nominal or least.",vec!["query"]),
- ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. Explicit ratings.reviewed confirms value, package and pin map.",vec!["expected_revision","spec","target"]),
+ ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. After requirements change clear ordering fields or explicitly set target.reselected_order. Confirm ratings.reviewed in a subsequent edit.",vec!["expected_revision","spec","target"]),
  ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, orthogonal drag, alternate bend or free drag.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
@@ -1237,10 +1237,11 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  return Ok(CallToolResult::structured(json!({"project_revision":response.project_revision,"document":state.active_bom,"boards":boards,"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.is_ok().then(||eda_engine::active_bom::procurement(&state,boards)),"error":checked.err()})))
  },
  "eda.generic_preview"=>{
-    let spec:eda_engine::generic::Spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
+    let spec:eda_engine::generic::Spec=strict::decode(&args["spec"])?;
     spec.validate().map_err(|e|e.to_string())?;
     let part=spec.part().map_err(|e|e.to_string())?;
     let fp=spec.footprint().map_err(|e|e.to_string())?;
+    spec.check_geometry(&self.client.snapshot().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     let review=if spec.physical.is_some(){
         let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
         Some(eda_engine::generic::physical::review(&self.client.snapshot().map_err(|e|e.to_string())?,id,&spec).map_err(|e|e.to_string())?)
@@ -1253,7 +1254,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
     }else if include_step{return Err("Enable spec.physical.body for STEP generation".into())}else{None};
     return Ok(CallToolResult::structured(json!({"generated_model":model,"review":review,"symbol":eda_engine::generic::display_symbol(&part.symbol,spec.mode.iec(false)),"footprint":fp})));
  },
- "eda.generic_search"=>{let query=args.get("query").and_then(Value::as_str).unwrap_or_default();
+ "eda.generic_search"=>{let query=args["query"].as_str().ok_or("Expected query string")?;
  let parts:Vec<_>=eda_engine::generic::search(query).into_iter().map(|spec|{let f=eda_engine::generic::family(&spec.family).unwrap();json!({"spec":spec,"physical_presets":f.physical_presets(),"calculation_example":eda_engine::generic::physical::calculation_example(f),"guided_presets":eda_engine::generic::guides(f,&spec.package),"array_preset":eda_engine::generic::array_preset(&spec.package).ok(),"alternate_modes":eda_engine::generic::has_modes(f),"name":f.name,"group":f.group,"pins":f.pins,"packages":f.packages,"prefix":f.prefix})}).collect();
  return Ok(CallToolResult::structured(json!({"parts":parts})))},
             "eda.schematic_copy_selection" => {
@@ -1606,11 +1607,21 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     }
                 }
                 let payload = json!({"operation":command_name,"args":args});
-                let command: Command = if matches!(name,"eda.schematic_paste_selection"|"eda.library_update_units"){
+                let mut command: Command = if matches!(name,"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"){
                     strict::decode(&payload)?
                 }else{
                     serde_json::from_value(payload).map_err(|error|error.to_string())?
                 };
+                // A read-modify-write client may simply be echoing the old review.
+                // Unlike the interactive Apply button it carries no fresh confirmation.
+                if let Command::PutGeneric { spec, target: eda_engine::generic::Target::Edit{component_id,..} } = &mut command
+                    && spec.ratings.reviewed {
+                    let state = self.client.snapshot().map_err(|e|e.to_string())?;
+                    let c = state.schematic.components.iter().find(|c| c.id == *component_id).ok_or("Unknown component")?;
+                    if c.part_options.generic.as_ref().is_some_and(|r|r.reviewed) && spec.requirements_changed(c, spec.footprint().map_err(|e|e.to_string())?.id) {
+                        spec.ratings.reviewed = false;
+                    }
+                }
                 self.client.execute(expected_revision, command)
             }
         }.map_or_else(transport_error,response_result);
@@ -1783,6 +1794,80 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn generic_review_requires_fresh_confirmation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Generic.edaproj");
+        let state = eda_engine::fixture::empty_project("Generic");
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+        };
+        for query in [Value::Null, json!(17)] {
+            assert!(
+                mcp.call(
+                    "eda.generic_search",
+                    json!({"query":query}).as_object().unwrap().clone()
+                )
+                .is_err()
+            );
+        }
+        let mut spec = invoke(&mcp, "eda.generic_search", json!({"query":"20k 0603"}))["parts"][0]
+            ["spec"]
+            .clone();
+        spec["ratings"]["reviewed"] = json!(true);
+        let mut invalid = spec.clone();
+        invalid["ratings"]["tolerance_percent"] = json!(1);
+        assert!(
+            mcp.call(
+                "eda.generic_preview",
+                json!({"spec":invalid}).as_object().unwrap().clone()
+            )
+            .is_err()
+        );
+        let put = |target: Value, spec: &Value| {
+            let rev = mcp
+                .client
+                .request(Operation::DocumentStatus)
+                .unwrap()
+                .project_revision;
+            invoke(
+                &mcp,
+                "eda.schematic_put_generic",
+                json!({"expected_revision":rev,"target":target,"spec":spec}),
+            )
+        };
+        let result = put(
+            json!({"action":"place","designator":"R1","sheet_id":state.schematic.sheets[0].id,"position":{"x":"25","y":"25","unit":"millimeter"}}),
+            &spec,
+        );
+        assert!(result["error_code"].is_null(), "{result}");
+        let target = json!({"action":"edit","component_id":result["result"]["changed_object_ids"][0],"reselected_order":true});
+        let reviewed = || {
+            mcp.client.snapshot().unwrap().schematic.components[0]
+                .part_options
+                .generic
+                .as_ref()
+                .unwrap()
+                .reviewed
+        };
+        assert!(reviewed());
+        spec["value"] = json!("10k");
+        put(target.clone(), &spec);
+        assert!(!reviewed());
+        put(target.clone(), &spec);
+        assert!(reviewed());
+        spec["mode"] = json!("iec");
+        put(target.clone(), &spec);
+        assert!(reviewed());
+        spec["ratings"]["power_mw"] = json!(200);
+        put(target, &spec);
+        assert!(!reviewed());
+        Ok(())
     }
 
     #[test]

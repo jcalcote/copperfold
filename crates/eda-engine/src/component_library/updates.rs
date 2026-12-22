@@ -304,6 +304,7 @@ fn replace(
     commands::bind_library_pins(new, fp, c.id, &mut bindings, &mut changed)?;
     let mut next = c.clone();
     next.symbol_id = symbol_id;
+    generic::validate_value(new, value.trim())?;
     next.value = value.trim().into();
     next.footprint_id = Some(fp.id);
     let options = &mut next.part_options;

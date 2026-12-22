@@ -34,8 +34,12 @@ pub(super) fn mode(ui: &mut egui::Ui, spec: &mut Spec, default_iec: bool) -> boo
     });
     before != spec.mode
 }
+pub(super) type Owner = (Option<ProjectRevision>, Tab);
+
 #[derive(Default)]
 pub(super) struct Browser {
+    draft_owner: Option<Owner>,
+    pub(super) pending_owner: Option<Owner>,
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
     pub(super) reselected_order: bool,
     pub(super) directory: String,
@@ -58,7 +62,12 @@ pub(super) struct Browser {
     error: String,
 }
 impl Browser {
-    pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>) {
+    pub(super) fn clear_draft(&mut self) {
+        self.draft = None;
+        self.entry = None;
+    }
+    pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>, owner: Owner) {
+        self.draft_owner = Some(owner);
         self.entry = None;
         self.evidence = Default::default();
         self.summary.clear();
@@ -72,7 +81,8 @@ impl Browser {
         self.pin = None;
         self.error.clear();
     }
-    pub(super) fn tiles(&mut self, ui: &mut egui::Ui, query: &str) {
+    pub(super) fn tiles(&mut self, ui: &mut egui::Ui, query: &str, owner: Owner) -> Option<Spec> {
+        let mut direct = None;
         ui.strong("Generic Components");
         egui::ComboBox::from_id_salt("generic families")
             .selected_text(if self.group.is_empty() {
@@ -96,27 +106,45 @@ impl Browser {
         });
         if matches.is_empty() {
             ui.weak("No matching generic parts");
-            return;
+            return None;
         }
         egui::ScrollArea::vertical()
             .id_salt("generic tiles")
             .max_height(178.)
             .show(ui, |ui| {
-                let w = ((ui.available_width() - 10.) / 2.).max(70.);
-                ui.horizontal_wrapped(|ui| {
-                    for spec in matches {
-                        let f = generic::family(&spec.family).unwrap();
-                        let text = format!("{}\n{} · {}", f.name, spec.value, spec.package);
-                        if ui
-                            .add_sized([w, 44.], egui::Button::new(text).wrap())
-                            .on_hover_text(format!("{}\n{}\n{}", f.group, f.pins, f.packages))
-                            .clicked()
-                        {
-                            self.edit(spec, None);
+                let columns = if ui.available_width() >= 320. { 2 } else { 1 };
+                let gap = ui.spacing().item_spacing.x;
+                let w = (ui.available_width() + gap) / columns as f32 - gap;
+                for row in matches.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        for spec in row {
+                            let f = generic::family(&spec.family).unwrap();
+                            ui.vertical(|ui| {
+                                ui.set_width(w);
+                                let text = format!("{}\n{} · {}", f.name, spec.value, spec.package);
+                                if ui
+                                    .add_sized([w, 40.], egui::Button::new(text).wrap())
+                                    .on_hover_text(format!(
+                                        "Configure {}\n{}\n{}",
+                                        f.name, f.pins, f.packages
+                                    ))
+                                    .clicked()
+                                {
+                                    self.edit(spec.clone(), None, owner);
+                                }
+                                if ui
+                                    .add_sized([w, 19.], egui::Button::new("Place"))
+                                    .on_hover_text("Place this variant directly")
+                                    .clicked()
+                                {
+                                    direct = Some(spec.clone());
+                                }
+                            });
                         }
-                    }
-                });
+                    });
+                }
             });
+        direct
     }
 }
 fn rating(ui: &mut egui::Ui, name: &str, n: &mut u32) {
@@ -133,6 +161,17 @@ impl DesktopApp {
         let Some(mut spec) = self.offline.draft.take() else {
             return;
         };
+        let owner = (self.revision, self.tab);
+        if self.offline.draft_owner != Some(owner)
+            || !self.documents.tabs.contains(&self.tab)
+            || self
+                .offline
+                .editing
+                .is_some_and(|id| Some(id) != self.selection.single())
+        {
+            self.status = "Generic edit canceled · project, sheet or component changed".into();
+            return;
+        }
         let Some(state) = self.state.as_ref() else {
             return;
         };
@@ -442,12 +481,8 @@ impl DesktopApp {
                     &mut r.reviewed,
                     "I reviewed the value, ratings, dimensions and pin mapping",
                 );
-                if r.reviewed {
-                    ui.weak("Reviewed · verify against the exact part before manufacture.");
-                } else {
-                    ui.weak("Red placeholder · validation will flag this component.");
-                }
-                let validation = spec.validate();
+                ui.weak("Unchecked parts stay red and fail validation. Verify the exact device before manufacture.");
+                let validation = spec.validate().and_then(|_| spec.check_geometry(state));
                 if let Err(err) = &validation {
                     ui.colored_label(Color32::LIGHT_RED, err.to_string());
                 }
@@ -470,13 +505,14 @@ impl DesktopApp {
         }
         if load {
             self.offline.draft = Some(spec);
-            if let Err(e) = self.offline.load_revision(state, editing) {
+            if let Err(e) = self.offline.load_revision(state, editing, owner) {
                 self.offline.error = e.to_string();
             }
             return;
         }
         if resolve {
-            self.sourcing.resolve(spec, editing);
+            self.sourcing
+                .resolve(spec, editing, owner, self.offline.reselected_order);
             return;
         }
         if custom {
@@ -504,38 +540,53 @@ impl DesktopApp {
                 }
                 self.offline.error = self.status.clone();
             } else {
-                let symbol = spec.part().unwrap().symbol;
-                let mut temp = state.clone();
-                temp.symbols.symbols.push(symbol.clone());
-                self.designator = next_designator(
-                    &temp,
-                    self.documents
-                        .full_schematic
-                        .as_ref()
-                        .unwrap_or(&temp.schematic),
-                    symbol.id,
-                );
-                self.value = spec.value.clone();
-                self.placement_catalog = None;
-                self.placement_package = None;
-                self.placement_footprint = Some(spec.footprint().unwrap().id);
-                self.preview_rotation = 0;
-                self.preview_mirrored = false;
-                self.symbol = Some(symbol.id);
-                self.offline.pending_entry = self.offline.entry.take();
-                self.offline.pending = Some((spec, symbol));
-                self.selection.replace(None);
-                self.placement_paused = false;
-                self.tool = Tool::Component;
-                self.status = "Click to place · Space rotates · Tab edits · Esc cancels".into();
+                self.start_generic(spec);
                 return;
             }
         }
         self.offline.draft = Some(spec);
     }
+    pub(super) fn start_generic(&mut self, spec: Spec) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        if let Err(e) = spec.validate().and_then(|_| spec.check_geometry(state)) {
+            self.status = e.to_string();
+            return;
+        }
+        self.cancel_foreign();
+        let state = self.state.as_ref().unwrap();
+        self.offline.pending_owner = Some((self.revision, self.tab));
+        self.placement_options = Default::default();
+        self.preview_pin = None;
+        let symbol = spec.part().unwrap().symbol;
+        let mut temp = state.clone();
+        temp.symbols.symbols.push(symbol.clone());
+        self.designator = next_designator(
+            &temp,
+            self.documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&temp.schematic),
+            symbol.id,
+        );
+        self.value = spec.value.clone();
+        self.placement_catalog = None;
+        self.placement_package = None;
+        self.placement_footprint = Some(spec.footprint().unwrap().id);
+        self.preview_rotation = 0;
+        self.preview_mirrored = false;
+        self.symbol = Some(symbol.id);
+        self.offline.pending_entry = self.offline.entry.take();
+        self.offline.pending = Some((spec, symbol));
+        self.selection.replace(None);
+        self.placement_paused = false;
+        self.tool = Tool::Component;
+        self.status = "Click to place · Space rotates · Tab edits · Esc cancels".into();
+    }
 }
 impl Browser {
-    pub(super) fn library(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+    pub(super) fn library(&mut self, ui: &mut egui::Ui, state: &ProjectState, owner: Owner) {
         ui.collapsing("Component revisions", |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.directory).hint_text("Library directory"));
             ui.horizontal(|ui| {
@@ -579,7 +630,7 @@ impl Browser {
                     }
                 });
             if let Some(path) = selected
-                && let Err(e) = self.read_revision(state, None, &path)
+                && let Err(e) = self.read_revision(state, None, &path, owner)
             {
                 self.library_status = e.to_string();
             }
@@ -589,6 +640,7 @@ impl Browser {
         &mut self,
         state: &ProjectState,
         id: Option<Id>,
+        owner: Owner,
     ) -> anyhow::Result<()> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Component revision", &["edarev"])
@@ -596,17 +648,18 @@ impl Browser {
         else {
             return Ok(());
         };
-        self.read_revision(state, id, &path)
+        self.read_revision(state, id, &path, owner)
     }
     fn read_revision(
         &mut self,
         state: &ProjectState,
         id: Option<Id>,
         path: &std::path::Path,
+        owner: Owner,
     ) -> anyhow::Result<()> {
         let entry = read_entry(path)?;
         let changes = entry.compare(state, id)?;
-        self.edit(entry.spec.clone(), id);
+        self.edit(entry.spec.clone(), id, owner);
         self.entry = Some(entry);
         self.summary = changes;
         Ok(())

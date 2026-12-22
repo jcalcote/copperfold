@@ -123,6 +123,8 @@ Hierarchical editing exposes `eda.schematic_add_child_sheet`, `eda.schematic_tra
 
 [Generic component operations](generic-library.md#api-and-interactive-atlas) expose array presets, a read-only `eda.generic_preview` and transactional placement and edit through `eda.schematic_put_generic`. Array inputs use integer micrometers. Returned geometry uses native coordinates. An inherited symbol mode previews as ANSI without desktop preferences.
 
+[U06](retro-u06-generics.md) · 2026-12-22. Supply a string `query` to `eda.generic_search`. An empty string lists all families. Keep the selected result's `spec` separate from its display fields. Send only the spec, target and expected revision to `eda.schematic_put_generic`. Read back the component's `part_options.generic` after an edit. Changing a previously reviewed requirement clears its review even when the submitted spec echoes the old flag. After checking the new value, ratings and geometry, submit an unchanged requirement with `ratings.reviewed` set to true at the new revision. Explicit order reselection is independent of this confirmation. See [ordering](generic-library.md#implemented-inventory).
+
 `eda.generic_search` includes `guided_presets` for compatible pin inventories. Use a one-element array containing the chosen preset for `spec.arrays`. [Guided patterns](generic-library.md#guided-patterns) use the same preview, placement, edit and ECO operations. [Manual placement](generic-library.md#extended-array-placement--2026-12-16) includes circular, staggered, omitted and individually named sites.
 
 ## Route legs

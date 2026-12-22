@@ -2259,3 +2259,10 @@ W03, SCH-002, SCH-012, SCH-018 and hierarchy. [Contract and dated public referen
 
 - Design result. Tutorial R1.2 to Q1.1 and R3.2 to Q1.3, selected wire returned from U to straight, T interval deletion stopped at the junction. Undo restored reopened wire IDs and geometry. MCP exercised both segment commands and all five port choices.
 - Interaction. Ctrl+W, Space, click and Enter for successive connections, mode cycling, Tab, Resume, blocked Auto Wire recovery, Esc, right-click vertex, segment sub-selection, Shift extension, Delete, Undo, IO_OUT resize and rotation during drag. See R06 for earlier placement entries. Other menu paths, held Insert/Delete and every transform combination were not independently exercised on this build. SCH-012 remains limited to physical run selection. DC-052–054, 057, 182 and 187–189 remain open.
+
+## 2026-12-22 · U06 offline generic components
+
+CMP-011 · [Dated Altium references and scope](retro-u06-generics.md) · [Linux evidence](../verification/retro-u06-generics.md).
+
+- Design result. Checked all supported combinations by real MCP preview, placement, save and reopen. Synthetic resistor offers, separate order and rating rows in ordinary and variant BOM, passive deck edit and rejected routed package change followed by compatible ECO. Managed template and supplier comparisons remain DC-158, DC-191 and DC-039.
+- Interaction. P P, Components search, configure axial resistor, rotate, repeat, cancel, Properties review, linked save, invalidate via value edit, Undo and Validate Project, double-click to cross-probe. Also verified tile Place, Tab designator edit, repeat, right-click, wire insertion, spaced engineering values and repeated catalog placement after reopen. Local templates and reviewed status differ from Workspace replacement. No licensed comparison.

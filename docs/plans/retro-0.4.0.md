@@ -11,7 +11,7 @@ Baseline 472fc88. 33 commits and 149 paths from eebd17e through 13a3817. Test or
 | U03 | dabea44, d98d0ac. Group drag of connected parts, ports, sheet symbols and branches, recovery, Select All. | Accepted |
 | U04 | 65aa121, dcb6d04, 27f7eeb, 24d04d9, 6458c56. Schematic styles, imported fills and colors, mixed-library normalization and outlines. | Accepted |
 | U05 | 1779ebc, 90ef21d, 4d70868. Wire placement, junction editing, normalization and port transformations, preserving later bus behavior. | Accepted |
-| U06 | 3579b4b, 84fabf0. Generic component sourcing, placement, mapping, verification and transfer through output. | After U05 |
+| U06 | 3579b4b, 84fabf0. Generic component sourcing, placement, mapping, verification and transfer through output. | Accepted |
 | U07 | 3981e7e, 735949d, 0f4f328, 5d2d859, eaad00d, a396f5d, 995c4dd. ANSI and IEC modes, artwork, overrides and pin clearances. | After U06 |
 | U08 | 54613d9, 94b7e9a, f42e05a. Pad arrays, numbering, omitted positions and editable templates. | After U07 |
 | U09 | 864c1d5, 2184e79, 9a06917. Package wizard families, clipped silk, assembly, courtyard and generated presets. DC-017. | After U08 |
@@ -36,3 +36,7 @@ Baseline 2f7d3cf. [Contract](../specs/retro-u04-styles.md) · [Evidence](../veri
 ## U05 · Wire spans and port direction
 
 Baseline 7a2ea1c. [Contract](../specs/retro-u05-wires.md) · [Evidence](../verification/retro-u05-wires.md). Design returned 0b7fcf31 and approved 7a2a842c after D1–6. Accepted ecc05b28 after bus safety, rotation and stable sheet checks. Proceed to U06.
+
+## U06 · Generic components
+
+Baseline 9496d4f. [Contract](../specs/retro-u06-generics.md) · [Evidence](../verification/retro-u06-generics.md). Design returned 55a58622 and approved 2e64b607 after D1–6. Accepted cc72bc75 after corrections for engineering units, catalog placement and restored review. Proceed to U07.

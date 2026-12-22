@@ -3,6 +3,9 @@
 use super::{Id, Map, Value, coordinate_schema, definitions, json, revision_schema};
 
 const CLOSED: &[&str] = &[
+    "eda.generic_search",
+    "eda.generic_preview",
+    "eda.schematic_put_generic",
     // R02
     "eda.project_open",
     "eda.project_get",
@@ -156,6 +159,15 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             "objects" => *v = ids.clone(),
             "gerber_layers" => v["items"] = text.clone(),
             "edge_index" | "segment_index" | "vertex_index" => v["minimum"] = json!(0),
+            "target" if tool == "eda.schematic_put_generic" => {
+                *v = json!({"type":"object","oneOf":[
+                {"required":["action","sheet_id","position","designator"],"properties":{
+                  "action":{"const":"place"},"sheet_id":id,"position":coordinate_schema("Placement"),
+                  "designator":text,"rotation":{"enum":[0,90,180,270]},"mirrored":flag,
+                  "cut_wire":{"type":["string","null"],"format":"uuid"}}},
+                {"required":["action","component_id"],"properties":{
+                  "action":{"const":"edit"},"component_id":id,"reselected_order":flag}}]});
+            }
             "target" if tool == "eda.schematic_move_wire_segment" => {}
             "first" | "second" | "parent" | "child" | "target" | "terminal" | "object"
             | "owner" | "copy_from" | "cut_wire" => v["format"] = json!("uuid"),
@@ -356,7 +368,7 @@ fn first_release_inputs_are_closed_and_guarded() {
             .iter()
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        106
+        109
     );
     for name in CLOSED {
         let tool = tools.iter().find(|t| t.name == *name).unwrap();

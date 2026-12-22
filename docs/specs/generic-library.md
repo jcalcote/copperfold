@@ -26,19 +26,19 @@ Pin and package references include TI [555](https://www.ti.com/lit/ds/symlink/ne
 
 ## Implemented inventory
 
-The [registry](../../crates/eda-engine/src/generic/catalog.rs) defines 97 families, 61 shared patterns and 213 supported combinations. The count includes different lead orders, breakout interfaces and single-package representations of multi-gate ICs. It excludes value permutations. These are original templates. They do not establish the contents of an Altium installation.
+The [registry](../../crates/eda-engine/src/generic/catalog.rs) defines 98 families, 62 shared patterns and 214 supported combinations. The original 0.4.0 release had 97 families, 61 patterns and 213 combinations. The added QFN family uses QFN16. The count includes different lead orders, breakout interfaces and single-package representations of multi-gate ICs. It excludes value permutations. These are original templates. They do not establish the contents of an Altium installation.
 
 | Group | Families | Examples |
 | --- | ---: | --- |
 | Passives | 20 | Fixed and variable resistors, capacitors, magnetics, oscillators |
 | Diodes and protection | 17 | Signal and power diodes, LEDs, fuses |
 | Transistors and isolation | 15 | BJT, MOSFET, JFET, optocouplers |
-| Analog and power | 13 | 555, amplifiers, regulators, source terminals |
+| Analog and power | 14 | 555, amplifiers, regulators, source terminals |
 | Logic | 12 | Single gates, quad NAND, dual flip-flop |
 | Switches and relays | 8 | Push button, changeover, relay modules |
 | Connectors and audio | 12 | Headers, terminal blocks, breakouts, transducers |
 
-Open **Components → Generic Components**. Click a family tile. Examples include `20k tht`, `4k7 0603`, `100nF`, `555` and `bjt`. A package code takes precedence over a bare number. Use `1206Ω` for that resistance. Enter in the shared search field still opens Manufacturer Part Search. Generic browsing is local.
+Open **Components → Generic Components**. Click a family tile to configure a variant. Use its separate **Place** control to start placing the displayed configuration directly. Examples include `20k tht`, `4k7 0603`, `100nF`, `555` and `bjt`. A package code takes precedence over a bare number. Use `1206Ω` for that resistance. Enter in the shared search field still opens Manufacturer Part Search. Generic browsing is local.
 
 Use **Place**, move to the sheet, rotate with Space, click to place, repeat and finish with Esc. Select the placed instance and choose **Properties → Configure Generic**. Numbered pad mappings remain fixed. Changing a header contact count requires a new component. A custom copy starts an independent single-unit definition in the component editor. Its pad and symbol IDs are new. Placed instances keep their original definitions.
 
@@ -46,7 +46,15 @@ Use **Match resistor** for fixed resistors. Select an offer and **Use this order
 
 Simulation uses reviewed assignments. R, C and L use the passive parser. Illustrative models include the timer, simple transistor and logic families, relay, op amp and fixed regulator. Changing display text does not refit a model. For example, the regulator models a 5 V output with 2 V dropout. The illustrative amplifier has a fixed swing relative to its negative rail. Source terminals require a separate dashboard stimulus. Other families may require an external model. No model or design review establishes supplier qualification.
 
+## Review and revision
+
+[U06 review](retro-u06-generics.md) · 2026-12-22. Red outlines indicate pending review. Validate Project reports ERC_GENERIC_COMPONENT as Error by default. Double-click the finding to locate its instance. Check the intended device and pin assignment even when the order code came from a search. A reviewed design need not have an order code. An exported diagnostic BOM can still contain Placeholder rows. Do not treat the existence of that file as approval for manufacture.
+
+Change the requirements first, then review the resulting configuration. When a proposed footprint update would detach copper, the ECO row remains pending. Revise the package or resolve the routing before trying again.
+
 ## Shared operations
+
+See [U06](retro-u06-generics.md) for the editing and review contract.
 
 `eda.generic_search` accepts a string `query`. An empty query lists all families. Each row includes its default or inferred `spec`, package choices, prefix and ordered pins. A star denotes contact numbers determined by the selected row size.
 
@@ -74,7 +82,7 @@ See [ADR 0032](../adr/0032-generic-components.md) and [acceptance evidence](work
 | Three relay modules | Winding and contact circles | Rectangular coil and plain contacts |
 | Ten single logic gates | Distinctive outlines | Rectangles marked &amp;, ≥1, =1 or 1 |
 
-These 30 families have two presentations. The other 67 retain shared artwork, including nonpolarized capacitors and package-level logic ICs. No selector appears for shared artwork. Inversion bubbles and control marks remain visible on applicable gates. Imported and custom components retain their authored artwork. **Make custom copy** freezes the chosen presentation.
+These 30 families have two presentations. The other 68 retain shared artwork, including nonpolarized capacitors and package-level logic ICs. No selector appears for shared artwork. Inversion bubbles and control marks remain visible on applicable gates. Imported and custom components retain their authored artwork. **Make custom copy** freezes the chosen presentation.
 
 MCP search returns `alternate_modes`. Use `spec.mode` on placement or edit, or call `eda.schematic_set_symbol_mode` with `component_id`, `expected_revision` and `mode` for a graphical change only. The values are `inherit`, `ansi` and `iec`. See [ADR 0033](../adr/0033-generic-symbol-modes.md).
 

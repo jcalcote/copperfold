@@ -2711,3 +2711,240 @@ fn batch_conflicts_and_recovery() {
         assert!(preview(e.snapshot(), &[bad]).unwrap().errors > 0);
     }
 }
+
+#[test]
+fn offer_limits_partial_orders_and_production_rows() {
+    use eda_model::project::{AssemblyVariant, PartVariation};
+    let mut e = Engine::new(fixture::empty_project("Orders"));
+    let catalog = eda_engine::sourcing::examples();
+    let r = &catalog.0[0].resistor;
+    let mut spec = generic::search("20k 0603").remove(0);
+    spec.ratings.tolerance_ppm = r.tolerance_ppm;
+    spec.ratings.power_mw = r.power_milliwatts;
+    spec.ratings.voltage_mv = 3500;
+    spec.ratings.tempco_ppm = 50;
+    spec.match_resistor(r, "Test", "SKU1").unwrap();
+    let mut bad = r.clone();
+    bad.tolerance_ppm += 1;
+    assert!(spec.match_resistor(&bad, "Test", "BAD").is_err());
+    bad = r.clone();
+    bad.power_milliwatts -= 1;
+    assert!(spec.match_resistor(&bad, "Test", "BAD").is_err());
+    bad = r.clone();
+    bad.resistance_milliohms += 1;
+    assert!(spec.match_resistor(&bad, "Test", "BAD").is_err());
+    assert_eq!(spec.ratings.order_code, "SKU1");
+    let id = add(&mut e, spec.clone(), "R1");
+    spec.ratings.order_code = "SKU2".into();
+    add(&mut e, spec.clone(), "R2");
+    let rev = e.revision();
+    spec.ratings.tempco_ppm = 100;
+    assert!(
+        e.execute(
+            rev,
+            Command::PutGeneric {
+                spec: Box::new(spec.clone()),
+                target: Target::Edit {
+                    component_id: id,
+                    reselected_order: false
+                }
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        e.execute(
+            rev,
+            Command::SetComponent {
+                component_id: id,
+                value: Some("100nF 5V".into()),
+                designator: None,
+                footprint_id: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), rev);
+    add(&mut e, spec.clone(), "R3");
+    spec.ratings.invalidate();
+    spec.ratings.reviewed = true;
+    add(&mut e, spec.clone(), "R4");
+    let mut s = e.snapshot().clone();
+    let findings: Vec<_> = checks::erc(&s)
+        .into_iter()
+        .filter(|f| f.rule_id == "ERC_GENERIC_COMPONENT")
+        .collect();
+    assert_eq!(findings.len(), 3);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.targets.iter().any(|target| target.object_id == id))
+    );
+    s.manifest.variants.insert(
+        Id::new_v4(),
+        AssemblyVariant {
+            name: "Reduced".into(),
+            description: String::new(),
+            vary_paste: false,
+            parts: [(
+                id,
+                PartVariation {
+                    alternate: None,
+                    not_fitted: true,
+                    comment: None,
+                },
+            )]
+            .into(),
+        },
+    );
+    let consolidated = eda_engine::variants::consolidated_bom(&s);
+    for csv in [assembly::bom_csv(&s), consolidated.clone()] {
+        assert_eq!(csv.lines().count(), 5, "{csv}");
+        for expected in [
+            "SKU1",
+            "SKU2",
+            "Reviewed",
+            "Placeholder",
+            "Power (mW)",
+            "Tolerance (ppm)",
+            "Tempco (ppm/K)",
+            "3500",
+        ] {
+            assert!(csv.contains(expected), "{csv}");
+        }
+    }
+    assert!(
+        consolidated
+            .lines()
+            .any(|l| l.contains("SKU1") && l.contains("R1,1,0,")),
+        "{consolidated}"
+    );
+    let fp = s.schematic.components[0].footprint_id.unwrap();
+    s.footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == fp)
+        .unwrap()
+        .pads[0]
+        .width += 1;
+    assert!(spec.check_geometry(&s).is_err());
+}
+
+#[test]
+fn separated_units_survive_matching_and_catalog_edits_restore_review() {
+    let mut e = Engine::new(fixture::empty_project("Catalog"));
+    let mut spec = generic::search("20 k 0603").remove(0);
+    let catalog = eda_engine::sourcing::examples();
+    let p = &catalog.0[0];
+    let mut wrong = p.resistor.clone();
+    wrong.resistance_milliohms = 20_000;
+    assert!(spec.match_resistor(&wrong, "Test", "20OHM").is_err());
+    spec.match_resistor(&p.resistor, "Test", "20K").unwrap();
+    spec.ratings.reviewed = true;
+    add(&mut e, spec.clone(), "R1");
+    let c = &e.snapshot().schematic.components[0];
+    let cat = eda_model::schematic::CatalogPart {
+        id: Id::new_v4(),
+        resistor: p.resistor.clone(),
+        supplier: p.supplier.clone(),
+        order_code: p.offers[0].sku.clone(),
+        packing: p.offers[0].packing.clone(),
+        source: p.source.clone(),
+        symbol_id: c.symbol_id,
+        footprint_id: c.footprint_id.unwrap(),
+    };
+    e.execute(
+        e.revision(),
+        Command::AcquireResistor {
+            part: Box::new(cat.clone()),
+        },
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Catalog.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    let bom = assembly::bom_csv(e.snapshot());
+    assert!(bom.contains("20k") && bom.contains("20K") && !bom.contains("20OHM"));
+    for i in 2..=5 {
+        e.execute(
+            e.revision(),
+            Command::AddComponent {
+                catalog_part: Some(cat.id),
+                package_id: None,
+                mirrored: false,
+                cut_wire: None,
+                footprint_id: Some(cat.footprint_id),
+                sheet_id: e.snapshot().schematic.sheets[0].id,
+                symbol_id: cat.symbol_id,
+                position: at(25_000_000 * i, 30_000_000),
+                rotation: 0,
+                designator: format!("R{i}"),
+                value: cat.resistor.value_label(),
+            },
+        )
+        .unwrap();
+    }
+    let ids: Vec<_> = e
+        .snapshot()
+        .schematic
+        .components
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let single = |i: usize, value: &str| Command::SetComponent {
+        component_id: ids[i],
+        designator: None,
+        footprint_id: None,
+        value: Some(value.into()),
+    };
+    let bulk = |value: &str| Command::SetComponentValues {
+        component_ids: vec![ids[2]],
+        value: value.into(),
+    };
+    let rev = e.revision();
+    for invalid in [single(1, "100nF"), bulk("100nF")] {
+        assert!(e.execute(rev, invalid).is_err());
+        assert_eq!(rev, e.revision());
+    }
+    e.execute(rev, single(1, "10k")).unwrap();
+    e.execute(e.revision(), bulk("22k")).unwrap();
+    e.execute(
+        e.revision(),
+        Command::SetComponent {
+            component_id: ids[3],
+            designator: None,
+            value: None,
+            footprint_id: Some(Some(generic::pattern("0805").unwrap().id)),
+        },
+    )
+    .unwrap();
+    save_all(&path, e.snapshot()).unwrap();
+    let saved = load_project(&path).unwrap();
+    let findings = checks::erc(&saved);
+    for c in &saved.schematic.components[1..4] {
+        assert!(c.part_options.catalog_part.is_none());
+        assert!(!Spec::from_component(&saved, c).unwrap().ratings.reviewed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == "ERC_GENERIC_COMPONENT" && f.object_ids.contains(&c.id))
+        );
+        assert_eq!(
+            saved
+                .schematic
+                .bindings
+                .iter()
+                .filter(|b| b.component_id == c.id)
+                .count(),
+            2
+        );
+    }
+    assert_eq!(
+        saved.schematic.components[4].part_options.catalog_part,
+        Some(cat.id)
+    );
+    let bom = assembly::bom_csv(&saved);
+    assert_eq!(bom.matches("Placeholder").count(), 3, "{bom}");
+    assert_eq!(bom.matches(&cat.order_code).count(), 1, "{bom}");
+}

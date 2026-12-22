@@ -460,6 +460,13 @@ fn sync_component_draft(
     else {
         return;
     };
+    if (old.part_options.generic.is_some() || old.part_options.catalog_part.is_some())
+        && (draft.designator != old.designator
+            || draft.value != old.value
+            || draft.footprint_id != old.footprint_id)
+    {
+        draft.conflicted = true;
+    }
     if draft.designator == old.designator {
         draft.designator = new.designator.clone();
     } else if old.designator != new.designator {
@@ -2837,7 +2844,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.component_history.truncate(12);
         }
         ui.separator();
-        self.offline.library(ui, &state);
+        let owner = (self.revision, self.tab);
+        self.offline.library(ui, &state, owner);
         if ui.button("Part Choices…").clicked() {
             self.open_bom();
         }
@@ -2848,7 +2856,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Open revision…").clicked()
-                && let Err(e) = self.offline.load_revision(&state, None)
+                && let Err(e) = self.offline.load_revision(&state, None, owner)
             {
                 self.status = e.to_string();
             }
@@ -2875,8 +2883,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if ui.button("Import from File…").clicked() {
             self.library_browser.files();
         }
-        if self.component_source != 1 {
-            self.offline.tiles(ui, &self.component_search);
+        if self.component_source != 1
+            && let Some(spec) = self.offline.tiles(ui, &self.component_search, owner)
+        {
+            self.offline.clear_draft();
+            self.start_generic(spec);
+            return;
         }
         if self.component_source == 2 {
             return;
@@ -3038,21 +3050,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     });
                     if (place || response.clicked() || response.drag_started())
-                        && (!selected || self.placement_catalog.is_some())
+                        && (!selected
+                            || self.placement_catalog.is_some()
+                            || self.offline.pending.is_some()
+                            || (eda_engine::generic::family_of(symbol).is_some()
+                                && self.offline.pending_owner != Some(owner)))
                     {
                         self.placement_catalog = None;
                         self.placement_package = None;
                         self.offline.pending = None;
-                        if let Some(f) = eda_engine::generic::family_of(symbol) {
-                            let spec = eda_engine::generic::Spec::for_footprint(
-                                &state,
-                                f,
-                                symbol.import.as_ref().unwrap().footprint_id,
-                            )
-                            .unwrap_or_else(|| f.draft());
-                            self.offline.edit(spec, None);
-                            continue;
-                        }
                         self.symbol = Some(symbol.id);
                         self.placement_footprint = if symbol.import.is_none() {
                             let mut bindings = state
@@ -3069,8 +3075,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         };
                         self.preview_pin = None;
                         self.placement_options = Default::default();
-                        self.value =
-                            eda_engine::library::datasheets::placement_value(symbol).to_owned();
+                        self.value = if let Some(f) = eda_engine::generic::family_of(symbol) {
+                            self.offline.pending_owner = Some(owner);
+                            f.default.into()
+                        } else {
+                            eda_engine::library::datasheets::placement_value(symbol).to_owned()
+                        };
                         self.designator = next_designator(
                             &state,
                             self.documents
@@ -3132,6 +3142,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 return;
             }
+            if let Some((spec, pending)) = &self.offline.pending
+                && pending.id == symbol.id
+            {
+                ui.label(format!("{} · {}", self.value, spec.package));
+                return;
+            }
             self.package_picker(ui, &state, symbol);
             let symbol = state
                 .symbols
@@ -3179,6 +3195,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 if symbol.import.is_none() {
                     ui.label(&fp.name);
+                }
+                if let Some(family) = eda_engine::generic::family_of(symbol)
+                    && ui.button("Configure Generic…").clicked()
+                    && let Some(mut spec) =
+                        eda_engine::generic::Spec::for_footprint(&state, family, fp.id)
+                {
+                    spec.value.clone_from(&self.value);
+                    self.offline.edit(spec, None, owner);
                 }
                 ui.collapsing("Preview models", |ui| {
                     let display =
@@ -3506,7 +3530,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             });
                         }
                         if ui.button("Configure Generic…").clicked() {
-                            self.offline.edit(spec, Some(component.id));
+                            self.offline
+                                .edit(spec, Some(component.id), (self.revision, self.tab));
                         }
                     }
                     self.placed_part_picker(ui, &state, component);
@@ -3561,6 +3586,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         });
                     }
                     let draft = self.component_draft.as_mut().expect("component draft");
+                    if draft.conflicted
+                        && (component.part_options.generic.is_some()
+                            || component.part_options.catalog_part.is_some())
+                    {
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            "Project changed. Reload the part before editing.",
+                        );
+                        if ui.button("Reload Properties").clicked() {
+                            self.component_draft = None;
+                        }
+                        return;
+                    }
                     let (name, value_edit) = draft.fields(ui, self.client.record.session_id);
                     ui.label("Footprint");
                     egui::ComboBox::from_id_salt("component_footprint")
@@ -3764,6 +3802,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 f.current().symbol.name,
                                 f.current().basename
                             ));
+                        } else if let Some((spec, symbol)) = &self.offline.pending
+                            && self.symbol == Some(symbol.id)
+                        {
+                            ui.label(format!("{} · {}", symbol.name, spec.package));
                         } else if let Some(s) = state
                             .symbols
                             .symbols
@@ -3822,10 +3864,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     });
                     ui.label("Value");
-                    ui.add_enabled(
-                        self.placement_package.is_none(),
-                        egui::TextEdit::singleline(&mut self.value),
-                    );
+                    if ui
+                        .add_enabled(
+                            self.placement_package.is_none(),
+                            egui::TextEdit::singleline(&mut self.value),
+                        )
+                        .changed()
+                        && let Some((spec, _)) = &mut self.offline.pending
+                    {
+                        spec.ratings.invalidate();
+                        spec.value.clone_from(&self.value);
+                    }
                     caption_options(ui, &mut self.placement_options);
                 }
             }
@@ -4411,6 +4460,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == symbol_id) else {
                 return;
             };
+            let generic =
+                eda_engine::generic::family_of(symbol).is_some() && self.foreign.is_none();
+            if generic && self.offline.pending_owner != Some((self.revision, self.tab)) {
+                self.tool = Tool::Select;
+                self.offline.pending = None;
+                self.symbol = None;
+                self.placement_paused = false;
+                self.status =
+                    "Placement canceled · project or sheet changed. Choose the part again.".into();
+                return;
+            }
             let cut = match self.insertion_at(state, point, symbol) {
                 Ok(plan) => plan,
                 Err(e) => {
@@ -4472,8 +4532,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             } else {
                 cmd
             };
+            let next = self.revision.map(ProjectRevision::next);
             if !self.execute_result(cmd) {
                 return;
+            }
+            if generic {
+                self.offline.pending_owner = Some((next, self.tab));
             }
             if self.foreign.is_some() {
                 self.advance_foreign();
@@ -5601,6 +5665,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 .filter(|(_, s)| s.id == symbol.id)
                                 .map(|(spec, _)| eda_model::schematic::PartOptions {
                                     symbol_mode: spec.mode,
+                                    generic: Some(spec.ratings.clone()),
                                     ..self.placement_options.clone()
                                 })
                                 .as_ref()
