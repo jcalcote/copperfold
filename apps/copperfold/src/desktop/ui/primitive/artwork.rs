@@ -1,0 +1,393 @@
+use super::*;
+use eda_model::primitive::{Axis, Units};
+
+const LAYERS: [(&str, Kind, Face); 7] = [
+    ("Top Solder", Kind::Mask, Face::Top),
+    ("Bottom Solder", Kind::Mask, Face::Bottom),
+    ("Top Paste", Kind::Paste, Face::Top),
+    ("Bottom Paste", Kind::Paste, Face::Bottom),
+    ("Top Overlay", Kind::Text, Face::TopOverlay),
+    ("Bottom Overlay", Kind::Text, Face::BottomOverlay),
+    ("Mechanical 1", Kind::Text, Face::Mechanical),
+];
+
+pub(super) fn annotation(o: &Primitive) -> usize {
+    match o.face {
+        Face::TopOverlay => 0,
+        Face::BottomOverlay => 1,
+        _ => 2,
+    }
+}
+fn normalize_aperture_face(o: &mut Primitive) {
+    if o.aperture() && !matches!(o.face, Face::Top | Face::Bottom) {
+        o.face = Face::Top;
+    }
+}
+fn assign(o: &mut Primitive, i: usize) {
+    let (_, kind, face) = LAYERS[i];
+    if o.kind == Kind::Text && (o.face == Face::BottomOverlay) != (face == Face::BottomOverlay) {
+        o.mirror_x ^= true
+    }
+    o.face = face;
+    if o.aperture() {
+        o.kind = kind
+    }
+}
+
+impl DesktopApp {
+    pub(in crate::desktop::ui) fn artwork_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(self.artwork.map_or("Artwork", |i| LAYERS[i].0), |ui| {
+            for (i, (name, _, _)) in LAYERS.iter().enumerate() {
+                if ui
+                    .selectable_label(self.artwork == Some(i), *name)
+                    .clicked()
+                {
+                    self.artwork = Some(i);
+                    match i {
+                        0 | 1 => self.mask_visible[i] = true,
+                        2 | 3 => self.paste_visible[i - 2] = true,
+                        _ => self.annotation_visible[i - 4] = true,
+                    }
+                    if self.primitive.placing
+                        && let Some(o) = self.primitive.draft.as_mut()
+                        && ((o.aperture() && i < 4) || (o.kind == Kind::Text && i >= 4))
+                    {
+                        assign(o, i)
+                    }
+                    ui.close()
+                }
+            }
+        });
+    }
+    pub(in crate::desktop::ui) fn process_fill(&mut self) -> bool {
+        let Some(i) = self.artwork.filter(|&i| i < 4) else {
+            return false;
+        };
+        self.start_primitive(LAYERS[i].1);
+        self.primitive.fill = true;
+        self.status = "Fill · choose first corner · Tab for Properties · L to flip".into();
+        true
+    }
+    pub(super) fn placement_layer(&self, o: &mut Primitive) {
+        normalize_aperture_face(o);
+        if let Some(i) = self.artwork
+            && o.kind == LAYERS[i].1
+        {
+            assign(o, i)
+        }
+    }
+    pub(super) fn artwork_keys(&mut self, ui: &egui::Ui) {
+        let key = |k| ui.input(|i| i.key_pressed(k));
+        let shift = ui.input(|i| i.modifiers.shift);
+        let Some(o) = self.primitive.draft.as_mut() else {
+            return;
+        };
+        if o.kind == Kind::Dimension {
+            if key(egui::Key::Space) {
+                o.axis = match (o.axis, shift) {
+                    (Axis::Aligned, false) | (Axis::Vertical, true) => Axis::Horizontal,
+                    (Axis::Horizontal, false) | (Axis::Aligned, true) => Axis::Vertical,
+                    _ => Axis::Aligned,
+                }
+            }
+            self.annotation_visible[2] = true;
+            return;
+        }
+        if !(o.kind == Kind::Text || o.aperture()) {
+            return;
+        }
+        if key(egui::Key::Space) {
+            o.rotation = (o.rotation + if shift { 270 } else { 90 }) % 360;
+        }
+        if o.kind == Kind::Text {
+            let (x, y) = (key(egui::Key::X), key(egui::Key::Y));
+            let (x, y) = if o.rotation % 180 == 0 {
+                (x, y)
+            } else {
+                (y, x)
+            };
+            o.mirror_x ^= x;
+            o.mirror_y ^= y;
+        }
+        let Some(i) = LAYERS
+            .iter()
+            .position(|&(_, k, f)| k == o.kind && f == o.face)
+        else {
+            return;
+        };
+        if key(egui::Key::L) && i != 6 {
+            assign(o, i ^ 1);
+            match i ^ 1 {
+                0 | 1 => self.mask_visible[i ^ 1] = true,
+                2 | 3 => self.paste_visible[(i ^ 1) - 2] = true,
+                _ => self.annotation_visible[(i ^ 1) - 4] = true,
+            }
+        } else if key(egui::Key::Plus) || key(egui::Key::Equals) || key(egui::Key::Minus) {
+            let visible = [
+                self.mask_visible.as_slice(),
+                &self.paste_visible,
+                &self.annotation_visible,
+            ]
+            .concat();
+            let (start, n) = if i < 4 { (0, 4) } else { (4, 3) };
+            for j in 1..n {
+                let next = start + (i - start + if key(egui::Key::Minus) { n - j } else { j }) % n;
+                if visible[next] && (self.primitive.placing || LAYERS[next].1 == o.kind) {
+                    assign(o, next);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn settings(ui: &mut egui::Ui, o: &mut Primitive) {
+    ui.label("Mechanical 1");
+    ui.horizontal_wrapped(|ui| {
+        for axis in [Axis::Aligned, Axis::Horizontal, Axis::Vertical] {
+            ui.selectable_value(&mut o.axis, axis, format!("{axis:?}"));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (u, label) in [
+            (Units::Auto, "Auto (mm)"),
+            (Units::Mm, "mm"),
+            (Units::Mil, "mil"),
+            (Units::Inch, "in"),
+            (Units::Cm, "cm"),
+        ] {
+            ui.selectable_value(&mut o.units, u, label);
+        }
+    });
+    let mut precision = o.precision.unwrap_or(2);
+    if ui
+        .add(egui::Slider::new(&mut precision, 0..=6).text("Decimal places"))
+        .changed()
+    {
+        o.precision = Some(precision)
+    }
+    if let Some(value) = o.value() {
+        ui.strong(value);
+    }
+    for (i, r) in o.references.iter_mut().enumerate() {
+        if let Some(reference) = r
+            && ui
+                .button(format!(
+                    "Detach {} · {} / {}",
+                    ["C", "D"][i],
+                    &reference.owner.to_string()[..8],
+                    reference.feature
+                ))
+                .clicked()
+        {
+            *r = None
+        }
+    }
+    if o.text_position.is_some() && ui.button("Center text").clicked() {
+        o.text_position = None
+    }
+    ui.small("Drag A for text, B for extension, C/D to change references.");
+}
+
+impl DesktopApp {
+    pub(super) fn snap_dimension(
+        &self,
+        s: &ProjectState,
+        v: &View,
+        p: &egui::Painter,
+        at: &mut Point,
+        o: &mut Primitive,
+        i: usize,
+    ) -> String {
+        o.references[i] = None;
+        let Some(pos) = p.ctx().input(|input| {
+            (!input.modifiers.alt)
+                .then(|| input.pointer.hover_pos())
+                .flatten()
+        }) else {
+            return "Free".into();
+        };
+        let mask = self.pick_mask();
+        let mut hidden = std::collections::HashSet::new();
+        for owner in &s.pcb.board.primitives {
+            let side = usize::from(owner.face == Face::Bottom);
+            let shown = match owner.kind {
+                Kind::Mask => self.mask_visible[side],
+                Kind::Paste => self.paste_visible[side],
+                _ if owner.cut() => true,
+                _ if owner.layers() == 0 => self.annotation_visible[annotation(owner)],
+                _ => owner.layers() & mask != 0,
+            };
+            if !shown {
+                hidden.insert(owner.id);
+            }
+        }
+        for t in &s.pcb.tracks {
+            if t.layer.bit() & mask == 0 {
+                hidden.insert(t.id);
+            }
+        }
+        for t in &s.pcb.board.fixed_copper {
+            if t.layer.bit() & mask == 0 {
+                hidden.insert(t.id);
+            }
+        }
+        for t in &s.pcb.board.pours.polygons {
+            if t.shelved || t.layer.bit() & mask == 0 {
+                hidden.insert(t.id);
+            }
+        }
+        for t in &s.pcb.components {
+            if (if t.bottom { 2 } else { 1 }) & mask == 0 {
+                hidden.insert(t.id);
+            }
+        }
+        let mut shown = std::collections::HashSet::new();
+        for t in eda_engine::geometry::lands(s) {
+            if t.layers & mask != 0 {
+                shown.insert(t.object_id);
+            }
+        }
+        let mut best = None;
+        for (r, q, name) in eda_engine::dimensions::anchors(s) {
+            if hidden.contains(&r.owner)
+                || matches!(name, "Pad" | "Via") && !shown.contains(&r.owner)
+            {
+                continue;
+            }
+            let distance = v.screen(q).distance(pos);
+            if distance < 40. {
+                p.circle_stroke(v.screen(q), 3., Stroke::new(1., Color32::LIGHT_BLUE));
+            }
+            if distance <= 10. && best.is_none_or(|(d, _, _, _)| distance < d) {
+                best = Some((distance, r, q, name))
+            }
+        }
+        if let Some((_, r, q, name)) = best {
+            *at = q;
+            o.references[i] = Some(r);
+            p.circle_stroke(v.screen(q), 7., Stroke::new(2., Color32::LIGHT_GREEN));
+            format!(
+                "{name} · {} / {} · Alt for free",
+                &r.owner.to_string()[..8],
+                r.feature
+            )
+        } else {
+            "Free".into()
+        }
+    }
+}
+fn text_size(o: &Primitive) -> (i64, i64) {
+    let w = if o.text_width > 0 {
+        o.text_width - o.width
+    } else {
+        ((o.height - o.width) as f64 * (o.text.len() as f64 - 1.25 / 6.)).round() as i64
+    };
+    (w, o.height - o.width)
+}
+pub(super) fn size_handles(o: &Primitive) -> Vec<Point> {
+    let a = o.points[0];
+    let (w, h) = if o.aperture() {
+        (o.width / 2, o.height / 2)
+    } else {
+        text_size(o)
+    };
+    let mut out = vec![a];
+    for (x, y) in [(w, 0), (0, h), (w, h)] {
+        let d = eda_engine::geometry::rotate(
+            Point::new(x, if o.mirror_y { -y } else { y }),
+            o.rotation,
+            o.mirror_x,
+        );
+        out.push(Point::new(a.x + d.x, a.y + d.y))
+    }
+    out
+}
+pub(super) fn resize(o: &mut Primitive, i: usize, at: Point) {
+    let a = o.points[0];
+    let d = eda_engine::geometry::rotate(
+        Point::new(at.x - a.x, at.y - a.y),
+        (360 - o.rotation) % 360,
+        false,
+    );
+    if o.aperture() {
+        if i != 2 {
+            o.width = 2 * d.x.abs()
+        }
+        if i != 1 {
+            o.height = 2 * d.y.abs()
+        }
+    } else {
+        let (w, _) = text_size(o);
+        o.text_width = o.width + if i == 2 { w } else { d.x.abs() };
+        if i != 1 {
+            o.height = d.y.abs() + o.width
+        }
+    }
+}
+pub(super) fn text_handle(o: &Primitive) -> Point {
+    o.text_position.unwrap_or_else(|| {
+        let marks = eda_engine::legend::marks(o);
+        marks
+            .get(7)
+            .map(|s| Point::new(s.from.x.round() as i64, s.from.y.round() as i64))
+            .unwrap_or(o.points[2])
+    })
+}
+
+#[test]
+fn artwork_handles_follow_local_axes_and_side() {
+    let mut o = Primitive {
+        kind: Kind::Text,
+        face: Face::TopOverlay,
+        text: "NJ 24".into(),
+        points: vec![Point::new(20, 10)],
+        rotation: 90,
+        width: 5,
+        height: 65,
+        ..Default::default()
+    };
+    let a = handles(&o);
+    assign(&mut o, 5);
+    assert!(o.mirror_x);
+    assert!(handles(&o)[1].y < 10 && a[1].y > 10);
+    assign(&mut o, 4);
+    assert_eq!(handles(&o), a);
+    resize(&mut o, 1, Point::new(20, 210));
+    assert_eq!((o.text_width, o.height), (205, 65));
+    resize(&mut o, 2, Point::new(-80, 10));
+    assert_eq!((o.text_width, o.height), (205, 105));
+    resize(&mut o, 3, Point::new(-90, 250));
+    assert_eq!((o.text_width, o.height), (245, 115));
+    let mut o = Primitive {
+        kind: Kind::Mask,
+        face: Face::Top,
+        points: o.points,
+        rotation: 90,
+        width: 40,
+        height: 20,
+        ..Default::default()
+    };
+    resize(&mut o, 3, Point::new(-20, 35));
+    assert_eq!(o.dimensions(), (80, 50));
+    assign(&mut o, 3);
+    assert_eq!((o.face, o.kind), (Face::Bottom, Kind::Paste));
+}
+
+#[test]
+fn opening_shortcuts_from_inner_layers_use_top_process_face() {
+    for kind in [Kind::Paste, Kind::Mask] {
+        let mut item = Primitive {
+            kind,
+            face: Face::Inner(1),
+            ..Default::default()
+        };
+        normalize_aperture_face(&mut item);
+        assert_eq!(item.face, Face::Top);
+        assert!(
+            LAYERS
+                .iter()
+                .any(|&(_, k, f)| item.kind == k && item.face == f)
+        );
+    }
+}

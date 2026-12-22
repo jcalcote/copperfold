@@ -269,17 +269,16 @@ pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
         };
         let a = origin;
         let b = P::from(*end);
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len = dx.hypot(dy);
-        if len < 1. {
+        let Some((u, v, len)) = o.measurement() else {
             return out;
-        }
-        let (u, v) = (dx / len, dy / len);
+        };
         let q = P::from(*o.points.get(2).unwrap_or(end));
-        let offset = (q.y - a.y) * u - (q.x - a.x) * v;
-        let shift = |p: P| P {
-            x: p.x - v * offset,
-            y: p.y + u * offset,
+        let shift = |p: P| {
+            let offset = (q.y - p.y) * u - (q.x - p.x) * v;
+            P {
+                x: p.x - v * offset,
+                y: p.y + u * offset,
+            }
         };
         let (c, d) = (shift(a), shift(b));
         line(a, c);
@@ -297,7 +296,7 @@ pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
                 );
             }
         }
-        text = format!("{:.2} MM", len * 0.00000254);
+        text = o.value().unwrap();
         origin = P {
             x: (c.x + d.x) / 2. - text.len() as f64 * 3. * pitch,
             y: (c.y + d.y) / 2. + 2. * pitch,
@@ -306,6 +305,14 @@ pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
             origin.x = (c.x + d.x) / 2. + 2. * pitch;
         }
     }
+    if let Some(p) = o.text_position {
+        origin = p.into()
+    }
+    let horizontal = if o.text_width > 0 {
+        (o.text_width - o.width) as f64 / (text.len() as f64 * 6. - 1.25)
+    } else {
+        pitch
+    };
     let point = |x: f64, y: f64| {
         let (x, y) = turn(
             if o.mirror_x { -x } else { x },
@@ -321,9 +328,9 @@ pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
         for (j, row) in glyph(ch).into_iter().enumerate() {
             for col in 0..5 {
                 if row & (1 << (4 - col)) != 0 {
-                    let x = (i * 6 + col) as f64 * pitch;
+                    let x = (i * 6 + col) as f64 * horizontal;
                     let y = (6 - j) as f64 * pitch;
-                    line(point(x, y), point(x + pitch * 0.75, y));
+                    line(point(x, y), point(x + horizontal * 0.75, y));
                 }
             }
         }

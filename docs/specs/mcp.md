@@ -233,3 +233,7 @@ IPC2581_XSD=/path/to/A.xsd cargo test --locked -p eda-engine --test exchange -- 
 ## Local design parameters · 2026-12-20
 
 Read `result.parameters` and `project_revision` from `eda.project_get`. Pass the complete ordered array of `{"name":"Designer","value":"Alex"}` rows and the revision token to `eda.project_set_parameters(expected_revision, parameters)`. An empty array clears all local rows. Unknown arguments and row fields are rejected. The [native validation rules](native-files.md#local-design-parameters--2026-12-20) apply to the entire batch. A successful change edits the manifest in one undo transaction. Unchanged input leaves history and revision intact. Save the project to persist the change.
+
+### PCB drawing references
+
+For linear measurements use [PCB dimension references](pcb-primitives.md#pcb-linear-dimension-references--2026-12-22) with eda.pcb_edit_primitive. Read the project revision and current owners before editing. Explicitly detach or remove dependent measurements before deleting an owner. An automatic dimension update participates in the same board transaction and Undo as its owner edit.

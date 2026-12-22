@@ -22,6 +22,7 @@ impl DesktopApp {
             hide_colors: self.colors.hide_board,
             dim: self.views.dim,
             variant: self.variants.active,
+            annotations: self.annotation_visible,
             mask: self.mask_visible,
             paste: self.paste_visible,
             top: self.view_top_copper
@@ -239,6 +240,17 @@ impl DesktopApp {
             self.pcb_options(),
         );
     }
+    pub(super) fn paint_static_board(
+        &self,
+        painter: &egui::Painter,
+        state: &ProjectState,
+        view: &View,
+        selection: &Selection,
+    ) {
+        painter.rect_filled(view.rect, 0., self.workspace_color);
+        self.paint_board(painter, state, view, selection, self.pcb_grid, false);
+        draw_pcb_components(painter, state, view, selection, self.pcb_options());
+    }
     fn active_canvas(&mut self, ui: &mut egui::Ui) {
         if matches!(self.tab, Tab::Drawing(_)) {
             self.draftsman_canvas(ui);
@@ -337,9 +349,7 @@ impl DesktopApp {
         };
         let painter = ui.painter_at(rect);
         if tab == Tab::Pcb {
-            painter.rect_filled(rect, 0., self.workspace_color);
-            self.paint_board(&painter, s, &view, &selection, self.pcb_grid, false);
-            draw_pcb_components(&painter, s, &view, &selection, self.pcb_options());
+            self.paint_static_board(&painter, s, &view, &selection);
         } else {
             painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
             self.paint_sheet(&painter, s, &view, &selection);

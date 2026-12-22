@@ -522,14 +522,7 @@ impl FixedCopper {
         }
         // Native coordinates can exceed exact f64 products. Validate the simple
         // boundary in integer space, including folds and nonadjacent touches.
-        let turn = |a: Point, b: Point, c: Point| {
-            i128::from(b.x - a.x) * i128::from(c.y - a.y)
-                - i128::from(b.y - a.y) * i128::from(c.x - a.x)
-        };
-        let edges = || v.iter().copied().zip(v.iter().copied().cycle().skip(1));
-        let overlaps =
-            |a: i64, b: i64, c: i64, d: i64| a.min(b) <= c.max(d) && c.min(d) <= a.max(b);
-        for (i, (a, b)) in edges().enumerate() {
+        for (i, (a, b)) in edges(v).enumerate() {
             let c = v[(i + 2) % v.len()];
             if a == b
                 || (turn(a, b, c) == 0
@@ -539,15 +532,11 @@ impl FixedCopper {
             {
                 return false;
             }
-            for (j, (c, d)) in edges().enumerate().skip(i + 2) {
+            for (j, (c, d)) in edges(v).enumerate().skip(i + 2) {
                 if i == 0 && j + 1 == v.len() {
                     continue;
                 }
-                if overlaps(a.x, b.x, c.x, d.x)
-                    && overlaps(a.y, b.y, c.y, d.y)
-                    && turn(a, b, c).signum() * turn(a, b, d).signum() <= 0
-                    && turn(c, d, a).signum() * turn(c, d, b).signum() <= 0
-                {
+                if touching(a, b, c, d) {
                     return false;
                 }
             }
@@ -568,5 +557,63 @@ impl Pcb {
                     .is_none_or(|id| self.nets.iter().any(|n| n.id == id))
                 && c.valid_geometry()
         })
+    }
+}
+
+fn turn(a: Point, b: Point, c: Point) -> i128 {
+    i128::from(b.x - a.x) * i128::from(c.y - a.y) - i128::from(b.y - a.y) * i128::from(c.x - a.x)
+}
+
+fn touching(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let overlaps = |x: i64, y: i64, u: i64, v: i64| x.min(y) <= u.max(v) && u.min(v) <= x.max(y);
+    overlaps(a.x, b.x, c.x, d.x)
+        && overlaps(a.y, b.y, c.y, d.y)
+        && turn(a, b, c).signum() * turn(a, b, d).signum() <= 0
+        && turn(c, d, a).signum() * turn(c, d, b).signum() <= 0
+}
+
+fn edges(ring: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    ring.iter()
+        .copied()
+        .zip(ring.iter().copied().cycle().skip(1))
+}
+
+// Called only for disjoint boundaries. A half-open ray counts vertices once.
+fn surrounds(ring: &[Point], q: Point) -> bool {
+    edges(ring)
+        .filter(|&(a, b)| (a.y > q.y) != (b.y > q.y) && (turn(a, b, q) > 0) == (b.y > a.y))
+        .count()
+        % 2
+        == 1
+}
+impl Board {
+    /// A single exterior, strictly containing non-touching through profiles.
+    /// Validate at native precision before accepting either a file or an edit.
+    pub fn valid_profiles(&self) -> bool {
+        let mut rings: Vec<Vec<Point>> = Vec::new();
+        for item in self.primitives.iter().filter(|o| o.cut()) {
+            if self.outline.len() < 3
+                || self.outline.iter().any(|p| {
+                    p.x.unsigned_abs() > 40_000_000_000 || p.y.unsigned_abs() > 40_000_000_000
+                })
+                || !item.valid()
+            {
+                return false;
+            }
+            let ring = item.path();
+            let meets = |other: &[Point]| {
+                edges(&ring).any(|(a, b)| edges(other).any(|(c, d)| touching(a, b, c, d)))
+            };
+            if meets(&self.outline)
+                || !surrounds(&self.outline, ring[0])
+                || rings
+                    .iter()
+                    .any(|r| meets(r) || surrounds(r, ring[0]) || surrounds(&ring, r[0]))
+            {
+                return false;
+            }
+            rings.push(ring)
+        }
+        true
     }
 }

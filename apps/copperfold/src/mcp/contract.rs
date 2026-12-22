@@ -129,7 +129,7 @@ const CLOSED: &[&str] = &[
 ];
 
 pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
-    if !CLOSED.contains(&tool) {
+    if !CLOSED.contains(&tool) && tool != "eda.pcb_edit_primitive" {
         return false;
     }
     let id = json!({"type":"string","format":"uuid"});
@@ -276,7 +276,7 @@ fn close(schema: &mut Value) {
 }
 
 pub(super) fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
-    if !CLOSED.contains(&name) {
+    if !CLOSED.contains(&name) && name != "eda.pcb_edit_primitive" {
         return Ok(());
     }
     static TOOLS: std::sync::OnceLock<Vec<rmcp::model::Tool>> = std::sync::OnceLock::new();
@@ -353,6 +353,10 @@ fn check(rule: &Value, value: &Value) -> Result<(), String> {
         }
         if let Some(item) = rule.get("items") {
             for (i, v) in a.iter().enumerate() {
+                let item = item
+                    .as_array()
+                    .and_then(|tuple| tuple.get(i))
+                    .unwrap_or(item);
                 check(item, v).map_err(|e| format!("item {i}: {e}"))?;
             }
         }
@@ -456,4 +460,17 @@ fn first_release_inputs_are_closed_and_guarded() {
     ] {
         assert!(validate(name, arg.as_object().unwrap()).is_err(), "{name}")
     }
+}
+
+#[test]
+fn dimension_schema_checks_reference_objects_and_precision() {
+    let id = Id::new_v4();
+    let mut args = json!({"expected_revision":{"session_id":id,"sequence":1},"item":{"kind":"dimension","face":"mechanical","width":5,"height":40,"points":[{"x":1,"y":0},{"x":9,"y":0},{"x":5,"y":5}],"axis":"aligned","units":"mil","precision":3,"references":[{"owner":id,"feature":0},null]}});
+    let check = |v: &Value| validate("eda.pcb_edit_primitive", v.as_object().unwrap());
+    assert!(check(&args).is_ok());
+    args["item"]["precision"] = json!(7);
+    assert!(check(&args).is_err());
+    args["item"]["precision"] = json!(0);
+    args["item"]["references"][0] = json!([id, 0]);
+    assert!(check(&args).is_err());
 }

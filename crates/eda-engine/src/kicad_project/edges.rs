@@ -1,6 +1,9 @@
-//! Single closed KiCad board contour. Keep true cardinal extrema as vertices.
+//! KiCad board contours. Keep true cardinal extrema as vertices.
 use super::*;
-use eda_model::Point;
+use eda_model::{
+    Point,
+    primitive::{Face, Kind, Primitive},
+};
 use layout::{mm, xy};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
@@ -173,12 +176,12 @@ fn arc(n: &Node, edges: &mut Vec<(Point, Point)>) -> Result<Arc> {
         sweep,
     })
 }
-pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
+pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)> {
     let mut edges = Vec::new();
     let mut arcs = vec![];
     let mut lines = vec![];
     let mut joins = BTreeMap::new();
-    let mut rectangle = false;
+    let mut locked = false;
     for n in doc
         .items()
         .iter()
@@ -192,13 +195,16 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
         let b = xy(n.one("end")?)?;
         let ends = [coords(n.one("start")?)?, coords(n.one("end")?)?];
         ensure!(a != b, "Collapsed board edge");
-        for (q, p) in [a, b].into_iter().zip(ends) {
-            let (exact, count) = joins.entry((q.x, q.y)).or_insert((p, 0));
-            ensure!(
-                *exact == p && *count < 2,
-                "Branch or unresolved board edge join"
-            );
-            *count += 1;
+        locked |= layout::copper_locked(n)?;
+        if n.atom(0)? != "gr_rect" {
+            for (q, p) in [a, b].into_iter().zip(ends) {
+                let (exact, count) = joins.entry((q.x, q.y)).or_insert((p, 0));
+                ensure!(
+                    *exact == p && *count < 2,
+                    "Branch or unresolved board edge join"
+                );
+                *count += 1;
+            }
         }
         match n.atom(0)? {
             "gr_arc" => arcs.push(arc(n, &mut edges)?),
@@ -207,7 +213,10 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
                 edges.push((a, b));
             }
             "gr_rect" => {
-                rectangle = true;
+                layout::validate_rectangle(n)?;
+                let [x, y] = ends;
+                let (u, v) = ((x.0, y.1), (y.0, x.1));
+                lines.extend([[x, u], [u, y], [y, v], [v, x]]);
                 let c = Point::new(a.x, b.y);
                 let d = Point::new(b.x, a.y);
                 edges.extend([(a, c), (c, b), (b, d), (d, a)]);
@@ -217,8 +226,8 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
     }
     ensure!(edges.len() <= LIMIT, "Board edge limit exceeded");
     ensure!(
-        rectangle && edges.len() == 4 || !rectangle && joins.values().all(|(_, count)| *count == 2),
-        "Open board outline or multiple contours"
+        joins.values().all(|(_, count)| *count == 2),
+        "Open board outline"
     );
     for (i, arc) in arcs.iter().enumerate() {
         ensure!(
@@ -227,29 +236,99 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>)> {
             "Intersecting board arc"
         );
     }
-    let (first, mut end) = edges.pop().context("No board outline")?;
-    let mut points = vec![first];
-    while end != first {
-        points.push(end);
-        let i = edges
-            .iter()
-            .position(|&(a, b)| a == end || b == end)
-            .context("Open board outline")?;
-        let (a, b) = edges.swap_remove(i);
-        end = if a == end { b } else { a };
+    let mut rings = vec![];
+    while let Some((first, mut end)) = edges.pop() {
+        let mut points = vec![first];
+        while end != first {
+            points.push(end);
+            let mut candidates = edges
+                .iter()
+                .enumerate()
+                .filter(|&(_, &(a, b))| a == end || b == end);
+            let (i, _) = candidates.next().context("Open board outline")?;
+            ensure!(candidates.next().is_none(), "Branch in board outline");
+            let (a, b) = edges.swap_remove(i);
+            end = if a == end { b } else { a };
+        }
+        ensure!(
+            crate::board_shape::valid_outline(&points),
+            "Invalid board outline"
+        );
+        rings.push(points);
     }
-    ensure!(
-        edges.is_empty() && crate::board_shape::valid_outline(&points),
-        "Multiple contours or invalid board outline"
-    );
+    // A strictly contained ring cannot have the leftmost point.
+    let i = rings
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, p)| p.iter().map(|q| q.x).min())
+        .context("No board outline")?
+        .0;
+    let mut points = rings.swap_remove(i);
     let origin = points
         .iter()
-        .fold(first, |p, q| Point::new(p.x.min(q.x), p.y.min(q.y)));
-    for p in &mut points {
-        p.x -= origin.x;
-        p.y -= origin.y;
+        .fold(points[0], |p, q| Point::new(p.x.min(q.x), p.y.min(q.y)));
+    let local = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
+    let native = |(x, y): Pair| -> Result<Point> { Ok(Point::new(mm(x)?, mm(y)?)) };
+    points.iter_mut().for_each(|p| *p = local(*p));
+    let mut profiles = vec![];
+    for ring in rings {
+        let mut curves = vec![];
+        for a in &arcs {
+            if ring.contains(&native(a.ends[0])?) {
+                curves.push(a)
+            }
+        }
+        let mut item = Primitive {
+            id: Id::new_v4(),
+            kind: Kind::Cutout,
+            width: 1,
+            face: Face::Mechanical,
+            locked,
+            points: ring.iter().copied().map(local).collect(),
+            ..Default::default()
+        };
+        if !curves.is_empty() {
+            // Require two outward semicircles with equal radii, joined
+            // directly by parallel tangents. Reject all other curved holes.
+            let [a, b] = curves.as_slice() else {
+                bail!("Unsupported curved cutout")
+            };
+            let tangent = |a: &Arc, b: &Arc| -> bool {
+                let v = sub(b.center, a.center);
+                let len = norm(v);
+                let angle = a.start + a.direction * a.sweep / 2.;
+                len > EPS
+                    && (a.sweep - std::f64::consts::PI).abs() * a.radius < EPS
+                    && dot(v, (angle.cos(), angle.sin())) < 0.
+                    && a.ends.iter().all(|&q| {
+                        dot(sub(q, a.center), v).abs() < EPS * len
+                            && b.ends.iter().any(|&r| {
+                                norm(sub(sub(r, q), v)) < EPS
+                                    && lines.iter().any(|l| *l == [q, r] || *l == [r, q])
+                            })
+                    })
+            };
+            ensure!(
+                tangent(a, b) && tangent(b, a) && (a.radius - b.radius).abs() < EPS,
+                "Unsupported curved cutout"
+            );
+            item.kind = Kind::Slot;
+            item.points = vec![local(native(a.center)?), local(native(b.center)?)];
+            item.width = mm(2. * a.radius)?;
+        }
+        ensure!(item.valid(), "Invalid internal board profile");
+        profiles.push(item);
     }
-    Ok((origin, points))
+    let board = eda_model::pcb::Board {
+        outline: points,
+        primitives: profiles,
+        ..Default::default()
+    };
+    ensure!(
+        crate::board_shape::valid_cuts(&board),
+        "Multiple contours or invalid board outline"
+    );
+    Ok((origin, board.outline, board.primitives))
 }
 
 #[cfg(test)]

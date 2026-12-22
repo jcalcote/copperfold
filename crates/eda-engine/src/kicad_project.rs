@@ -926,7 +926,16 @@ fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64
         .children("gr_arc")
         .any(|n| n.value("layer").ok() == Some("Edge.Cuts"))
     {
-        let (origin, outline) = edges::outline(pcb)?;
+        let (origin, outline, profiles) = edges::outline(pcb)?;
+        ensure!(
+            profiles.iter().all(|hole| state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .any(|p| p.kind == hole.kind && p.path() == hole.path())),
+            "Use full project conversion for internal edge profiles"
+        );
         ensure!(
             outline == state.pcb.board.outline,
             "Curved board overlay requires the same imported outline. Use full project conversion"

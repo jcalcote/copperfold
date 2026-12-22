@@ -95,16 +95,14 @@ impl DesktopApp {
             return;
         };
         if self.primitive.placing
+            && !(o.kind == Kind::Cutout && o.points.len() < 3)
             && !o.points.is_empty()
             && matches!(
                 o.kind,
-                Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion
+                Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion | Kind::Cutout
             )
         {
-            if o.kind == Kind::KeepoutRegion
-                && o.points.len() >= 3
-                && !self.commit_primitive(None, Some(o))
-            {
+            if o.polygon() && o.points.len() >= 3 && !self.commit_primitive(None, Some(o)) {
                 return;
             }
             self.primitive.draft.as_mut().unwrap().points.clear();
@@ -155,7 +153,7 @@ impl DesktopApp {
         }
         if !matches!(
             item.kind,
-            Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion
+            Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion | Kind::Cutout
         ) {
             return false;
         }
@@ -167,10 +165,18 @@ impl DesktopApp {
             }
             return true;
         };
-        if item.kind == Kind::KeepoutRegion {
+        if item.polygon() {
             let close = item.points[0] == at;
             let mut path = corner_path(start, at, editor.style(), editor.forward);
             if editor.single && !close {
+                if item.kind == Kind::Cutout && path.len() == 2 {
+                    p.extend(egui::Shape::dashed_line(
+                        &[v.screen(path[0]), v.screen(at)],
+                        Stroke::new(1., Color32::YELLOW),
+                        6.,
+                        4.,
+                    ));
+                }
                 path.truncate(1)
             }
             item.points.extend(path);
@@ -250,7 +256,12 @@ impl DesktopApp {
                 self.primitive.draft.as_mut().unwrap().points = vec![at];
             }
         } else {
-            self.primitive.draft.as_mut().unwrap().points.pop();
+            let o = self.primitive.draft.as_mut().unwrap();
+            o.points.pop();
+            if o.kind == Kind::Dimension && o.points.len() < 2 {
+                o.references[o.points.len()] = None
+            }
+            self.primitive.first = None;
         }
     }
 }

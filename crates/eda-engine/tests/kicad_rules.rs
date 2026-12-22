@@ -1651,7 +1651,37 @@ fn curved_outline_uses_arc_extrema_for_routes_and_zone_registration() {
     near(b.board.outline.iter().map(|p| p.y).max().unwrap(), 30000);
     near(b.tracks[0].vertices[0].x, 13750);
     near(b.board.pours.polygons[0].outline[0].y, 17000);
+
+    let target = "(target plus(at 40 70)(size 5)(layer Edge.Cuts))";
+    let rect = "(gr_rect(start 45 44)(end 48 48)(stroke(width 0.05)(type solid))(fill no)(layer Edge.Cuts))";
+    fs::write(&file, data.replace(target, rect)).unwrap();
+    let (with_cut, _) = convert_project(&project).unwrap();
+    let out = dir.path().join("with-cut/Dual.edaproj");
+    save_all(&out, &with_cut).unwrap();
+    fs::remove_file(&file).unwrap();
+    let reopened = load_project(&out).unwrap().pcb;
+    assert_eq!(reopened.board.outline, b.board.outline);
+    assert_eq!(reopened.tracks[0].vertices, b.tracks[0].vertices);
+    assert_eq!(
+        reopened.board.pours.polygons[0].outline,
+        b.board.pours.polygons[0].outline
+    );
+    let mut cuts = reopened.board.primitives.iter().filter(|o| o.cut());
+    let cut = cuts.next().unwrap();
+    assert!(cuts.next().is_none());
+    assert_eq!((cut.kind, cut.face), (Kind::Cutout, Face::Mechanical));
+    let points = cut.path();
+    assert_eq!(points.len(), 4);
+    // The arc's native origin is (36.25, 70) mm in KiCad coordinates.
+    for (x, y) in [(8750, 26000), (8750, 22000), (11750, 22000), (11750, 26000)] {
+        assert!(
+            points
+                .iter()
+                .any(|p| p.x.abs_diff(native_um(x)) <= 2 && p.y.abs_diff(native_um(y)) <= 2)
+        );
+    }
     for (from, to) in [
+        (target, "(gr_rect(start 4 4)(end 8 8)(layer Edge.Cuts))"),
         ("mid 55 70", "mid 55 40"),
         ("start 40 40)(mid", "start 41 40)(mid"),
         ("target plus", "gr_rect(start 45 44)(end 48 48)"),
@@ -2071,5 +2101,82 @@ fn unroute_dual_connection_honors_arc_lock_and_blind_via() {
         assert_eq!(e.snapshot().pcb.board.primitives, s.pcb.board.primitives);
         assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
         assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    }
+}
+
+#[test]
+fn rectangle_profiles_and_apertures_reject_ambiguous_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let file = project.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&file).unwrap();
+    let straight = original.lines().find(|s| s.contains("gr_rect")).unwrap();
+    let curve = "(gr_line(start 40 40)(end 70 40)(layer Edge.Cuts))(gr_arc(start 40 40)(mid 55 70)(end 70 40)(layer Edge.Cuts))";
+    for exterior in [straight, curve] {
+        for layer in ["Edge.Cuts", "F.Mask", "B.Mask", "F.Paste", "B.Paste"] {
+            let fill = if layer == "Edge.Cuts" { "no" } else { "yes" };
+            let rectangle = format!(
+                "(gr_rect(start 45 44)(end 48 48)(stroke(width 0)(type solid))(fill {fill})(layer {layer})(locked yes))"
+            );
+            let convert = |rect: &str| {
+                fs::write(
+                    &file,
+                    original.replace(straight, &format!("{exterior}{rect}")),
+                )
+                .unwrap();
+                convert_project(&project)
+            };
+            let (s, _) = convert(&rectangle).unwrap();
+            let profile = s
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .find(|o| o.cut() || o.aperture())
+                .unwrap();
+            assert!(profile.locked);
+            let kind = match layer {
+                "Edge.Cuts" => Kind::Cutout,
+                "F.Mask" | "B.Mask" => Kind::Mask,
+                _ => Kind::Paste,
+            };
+            let face = match layer {
+                "Edge.Cuts" => Face::Mechanical,
+                "F.Mask" | "F.Paste" => Face::Top,
+                _ => Face::Bottom,
+            };
+            assert_eq!((profile.kind, profile.face), (kind, face));
+            for extra in [
+                "(at 40 70)(size 5)",
+                "(radius 1)",
+                "(pts(xy 50 50))",
+                "(angle 30)",
+                "(start 45 44)",
+                "(end 49 48)",
+                "(layer F.Mask)",
+                "(width 0.35)",
+                "(stroke(width 0)(type solid))",
+                "(fill no)",
+            ] {
+                let rect = rectangle.replace("(locked yes)", extra);
+                assert!(convert(&rect).is_err(), "{rect}");
+            }
+            for (from, to) in [
+                ("45 44", "45 44 90"),
+                ("48 48", "48 48 90"),
+                ("type solid", "type dash"),
+                ("width 0", "width 0)(width 1"),
+                ("width 0", "width -1"),
+                ("width 0", "width 0 1"),
+                ("width 0", "width NaN"),
+            ] {
+                let rect = rectangle.replace(from, to);
+                assert!(convert(&rect).is_err(), "{rect}");
+            }
+            if layer != "Edge.Cuts" {
+                assert!(convert(&rectangle.replace("width 0", "width 0.35")).is_err());
+                assert!(convert(&rectangle.replace("fill yes", "fill no")).is_err());
+            }
+        }
     }
 }

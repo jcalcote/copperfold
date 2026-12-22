@@ -597,6 +597,7 @@ impl Command {
     pub(super) fn require_documents(&self, m: &eda_model::Manifest) -> Result<(), EngineError> {
         use Kind::*;
         m.require(match self {
+            Self::ResolveDimensions { command, .. } => return command.require_documents(m),
             Self::SetActiveBom { .. } => &[ActiveBom],
             Self::SignalTools {
                 spec: crate::signals::Action::Directives { .. },

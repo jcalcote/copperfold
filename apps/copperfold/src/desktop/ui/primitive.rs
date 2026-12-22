@@ -1,6 +1,8 @@
 use super::*;
 use eda_model::primitive::{Face, Kind, Primitive};
 use fixed::dimension;
+mod artwork;
+mod border;
 mod placement;
 use placement::ArcMode;
 
@@ -25,6 +27,10 @@ pub(super) struct Editor {
     flip_y: bool,
     turns: u16,
     picker: bool,
+    first: Option<Point>,
+    fill: bool,
+    border: Option<Vec<Point>>,
+    corner: usize,
 
     draft: Option<Primitive>,
     original: Option<Primitive>,
@@ -129,6 +135,25 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
     if o.annotation() || o.aperture() {
         if o.kind == Kind::Text {
             ui.text_edit_singleline(&mut o.text);
+            if o.text.chars().any(|c| c.is_ascii_lowercase()) {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Lowercase is preserved and plotted in uppercase",
+                );
+            }
+            if o.text
+                .chars()
+                .any(|c| !c.is_ascii_alphanumeric() && !" +-*/._?".contains(c))
+            {
+                ui.colored_label(Color32::RED, "Unsupported character");
+            }
+            let mut custom = o.text_width != 0;
+            if ui.checkbox(&mut custom, "Custom text width").changed() {
+                o.text_width = if custom { o.height.max(o.width + 1) } else { 0 }
+            }
+            if custom {
+                length(ui, "Text width", &mut o.text_width)
+            }
             ui.horizontal_wrapped(|ui| {
                 for (side, name) in [
                     (Face::TopOverlay, "Top Overlay"),
@@ -154,8 +179,11 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
                 ui.selectable_value(&mut o.face, Face::Bottom, "Bottom");
             });
             ui.checkbox(&mut o.rectangular, "Rectangular");
+            if ui.button(format!("Rotate · {}°", o.rotation)).clicked() {
+                o.rotation = (o.rotation + 90) % 360
+            }
         } else {
-            ui.label("Mechanical 1 · aligned distance in mm");
+            artwork::settings(ui, o);
         }
         length(ui, "Height", &mut o.height);
         length(
@@ -169,6 +197,9 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
     if o.cut() {
         if o.kind == Kind::Slot {
             length(ui, "Slot width", &mut o.width);
+            if ui.button("Reverse").clicked() {
+                o.points.reverse()
+            }
         }
         ui.label("Through board · non-plated profile");
         ui.checkbox(&mut o.locked, "Locked");
@@ -344,8 +375,23 @@ fn rotation_knob(o: &Primitive, v: &View) -> Option<(Pos2, Pos2)> {
     Some((side, side + (side - center).normalized() * 24.))
 }
 fn handles(o: &Primitive) -> Vec<Point> {
-    if matches!(o.kind, Kind::KeepoutRegion | Kind::KeepoutFill) {
-        let mut v = o.path();
+    if !o.points.is_empty() && (o.kind == Kind::Text || o.aperture()) {
+        return artwork::size_handles(o);
+    }
+    if o.kind == Kind::Dimension && o.points.len() == 3 {
+        let mut pts = o.points.clone();
+        pts.push(artwork::text_handle(o));
+        return pts;
+    }
+    if matches!(
+        o.kind,
+        Kind::KeepoutRegion | Kind::KeepoutFill | Kind::Cutout
+    ) {
+        let mut v = if o.kind == Kind::Cutout {
+            o.points.clone()
+        } else {
+            o.path()
+        };
         let n = v.len();
         for i in 0..n {
             let a = v[i];
@@ -370,8 +416,31 @@ fn handles(o: &Primitive) -> Vec<Point> {
 impl Editor {
     fn transform(&self, o: &mut Primitive, anchor: Point, at: Point, handle: Option<usize>) {
         if let Some(i) = handle {
-            if matches!(o.kind, Kind::KeepoutFill | Kind::KeepoutRegion) {
-                let mut v = o.path();
+            if i > 0 && (o.kind == Kind::Text || o.aperture()) {
+                artwork::resize(o, i, at);
+                return;
+            }
+            if o.kind == Kind::Dimension {
+                if i == 3 {
+                    o.text_position = Some(at)
+                } else {
+                    o.points[i] = at
+                }
+                return;
+            }
+            if matches!(
+                o.kind,
+                Kind::KeepoutFill | Kind::KeepoutRegion | Kind::Cutout
+            ) {
+                if o.kind == Kind::Cutout && i < o.points.len() && self.corner != 0 {
+                    self.round_or_miter(o, i, at);
+                    return;
+                }
+                let mut v = if o.kind == Kind::Cutout {
+                    o.points.clone()
+                } else {
+                    o.path()
+                };
                 let n = v.len();
                 match (o.kind == Kind::KeepoutFill, i < n) {
                     (true, false) if i == ROTATE_FILL => {
@@ -386,7 +455,12 @@ impl Editor {
                     (true, true) => fixed::transform::resize(&mut v, i, at),
                     (true, false) => fixed::transform::slide_fill(&mut v, i - n, at),
                     (false, true) => v[i] = at,
-                    (false, false) if self.split => v.insert(i - n + 1, at),
+                    (false, false) if self.split => {
+                        v.insert(i - n + 1, at);
+                        if !o.corner_radii.is_empty() {
+                            o.corner_radii.insert(i - n + 1, 0)
+                        }
+                    }
                     (false, false) => fixed::transform::slide(&mut v, i - n, at),
                 }
                 o.points = v;
@@ -402,7 +476,7 @@ impl Editor {
             o.rotation = (o.rotation + self.turns * 90) % 360;
         }
         let center = if o.arc() { o.points[0] } else { anchor };
-        for q in &mut o.points {
+        for q in o.points.iter_mut().chain(o.text_position.iter_mut()) {
             let (mut x, mut y) = (q.x - center.x, q.y - center.y);
             for _ in 0..self.turns {
                 (x, y) = (-y, x)
@@ -419,8 +493,17 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
     if o.annotation() {
         paint_annotation(p, v, o, Color32::YELLOW);
-        for q in &o.points {
+        for (i, q) in handles(o).iter().enumerate() {
             p.circle_filled(v.screen(*q), 3., Color32::YELLOW);
+            if o.kind == Kind::Dimension {
+                p.text(
+                    v.screen(*q) + Vec2::new(5., -4.),
+                    egui::Align2::LEFT_BOTTOM,
+                    ["C", "D", "B", "A"][i],
+                    egui::FontId::proportional(12.),
+                    Color32::YELLOW,
+                );
+            }
         }
         return;
     }
@@ -434,6 +517,11 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
             p.circle_filled(v.screen(*pt), 3., Color32::YELLOW);
         }
         return;
+    }
+    if o.aperture() {
+        for pt in handles(o) {
+            p.circle_filled(v.screen(pt), 3., Color32::YELLOW);
+        }
     }
     let pos = v.screen(a);
     let scale = v.camera.scale / NATIVE_PER_MM;
@@ -492,6 +580,16 @@ fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
     if o.stroke() || o.keepout() || o.cut() {
         if o.region() {
             let path = o.path();
+            if o.cut() {
+                return path
+                    .iter()
+                    .zip(path.iter().cycle().skip(1))
+                    .any(|(a, b)| segment_distance([v.screen(*a), v.screen(*b)], pos) < 4.)
+                    || eda_engine::geometry::inside_polygon(
+                        v.native(pos, 0.).into(),
+                        &path.iter().copied().map(Into::into).collect::<Vec<_>>(),
+                    );
+            }
             if eda_engine::geometry::inside_polygon(
                 v.native(pos, 0.).into(),
                 &path.iter().copied().map(Into::into).collect::<Vec<_>>(),
@@ -523,13 +621,13 @@ fn paint_annotation(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) 
         );
     }
 }
-pub(super) fn drawings(p: &egui::Painter, s: &ProjectState, v: &View) {
+pub(super) fn drawings(p: &egui::Painter, s: &ProjectState, v: &View, visible: [bool; 3]) {
     for o in s
         .pcb
         .board
         .primitives
         .iter()
-        .filter(|o| o.layers() == 0 && !o.cut())
+        .filter(|o| o.layers() == 0 && !o.cut() && visible[artwork::annotation(o)])
     {
         let color = match o.face {
             Face::Mechanical => Color32::from_rgb(210, 130, 255),
@@ -625,6 +723,15 @@ impl DesktopApp {
         }
     }
     pub(super) fn primitive_menu(&mut self, ui: &mut egui::Ui) {
+        if self.pcb_ui.outline.planning {
+            self.cutout_menu(ui)
+        }
+        ui.menu_button("Dimension", |ui| {
+            if ui.button("Linear").clicked() {
+                self.start_primitive(Kind::Dimension);
+                ui.close()
+            }
+        });
         ui.menu_button("Keepout", |ui| {
             for k in [
                 Kind::KeepoutTrack,
@@ -647,7 +754,6 @@ impl DesktopApp {
             Kind::Line,
             Kind::Arc,
             Kind::Text,
-            Kind::Dimension,
             Kind::Mask,
             Kind::Paste,
         ] {
@@ -669,6 +775,7 @@ impl DesktopApp {
             face: face(self.layer),
             ..Default::default()
         };
+        self.placement_layer(&mut item);
         if item.aperture() {
             item.rectangular = true;
             let side = usize::from(item.face == Face::Bottom);
@@ -688,8 +795,12 @@ impl DesktopApp {
             } else {
                 Face::BottomOverlay
             };
+            self.placement_layer(&mut item);
+            self.annotation_visible[artwork::annotation(&item)] = true;
             item.mirror_x = item.face == Face::BottomOverlay;
-            item.text = "TEXT".into();
+            if k == Kind::Text {
+                item.text = "String".into()
+            }
         }
         if item.cut() {
             item.face = Face::Mechanical;
@@ -712,7 +823,7 @@ impl DesktopApp {
         self.primitive = Editor {
             placing: true,
             auto: item.land(),
-            single: k != Kind::KeepoutRegion,
+            single: !item.polygon(),
             forward: true,
             radius: 196850,
             draft: Some(item),
@@ -755,7 +866,7 @@ impl DesktopApp {
             if self.primitive.placing
                 && matches!(
                     o.kind,
-                    Kind::KeepoutTrack | Kind::Line | Kind::KeepoutRegion
+                    Kind::KeepoutTrack | Kind::Line | Kind::KeepoutRegion | Kind::Cutout
                 )
             {
                 ui.label(format!(
@@ -810,7 +921,7 @@ impl DesktopApp {
                 (self.primitive.placing && o.land()).then_some(&mut self.primitive.auto),
             );
         }
-        if o.aperture() {
+        if o.aperture() && self.primitive.placing {
             let side = usize::from(o.face == Face::Bottom);
             if o.kind == Kind::Mask {
                 self.mask_visible[side] = true;
@@ -838,8 +949,17 @@ impl DesktopApp {
                     o.points = d.corners()
                 }
             } else {
+                let count = o.points.len();
                 for (i, p) in o.points.iter_mut().enumerate() {
                     ui.label(format!("Point {}", i + 1));
+                    if o.kind == Kind::Cutout {
+                        let mut r = o.corner_radii.get(i).copied().unwrap_or(0);
+                        length(ui, "Arc radius", &mut r);
+                        if r != 0 || !o.corner_radii.is_empty() {
+                            o.corner_radii.resize(count, 0);
+                            o.corner_radii[i] = r
+                        }
+                    }
                     length(ui, "X", &mut p.x);
                     length(ui, "Y", &mut p.y);
                 }
@@ -910,6 +1030,21 @@ impl DesktopApp {
             return true;
         }
         let shift = ui.input(|i| i.modifiers.shift);
+        if self.primitive.placing || self.primitive.drag.is_some() {
+            self.artwork_keys(ui)
+        }
+        if self.primitive.drag.is_some()
+            && let Some(o) = &self.primitive.draft
+        {
+            if o.kind == Kind::Cutout && shift && key(egui::Key::Space) {
+                self.primitive.corner = (self.primitive.corner + 1) % 3;
+                self.status = ["Move Corner", "Miter", "Arc"][self.primitive.corner].into();
+                return true;
+            }
+            if o.annotation() || o.aperture() {
+                return true;
+            }
+        }
         if self.primitive.drag.is_some() {
             self.primitive.flip_x ^= key(egui::Key::X);
             self.primitive.flip_y ^= key(egui::Key::Y);
@@ -926,6 +1061,12 @@ impl DesktopApp {
             }
             return true;
         }
+        if let Some(path) = &mut self.primitive.border {
+            if key(egui::Key::Backspace) {
+                path.pop();
+            }
+            return true;
+        }
         if self.primitive.placing {
             if key(egui::Key::Backspace) {
                 self.back_step();
@@ -934,11 +1075,11 @@ impl DesktopApp {
             let o = self.primitive.draft.as_mut().unwrap();
             if matches!(
                 o.kind,
-                Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion
+                Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion | Kind::Cutout
             ) {
                 if key(egui::Key::Space) {
                     if shift {
-                        self.primitive.mode = if o.kind == Kind::KeepoutRegion {
+                        self.primitive.mode = if o.polygon() {
                             (self.primitive.mode + 2) % 6
                         } else {
                             (self.primitive.mode + 1) % 5
@@ -987,33 +1128,12 @@ impl DesktopApp {
                 }
             }
 
-            if let Some(o) = self.primitive.draft.as_mut()
-                && o.kind == Kind::Text
-            {
-                if key(egui::Key::X) {
-                    o.mirror_x = !o.mirror_x;
-                }
-                if key(egui::Key::Y) {
-                    o.mirror_y = !o.mirror_y;
-                }
-                if key(egui::Key::Space) {
-                    o.rotation = (o.rotation
-                        + if ui.input(|i| i.modifiers.shift) {
-                            270
-                        } else {
-                            90
-                        })
-                        % 360;
-                }
-            }
             if key(egui::Key::Space) {
                 let o = self.primitive.draft.as_mut().unwrap();
                 if o.arc() && self.primitive.arc_mode != ArcMode::Circle {
                     o.clockwise = !o.clockwise;
                 } else if o.kind == Kind::Pad {
                     o.rotation = (o.rotation + if shift { 270 } else { 90 }) % 360;
-                } else if o.aperture() {
-                    std::mem::swap(&mut o.width, &mut o.height);
                 }
             }
             if key(egui::Key::Tab) {
@@ -1025,11 +1145,14 @@ impl DesktopApp {
         if key(egui::Key::Delete)
             && let Some(p) = &self.primitive.original
         {
-            if p.kind == Kind::KeepoutRegion
+            if p.polygon()
                 && let Some(index) = self.primitive.vertex
             {
                 let mut next = p.clone();
                 next.points.remove(index);
+                if !next.corner_radii.is_empty() {
+                    next.corner_radii.remove(index);
+                }
                 self.commit_primitive(Some(p.id), Some(next));
             } else {
                 self.commit_primitive(Some(p.id), None);
@@ -1077,18 +1200,24 @@ impl DesktopApp {
             self.reset_editor_interaction();
             return true;
         }
+        if self.primitive.border.is_some() {
+            if self
+                .primitive
+                .original
+                .as_ref()
+                .is_some_and(|o| s.pcb.board.primitives.contains(o))
+            {
+                self.modify_border(r, p, v)
+            } else {
+                self.primitive = Default::default()
+            }
+            return true;
+        }
         if self.primitive.placing {
             if self.placement_paused {
                 return true;
             }
             if r.secondary_clicked() {
-                let o = self.primitive.draft.clone().unwrap();
-                if o.kind == Kind::Cutout
-                    && o.points.len() >= 3
-                    && !self.commit_primitive(None, Some(o))
-                {
-                    return true;
-                }
                 self.finish_primitive();
                 return true;
             }
@@ -1101,6 +1230,44 @@ impl DesktopApp {
                     return true;
                 }
                 let mut item = self.primitive.draft.clone().unwrap();
+                if self.primitive.fill {
+                    if let Some(a) = self.primitive.first {
+                        item.width = (a.x - at.x).abs();
+                        item.height = (a.y - at.y).abs();
+                        if matches!(item.rotation, 90 | 270) {
+                            std::mem::swap(&mut item.width, &mut item.height)
+                        }
+                        at = Point::new((a.x + at.x) / 2, (a.y + at.y) / 2);
+                    } else {
+                        p.circle_filled(v.screen(at), 4., Color32::YELLOW);
+                        if click {
+                            self.primitive.first = Some(at);
+                            self.status = "Choose opposite corner".into()
+                        }
+                        return true;
+                    }
+                }
+                if item.kind == Kind::Dimension {
+                    let i = item.points.len();
+                    let hint = if i < 2 {
+                        self.snap_dimension(s, v, p, &mut at, &mut item, i)
+                    } else {
+                        "Set extension".into()
+                    };
+                    item.points.push(at);
+                    self.status = format!(
+                        "{} · {} · {:?} · {}",
+                        [
+                            "Choose first reference",
+                            "Choose second reference",
+                            "Set offset"
+                        ][i],
+                        hint,
+                        item.axis,
+                        item.value().unwrap_or_default()
+                    );
+                    item.points.pop();
+                }
                 if item.land()
                     && ui.input(|i| i.modifiers.alt)
                     && let Some(start) = self.primitive.anchor
@@ -1153,6 +1320,14 @@ impl DesktopApp {
                         }
                     );
                 }
+                if item.kind == Kind::Text || item.aperture() {
+                    self.status = format!(
+                        "{} · {:?} · {}° · L flip · ± layers · Tab properties",
+                        label(item.kind),
+                        item.face,
+                        item.rotation
+                    );
+                }
                 preview(p, v, &item);
                 if r.clicked()
                     || ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -1175,6 +1350,8 @@ impl DesktopApp {
                         self.primitive.draft = Some(item);
                     } else if self.commit_primitive(None, Some(item)) {
                         self.primitive.anchor = Some(at);
+                        self.primitive.first = None;
+                        self.primitive.draft.as_mut().unwrap().references = [None; 2];
                         if conflict {
                             self.status = "Placed on foreign copper · check DRC".into()
                         }
@@ -1188,8 +1365,19 @@ impl DesktopApp {
             if !s.pcb.board.primitives.contains(o) {
                 self.primitive = Editor::default();
             } else {
-                preview(p, v, o);
-                if o.kind == Kind::KeepoutRegion
+                let side = usize::from(o.face == Face::Bottom);
+                let hidden = match o.kind {
+                    Kind::Mask => !self.mask_visible[side],
+                    Kind::Paste => !self.paste_visible[side],
+                    Kind::Text | Kind::Dimension => {
+                        !self.annotation_visible[artwork::annotation(o)]
+                    }
+                    _ => false,
+                };
+                if !hidden {
+                    preview(p, v, o);
+                }
+                if o.polygon()
                     && let Some(i) = self.primitive.vertex
                 {
                     p.circle_filled(v.screen(o.points[i]), 5., Color32::RED);
@@ -1215,6 +1403,7 @@ impl DesktopApp {
             let visible = |o: &Primitive| {
                 let side = usize::from(o.face == Face::Bottom);
                 match o.kind {
+                    Kind::Text | Kind::Dimension => self.annotation_visible[artwork::annotation(o)],
                     Kind::Mask => self.mask_visible[side],
                     Kind::Paste => self.paste_visible[side],
                     _ => {
@@ -1229,15 +1418,31 @@ impl DesktopApp {
                     (self.allows(o.id)
                         && self.pcb_ui.filter.primitive(o.kind)
                         && visible(o)
-                        && (o.stroke() || o.keepout() || o.cut() || o.annotation()))
+                        && (o.stroke() || o.keepout() || o.cut() || o.annotation() || o.aperture()))
                     .then(|| {
                         if rotation_knob(o, v).is_some_and(|(_, knob)| q.distance(knob) < 8.) {
                             return Some((o.id, ROTATE_FILL));
                         }
-                        handles(o)
+                        let handles = handles(o);
+                        let nearest = handles
                             .iter()
-                            .position(|pt| q.distance(v.screen(*pt)) < 6.)
-                            .map(|i| (o.id, i))
+                            .enumerate()
+                            .map(|(i, pt)| (i, q.distance(v.screen(*pt))))
+                            .filter(|&(_, d)| d < 6.)
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(i, _)| (o.id, i));
+                        if drag && nearest.is_none() && o.kind == Kind::Cutout {
+                            let n = o.points.len();
+                            return (0..n)
+                                .find(|&i| {
+                                    segment_distance(
+                                        [v.screen(o.points[i]), v.screen(o.points[(i + 1) % n])],
+                                        q,
+                                    ) < 5.
+                                })
+                                .map(|i| (o.id, i + n));
+                        }
+                        nearest
                     })
                     .flatten()
                 })
@@ -1307,11 +1512,20 @@ impl DesktopApp {
                 }
             }
             let picked = pos.and_then(|q| {
+                // A popup choice establishes the drag target even when a
+                // dimension extension is painted over the selected owner.
+                let selected = self.primitive.original.as_ref().filter(|o| {
+                    drag && self.allows(o.id)
+                        && self.pcb_ui.filter.primitive(o.kind)
+                        && visible(o)
+                        && hit(o, v, q)
+                });
                 s.pcb
                     .board
                     .primitives
                     .iter()
                     .find(|o| handle.is_some_and(|h| h.0 == o.id))
+                    .or(selected)
                     .or_else(|| {
                         s.pcb.board.primitives.iter().rev().find(|o| {
                             self.allows(o.id)
@@ -1321,6 +1535,7 @@ impl DesktopApp {
                         })
                     })
             });
+            let picked = picked.cloned();
             let detached = self.primitive.detached;
             if detached && picked.is_none() {
                 self.status = "Choose a free object · Esc cancels".into();
@@ -1331,20 +1546,23 @@ impl DesktopApp {
                 ..Default::default()
             };
             if let Some(pos) = pos
-                && let Some(o) = picked
+                && let Some(o) = &picked
             {
                 self.selection.replace(None);
                 self.fixed = Default::default();
                 self.graphics = Default::default();
+                if o.kind == Kind::Cutout
+                    && handle.is_some_and(|h| o.corner_radii.get(h.1).is_some_and(|r| *r > 0))
+                {
+                    self.primitive.corner = 2
+                }
                 self.primitive.vertex = handle.map(|h| h.1).filter(|i| *i < o.points.len());
                 self.primitive.original = Some(o.clone());
                 self.primitive.draft = Some(o.clone());
                 self.reveal(PanelTab::Properties);
                 if (drag || detached) && !o.locked {
                     self.primitive.split = ui.input(|i| i.modifiers.ctrl)
-                        && handle.is_some_and(|h| {
-                            o.kind == Kind::KeepoutRegion && h.1 >= o.points.len()
-                        });
+                        && handle.is_some_and(|h| o.polygon() && h.1 >= o.points.len());
                     self.primitive.drag = Some((
                         v.native(
                             pos,
@@ -1358,7 +1576,12 @@ impl DesktopApp {
                         ),
                         ui.input(|i| i.modifiers.ctrl) && !self.primitive.split,
                         handle
-                            .filter(|h| h.0 == o.id && !detached && !(o.arc() && h.1 == 0))
+                            .filter(|h| {
+                                h.0 == o.id
+                                    && !detached
+                                    && !((o.arc() || o.kind == Kind::Text || o.aperture())
+                                        && h.1 == 0)
+                            })
                             .map(|h| h.1),
                     ));
                 }
@@ -1374,7 +1597,7 @@ impl DesktopApp {
             }
         }
         if let Some((anchor, copy, handle)) = self.primitive.drag {
-            let mut o = self.primitive.original.clone().unwrap();
+            let mut o = self.primitive.draft.clone().unwrap();
             if let Some(at) = r
                 .interact_pointer_pos()
                 .or_else(|| r.hover_pos())
@@ -1394,6 +1617,22 @@ impl DesktopApp {
                 } else {
                     at
                 };
+                let mut at = at;
+                if o.kind == Kind::Dimension {
+                    if copy {
+                        o.references = [None; 2]
+                    }
+                    if let Some(i @ 0..2) = handle {
+                        self.status = self.snap_dimension(s, v, p, &mut at, &mut o, i)
+                    }
+                    if handle.is_none() && o.references != [None; 2] {
+                        self.status = "Attached dimension · drag A or B, or move its owners".into();
+                        if r.drag_stopped() || r.clicked() {
+                            self.primitive = Editor::default()
+                        }
+                        return true;
+                    }
+                }
                 self.primitive.transform(&mut o, anchor, at, handle);
                 if o.kind == Kind::KeepoutFill && o.path().len() == 4 {
                     let d = fixed::transform::Dimensions::read(&o.path());
@@ -1454,7 +1693,12 @@ impl SelectionFilter {
             Kind::Via => self.vias,
             Kind::Arc | Kind::Line | Kind::KeepoutTrack | Kind::KeepoutArc => self.tracks,
             Kind::KeepoutFill | Kind::KeepoutRegion => self.fixed,
-            _ => true,
+            Kind::Text => self.string,
+            Kind::Dimension => self.dimension,
+            Kind::Mask => self.mask,
+            Kind::Paste => self.paste,
+            Kind::Slot => self.slot,
+            Kind::Cutout => self.cutout,
         }
     }
 }

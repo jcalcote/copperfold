@@ -217,6 +217,9 @@ impl DesktopApp {
         }
     }
     pub(super) fn start_fixed(&mut self, kind: CopperKind) {
+        if kind == CopperKind::Fill && self.process_fill() {
+            return;
+        }
         self.reset_editor_interaction();
         self.fixed.placement = Some(Placement {
             item: FixedCopper {

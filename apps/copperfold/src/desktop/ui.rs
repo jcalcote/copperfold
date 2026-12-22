@@ -704,6 +704,9 @@ pub struct DesktopApp {
     testpoints: testpoints::Manager,
     variants: variants::Manager,
     assembly_search: String,
+    dimension_prompt: Option<(ProjectRevision, Box<Command>)>,
+    artwork: Option<usize>,
+    annotation_visible: [bool; 3],
     mask_visible: [bool; 2],
     paste_visible: [bool; 2],
     view_connections: bool,
@@ -1029,6 +1032,9 @@ impl DesktopApp {
             testpoints: Default::default(),
             variants: Default::default(),
             assembly_search: String::new(),
+            dimension_prompt: None,
+            artwork: None,
+            annotation_visible: [true; 3],
             mask_visible: [false; 2],
             paste_visible: [false; 2],
             view_connections: true,
@@ -1580,6 +1586,17 @@ impl DesktopApp {
         let mut succeeded = false;
         if let Some(revision) = self.revision {
             let applied_eco = matches!(&command, Command::ApplyEco { .. });
+            let retry = self
+                .state
+                .as_ref()
+                .is_some_and(|s| {
+                    s.pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .any(|o| o.references != [None; 2])
+                })
+                .then(|| Box::new(command.clone()));
             match self.client.execute_with_options(
                 revision,
                 command,
@@ -1599,6 +1616,11 @@ impl DesktopApp {
                     })
                 }
                 Err(error) => self.status = error.to_string(),
+            }
+            if self.status.contains(eda_engine::dimensions::DELETION)
+                && let Some(command) = retry
+            {
+                self.dimension_prompt = Some((revision, command));
             }
             self.refresh();
         }
@@ -2742,6 +2764,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             });
             self.layer_set_controls(ui);
             self.layer_visibility(ui);
+            for (i, name) in ["Top Overlay", "Bottom Overlay", "Mechanical 1"]
+                .iter()
+                .enumerate()
+            {
+                ui.checkbox(&mut self.annotation_visible[i], *name);
+            }
             ui.checkbox(&mut self.mask_visible[0], "Top Solder Mask");
             ui.checkbox(&mut self.mask_visible[1], "Bottom Solder Mask");
             ui.checkbox(&mut self.paste_visible[0], "Top Paste");
@@ -7813,6 +7841,46 @@ impl eframe::App for DesktopApp {
             self.symbol = None;
         }
         self.preferences.palette.install(ui.ctx());
+        if self.dimension_prompt.is_some() {
+            // Render the pre-edit board without dispatching any raw editor
+            // keys, pointer gestures or background commands under the modal.
+            if let Some(state) = &self.state {
+                let rect = ui.available_rect_before_wrap();
+                let camera = self
+                    .pcb_camera
+                    .unwrap_or_else(|| Camera::fit(rect, bounds(state, Tab::Pcb)));
+                self.paint_static_board(
+                    ui.painter(),
+                    state,
+                    &View { rect, camera },
+                    &self.selection,
+                );
+            }
+            let mut decision = None;
+            surface::dialog(ui.ctx(), "dimension-choice").show(ui.ctx(), |ui| {
+                ui.heading("Delete attached dimensions?");
+                ui.label("Deleting these objects removes references used by linear dimensions.");
+                if ui.button("Delete dimensions").clicked() {
+                    decision = Some(true)
+                }
+                if ui.button("Keep detached").clicked() {
+                    decision = Some(false)
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.dimension_prompt = None
+                }
+            });
+            if let Some(delete) = decision
+                && let Some((revision, command)) = self.dimension_prompt.take()
+            {
+                if Some(revision) != self.revision {
+                    self.status = "Board changed · restart deletion".into()
+                } else if self.execute_result(Command::ResolveDimensions { delete, command }) {
+                    self.reset_editor_interaction()
+                }
+            }
+            return;
+        }
         if self.documents.exiting {
             return;
         }
@@ -9803,6 +9871,7 @@ struct PcbViewOptions<'a> {
     dim: u8,
     probes: Option<eda_engine::testpoints::Stage>,
     variant: Option<Id>,
+    annotations: [bool; 3],
     mask: [bool; 2],
     paste: [bool; 2],
     designators: bool,
@@ -9977,7 +10046,7 @@ fn draw_pcb_components(
     );
     draw_footprint_details(painter, state, view, options, false);
     let labels = draw_pcb_overlay(painter, state, view, selected, &by_id, options);
-    primitive::drawings(painter, state, view);
+    primitive::drawings(painter, state, view, options.annotations);
     draw_pcb_pads(
         painter,
         view,

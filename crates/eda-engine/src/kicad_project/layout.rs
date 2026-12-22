@@ -38,6 +38,78 @@ pub(super) fn xy(n: &Node) -> Result<Point> {
         -mm(n.atom(2)?.parse()?)?,
     ))
 }
+/// Only axis-aligned rectangles with two unambiguous corners can become
+/// board profiles or positive process apertures. Validate before discarding
+/// source fields, including legacy width and lock representations.
+pub(super) fn validate_rectangle(n: &Node) -> Result<()> {
+    let layer = n.scalar("layer")?;
+    let edge = layer == "Edge.Cuts";
+    ensure!(
+        edge || matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste"),
+        "Unsupported rectangle layer {layer}"
+    );
+    let mut tags = BTreeSet::new();
+    for field in n.items().iter().skip(1) {
+        let tag = match field {
+            Node::Atom(value) if value == "locked" => "locked",
+            _ => field.atom(0)?,
+        };
+        ensure!(tags.insert(tag), "Duplicate {tag} in {layer} rectangle");
+        match tag {
+            "start" | "end" => ensure!(
+                field.items().len() == 3,
+                "Invalid {layer} rectangle coordinates"
+            ),
+            "stroke" => {
+                ensure!(
+                    field.items().len() == 3
+                        && matches!(field.scalar("type")?, "solid" | "default"),
+                    "Unsupported {layer} rectangle stroke"
+                );
+                let width = field.scalar("width")?.parse::<f64>()?;
+                ensure!(
+                    width.is_finite() && width >= 0. && (edge || width == 0.),
+                    "Unsupported rectangle width on {layer}"
+                );
+            }
+            "width" if edge => {
+                let width = n.scalar(tag)?.parse::<f64>()?;
+                ensure!(
+                    width.is_finite() && width >= 0.,
+                    "Invalid Edge.Cuts rectangle width"
+                );
+            }
+            "fill" => {
+                let fill = n.scalar(tag)?;
+                ensure!(
+                    if edge {
+                        matches!(fill, "no" | "none")
+                    } else {
+                        matches!(fill, "yes" | "solid")
+                    },
+                    "Unsupported rectangle fill on {layer}"
+                );
+            }
+            "locked" if matches!(field, Node::Atom(_)) => (),
+            "layer" | "uuid" | "tstamp" | "locked" => {
+                n.scalar(tag)?;
+            }
+            _ => bail!("Unsupported {layer} rectangle field {tag}"),
+        }
+    }
+    ensure!(
+        !(tags.contains("width") && tags.contains("stroke")),
+        "Conflicting rectangle stroke declarations on {layer}"
+    );
+    ensure!(
+        edge || (tags.contains("stroke") && tags.contains("fill")),
+        "Require solid fill and zero stroke on {layer}"
+    );
+    let (a, b) = (xy(n.one("start")?)?, xy(n.one("end")?)?);
+    ensure!(a.x != b.x && a.y != b.y, "Collapsed rectangle on {layer}");
+    Ok(())
+}
+
 pub(super) fn angle(raw: &str) -> Result<u16> {
     let a = raw.parse::<f64>()?.rem_euclid(360.);
     ensure!(a % 90. == 0., "Unsupported rotation {raw}°");
@@ -175,7 +247,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .push(format!("{name} to {}", row.name));
     }
     ensure!(copper.is_empty(), "Unexpected copper layers");
-    let (origin, outline) = edges::outline(&doc)?;
+    let (origin, outline, profiles) = edges::outline(&doc)?;
     review::inspect(&doc, origin, &outline, &mut report.notices)?;
     ensure!(
         report.matching_groups == report.schematic_groups
@@ -208,6 +280,40 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     );
     let board = &mut state.pcb;
     board.board.outline = outline;
+    if !profiles.is_empty() {
+        report.notices.insert(format!("Retained {} internal Edge.Cuts profiles as non-plated cutouts or slots. Review shared edge locks.",profiles.len()));
+    }
+    board.board.primitives.extend(profiles);
+    for n in doc.children("gr_rect") {
+        use eda_model::primitive::{Face, Kind, Primitive};
+        let layer = n.scalar("layer")?;
+        if !matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") {
+            continue;
+        }
+        validate_rectangle(n)?;
+        let (a, b) = (world(n.one("start")?)?, world(n.one("end")?)?);
+        let item = Primitive {
+            id: Id::new_v4(),
+            kind: if layer.ends_with("Mask") {
+                Kind::Mask
+            } else {
+                Kind::Paste
+            },
+            face: if layer.starts_with('F') {
+                Face::Top
+            } else {
+                Face::Bottom
+            },
+            rectangular: true,
+            locked: copper_locked(n)?,
+            points: vec![Point::new((a.x + b.x) / 2, (a.y + b.y) / 2)],
+            width: (a.x - b.x).abs(),
+            height: (a.y - b.y).abs(),
+            ..Default::default()
+        };
+        ensure!(item.valid(), "Invalid aperture on {layer}");
+        board.board.primitives.push(item);
+    }
     let mut objects = BTreeMap::<String, Vec<Id>>::new();
     board.board.legend = artwork(&doc, origin, &mut report.notices, &mut objects)?;
     let mut sheets = BTreeMap::<String, Vec<Id>>::new();

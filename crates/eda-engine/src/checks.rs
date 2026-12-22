@@ -884,6 +884,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let largest_override = physical::max_gap(&state.pcb);
     let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);
+    if !state.pcb.board.valid_profiles() {
+        findings.push(finding(
+            "DRC_BOARD_EDGE",
+            document_id,
+            vec![state.pcb.board.id],
+            "Invalid or intersecting board profiles".into(),
+        ));
+    }
     board_rules::batch(state, &shapes, &mut findings);
     for row in crate::signals::timing::reports(state) {
         for msg in row.issues {

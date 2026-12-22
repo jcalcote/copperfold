@@ -32,9 +32,51 @@ pub enum Face {
     BottomOverlay,
     Mechanical,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    pub owner: Id,
+    pub feature: usize,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    #[default]
+    Aligned,
+    Horizontal,
+    Vertical,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Units {
+    #[default]
+    Auto,
+    Mm,
+    Mil,
+    Inch,
+    Cm,
+}
+fn default_value<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    #[serde(skip_serializing_if = "default_value")]
+    pub references: [Option<Reference>; 2],
+    #[serde(skip_serializing_if = "default_value")]
+    pub axis: Axis,
+    #[serde(skip_serializing_if = "default_value")]
+    pub units: Units,
+    #[serde(skip_serializing_if = "default_value")]
+    pub precision: Option<u8>,
+    #[serde(skip_serializing_if = "default_value")]
+    pub text_position: Option<Point>,
+    #[serde(skip_serializing_if = "default_value")]
+    pub corner_radii: Vec<i64>,
+    #[serde(skip_serializing_if = "default_value")]
+    pub text_width: i64,
+
     /// Immediate predecessor of an interactively routed No Net line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined_from: Option<Id>,
@@ -100,13 +142,30 @@ impl Primitive {
             }
     }
     pub fn valid(&self) -> bool {
-        if self.joined_from.is_some_and(|id| {
-            id == self.id
-                || id.is_nil()
-                || !self.stroke()
-                || self.layers() == 0
-                || self.net_id.is_some()
-        }) {
+        if (self.kind != Kind::Dimension
+            && (self.references != [None; 2]
+                || self.axis != Axis::Aligned
+                || self.units != Units::Auto
+                || self.precision.is_some()
+                || self.text_position.is_some()))
+            || self.precision.is_some_and(|n| n > 6)
+            || self.text_position.is_some_and(|p| {
+                p.x.unsigned_abs() > 40_000_000_000 || p.y.unsigned_abs() > 40_000_000_000
+            })
+            || (self.text_width != 0
+                && (self.kind != Kind::Text
+                    || !(self.width..=40_000_000_000).contains(&self.text_width)
+                    || self.text_width == self.width))
+            || (!self.corner_radii.is_empty()
+                && (self.kind != Kind::Cutout || self.corner_radii.len() != self.points.len()))
+            || self.joined_from.is_some_and(|id| {
+                id == self.id
+                    || id.is_nil()
+                    || !self.stroke()
+                    || self.layers() == 0
+                    || self.net_id.is_some()
+            })
+        {
             return false;
         }
         if self.routed
@@ -152,13 +211,17 @@ impl Primitive {
         match self.kind {
             Kind::Mask | Kind::Paste => {
                 self.points.len() == 1
+                    && matches!(self.rotation, 0 | 90 | 180 | 270)
                     && matches!(self.face, Face::Top | Face::Bottom)
                     && self.net_id.is_none()
                     && self.drill == 0
                     && size.contains(&self.height)
             }
             Kind::Text | Kind::Dimension => {
-                self.layers() == 0
+                matches!(
+                    self.face,
+                    Face::TopOverlay | Face::BottomOverlay | Face::Mechanical
+                ) && self.drill == 0
                     && self.net_id.is_none()
                     && self.points.len() == self.anchors()
                     && size.contains(&self.height)
@@ -172,7 +235,7 @@ impl Primitive {
                                 .chars()
                                 .all(|c| c.is_ascii_alphanumeric() || " +-*/._?".contains(c))
                     } else {
-                        self.face == Face::Mechanical && self.points[0] != self.points[1]
+                        self.face == Face::Mechanical && self.measurement().is_some()
                     }
             }
             Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion => {
@@ -188,6 +251,7 @@ impl Primitive {
             }
             Kind::Cutout | Kind::Slot => {
                 self.face == Face::Mechanical
+                    && self.drill == 0
                     && self.net_id.is_none()
                     && (self.kind == Kind::Cutout
                         || (self.points.len() == 2
@@ -272,7 +336,7 @@ impl Primitive {
     pub fn dimensions(&self) -> (i64, i64) {
         if self.kind == Kind::Via {
             (self.width, self.width)
-        } else if self.kind == Kind::Pad && matches!(self.rotation, 90 | 270) {
+        } else if (self.kind == Kind::Pad || self.aperture()) && matches!(self.rotation, 90 | 270) {
             (self.height, self.width)
         } else {
             (self.width, self.height)
@@ -362,20 +426,14 @@ impl Primitive {
             let (a, b) = (self.points[0], self.points[1]);
             let angle = (b.y as f64 - a.y as f64).atan2(b.x as f64 - a.x as f64);
             let r = self.width as f64 / 2.;
-            let n = (std::f64::consts::PI / (2. * (1. - (393. / r).min(1.)).acos()))
-                .ceil()
-                .clamp(16., 1024.) as usize;
             let mut out = Vec::new();
             for (c, start) in [(b, angle - TAU / 4.), (a, angle + TAU / 4.)] {
-                for i in 0..=n {
-                    let (y, x) = (start + TAU / 2. * i as f64 / n as f64).sin_cos();
-                    out.push(Point::new(
-                        c.x + (r * x).round() as i64,
-                        c.y + (r * y).round() as i64,
-                    ));
-                }
+                void_arc(&mut out, c, r, start, TAU / 2.);
             }
             return out;
+        }
+        if self.kind == Kind::Cutout && !self.corner_radii.is_empty() {
+            return self.rounded_cut().unwrap_or_default();
         }
         if self.kind == Kind::KeepoutFill && self.points.len() == 2 {
             return crate::pcb::FixedCopper::rectangle(self.points[0], self.points[1]);
@@ -424,4 +482,110 @@ pub fn retraces(a: Point, b: Point, c: Point) -> bool {
         i128::from(c.y) - i128::from(b.y),
     );
     x.checked_mul(v) == y.checked_mul(u) && (x.signum() == -u.signum() && y.signum() == -v.signum())
+}
+
+// Intersect successive tangents instead of joining samples on the circle.
+// Keep an extra native unit for rounding, with total deviation below 1 µm.
+fn void_arc(out: &mut Vec<Point>, c: Point, r: f64, start: f64, sweep: f64) {
+    let n = (sweep.abs() / (2. * (r / (r + 390.)).acos()))
+        .ceil()
+        .max(8.) as usize;
+    let step = sweep / n as f64;
+    let radius = (r + 1.) / (step / 2.).cos();
+    for i in 0..n {
+        let (y, x) = (start + step * (i as f64 + 0.5)).sin_cos();
+        out.push(Point::new(
+            c.x + (radius * x).round() as i64,
+            c.y + (radius * y).round() as i64,
+        ));
+    }
+}
+impl Primitive {
+    fn rounded_cut(&self) -> Option<Vec<Point>> {
+        let v = &self.points;
+        let n = v.len();
+        if n != self.corner_radii.len()
+            || !(3..=4096).contains(&n)
+            || v.iter()
+                .any(|q| q.x.unsigned_abs() > 40_000_000_000 || q.y.unsigned_abs() > 40_000_000_000)
+        {
+            return None;
+        }
+        let area = (0..n)
+            .map(|i| {
+                let (a, b) = (v[i], v[(i + 1) % n]);
+                i128::from(a.x) * i128::from(b.y) - i128::from(a.y) * i128::from(b.x)
+            })
+            .sum::<i128>();
+        let mut out = vec![];
+        for (i, &b) in v.iter().enumerate() {
+            let r = self.corner_radii[i];
+            if r == 0 {
+                out.push(b);
+                continue;
+            }
+            let delta = |p: Point| (p.x - b.x, p.y - b.y);
+            let (x, y) = delta(v[(i + n - 1) % n]);
+            let (u, w) = delta(v[(i + 1) % n]);
+            if !(10..=400_000_000).contains(&r)
+                || !((x == 0 && w == 0) || (y == 0 && u == 0))
+                || (i128::from(y) * i128::from(u) - i128::from(x) * i128::from(w)).signum()
+                    != area.signum()
+            {
+                return None;
+            }
+            for (j, len) in [
+                ((i + n - 1) % n, x.abs() + y.abs()),
+                ((i + 1) % n, u.abs() + w.abs()),
+            ] {
+                if r + self.corner_radii[j].clamp(0, 400_000_000) >= len {
+                    return None;
+                }
+            }
+            let c = Point::new(
+                b.x + r * (x.signum() + u.signum()),
+                b.y + r * (y.signum() + w.signum()),
+            );
+            void_arc(
+                &mut out,
+                c,
+                r as f64,
+                (-(w as f64)).atan2(-(u as f64)),
+                area.signum() as f64 * std::f64::consts::FRAC_PI_2,
+            );
+            if out.len() > 4096 {
+                return None;
+            }
+        }
+        Some(out)
+    }
+    pub fn measurement(&self) -> Option<(f64, f64, f64)> {
+        let (a, b) = (self.points.first()?, self.points.get(1)?);
+        let x = if self.axis == Axis::Vertical {
+            0.
+        } else {
+            b.x as f64 - a.x as f64
+        };
+        let y = if self.axis == Axis::Horizontal {
+            0.
+        } else {
+            b.y as f64 - a.y as f64
+        };
+        let d = x.hypot(y);
+        (d >= 1.).then(|| (x / d, y / d, d))
+    }
+    pub fn value(&self) -> Option<String> {
+        let (_, _, d) = self.measurement()?;
+        let (scale, label) = match self.units {
+            Units::Auto | Units::Mm => (0.00000254, "MM"),
+            Units::Mil => (0.0001, "MIL"),
+            Units::Cm => (0.000000254, "CM"),
+            Units::Inch => (0.0000001, "IN"),
+        };
+        Some(format!(
+            "{:.*} {label}",
+            self.precision.unwrap_or(2).min(6) as usize,
+            d * scale
+        ))
+    }
 }

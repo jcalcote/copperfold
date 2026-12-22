@@ -856,6 +856,7 @@ impl DesktopApp {
                             self.route_actions(ui, Some(hit));
                         }
                     }
+                    self.cutout_actions(ui);
                     ui.menu_button("Place", |ui| {
                         self.fixed_menu(ui);
                         self.graphic_menu(ui)

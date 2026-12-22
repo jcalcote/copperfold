@@ -379,6 +379,16 @@ pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
 }
 
 pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
+    if !state.pcb.board.valid_profiles() {
+        return Err(FormatError::Invalid(
+            "Invalid or intersecting board profiles".into(),
+        ));
+    }
+    if !eda_model::dimensions::valid(state) {
+        return Err(FormatError::Invalid(
+            "Unresolved PCB dimension reference".into(),
+        ));
+    }
     eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     if !state.manifest.valid_workflow() {
         return Err(FormatError::Invalid("Unknown constraint workflow".into()));

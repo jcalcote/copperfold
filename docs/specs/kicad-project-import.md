@@ -199,3 +199,7 @@ Sheet polylines become individual native solid lines. The wizard reports default
 ### Embedded symbol identity · 2026-12-22
 
 When resolving a placed part or recovering its background, require a single matching embedded definition on the source sheet. Duplicate matches in that sheet are ambiguous. Reuse on a different sheet does not create a conflict. [U04 design](retro-u04-styles.md).
+
+### Board profile and aperture import · 2026-12-22
+
+[V07](retro-v07-profiles.md) covers a single exterior with independent enclosed Edge.Cuts profiles. Preserve an internal rectangle as a cutout and a parallel pair with matching semicircular ends as a routed slot. Refuse open, crossing, touching, nested or separate exterior contours. Import filled zero-stroke F.Mask, B.Mask, F.Paste and B.Paste rectangles as positive process openings on their source face. Reject unsupported strokes. A mirrored B.SilkS plot may be preserved as individual strokes. Dwgs.User dimensions reported as omitted have no editable native measurement. See the [disposable Dual probes](../verification/retro-v07-profiles.md).

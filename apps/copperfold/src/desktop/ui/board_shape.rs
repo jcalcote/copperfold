@@ -6,6 +6,7 @@ pub(super) struct Options {
     pub planning: bool,
     pub modify: bool,
     alternate: bool,
+    arc: bool,
     style: usize,
     reverse: bool,
     single: bool,
@@ -14,7 +15,12 @@ pub(super) struct Options {
     mirror: [bool; 2],
 }
 
-fn edge_at(outline: &[Point], v: &View, cursor: Pos2, grid: f32) -> Option<(usize, Point)> {
+pub(super) fn edge_at(
+    outline: &[Point],
+    v: &View,
+    cursor: Pos2,
+    grid: f32,
+) -> Option<(usize, Point)> {
     let at = v.native(cursor, grid);
     outline
         .iter()
@@ -39,9 +45,26 @@ pub(super) enum Handle {
     Midpoint(usize),
     Insert(usize),
     Miter(usize),
+    Arc(usize),
 }
 
 impl Handle {
+    fn action(self, opt: &Options, outline: &[Point]) -> Self {
+        match self {
+            Self::Corner(i) if opt.arc => Self::Arc(i),
+            Self::Midpoint(i) | Self::Edge(i) if opt.arc => {
+                // Every chord in a sampled quarter-circle has its own
+                // handles. They belong to the whole radius in Arc mode.
+                let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+                if a.x != b.x && a.y != b.y {
+                    Self::Arc(i)
+                } else {
+                    self
+                }
+            }
+            _ => self.mode(opt.alternate),
+        }
+    }
     fn mode(self, alternate: bool) -> Self {
         match self {
             Self::Corner(i) if alternate => Self::Miter(i),
@@ -66,6 +89,7 @@ impl Handle {
                 }
                 valid_outline(&points).then_some(points)
             }
+            Self::Arc(i) => eda_engine::board_shape::revise_corner(outline, i, at),
             Self::Miter(i) => {
                 let b = outline[i];
                 let n = outline.len();
@@ -123,8 +147,11 @@ impl DesktopApp {
             return;
         }
         if ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::Space)) {
-            self.pcb_ui.outline.alternate ^= true;
-            self.status = if self.pcb_ui.outline.alternate {
+            let opt = &mut self.pcb_ui.outline;
+            (opt.alternate, opt.arc) = (!opt.alternate && !opt.arc, opt.alternate);
+            self.status = if opt.arc {
+                "Arc · drag a right-angle corner or an existing radius"
+            } else if opt.alternate {
                 "Miter Corner · Break Edge"
             } else {
                 "Move Corner · Move Edge"
@@ -234,7 +261,7 @@ impl DesktopApp {
                     }
                 }
             }
-            let action = handle.mode(self.pcb_ui.outline.alternate);
+            let action = handle.action(&self.pcb_ui.outline, outline);
             let preview = action.preview(outline, at);
             if let Some(points) = &preview {
                 p.add(egui::Shape::closed_line(
@@ -254,6 +281,7 @@ impl DesktopApp {
                     match action {
                         Handle::Insert(_) => "Break Edge",
                         Handle::Miter(_) => "Miter Corner",
+                        Handle::Arc(_) => "Arc",
                         Handle::Corner(_) => "Move Corner",
                         _ => "Move Edge",
                     },
@@ -495,7 +523,12 @@ impl DesktopApp {
 }
 
 // Retain the larger simple region when the replacement splits the perimeter.
-fn rejoin(original: &[Point], start: usize, end: usize, path: &[Point]) -> Option<Vec<Point>> {
+pub(super) fn rejoin(
+    original: &[Point],
+    start: usize,
+    end: usize,
+    path: &[Point],
+) -> Option<Vec<Point>> {
     let n = original.len();
     [false, true]
         .into_iter()
@@ -533,6 +566,29 @@ fn rejoin(original: &[Point], start: usize, end: usize, path: &[Point]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn arc_mode_edits_the_whole_sampled_corner_at_chord_midpoints() {
+        let at = |x: i64, y: i64| Point::new(x * 393701, y * 393701);
+        let base = [at(0, 0), at(50, 0), at(50, 30), at(0, 30)];
+        let opt = Options {
+            arc: true,
+            ..Default::default()
+        };
+        let rounded = Handle::Corner(3)
+            .action(&opt, &base)
+            .preview(&base, at(2, 28))
+            .unwrap();
+        let expected = Handle::Arc(3).preview(&base, at(4, 26)).unwrap();
+        let i = rounded.len() / 2;
+        for h in [Handle::Midpoint(i), Handle::Edge(i), Handle::Corner(i)] {
+            assert_eq!(
+                h.action(&opt, &rounded)
+                    .preview(&rounded, at(4, 26))
+                    .unwrap(),
+                expected
+            )
+        }
+    }
     #[test]
     fn edits_and_rejoins_straight_border() {
         let board = [(0, 0), (50, 0), (50, 30), (0, 30)].map(|(x, y)| Point::new(x, y));

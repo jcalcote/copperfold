@@ -284,7 +284,9 @@ Each [fixed copper object](fixed-copper.md) adds a required record with tag 49 i
 
 ### Direct PCB geometry · 2026-12-16
 
-Board/Data record 40 uses field 8 for plans containing patterned pours instead of field 3, and field 9 for nonempty board primitive lists. Both use required JSON payloads (wire 5). See [patterned pours](../adr/0043-patterned-pours.md) and [board primitives](../adr/0044-board-primitives.md). Omission preserves the earlier default. Free vias remain regular via records. Older builds lacking these required fields cannot safely edit these boards.
+Board/Data record 40 uses field 8 for plans containing patterned pours instead of field 3, and field 9 for nonempty legacy board primitive lists. Both use required JSON payloads (wire 5). See [patterned pours](../adr/0043-patterned-pours.md) and [board primitives](../adr/0044-board-primitives.md). Omission preserves the earlier default. Free vias remain regular via records. Older builds lacking these required fields cannot safely edit these boards.
+
+Under [ADR 0137](../adr/0137-pcb-dimension-references.md), record 40 instead uses required field 18 (wire 5, JSON list) for slots, rotated process apertures, cutout radii, custom text width or extended dimensions (references, units, precision, text position or axis). Reject simultaneous 9 and 18, optional 18 and extended semantics in 9. Earlier slots in 9 remain readable. Validate internal profiles against each other and the perimeter. Check dimension anchors against the complete project on load.
 
 ### PCB physical rules · 2026-12-17
 

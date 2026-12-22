@@ -228,6 +228,11 @@ pub(crate) fn translate_board(
     }
     for item in &mut pcb.board.primitives {
         use eda_model::primitive::Kind;
+        // Resolve dimension membership after the physical owners move.
+        // Extension and text positions can be outside the board.
+        if item.kind == Kind::Dimension {
+            continue;
+        }
         let (path, closed, width) =
             if matches!(item.kind, Kind::Via | Kind::Pad | Kind::Mask | Kind::Paste) {
                 let p = item.points[0];
@@ -252,6 +257,9 @@ pub(crate) fn translate_board(
                 return Err(crate::copper_lock::LOCKED);
             }
             item.points.iter_mut().try_for_each(translate)?;
+            if let Some(q) = &mut item.text_position {
+                translate(q)?;
+            }
             changed.push(item.id);
         }
     }
@@ -308,7 +316,7 @@ pub(crate) fn translate_board(
             changed.push(z.id);
         }
     }
-    let moved = changed
+    let mut moved = changed
         .iter()
         .copied()
         .collect::<std::collections::HashSet<_>>();
@@ -320,6 +328,31 @@ pub(crate) fn translate_board(
         .iter()
         .map(|p| (p.id, p.component_id))
         .collect::<std::collections::HashMap<_, _>>();
+    for item in pcb
+        .board
+        .primitives
+        .iter_mut()
+        .filter(|o| o.kind == eda_model::primitive::Kind::Dimension)
+    {
+        let follows = if item.references == [None; 2] {
+            member(&item.points[..2], false, 0)?
+        } else {
+            item.references.iter().flatten().all(|r| {
+                r.owner == pcb.id || moved.contains(owners.get(&r.owner).unwrap_or(&r.owner))
+            })
+        };
+        if follows {
+            if item.locked && offset != Point::default() {
+                return Err(crate::copper_lock::LOCKED);
+            }
+            item.points
+                .iter_mut()
+                .chain(item.text_position.iter_mut())
+                .try_for_each(translate)?;
+            moved.insert(item.id);
+            changed.push(item.id)
+        }
+    }
     for land in geometry::lands(state) {
         let owner = owners.get(&land.object_id).unwrap_or(&land.object_id);
         let inside = moved.contains(owner);
@@ -389,29 +422,7 @@ pub(crate) fn cut_gap(s: &ProjectState, shape: Shape) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 pub(crate) fn valid_cuts(board: &Board) -> bool {
-    let mut cuts: Vec<Vec<P>> = vec![];
-    let outline = board
-        .outline
-        .iter()
-        .copied()
-        .map(P::from)
-        .collect::<Vec<_>>();
-    for o in board.primitives.iter().filter(|o| o.cut()) {
-        let ring = o.path().into_iter().map(P::from).collect::<Vec<_>>();
-        if ring.len() < 3
-            || ring
-                .iter()
-                .zip(ring.iter().cycle().skip(1))
-                .any(|(&a, &b)| !geometry::board_distance(Shape::Capsule(a, b, 0.), &outline).0)
-            || cuts
-                .iter()
-                .any(|r| crate::fixed_copper::meets(r, std::slice::from_ref(&ring)))
-        {
-            return false;
-        }
-        cuts.push(ring);
-    }
-    true
+    board.valid_profiles()
 }
 
 /// Replace a right-angle vertex with a tangent quarter circle. Existing outline
@@ -448,4 +459,39 @@ pub fn round_corner(points: &[Point], i: usize, target: Point) -> Option<Vec<Poi
     let mut out = points.to_vec();
     out.splice(i..=i, arc.path());
     valid_outline(&out).then_some(out)
+}
+
+/// Recover only a run that reproduces the exact native samples. This also
+/// works after reopening a legacy outline without a separate arc record.
+pub fn revise_corner(points: &[Point], i: usize, target: Point) -> Option<Vec<Point>> {
+    let n = points.len();
+    if n < 3 || i >= n {
+        return None;
+    }
+    let axial = |a: Point, b: Point| a.x == b.x || a.y == b.y;
+    let mut first = i;
+    while first > 0 && !axial(points[first - 1], points[first]) {
+        first -= 1
+    }
+    let mut last = i;
+    while last + 1 < n && !axial(points[last], points[last + 1]) {
+        last += 1
+    }
+    if first == last {
+        return round_corner(points, i, target);
+    }
+    let a = points[first];
+    let b = points[last];
+    let prev = points[(first + n - 1) % n];
+    let corner = if prev.x == a.x {
+        Point::new(a.x, b.y)
+    } else {
+        Point::new(b.x, a.y)
+    };
+    let mut base = points.to_vec();
+    base.splice(first..=last, [corner]);
+    if base.len() < 3 || round_corner(&base, first, a)? != points {
+        return None;
+    }
+    round_corner(&base, first, target)
 }

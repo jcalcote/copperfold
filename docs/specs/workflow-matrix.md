@@ -267,12 +267,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 ### W08-21
 
+**V07 · Linux X11 · 2026-12-22** · [Public references](retro-v07-profiles.md) · [Evidence and limits](../verification/retro-v07-profiles.md)
+
+- Design check on routed Power IO copies. Independent outline read verified a closed perimeter and two internal contours with 19 plated hits. Duplicate contours reject.
+- Interaction check. Design → Board Shape → Define Board Cutout, Shift+Space, Enter and Esc, then Edit Board Shape and Arc-mode drag after reopen. Planning → Place and context Polygon Actions → Modify Polygon Border also exercised.
+
 **Physical board profiles** · Linux X11 on routed Power IO copy, 2026-12-16. [Altium board shape](https://www.altium.com/documentation/altium-designer/pcb/defining-board-shape) and [scope](pcb-primitives.md).
 
 - **Design result.** Saved a rectangular opening, a 1 mm round-ended slot and a rounded upper-left board corner. Gerbonara parsed 85 segments with degree two at every endpoint. Tests verify an empty point in the slot in the 3D substrate mesh, rejection of overlapping openings, pour exclusion and save/reopen.
 - **Interaction.** Design → Board Shape → Define Board Cutout, four clicks and right-click, Routed Slot with two clicks, Escape, Edit Board Shape and Shift+drag, right-click and Save All. The 2D preview showed both openings and the rounded profile. Corner gesture is Copperfold-specific. Alternate entries and other platforms unverified.
 
 ### W08-22
+
+**V07 · Linux X11 · 2026-12-22** · [Public references](retro-v07-profiles.md) · [Evidence and limits](../verification/retro-v07-profiles.md)
+
+- Design check on routed Power IO copies. PCB references followed moved owners. Independent plots verified mirrored marks, projected distances and process artwork on both faces.
+- Interaction check. Place → String, Tab, L, Space, X and click. Place → Dimension → Linear, click and Enter, third point, overlap selection, owner drag, deletion choices and Undo. Process Fill and both shortcuts exercised. Other handle and keypad combinations unverified.
 
 **Place process apertures and drawing details** · Linux X11 on routed Power IO copy, 2026-12-16. [Altium text](https://www.altium.com/documentation/altium-designer/pcb/text-objects), [drawing details](https://www.altium.com/documentation/altium-designer/pcb/including-design-details) and [scope](pcb-primitives.md).
 

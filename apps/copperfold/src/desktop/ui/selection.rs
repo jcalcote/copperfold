@@ -1211,6 +1211,12 @@ impl DesktopApp {
                 ("Tracks", &mut f.tracks),
                 ("Vias", &mut f.vias),
                 ("Fills / Regions", &mut f.fixed),
+                ("Cutouts", &mut f.cutout),
+                ("Slots", &mut f.slot),
+                ("Strings", &mut f.string),
+                ("Dimensions", &mut f.dimension),
+                ("Solder Mask", &mut f.mask),
+                ("Paste", &mut f.paste),
                 ("Other", &mut f.other),
             ]
         } else {

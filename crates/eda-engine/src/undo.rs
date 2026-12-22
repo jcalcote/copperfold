@@ -58,6 +58,7 @@ impl Command {
             Self::SetViaDimensions { .. } => "Resize via",
             Self::DragFreePad { .. } => "Drag free pad",
             Self::DrawStroke { .. } => "Place line",
+            Self::ResolveDimensions { .. } => "Resolve dimension references",
             Self::EditPrimitive { .. } => "Edit PCB primitive",
             Self::SetFixedCopper { .. } => "Place or edit fixed copper",
             Self::RemoveFixedCopper { .. } => "Delete fixed copper",

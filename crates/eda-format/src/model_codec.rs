@@ -235,7 +235,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
-        (2, "Board/Data", 40) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
+        (2, "Board/Data", 40) => Some(&[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
@@ -1707,6 +1709,17 @@ fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
     }
     Ok(())
 }
+fn extended_primitive(p: &eda_model::primitive::Primitive) -> bool {
+    (p.aperture() && p.rotation != 0)
+        || !p.corner_radii.is_empty()
+        || p.text_width != 0
+        || p.references != [None; 2]
+        || p.precision.is_some()
+        || p.text_position.is_some()
+        || p.units != Default::default()
+        || p.axis != Default::default()
+}
+
 pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
     validate_synced(model)?;
     let mut doc = NativeDocument::new(2, model.id)?;
@@ -1759,12 +1772,19 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
-        if !model.valid_primitives() {
+        if !model.valid_primitives() || !model.board.valid_profiles() {
             return Err(FormatError::Invalid("Invalid PCB primitive".into()));
         }
         if !model.board.primitives.is_empty() {
+            // Legacy clients ignore aperture rotation and use inscribed slot
+            // chords. Require a geometry-aware reader for these profiles.
+            let extended = model
+                .board
+                .primitives
+                .iter()
+                .any(|p| p.kind == eda_model::primitive::Kind::Slot || extended_primitive(p));
             fields.push(field(
-                9,
+                if extended { 18 } else { 9 },
                 5,
                 serde_json::to_vec(&model.board.primitives)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
@@ -2086,6 +2106,31 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         .transpose()
         .map_err(|e| FormatError::Invalid(e.to_string()))?
         .unwrap_or_default();
+    let extended = board_rows[0].fields.iter().find(|f| f.id == 18);
+    if extended.is_some_and(|f| !f.required) {
+        return Err(FormatError::Invalid(
+            "Extended PCB primitives must be required".into(),
+        ));
+    }
+    let primitives = match (
+        optional(board_rows[0], 9, 5)?,
+        optional(board_rows[0], 18, 5)?,
+    ) {
+        (Some(_), Some(_)) => {
+            return Err(FormatError::Invalid("Conflicting primitive records".into()));
+        }
+        (v, w) => v.or(w),
+    };
+    let primitives: Vec<eda_model::primitive::Primitive> = primitives
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|e| FormatError::Invalid(e.to_string()))?
+        .unwrap_or_default();
+    if extended.is_none() && primitives.iter().any(extended_primitive) {
+        return Err(FormatError::Invalid(
+            "Extended PCB geometry in legacy primitive field".into(),
+        ));
+    }
     let board = Board {
         stack_details: optional(board_rows[0], 17, 5)?
             .map(serde_json::from_slice)
@@ -2104,11 +2149,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .transpose()
             .map_err(|e| FormatError::Invalid(e.to_string()))?
             .unwrap_or_default(),
-        primitives: optional(board_rows[0], 9, 5)?
-            .map(serde_json::from_slice)
-            .transpose()
-            .map_err(|e| FormatError::Invalid(e.to_string()))?
-            .unwrap_or_default(),
+        primitives,
         fixed_copper,
         via_tenting: decode_faces(board_rows[0])?,
         graphics: optional(board_rows[0], 7, 5)?
@@ -2322,7 +2363,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
     if !pcb.valid_stack() {
         return Err(FormatError::Invalid("Invalid layer stack".into()));
     }
-    if !pcb.valid_primitives() {
+    if !pcb.valid_primitives() || !pcb.board.valid_profiles() {
         return Err(FormatError::Invalid("Invalid PCB primitive".into()));
     }
     if !pcb.valid_fixed_copper() {

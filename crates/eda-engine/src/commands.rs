@@ -322,6 +322,10 @@ pub enum Command {
         items: Vec<eda_model::primitive::Primitive>,
         previous: Option<Id>,
     },
+    ResolveDimensions {
+        command: Box<Command>,
+        delete: bool,
+    },
     EditPrimitive {
         object_id: Option<Id>,
         item: Option<eda_model::primitive::Primitive>,
@@ -1658,6 +1662,17 @@ impl Engine {
                 actual: self.revision,
             });
         }
+        let (command, dimension_choice) = match command {
+            Command::ResolveDimensions { command, delete }
+                if !matches!(
+                    *command,
+                    Command::ResolveDimensions { .. } | Command::Undo { .. } | Command::Redo { .. }
+                ) =>
+            {
+                (*command, Some(delete))
+            }
+            other => (other, None),
+        };
         if matches!(command, Command::ApplyEco { .. })
             && let Some(msg) = self.eco_warning()
         {
@@ -1922,6 +1937,7 @@ impl Engine {
         }
         if !next.pcb.id.is_nil() {
             crate::placement::guard(&self.state, &mut next)?;
+            crate::dimensions::reconcile(&self.state, &mut next, dimension_choice, &mut objects)?;
             crate::signals::validate(&next.pcb, &next.pcb.board.signals)?;
             next.pcb
                 .board
@@ -3534,6 +3550,7 @@ fn apply_with_binding(
             vec![state.pcb.id],
             vec![],
         )),
+        Command::ResolveDimensions { .. } => Err(EngineError::InvalidGeometry),
         Command::EditPrimitive { object_id, item } => {
             let before = item
                 .as_ref()

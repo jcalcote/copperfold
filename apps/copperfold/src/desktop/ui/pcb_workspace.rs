@@ -54,6 +54,12 @@ impl LayerMode {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SelectionFilter {
+    pub cutout: bool,
+    pub slot: bool,
+    pub mask: bool,
+    pub paste: bool,
+    pub string: bool,
+    pub dimension: bool,
     pub other: bool,
     pub fixed: bool,
     pub tracks: bool,
@@ -64,6 +70,12 @@ pub(super) struct SelectionFilter {
 impl Default for SelectionFilter {
     fn default() -> Self {
         Self {
+            cutout: true,
+            slot: true,
+            mask: true,
+            paste: true,
+            string: true,
+            dimension: true,
             other: true,
             fixed: true,
             tracks: true,
@@ -233,6 +245,7 @@ impl DesktopApp {
             self.pcb_ui.mode = LayerMode::Normal;
         }
         self.set_fixed_layer(layer);
+        self.artwork = None;
         self.primitive.set_layer(layer);
         if self.path.is_empty() || self.layer == layer {
             if self.gesture.transition.take().is_some() {
@@ -284,6 +297,7 @@ impl DesktopApp {
             if self.pcb_ui.outline.planning {
                 ui.strong("Board Planning Mode");
             }
+            self.artwork_menu(ui);
             ui.menu_button("Layers", |ui| self.layer_visibility(ui));
             ui.menu_button("LS", |ui| self.layer_set_choices(ui))
                 .response
@@ -292,7 +306,7 @@ impl DesktopApp {
                 if !self.layer_shown(layer) {
                     continue;
                 }
-                let active = self.layer == layer;
+                let active = self.artwork.is_none() && self.layer == layer;
                 let text = egui::RichText::new(self.layer_title(layer));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;

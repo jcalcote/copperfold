@@ -813,3 +813,347 @@ fn net_assignment_cannot_change_via_process_or_lands() {
         }
     }
 }
+
+#[test]
+fn dimension_reference_lifetime_and_measurements() {
+    use eda_model::primitive::{Axis, Reference, Units};
+    let mut e = board();
+    let a = Point::new(1181102, 1574803);
+    let b = Point::new(2362205, 3149606);
+    let pad = Primitive {
+        kind: Kind::Pad,
+        face: Face::Top,
+        width: 100000,
+        height: 100000,
+        points: vec![a],
+        ..Default::default()
+    };
+    let owner = place(&mut e, pad.clone());
+    let substitute = place(&mut e, pad.clone());
+    let mut dim = Primitive {
+        kind: Kind::Dimension,
+        face: Face::Mechanical,
+        width: 39000,
+        height: 390000,
+        points: vec![a, b, at(5, 10)],
+        ..Default::default()
+    };
+    assert_eq!(dim.value().unwrap(), "5.00 MM");
+    dim.axis = Axis::Horizontal;
+    assert_eq!(dim.value().unwrap(), "3.00 MM");
+    let marks = eda_engine::legend::marks(&dim);
+    assert_eq!(marks[2].from.y, marks[2].to.y);
+    dim.axis = Axis::Vertical;
+    assert_eq!(dim.value().unwrap(), "4.00 MM");
+    dim.axis = Axis::Aligned;
+    dim.units = Units::Mil;
+    dim.precision = Some(3);
+    assert_eq!(dim.value().unwrap(), "196.850 MIL");
+    dim.references = [Some(Reference { owner, feature: 0 }), None];
+    let id = place(&mut e, dim.clone());
+    reopen(&e);
+    let primitive = |e: &Engine, id| {
+        e.snapshot()
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|q| q.id == id)
+            .cloned()
+    };
+    let edit = |id, item| Command::EditPrimitive {
+        object_id: Some(id),
+        item,
+    };
+    let shifted = Primitive {
+        points: vec![at(4, 4)],
+        ..pad
+    };
+    e.execute(e.revision(), edit(substitute, Some(shifted.clone())))
+        .unwrap();
+    assert_eq!(primitive(&e, id).unwrap().points[0], a);
+    e.execute(e.revision(), edit(owner, Some(shifted.clone())))
+        .unwrap();
+    dim = primitive(&e, id).unwrap();
+    assert_eq!(dim.points, vec![at(4, 4), b, at(5, 10)]);
+    dim.locked = true;
+    e.execute(e.revision(), edit(id, Some(dim.clone())))
+        .unwrap();
+    let rev = e.revision();
+    assert!(e.execute(rev, edit(owner, None)).is_err());
+    assert!(
+        e.execute(
+            rev,
+            edit(
+                owner,
+                Some(Primitive {
+                    points: vec![a],
+                    ..shifted
+                })
+            )
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), rev);
+    dim.locked = false;
+    e.execute(rev, edit(id, Some(dim.clone()))).unwrap();
+    let rev = e.revision();
+    assert!(e.execute(rev, edit(owner, None)).is_err());
+    assert_eq!(e.revision(), rev);
+    for delete in [false, true] {
+        let result = e
+            .execute(
+                e.revision(),
+                Command::ResolveDimensions {
+                    command: Box::new(edit(owner, None)),
+                    delete,
+                },
+            )
+            .unwrap();
+        assert!(primitive(&e, owner).is_none());
+        let d = primitive(&e, id);
+        assert_eq!(d.is_none(), delete);
+        if let Some(d) = d {
+            assert_eq!(d.references, [None; 2]);
+            assert_eq!(d.points, dim.points)
+        }
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(primitive(&e, id), Some(dim.clone()));
+    }
+    reopen(&e);
+    let mut invalid = e.snapshot().clone();
+    invalid
+        .pcb
+        .board
+        .primitives
+        .iter_mut()
+        .find(|q| q.id == id)
+        .unwrap()
+        .points[0] = a;
+    assert!(eda_format::project_io::validate_project(&invalid).is_err());
+}
+
+#[test]
+fn profile_curves_clear_true_radius_and_revise() {
+    let board_points = [at(0, 0), at(50, 0), at(50, 30), at(0, 30)];
+    let arc = eda_engine::board_shape::revise_corner(&board_points, 3, at(1, 29)).unwrap();
+    let revised = eda_engine::board_shape::revise_corner(&arc, 5, at(2, 28)).unwrap();
+    assert_eq!(
+        revised,
+        eda_engine::board_shape::round_corner(&board_points, 3, at(2, 28)).unwrap()
+    );
+    let mut e = board();
+    let cut = Primitive {
+        kind: Kind::Cutout,
+        face: Face::Mechanical,
+        width: 1,
+        points: vec![at(12, 2), at(16, 2), at(16, 5), at(12, 5)],
+        corner_radii: vec![0, 0, 0, 196850],
+        ..Default::default()
+    };
+    assert!(cut.path().len() > 10);
+    place(&mut e, cut);
+    for b in [at(25, 3), at(25, 5)] {
+        let slot = Primitive {
+            kind: Kind::Slot,
+            face: Face::Mechanical,
+            width: 393701,
+            points: vec![at(20, 3), b],
+            ..Default::default()
+        };
+        let path = slot.path();
+        let ring = path.iter().copied().map(Into::into).collect::<Vec<_>>();
+        for i in 0..360 {
+            let t = (i as f64).to_radians();
+            let q = geometry::P {
+                x: b.x as f64 + t.cos() * 196850.5,
+                y: b.y as f64 + t.sin() * 196850.5,
+            };
+            assert!(geometry::inside_polygon(q, &ring));
+        }
+        if b.y == at(25, 3).y {
+            place(&mut e, slot);
+        }
+    }
+    reopen(&e)
+}
+
+#[test]
+fn kicad_internal_profiles_and_process_rectangles() {
+    let dir = tempfile::tempdir().unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules");
+    for file in std::fs::read_dir(&source).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), dir.path().join(file.file_name())).unwrap();
+    }
+    let original = std::fs::read_to_string(source.join("Dual.kicad_pcb")).unwrap();
+    let convert = |extra: &str| {
+        std::fs::write(
+            dir.path().join("Dual.kicad_pcb"),
+            format!(
+                "{} {extra})",
+                original.trim_end().strip_suffix(')').unwrap()
+            ),
+        )
+        .unwrap();
+        eda_engine::kicad_project::convert_project(&dir.path().join("Dual.kicad_pro"))
+    };
+    let slot = "(gr_line(start 42 42)(end 46 42)(layer Edge.Cuts))
+(gr_arc(start 46 42)(mid 46.5 42.5)(end 46 43)(layer Edge.Cuts))
+(gr_line(start 46 43)(end 42 43)(layer Edge.Cuts))
+(gr_arc(start 42 43)(mid 41.5 42.5)(end 42 42)(layer Edge.Cuts))";
+    let rect = "(gr_rect(start 42 45)(end 46 48)(layer Edge.Cuts))";
+    let windows=["F.Mask","B.Mask","F.Paste","B.Paste"].map(|layer|format!("(gr_rect(start 42 42)(end 46 45)(stroke(width 0)(type solid))(fill yes)(layer {layer}))")).join("");
+    let (s, _) = convert(&format!("{slot}{rect}{windows}")).unwrap();
+    let items = &s.pcb.board.primitives;
+    let slot_item = items.iter().find(|o| o.kind == Kind::Slot).unwrap();
+    assert_eq!(slot_item.width, 393701);
+    assert!(
+        slot_item.points[0]
+            .x
+            .abs_diff(slot_item.points[1].x)
+            .abs_diff(1574803)
+            <= 1
+    );
+    assert_eq!(items.iter().filter(|o| o.cut()).count(), 2);
+    assert_eq!(items.iter().filter(|o| o.aperture()).count(), 4);
+    reopen(&Engine::new(s));
+    for bad in [
+        format!("{rect}{rect}"),
+        format!("{rect}(gr_rect(start 43 46)(end 45 47)(layer Edge.Cuts))"),
+        format!("{rect}(gr_line(start 42 42)(end 43 43)(layer Edge.Cuts))"),
+        windows.replace("width 0", "width 0.01"),
+        rect.replace("42 45", "24 15"),
+    ] {
+        assert!(convert(&bad).is_err(), "{bad}")
+    }
+}
+
+#[test]
+fn move_board_with_external_dimension_and_revision_guard() {
+    use eda_format::model_codec::{decode_pcb, encode_pcb};
+    use eda_model::primitive::Reference;
+    let mut e = board();
+    let pcb = &e.snapshot().pcb;
+    let dimension = Primitive {
+        kind: Kind::Dimension,
+        face: Face::Mechanical,
+        width: 35000,
+        height: 350000,
+        points: vec![pcb.board.outline[0], pcb.board.outline[1], at(22, -3)],
+        references: [0, 1].map(|feature| {
+            Some(Reference {
+                owner: pcb.id,
+                feature,
+            })
+        }),
+        text_position: Some(at(21, -4)),
+        ..Default::default()
+    };
+    let id = place(&mut e, dimension.clone());
+    let original = e.snapshot().pcb.board.clone();
+    let tx = e
+        .execute(
+            e.revision(),
+            Command::MoveBoard {
+                offset: eda_engine::Coordinate {
+                    x: "1".into(),
+                    y: "2".into(),
+                    unit: eda_model::Unit::Millimeter,
+                },
+            },
+        )
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let moved = e.snapshot().pcb.board.clone();
+    let d = moved.primitives.iter().find(|o| o.id == id).unwrap();
+    assert_eq!(d.references, dimension.references);
+    let shift = |q: &Point| Point::new(q.x + 393701, q.y + 787402);
+    assert_eq!(
+        d.points,
+        dimension.points.iter().map(shift).collect::<Vec<_>>()
+    );
+    assert_eq!(d.text_position, dimension.text_position.as_ref().map(shift));
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.board, original);
+    e.execute(e.revision(), Command::Redo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.board, moved);
+    reopen(&e);
+    for (id, required) in [(18, false), (9, true)] {
+        let mut doc = encode_pcb(&e.snapshot().pcb).unwrap();
+        let f = doc
+            .streams
+            .get_mut("Board/Data")
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.tag == 40)
+            .unwrap()
+            .fields
+            .iter_mut()
+            .find(|f| f.id == 18)
+            .unwrap();
+        f.required = required;
+        f.id = id;
+        assert!(decode_pcb(&doc).is_err());
+    }
+}
+
+#[test]
+fn legacy_slots_read_and_intersecting_profiles_cannot_publish() {
+    use eda_format::model_codec::{decode_pcb, encode_pcb};
+    let mut e = board();
+    place(
+        &mut e,
+        Primitive {
+            kind: Kind::Slot,
+            face: Face::Mechanical,
+            width: 393701,
+            points: vec![at(20, 3), at(25, 3)],
+            ..Default::default()
+        },
+    );
+    let mut doc = encode_pcb(&e.snapshot().pcb).unwrap();
+    doc.streams
+        .get_mut("Board/Data")
+        .unwrap()
+        .iter_mut()
+        .find(|r| r.tag == 40)
+        .unwrap()
+        .fields
+        .iter_mut()
+        .find(|f| f.id == 18)
+        .unwrap()
+        .id = 9;
+    assert_eq!(decode_pcb(&doc).unwrap().board, e.snapshot().pcb.board);
+    let mut cut = Primitive {
+        kind: Kind::Cutout,
+        face: Face::Mechanical,
+        width: 1,
+        points: vec![at(12, 2), at(16, 2), at(16, 5), at(12, 5)],
+        corner_radii: vec![0, 0, 0, 200000],
+        ..Default::default()
+    };
+    place(&mut e, cut.clone());
+    let mut bad = e.snapshot().clone();
+    cut.id = Id::new_v4();
+    bad.pcb.board.primitives.push(cut);
+    assert!(eda_format::project_io::validate_project(&bad).is_err());
+    assert!(encode_pcb(&bad.pcb).is_err());
+    assert!(
+        eda_engine::checks::drc(&bad)
+            .iter()
+            .any(|f| f.rule_id == "DRC_BOARD_EDGE")
+    );
+    let path = tempfile::tempdir().unwrap();
+    assert!(eda_format::project_io::save_all(&path.path().join("Bad.edaproj"), &bad).is_err());
+}

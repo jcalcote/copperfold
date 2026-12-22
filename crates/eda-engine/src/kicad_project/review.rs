@@ -108,6 +108,7 @@ pub(super) fn inspect(
                 let at = n.one("at")?;
                 notes.insert(format!("Exterior copper note on {layer} at ({}, {}) mm omitted from films. Transfer these fabrication instructions separately:\n{}",at.atom(1)?,at.atom(2)?,n.atom(1)?));
             }
+            "gr_rect" if matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") => (),
             "gr_poly" if matches!(layer, "F.Cu" | "B.Cu" | "F.Mask" | "B.Mask") => (),
             _ if copper || matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") => {
                 bail!("Unsupported {tag} on {layer}")
@@ -140,7 +141,7 @@ pub(super) fn inspect(
         .filter(|n| n.value("layer").ok() == Some("Edge.Cuts"))
         .count();
     if arcs > 0 {
-        notes.insert(format!("{arcs} board arcs converted to straight chords, maximum deviation 0.001 mm. Review machined outline."));
+        notes.insert(format!("{arcs} board arcs. Exact internal semicircular slots retain native endpoints and width. Other supported arcs become straight chords, maximum deviation 0.001 mm. Review machined outline."));
     }
     if doc.one("setup")?.children("stackup").next().is_some() {
         notes.insert("Review core/prepreg roles, loss tangent, mask color (mask thickness is metadata only, rounded to µm), copper finish and impedance constraints separately. Inner power layers use positive copper.".into());
