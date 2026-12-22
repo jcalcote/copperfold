@@ -395,15 +395,7 @@ struct Draft {
 }
 
 fn length(s: &str) -> Option<i64> {
-    let t = s.trim().to_ascii_lowercase();
-    let (number, unit) = if let Some(n) = t.strip_suffix("mil") {
-        (n, Unit::Mil)
-    } else {
-        (t.strip_suffix("mm").unwrap_or(&t), Unit::Millimeter)
-    };
-    eda_model::units::parse_length(number, unit)
-        .ok()
-        .filter(|v| v.unsigned_abs() <= i64::MAX as u64 / 4)
+    schematic_length(s, false)
 }
 
 impl Selection {

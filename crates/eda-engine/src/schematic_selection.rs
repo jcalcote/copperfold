@@ -52,8 +52,28 @@ impl Translation {
             dy: i128::from(t.destination.y) - i128::from(t.anchor.y),
         })
     }
+    /// Record the selection still available after automatic wire cleanup.
+    /// Only retire prior wire IDs. Never filter the new command's targets.
+    pub fn after_cleanup(
+        mut self,
+        before: &eda_model::Schematic,
+        after: &eda_model::Schematic,
+    ) -> Self {
+        let remaining: HashSet<_> = after.wires.iter().map(|w| w.id).collect();
+        let retired: HashSet<_> = before
+            .wires
+            .iter()
+            .map(|w| w.id)
+            .filter(|id| !remaining.contains(id))
+            .collect();
+        self.ids.retain(|id| !retired.contains(id));
+        self
+    }
     pub fn reverses(&self, other: &Self) -> bool {
-        self.dx == -other.dx && self.dy == -other.dy && self.ids == other.ids
+        !self.ids.is_empty()
+            && self.dx == -other.dx
+            && self.dy == -other.dy
+            && self.ids == other.ids
     }
 }
 
@@ -123,8 +143,19 @@ impl Block {
         ids: &[Id],
         moving: bool,
     ) -> Result<(Self, Id, Option<Point>), EngineError> {
-        let selected: HashSet<_> = ids.iter().copied().collect();
+        let mut selected: HashSet<_> = ids.iter().copied().collect();
         let sch = &s.schematic;
+        // A box or API request may also name the handles of a selected
+        // sheet symbol. The owner translates these exactly once.
+        if moving {
+            for sym in sch.sheets.iter().flat_map(|p| &p.symbols) {
+                if selected.contains(&sym.id) {
+                    for entry in &sym.entries {
+                        selected.remove(&entry.id);
+                    }
+                }
+            }
+        }
         let interfaces: Vec<_> = sch
             .sheets
             .iter()
@@ -415,11 +446,23 @@ impl Block {
 // Each island signature includes pre-existing drawing IDs, so equal net names
 // elsewhere on the sheet cannot conceal a severed physical connection.
 pub(crate) type IslandMembers = (Vec<Id>, Vec<(Id, Id)>);
-pub(crate) fn islands(s: &ProjectState, bridges: &HashSet<Id>) -> Vec<IslandMembers> {
+#[derive(PartialEq, Eq)]
+pub(crate) struct PhysicalIslands {
+    pub(crate) nets: Vec<IslandMembers>,
+    ambiguous_flags: HashSet<Id>,
+}
+pub(crate) fn islands(s: &ProjectState, bridges: &HashSet<Id>) -> PhysicalIslands {
+    let mut ambiguous_flags = HashSet::new();
     let mut nets = compile_islands(s, false);
     // A flag is a passive ERC annotation. Account for its attachment only
     // after compiling, without making a junction where two wires cross.
     for flag in s.schematic.labels.iter().filter(|l| l.is_power_flag()) {
+        // Even if two through-wires join elsewhere, ERC cannot assign a
+        // flag to either at a bare crossing. Keep this separate from which
+        // physical islands touch the annotation.
+        if crate::connectivity::ambiguous_crossing(s, flag.sheet_id, flag.position) {
+            ambiguous_flags.insert(flag.id);
+        }
         let wires: HashSet<_> = s
             .schematic
             .wires
@@ -463,7 +506,10 @@ pub(crate) fn islands(s: &ProjectState, bridges: &HashSet<Id>) -> Vec<IslandMemb
         })
         .collect();
     sig.sort();
-    sig
+    PhysicalIslands {
+        nets: sig,
+        ambiguous_flags,
+    }
 }
 
 fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(Point, Id)> {
@@ -654,6 +700,17 @@ pub(crate) fn plan(
         ids
     };
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
+    if block.components.iter().any(|c| c.part_options.locked) {
+        return Err(EngineError::LibraryImport(
+            "Unlock all selected components first".into(),
+        ));
+    }
+    if !matches!(t.transform.rotation, 0 | 90 | 180 | 270) {
+        return Err(EngineError::InvalidRotation);
+    }
+    if !t.mirrored && t.transform.rotation == 0 && t.transform.anchor == t.transform.destination {
+        return Ok(Vec::new());
+    }
     let mut selected: HashSet<_> = ids.iter().copied().collect();
     let mut changed = ids.to_vec();
     if keep && !block.wires.is_empty() {
@@ -722,7 +779,9 @@ pub(crate) fn plan(
         symbol.position = t.point(symbol.position)?;
         for entry in &mut symbol.entries {
             entry.position = t.point(entry.position)?;
-            changed.push(entry.id);
+            if !selected.contains(&entry.id) {
+                changed.push(entry.id);
+            }
         }
     }
     let (bridges, retired) =
@@ -745,10 +804,16 @@ pub(crate) fn plan(
                 .is_some_and(|old| !old.is_empty() && !old.is_subset(&crate::bus::analyze(s).taps))
         {
             if let Some(conflicts) = feedback {
-                for (objects, pins) in after
-                    .iter()
-                    .filter(|net| before.binary_search(net).is_err())
-                {
+                let changed_flags: HashSet<_> = before
+                    .ambiguous_flags
+                    .symmetric_difference(&after.ambiguous_flags)
+                    .copied()
+                    .collect();
+                conflicts.extend(&changed_flags);
+                for (objects, pins) in after.nets.iter().filter(|net| {
+                    before.nets.binary_search(net).is_err()
+                        || net.0.iter().any(|id| changed_flags.contains(id))
+                }) {
                     conflicts.extend(objects);
                     conflicts.extend(pins.iter().map(|(part, _)| *part));
                 }

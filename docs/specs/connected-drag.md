@@ -51,3 +51,9 @@ Reviewed 2026-12-15. Altium [schematic preferences](https://www.altium.com/docum
 ## Whole-wire drag · 2026-12-17
 
 [Altium graphical wire editing](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity), reviewed 2026-12-17, distinguishes dragging an unselected wire from dragging a segment of a selected wire. With connected drag enabled, translate the entire unselected wire and carry its free interior labels. Add extensions to fixed contacts as required. Copperfold checks that each bus entry still connects to the same labeled physical net even when an extension now touches the entry. Reject a short or lost connection and retain the previous drawing.
+
+## Section movement · 2026-12-22
+
+[U03 references and decisions](retro-u03-connected.md). Use the Active Bar Select menu for selection and deselection. The Move menu includes selection movement and numeric offset. Enter mm or mil on either axis, or omit units for the current unit. Ctrl at direct pickup inverts Always Drag. Release Ctrl to restore snapping while retaining the picked mode. Alt holds the initial axis. A canceled pickup leaves the revision and Redo intact.
+
+A sheet symbol carries its entries exactly once even if the selection also lists them. Unlock locked components before moving a group. A selected hierarchy interface limits the group to translation. A free net label on a wire lead can follow the adjusted lead across records of equal style up to the next fixed contact. Width changes remain boundaries. Test physical membership even when separate branches already share a logical net name.

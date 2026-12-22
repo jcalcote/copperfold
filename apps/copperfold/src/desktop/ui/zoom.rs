@@ -752,6 +752,99 @@ mod tests {
         }
     }
     #[test]
+    fn held_schematic_component_releases_in_one_transaction() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Schematic);
+        let ctx = egui::Context::default();
+        canvas_frame(&ctx, &mut app, vec![]);
+        let old = app.client.snapshot().unwrap().schematic;
+        let u1 = old
+            .components
+            .iter()
+            .find(|c| c.designator == "U1")
+            .unwrap();
+        let camera = app.schematic_camera.as_mut().unwrap();
+        camera.center_on(u1.position);
+        camera.scale = 15.;
+        let at = Pos2::new(500., 400.);
+        let next = at + Vec2::new(30., 0.);
+        let before = app.revision;
+        canvas_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+        );
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(next)]);
+        assert!(app.dragging && app.drag_keep_connections, "{}", app.status);
+        assert_eq!(app.selection.single(), Some(u1.id));
+        canvas_frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.revision, before);
+        canvas_frame(&ctx, &mut app, vec![button(next, false)]);
+        assert!(!app.dragging);
+        assert_ne!(app.revision, before, "{}", app.status);
+        assert_ne!(
+            app.client.snapshot().unwrap().schematic.components,
+            old.components
+        );
+        app.change_history(false);
+        let restored = app.client.snapshot().unwrap().schematic;
+        assert_eq!(restored.components, old.components);
+        assert_eq!(restored.wires, old.wires);
+    }
+
+    #[test]
+    fn selection_nudge_and_attached_arrow_use_distinct_history_boundaries() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Schematic);
+        let ctx = egui::Context::default();
+        let pointer = Pos2::new(470., 370.);
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pointer)]);
+        app.select_all_on_sheet();
+        let position =
+            |app: &DesktopApp| app.state.as_ref().unwrap().schematic.components[0].position;
+        let initial = position(&app);
+        let step = grid_native_step(app.grid);
+        let modified = |k, m| {
+            let mut press = key(k);
+            if let egui::Event::Key { modifiers, .. } = &mut press {
+                *modifiers = m;
+            }
+            vec![egui::Event::ModifiersChanged(m), press]
+        };
+        canvas_frame(&ctx, &mut app, modified(Key::ArrowRight, Modifiers::CTRL));
+        assert_eq!(
+            position(&app),
+            Point::new(initial.x + step, initial.y),
+            "{}",
+            app.status
+        );
+        canvas_frame(
+            &ctx,
+            &mut app,
+            modified(Key::ArrowUp, Modifiers::CTRL | Modifiers::SHIFT),
+        );
+        assert_eq!(
+            position(&app),
+            Point::new(initial.x + step, initial.y - step * 10),
+            "{}",
+            app.status
+        );
+        let before = app.revision;
+        app.begin_selection_move(true);
+        app.jump_marker = Some((Tab::Schematic, initial));
+        canvas_frame(&ctx, &mut app, modified(Key::ArrowLeft, Modifiers::NONE));
+        canvas_frame(&ctx, &mut app, modified(Key::ArrowDown, Modifiers::SHIFT));
+        assert_eq!(
+            app.jump_marker.unwrap().1,
+            Point::new(initial.x - step, initial.y + step * 10)
+        );
+        assert_eq!(app.revision, before);
+        canvas_frame(&ctx, &mut app, modified(Key::Escape, Modifiers::NONE));
+        assert!(!app.block_editor.busy());
+        assert_eq!(app.revision, before);
+    }
+
+    #[test]
     fn drag_selection_shortcuts_preserve_pose_on_bend_change_and_pause() {
         let (_dir, mut app) = routed();
         app.select_tab(Tab::Schematic);

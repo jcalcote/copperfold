@@ -2238,3 +2238,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Four references moved as a group on Power IO, saved with original pin groups. A legacy mirrored instance retained upright text. Applied 142 mm, 4500 mil, 90° and verified the PDF center and rotation. Six independent MCP placements reset, undid and reopened. Locked designator renames refused.
 - Interaction. Linux X11. Active Bar Values Ctrl+A selected 17. Checked box directions, Ctrl+Shift free drag, Space, delayed click, Escape, Enter, double-click Properties, mixed units, invalid input, reset, nudge, page zoom, Undo and Redo. Delete and Cut after a tab switch preserved the filtered component. Generic group Move menus unavailable, F2 and exhaustive pixel comparison unverified.
+
+## 2026-12-22 · U03 connected sections
+
+[Altium sources and decisions](retro-u03-connected.md) checked 2026-12-22 · [Linux evidence](../verification/retro-u03-connected.md).
+
+- Design result. Moved 12 child objects via a port. Reopened all four ports at the common delta and compared root coordinates, compiled pins and board bytes. Separate same-name T exercise confirmed one bridge when lifted, no bridge sliding and blocked physical merger. MCP rejected cross-sheet, locked, stale and unsupported transforms.
+- Interaction. Linux X11 S and X selection menus, Active Bar Move offset, Shift-box, G/Shift+G, Ctrl+Space, Escape, Ctrl+A port pickup and Ctrl+S. Baseline showed red conflict on both circuits and recovery by retreat. Unverified variants are recorded separately.

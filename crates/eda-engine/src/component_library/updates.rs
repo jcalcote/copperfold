@@ -340,7 +340,7 @@ fn replace(
         }
     }
     let mut before = schematic_selection::islands(s, &Default::default());
-    for (_, pins) in &mut before {
+    for (_, pins) in &mut before.nets {
         for (owner, pin) in pins.iter_mut() {
             if *owner == c.id {
                 *pin = *ids.get(pin).context("Unmapped connected terminal")?;
@@ -348,7 +348,7 @@ fn replace(
         }
         pins.sort();
     }
-    before.sort();
+    before.nets.sort();
     s.schematic.bindings.retain(|b| {
         if b.component_id == c.id {
             changed.push(b.id);

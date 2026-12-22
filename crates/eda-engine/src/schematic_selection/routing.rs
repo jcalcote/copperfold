@@ -247,7 +247,13 @@ struct Leads<'a> {
 }
 
 impl Leads<'_> {
-    fn trim(&self, w: &Wire, points: &mut Vec<Point>, retired: &mut HashSet<Id>) -> [bool; 2] {
+    fn trim(
+        &self,
+        w: &Wire,
+        points: &mut Vec<Point>,
+        retired: &mut HashSet<Id>,
+        mut joined: impl FnMut(Id, bool),
+    ) -> [bool; 2] {
         let horizontal = points[0].y == points[1].y;
         let mut current = w.id;
         let mut i = 1;
@@ -289,6 +295,7 @@ impl Leads<'_> {
             if !self.join
                 || touching.next().is_some()
                 || next.color != w.color
+                || next.width_um != w.width_um
                 || self.protected.contains(&next.id)
                 || retired.contains(&next.id)
                 || next.vertices[1..next.vertices.len() - 1].contains(&b)
@@ -311,6 +318,7 @@ impl Leads<'_> {
             }
             current = next.id;
             retired.insert(current);
+            joined(current, forward);
             i += 1;
         }
         let fixed_axis = points[i - 1].y == points[i].y;
@@ -402,7 +410,7 @@ pub(crate) fn refit_bus(
         join: true,
     };
     let mut retired = HashSet::new();
-    leads.trim(source, &mut path, &mut retired);
+    leads.trim(source, &mut path, &mut retired, |_, _| {});
     for w in &trunks {
         if w.id != line.id && !retired.contains(&w.id) {
             occupied.reserve(&w.vertices);
@@ -666,21 +674,20 @@ pub(super) fn reflow(
             .collect(),
         join: options.optimize_wires,
     };
-    let riders = if options.optimize_wires && !tips.is_empty() {
-        riding_labels(
-            original,
-            sheet,
-            |id| tips.contains_key(&(id, true)) || tips.contains_key(&(id, false)),
-            changed,
-        )
-    } else {
-        HashMap::new()
-    };
-    for rider in riders.values().flatten() {
-        let p = original.schematic.labels[rider.index].position;
-        occupied.points.remove(&p);
-        leads.fixed.remove(&p);
+    // A free label can be several records down a lead. Only release it
+    // as a routing obstacle once we know the lead reached its record.
+    let mut candidates = HashMap::new();
+    if options.optimize_wires && !tips.is_empty() {
+        for (i, labels) in riding_labels(original, sheet, |_| true, changed) {
+            for rider in &labels {
+                leads
+                    .fixed
+                    .remove(&original.schematic.labels[rider.index].position);
+            }
+            candidates.insert(original.schematic.wires[i].id, labels);
+        }
     }
+    let mut riders = HashMap::new();
     for (index, w) in original
         .schematic
         .wires
@@ -694,6 +701,7 @@ pub(super) fn reflow(
         }
         let mut points = w.vertices.clone();
         let mut axes = [None, None];
+        let mut labels = candidates.remove(&w.id).unwrap_or_default();
         for (side, dest) in dests.iter().enumerate() {
             if dest.is_none() {
                 continue;
@@ -701,7 +709,16 @@ pub(super) fn reflow(
             if side == 1 {
                 points.reverse();
             }
-            axes[side] = Some(leads.trim(w, &mut points, &mut retired));
+            axes[side] = Some(leads.trim(w, &mut points, &mut retired, |id, forward| {
+                if let Some(mut others) = candidates.remove(&id) {
+                    if forward == (side == 1) {
+                        for rider in others.iter_mut().filter(|r| r.corner) {
+                            rider.horizontal = !rider.horizontal;
+                        }
+                    }
+                    labels.extend(others);
+                }
+            }));
             if side == 1 {
                 points.reverse();
             }
@@ -714,6 +731,19 @@ pub(super) fn reflow(
         }
         let lo = usize::from(axes[0].is_some());
         let hi = points.len() - usize::from(axes[1].is_some());
+        // Beyond the stop, bends and their captions stay verbatim.
+        labels.retain(|r| {
+            let p = original.schematic.labels[r.index].position;
+            !points[lo..hi].windows(2).any(|e| on_segment(p, e[0], e[1]))
+        });
+        for rider in &labels {
+            occupied
+                .points
+                .remove(&original.schematic.labels[rider.index].position);
+        }
+        if !labels.is_empty() {
+            riders.insert(index, labels);
+        }
         occupied.reserve(&points[lo..hi]);
         changed.push(w.id);
         runs.push(Run {

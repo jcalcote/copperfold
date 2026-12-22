@@ -200,6 +200,10 @@ impl DesktopApp {
             }
             let sheet = self.tab.is_schematic();
             if sheet {
+                ui.menu_button("Select", |ui| {
+                    self.selection_choices(ui, true);
+                    ui.menu_button("Deselect", |ui| self.selection_choices(ui, false));
+                });
                 self.power_bar(ui);
                 ui.menu_button("Sheets", |ui| self.terminal_menu(ui));
                 ui.menu_button("Move", |ui| {
@@ -211,6 +215,7 @@ impl DesktopApp {
                             ui.close();
                         }
                     }
+                    self.block_move_menu(ui);
                 });
             }
             let tools: &[_] = if sheet {

@@ -29,7 +29,12 @@ pub(super) struct BlockEditor {
     reference: Option<(Option<ProjectRevision>, Vec<Id>, bool)>,
     cursor: Option<Point>,
     gesture: Option<Gesture>,
-    offset: Option<[String; 2]>,
+    offset: Option<Offset>,
+}
+struct Offset {
+    revision: Option<ProjectRevision>,
+    ids: Vec<Id>,
+    fields: [String; 2],
 }
 impl BlockEditor {
     pub(super) fn paint_feedback(
@@ -86,7 +91,7 @@ impl BlockEditor {
                 painter.circle_stroke(view.screen(j.1), 6., stroke);
             }
         }
-        let at = pointer + Vec2::new(16., -15.);
+        let at = view.rect.shrink(11.).clamp(pointer + Vec2::new(16., -15.));
         painter.circle_filled(at, 10., ink);
         let white = Stroke::new(2.2, Color32::WHITE);
         if ok {
@@ -313,8 +318,7 @@ impl DesktopApp {
         let keep = self
             .next_drag_mode
             .take()
-            .unwrap_or(self.preferences.always_drag)
-            ^ ctrl;
+            .unwrap_or(self.preferences.always_drag ^ ctrl);
         self.selection.replace(Some(label.id));
         self.block_editor.gesture = Some(Gesture {
             revision: self.revision,
@@ -332,7 +336,7 @@ impl DesktopApp {
     pub(super) fn begin_selection_move(&mut self, keep: bool) {
         self.begin_block(Action::Move { keep });
     }
-    fn block_move_menu(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn block_move_menu(&mut self, ui: &mut egui::Ui) {
         self.entry_actions(ui);
         ui.add_enabled_ui(!self.selection.ids.is_empty(), |ui| {
             for (label, keep) in [("Move Selection", false), ("Drag Selection", true)] {
@@ -342,32 +346,40 @@ impl DesktopApp {
                 }
             }
             if ui.button("Move Selection by X, Y…").clicked() {
-                self.block_editor.offset = Some(["0".into(), "0".into()]);
+                self.block_editor.offset = Some(Offset {
+                    revision: self.revision,
+                    ids: self.selection.ids.clone(),
+                    fields: ["0".into(), "0".into()],
+                });
                 ui.close();
             }
         });
     }
     pub(super) fn offset_dialog(&mut self, ctx: &egui::Context) {
-        let Some(fields) = &mut self.block_editor.offset else {
+        let Some(offset) = &mut self.block_editor.offset else {
             return;
         };
+        if offset.revision != self.revision || offset.ids != self.selection.ids {
+            self.block_editor.offset = None;
+            self.status = "Move canceled · drawing or selection changed".into();
+            return;
+        }
+        let fields = &mut offset.fields;
+        let mils = self.preferences.wiring.mils;
+        let unit = if mils { "mil" } else { "mm" };
         let mut apply = None;
         let modal = surface::dialog(ctx, "selection offset").show(ctx, |ui| {
             surface::title(ui, "Move Selection by X, Y", surface::Size::Form);
-            for (name, val) in ["ΔX (mm)", "ΔY (mm)"].into_iter().zip(fields.iter_mut()) {
+            for (name, val) in ["ΔX", "ΔY"].into_iter().zip(fields.iter_mut()) {
                 ui.horizontal(|ui| {
-                    ui.label(name);
+                    ui.label(format!("{name} ({unit})"));
                     ui.text_edit_singleline(val);
                 });
             }
-            let p = Coordinate {
-                x: fields[0].clone(),
-                y: fields[1].clone(),
-                unit: Unit::Millimeter,
+            let p = selection_delta(fields, mils);
+            if p.is_none() {
+                ui.label("Enter a nonzero offset using mm or mil.");
             }
-            .to_native()
-            .ok()
-            .filter(|p| *p != Point::default());
             if ui
                 .add_enabled(p.is_some(), egui::Button::new("Move"))
                 .clicked()
@@ -406,6 +418,7 @@ impl DesktopApp {
             return;
         }
         let Some(state) = &self.state else { return };
+        self.selection.replace(None);
         let mut ids: Vec<_> = sheet_ids(&state.schematic).into_iter().collect();
         ids.sort_unstable();
         self.reset_editor_interaction();
@@ -511,6 +524,11 @@ impl DesktopApp {
             }
             return true;
         }
+        let step = if ui.input(|i| i.modifiers.ctrl) {
+            0.
+        } else {
+            self.snap_step()
+        };
         if self.block_editor.gesture.is_none()
             && self.tool == Tool::Select
             && self.sch_filter.wires
@@ -538,7 +556,7 @@ impl DesktopApp {
                 action: Action::Move {
                     keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
                 },
-                anchor: view.native(at, self.grid),
+                anchor: view.native(at, step),
                 rotation: 0,
                 mirrored: false,
                 alternate_bend: false,
@@ -563,7 +581,7 @@ impl DesktopApp {
                 action: Action::Move {
                     keep: self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
                 },
-                anchor: view.native(at, self.grid),
+                anchor: view.native(at, step),
                 rotation: 0,
                 mirrored: false,
                 alternate_bend: false,
@@ -571,11 +589,11 @@ impl DesktopApp {
                 ids: self.selection.ids.clone(),
             });
         }
-        let step = self.snap_step();
         let Some(g) = &mut self.block_editor.gesture else {
             return false;
         };
-        if g.revision != self.revision
+        if !ui.input(|i| i.focused)
+            || g.revision != self.revision
             || response.secondary_clicked()
             || ui.input(|i| i.pointer.secondary_released())
             || (g.mouse_drag
@@ -617,7 +635,7 @@ impl DesktopApp {
         if !self.placement_paused && !ui.ctx().text_edit_focused() {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
                 g.mouse_drag = false;
-                self.pause_position = view.native(pointer, self.grid);
+                self.pause_position = view.native(pointer, step);
                 self.pause_properties();
                 return true;
             }
@@ -639,7 +657,7 @@ impl DesktopApp {
                 }
             });
         }
-        let mut destination = view.native(pointer, self.grid);
+        let mut destination = view.native(pointer, step);
         if let Some(grab) = g.power_grab {
             let pos = pointer + grab;
             destination = if self.preferences.wiring.electrical {
@@ -655,17 +673,11 @@ impl DesktopApp {
                 None
             }
             .unwrap_or_else(|| view.native(pos, step));
-            if ui.input(|i| i.modifiers.alt) {
-                net_labels::lock_axis(&mut destination, g.anchor, &mut g.axis);
-            } else {
-                g.axis = None;
-            }
-        } else if ui.input(|i| i.modifiers.alt) {
-            if destination.x.abs_diff(g.anchor.x) >= destination.y.abs_diff(g.anchor.y) {
-                destination.y = g.anchor.y;
-            } else {
-                destination.x = g.anchor.x;
-            }
+        }
+        if ui.input(|i| i.modifiers.alt) {
+            net_labels::lock_axis(&mut destination, g.anchor, &mut g.axis);
+        } else {
+            g.axis = None;
         }
         let t = Transform {
             anchor: g.anchor,
@@ -816,8 +828,10 @@ impl DesktopApp {
                 }
                 if let Some((t, prior)) = prior
                     && let Some(rev) = self.revision
+                    && let Some(state) = &self.state
                 {
-                    self.block_editor.previous = Some((rev, t, prior));
+                    self.block_editor.previous =
+                        Some((rev, t.after_cleanup(&prior, &state.schematic), prior));
                 }
                 if paste && let Some(state) = &self.state {
                     let mut ids: Vec<_> = sheet_ids(&state.schematic)
@@ -839,6 +853,27 @@ impl DesktopApp {
         true
     }
 }
+fn selection_delta([x, y]: &[String; 2], mils: bool) -> Option<Point> {
+    let delta = Point::new(schematic_length(x, mils)?, schematic_length(y, mils)?);
+    (delta != Point::default()).then_some(delta)
+}
+
+#[test]
+fn selection_offset_units_and_bounds() {
+    let delta = |x: &str, y: &str, mils| selection_delta(&[x.into(), y.into()], mils);
+    assert_eq!(
+        delta("2.54 mm", "-5mil", true),
+        Some(Point::new(1_000_000, -50_000))
+    );
+    assert_eq!(
+        delta("100", "-0.127mm", true),
+        delta("2.54", "-5 MIL", false)
+    );
+    for bad in ["0", "1cm", "1e5", "9223372036854775808"] {
+        assert!(delta(bad, "0", false).is_none());
+    }
+}
+
 fn sheet_ids(s: &eda_model::Schematic) -> HashSet<Id> {
     s.components
         .iter()

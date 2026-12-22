@@ -117,6 +117,9 @@ impl DesktopApp {
             let Some((id, position, corner)) = hit else {
                 return false;
             };
+            if !self.allows(id) || self.selection.rectangle.is_some() {
+                return false;
+            }
             if response.clicked()
                 && (ui.input(|i| i.modifiers.ctrl) || self.documents.hierarchy.navigate)
             {

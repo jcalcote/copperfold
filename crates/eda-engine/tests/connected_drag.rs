@@ -1011,3 +1011,170 @@ fn power_glyph_drag_rotates_around_its_anchor_and_retains_the_wire() {
         assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
     }
 }
+
+#[test]
+fn same_name_islands_cannot_be_joined_even_after_undo() {
+    let mut s = sheet();
+    let a = label(&mut s, p(0, 0));
+    label(&mut s, p(0, 4));
+    s.schematic.labels[1].name = s.schematic.labels[0].name.clone();
+    let w = wire(&mut s, p(0, 0), p(5, 0));
+    wire(&mut s, p(0, 4), p(5, 4));
+    assert_eq!(connectivity::compile(&s).len(), 1);
+    let mut e = Engine::new(s);
+    e.execute(e.revision(), drag(&[a, w], 1, 0)).unwrap();
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    let rev = e.revision();
+    let before = e.snapshot().clone();
+    let redo = e.redo_tip().unwrap();
+    assert!(matches!(
+        e.execute(rev, drag(&[w, a], 0, 4)),
+        Err(EngineError::ConnectivityChanged)
+    ));
+    assert_eq!(e.snapshot(), &before);
+    assert_eq!(e.revision(), rev);
+    assert_eq!(e.redo_tip(), Some(redo));
+    e.execute(
+        rev,
+        Command::Redo {
+            transaction_id: redo,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn zero_drag_skips_cleanup_and_invalid_rotation_is_atomic() {
+    let mut s = sheet();
+    let w = wire(&mut s, p(0, 0), p(4, 0));
+    s.schematic.wires[0].vertices.insert(1, p(1, 0));
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    e.execute(rev, drag(&[w], 0, 0)).unwrap();
+    assert_eq!(e.revision(), rev);
+    let mut command = drag(&[w], 1, 0);
+    if let Command::RepositionSchematicSelection { transform, .. } = &mut command {
+        transform.rotation = u16::MAX;
+    }
+    assert!(matches!(
+        e.execute(rev, command),
+        Err(EngineError::InvalidRotation)
+    ));
+    assert_eq!(e.snapshot(), &s);
+}
+
+#[test]
+fn free_label_beyond_record_seam_follows_collapsing_lead_in_both_directions() {
+    use eda_model::schematic::PortFacing::{Left, Right};
+    for reverse in [false, true] {
+        let mut s = sheet();
+        let a = port(&mut s, p(0, 0), Right);
+        port(&mut s, p(24, 8), Left);
+        let first = wire(&mut s, p(0, 0), p(8, 0));
+        wire(&mut s, p(8, 0), p(24, 8));
+        s.schematic.wires[1].vertices.insert(1, p(8, 8));
+        if reverse {
+            s.schematic.wires[1].vertices.reverse();
+        }
+        label(&mut s, p(8, 4));
+        let mut e = Engine::new(s);
+        e.execute(e.revision(), drag(&[a], 0, 8)).unwrap();
+        let sch = &e.snapshot().schematic;
+        assert_eq!(sch.wires.len(), 1);
+        assert_eq!(sch.wires[0].id, first);
+        assert_eq!(sch.wires[0].vertices, [p(0, 8), p(24, 8)]);
+        assert_eq!(sch.labels[0].position, p(8, 8));
+    }
+}
+
+#[test]
+fn crossing_ambiguity_changes_flag_effect_even_when_the_arms_join_elsewhere() {
+    use eda_model::schematic::{PowerPort, PowerStyle};
+    for dx in [1, -1] {
+        let mut s = sheet();
+        let wires = [
+            wire(&mut s, p(0, 0), p(10, 0)),
+            wire(&mut s, p(5, -5), p(5, 5)),
+            wire(&mut s, p(0, 0), p(0, -5)),
+            wire(&mut s, p(0, -5), p(5, -5)),
+        ];
+        let x = if dx > 0 { 4 } else { 5 };
+        let flag = label(&mut s, p(x, 0));
+        s.schematic.labels[0].power = Some(PowerPort {
+            mirrored: false,
+            hide_name: false,
+            style: PowerStyle::Flag,
+            caption_rotation: None,
+            caption_offset: None,
+            rotation: 0,
+        });
+        s.schematic.labels[0].name = "PWR_FLAG".into();
+        assert_eq!(
+            connectivity::ambiguous_crossing(&s, s.schematic.sheets[0].id, p(x, 0)),
+            dx < 0
+        );
+        for (ids, step) in [(&[flag][..], dx), (&wires[..], -dx)] {
+            let mut trial = s.clone();
+            let mut conflicts = HashSet::new();
+            assert!(matches!(
+                preview(
+                    &mut trial,
+                    ids,
+                    Transform {
+                        anchor: p(0, 0),
+                        destination: p(step, 0),
+                        rotation: 0
+                    },
+                    true,
+                    &mut conflicts
+                ),
+                Err(EngineError::ConnectivityChanged)
+            ));
+            assert!(conflicts.contains(&flag) && conflicts.contains(&wires[0]));
+            let mut e = Engine::new(s.clone());
+            let rev = e.revision();
+            assert!(matches!(
+                e.execute(rev, drag(ids, step, 0)),
+                Err(EngineError::ConnectivityChanged)
+            ));
+            assert_eq!(e.revision(), rev);
+            assert_eq!(e.snapshot(), &s);
+        }
+    }
+}
+
+#[test]
+fn exact_inverse_requires_every_surviving_member_after_wire_cleanup() {
+    let mut s = sheet();
+    let a = wire(&mut s, p(0, 0), p(3, 0));
+    let b = wire(&mut s, p(3, 0), p(9, 0));
+    let c = label(&mut s, p(0, 0));
+    for subset in [true, false] {
+        let mut e = Engine::new(s.clone());
+        let rev = e.revision();
+        e.execute(rev, drag(&[a, b, c], 0, 4)).unwrap();
+        let moved = e.snapshot();
+        assert_eq!(moved.schematic.wires.len(), 1);
+        let wire = moved.schematic.wires[0].id;
+        assert!(e.execute(rev, drag(&[wire, c], 0, -4)).is_err());
+        let tip = e.revision();
+        for ids in [vec![a, b, c], vec![wire, c, Id::new_v4()]] {
+            assert!(e.execute(tip, drag(&ids, 0, -4)).is_err());
+            assert_eq!(e.revision(), tip);
+        }
+        if subset {
+            e.execute(tip, drag(&[c], 0, -4)).unwrap();
+            assert_ne!(e.snapshot().schematic.wires, s.schematic.wires);
+        } else {
+            e.execute(tip, drag(&[c, wire], 0, -4)).unwrap();
+            assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
+            assert_eq!(e.snapshot().schematic.labels, s.schematic.labels);
+        }
+    }
+}

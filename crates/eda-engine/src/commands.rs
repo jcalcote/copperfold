@@ -1920,7 +1920,12 @@ impl Engine {
         let transaction_id = Id::new_v4();
         self.redo.clear();
         self.undo.push(HistoryItem {
-            drag: translation.map(|t| (t, objects.clone())),
+            drag: translation.map(|t| {
+                (
+                    t.after_cleanup(&self.state.schematic, &next.schematic),
+                    objects.clone(),
+                )
+            }),
             action: HistoryAction {
                 transaction_id,
                 origin,

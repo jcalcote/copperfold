@@ -144,6 +144,20 @@ use std::time::{Duration, Instant};
 const MM_PER_MIL: f32 = 0.0254;
 const NATIVE_PER_MM: f32 = 50_000_000.0 / 127.0;
 
+fn schematic_length(s: &str, mils: bool) -> Option<i64> {
+    let t = s.trim().to_ascii_lowercase();
+    let (number, unit) = if let Some(n) = t.strip_suffix("mil") {
+        (n, Unit::Mil)
+    } else if let Some(n) = t.strip_suffix("mm") {
+        (n, Unit::Millimeter)
+    } else {
+        (t.as_str(), if mils { Unit::Mil } else { Unit::Millimeter })
+    };
+    eda_model::units::parse_length(number, unit)
+        .ok()
+        .filter(|v| v.unsigned_abs() <= i64::MAX as u64 / 4)
+}
+
 fn grid_native_step(grid_mm: f32) -> i64 {
     ((f64::from(grid_mm) * f64::from(NATIVE_PER_MM)).round() as i64).max(1)
 }
@@ -540,6 +554,7 @@ pub struct DesktopApp {
     connected_tracks: bool,
     smart_component_snap: bool,
     drag_offset: Point,
+    drag_axis: Option<bool>,
     preview_rotation: u16,
     preview_mirrored: bool,
     drag_keep_connections: bool,
@@ -863,6 +878,7 @@ impl DesktopApp {
             connected_tracks: true,
             smart_component_snap: true,
             drag_offset: Point::new(0, 0),
+            drag_axis: None,
             preview_rotation: 0,
             preview_mirrored: false,
             drag_keep_connections: true,
@@ -4473,7 +4489,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
-    fn drag_position(&self, p: Point, axis: bool) -> Point {
+    fn drag_position(&mut self, p: Point, axis: bool) -> Point {
         let mut dest = Point::new(p.x + self.drag_offset.x, p.y + self.drag_offset.y);
         if axis
             && self.tab.is_schematic()
@@ -4484,11 +4500,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .find(|c| Some(c.id) == self.selection.single())
             })
         {
-            if dest.x.abs_diff(c.position.x) >= dest.y.abs_diff(c.position.y) {
-                dest.y = c.position.y;
-            } else {
-                dest.x = c.position.x;
-            }
+            net_labels::lock_axis(&mut dest, c.position, &mut self.drag_axis);
+        } else {
+            self.drag_axis = None;
         }
         dest
     }
@@ -4594,7 +4608,30 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.navigation.preview(&painter, &response);
             return;
         }
-        self.grid_override = ui.input(|i| i.modifiers.ctrl && i.modifiers.shift);
+        let component_pickup = self.tab.is_schematic()
+            && self.dragging
+            && self.wire_segment_drag.is_none()
+            && self.wire_vertex_drag.is_none();
+        let released_on_canvas = response.drag_stopped_by(egui::PointerButton::Primary)
+            && response
+                .interact_pointer_pos()
+                .is_some_and(|p| rect.contains(p));
+        if component_pickup
+            && ui.input(|i| {
+                !i.focused
+                    || i.pointer.secondary_pressed()
+                    || (!self.pcb_ui.click_to_place
+                        && !i.pointer.primary_down()
+                        && !released_on_canvas)
+            })
+        {
+            self.reset_editor_interaction();
+            self.status = "Canceled".into();
+        }
+        self.grid_override = ui.input(|i| {
+            i.modifiers.ctrl
+                && (i.modifiers.shift || component_pickup || self.next_drag_mode.is_some())
+        });
         let mut virtual_cursor = self.virtual_cursor(ui, &view);
         if self.tab == Tab::Pcb
             && self.dragging
@@ -4830,12 +4867,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
             self.paint_sheet(&painter, &state, &view, &self.selection);
-            if let Some(pointer) = response.hover_pos() {
+            if let Some(pointer) = virtual_cursor.or_else(|| response.hover_pos()) {
+                connection_hint(&painter, rect, pointer, &self.status);
                 if let Some(original) = &self.state {
                     self.block_editor
                         .paint_feedback(&painter, &view, original, &state, pointer);
                 }
-                connection_hint(&painter, rect, pointer, &self.status);
             }
             return;
         }
@@ -5330,6 +5367,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         );
                     }
                 }
+            }
+            if self.dragging
+                && self.wire_segment_drag.is_none()
+                && self.wire_vertex_drag.is_none()
+                && let Some(at) = slide_pointer
+            {
+                let hint = if rejected_drag.is_some() {
+                    "Blocked · try another position"
+                } else if self.drag_keep_connections {
+                    "Drag · connectivity OK"
+                } else {
+                    "Move · wires stay in place"
+                };
+                connection_hint(&painter, view.rect, at, hint);
             }
             if let Some((id, position, reason)) = rejected_drag
                 && let Some(component) =
@@ -6294,6 +6345,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             .iter()
                             .find(|c| Some(c.id) == self.selection.single())
                             .is_some_and(|c| c.mirrored);
+                        self.drag_axis = None;
                         self.drag_keep_connections = self.next_drag_mode.take().unwrap_or(
                             self.preferences.always_drag ^ ui.input(|i| i.modifiers.ctrl),
                         );
@@ -6304,7 +6356,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                         .into();
                     }
-                    let pointer = view.native(origin, self.grid);
+                    let pointer = if self.tab.is_schematic() {
+                        view.native(
+                            origin,
+                            if ui.input(|i| i.modifiers.ctrl) {
+                                0.
+                            } else {
+                                self.snap_step()
+                            },
+                        )
+                    } else {
+                        view.native(origin, self.grid)
+                    };
                     if self.tab == Tab::Pcb {
                         self.preview_mirrored = body.is_some_and(|c| c.bottom);
                         let pick = &mut self.pcb_ui.pickup;
@@ -6356,7 +6419,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     };
                     self.preview_rotation = c.rotation;
                     self.preview_mirrored = c.mirrored;
-                    self.drag_keep_connections = keep ^ ui.input(|i| i.modifiers.ctrl);
+                    self.drag_keep_connections = keep;
+                    self.drag_axis = None;
                     self.alternate_bend = false;
                     self.dragging = true;
                     self.pcb_ui.click_to_place = true;
@@ -7171,6 +7235,7 @@ impl DesktopApp {
         }
         if editor_shortcuts
             && self.tab.is_schematic()
+            && !egui::Popup::is_any_open(ui.ctx())
             && ui.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::G))
         {
             self.grid = self
@@ -7180,7 +7245,11 @@ impl DesktopApp {
             if !self.dragging && !self.block_editor.busy() {
                 self.commit_schematic_grid();
             }
-            self.status = format!("Snap grid {} mm", self.grid);
+            self.status = if self.preferences.wiring.mils {
+                format!("Snap grid {:.2} mil", self.grid / MM_PER_MIL)
+            } else {
+                format!("Snap grid {} mm", self.grid)
+            };
         }
         if editor_shortcuts
             && self.tool == Tool::Select
@@ -7328,6 +7397,7 @@ impl DesktopApp {
         }
         if (self.tab.is_schematic() || self.tab == Tab::Pcb)
             && !ui.ctx().egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ui.ctx())
         {
             let nudge = ui.input(|input| {
                 if !input.modifiers.ctrl {

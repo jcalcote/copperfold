@@ -1761,3 +1761,68 @@ fn partial_save_cannot_publish_duplicate_channel_references() {
         .generate(reopened.snapshot(), reopened.revision(), &dir)
         .unwrap();
 }
+
+#[test]
+fn moving_sheet_symbol_with_selected_entries_translates_once() {
+    use eda_engine::schematic_selection::Transform;
+    use eda_model::Point;
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let original = load_project(&src).unwrap();
+    let mut e = Engine::new(original.clone());
+    let sym = &original.schematic.sheets[0].symbols[0];
+    let child = original
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.id == sym.child)
+        .unwrap();
+    assert!(sym.entries.len() >= 2);
+    let ids: Vec<_> = std::iter::once(sym.id)
+        .chain(sym.entries.iter().map(|t| t.id))
+        .collect();
+    let move_by = |object_ids, rotation, dx| Command::RepositionSchematicSelection {
+        object_ids,
+        transform: Transform {
+            anchor: Point::default(),
+            destination: Point::new(dx, 0),
+            rotation,
+        },
+        keep_connections: true,
+    };
+    let rev = e.revision();
+    for cmd in [
+        move_by(ids.clone(), 90, 0),
+        move_by(vec![sym.id, child.ports[0].id], 0, 1),
+        move_by(vec![sym.id, Id::new_v4()], 0, 1),
+    ] {
+        assert!(e.execute(rev, cmd).is_err());
+        assert_eq!(e.snapshot(), &original);
+    }
+    let delta = 200_003;
+    let result = run(&mut e, move_by(ids.clone(), 0, delta));
+    let moved = &e.snapshot().schematic.sheets[0].symbols[0];
+    for (entry, old) in moved.entries.iter().zip(&sym.entries) {
+        assert_eq!(
+            entry.position,
+            Point::new(old.position.x + delta, old.position.y)
+        );
+        assert_eq!(
+            result
+                .changed_object_ids
+                .iter()
+                .filter(|id| **id == entry.id)
+                .count(),
+            1
+        );
+    }
+    assert_eq!(
+        e.snapshot().schematic.sheets[1..],
+        original.schematic.sheets[1..]
+    );
+    assert_eq!(e.snapshot().schematic.bindings, original.schematic.bindings);
+    run(&mut e, move_by(ids.into_iter().rev().collect(), 0, -delta));
+    let mut restored = e.snapshot().schematic.clone();
+    restored.revision = original.schematic.revision;
+    assert_eq!(restored, original.schematic);
+}

@@ -669,6 +669,17 @@ impl DesktopApp {
                     self.selection.captions.clear();
                     self.selection.ids = ids;
                 }
+                // Entry handles are editable individually. When the whole symbol
+                // is enclosed, keep only its owner in the group.
+                if self.tab.is_schematic() {
+                    for symbol in state.schematic.sheets.iter().flat_map(|p| &p.symbols) {
+                        if self.selection.contains(symbol.id) {
+                            self.selection
+                                .ids
+                                .retain(|id| !symbol.entries.iter().any(|e| e.id == *id));
+                        }
+                    }
+                }
                 self.status = self.selection.selected_count();
             }
         }
