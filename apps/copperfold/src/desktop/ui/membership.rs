@@ -5,6 +5,7 @@ use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Panel {
+    pub(super) activated_design: bool,
     review: Option<Review>,
     pub free_drop: Option<Id>,
     drop: Option<Drag>,

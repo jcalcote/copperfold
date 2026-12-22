@@ -6973,6 +6973,7 @@ impl DesktopApp {
             && !self.zoom_open
             && self.similar.seed.is_none()
             && !ui.ctx().text_edit_focused()
+            && !self.free.docks.has_keyboard_focus()
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
         {
@@ -7885,9 +7886,13 @@ impl Camera {
         self.center -= delta * Vec2::new(1., self.vertical) / self.scale;
     }
     fn zoom_at(&mut self, rect: Rect, pointer: Pos2, factor: f32) {
+        let scale = (self.scale * factor).clamp(0.00005, 4000.0);
+        if self.scale == scale {
+            return;
+        }
         let before =
             self.center + (pointer - rect.center()) * Vec2::new(1., self.vertical) / self.scale;
-        self.scale = (self.scale * factor).clamp(0.00005, 4000.0);
+        self.scale = scale;
         self.center =
             before - (pointer - rect.center()) * Vec2::new(1., self.vertical) / self.scale;
     }

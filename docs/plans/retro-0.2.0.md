@@ -11,7 +11,7 @@ Compare d6f1e5f → 60d24fd with current main from 4e177a7. Work serially on dis
 | Q03 | 9185c74. W03-03. Reuse and edit an explicit channel, physical identity, navigation, ECO, assembly and schematic_place_sheet_instance. Review DC-009, DC-025 and DC-055 against tagged tasks. | Accepted locally |
 | Q04 | a55502d. Editable pours, zone transfer, repour, DRC, CAM groups, import-kicad-pours and pcb_set_polygons. | Accepted locally |
 | Q05 | c4605e3, 8c18a12. Mask, stencil, tenting, plated slots, clipped silk, drill and actual output comparison including import-kicad-masks. | Accepted locally |
-| Q06 | 20a25bd, f99d9ca. PCB fine zoom and both editors' Page keys and modifiers, pointer anchoring. Recheck R03 navigation. | After Q05 |
+| Q06 | 20a25bd, f99d9ca. PCB fine zoom and both editors' Page keys and modifiers, pointer anchoring. Recheck R03 navigation. | Accepted locally |
 | Q07 | e8e74b0. Dashboard, models, source limits, solver mapping and results, simulation_parts, simulation_fit_diode and simulation_run. | After Q06 |
 | Q08 | 98c3906. Probe editing, navigation, annotations, F9 and packaged ngspice. | After Q07 |
 | Q09 | 20560f9, 60d24fd, README and release diff. Offline walkthrough, upgrade, smoke checks and platform limitations. Reconcile Windows warning, package, community link and announcement workflow without publishing. | After Q08 |
@@ -35,3 +35,7 @@ Baseline 72d02d8. [Contract](../specs/retro-q04-pours.md) · LAY-005. Design acc
 ## Q05 · Fabrication films and drills
 
 Baseline 6e69c64. [Contract](../specs/retro-q05-fabrication.md) · MFG-005. Design approved at cee6eea7. [Evidence](../verification/retro-q05-fabrication.md). Accepted 7ac72776 after independent retest. Continue to Q06.
+
+## Q06 · Page-key zoom while editing
+
+Baseline 55432f0. [Contract](../specs/retro-q06-zoom.md) · ENV-003. Design approved at c823ad32. [Evidence](../verification/retro-q06-zoom.md). Accepted c89d3e0d after independent retest. Continue to Q07.

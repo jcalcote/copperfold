@@ -311,6 +311,9 @@ impl DesktopApp {
         }
         if old != *camera {
             history.remember(old, true);
+            if old.scale != camera.scale {
+                history.reset_fine();
+            }
         }
         let view = View {
             rect,

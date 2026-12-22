@@ -524,6 +524,9 @@ impl DesktopApp {
     }
     pub(super) fn activate_row(&mut self, v: EditorView) {
         if self.activate(v) {
+            if matches!(v, Document(t) if t.is_design()) {
+                self.documents.nav.panel.activated_design = true;
+            }
             self.show_owner();
         }
     }

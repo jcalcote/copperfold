@@ -4,7 +4,7 @@ use egui::{Key, PointerButton};
 
 #[derive(Default)]
 pub(super) struct ZoomHistory {
-    views: Vec<Camera>,
+    views: Vec<(Camera, i32)>,
     last_motion: Option<Instant>,
     anchor: Option<Vec2>,
     fine_steps: i32,
@@ -16,43 +16,50 @@ impl ZoomHistory {
             || self
                 .last_motion
                 .is_none_or(|t| t.elapsed() > Duration::from_millis(350)))
-            && self.views.last() != Some(&camera)
+            && self.views.last() != Some(&(camera, self.fine_steps))
         {
             if self.views.len() == 32 {
                 self.views.remove(0);
             }
-            self.views.push(camera);
+            self.views.push((camera, self.fine_steps));
         }
         self.last_motion = continuous.then(Instant::now);
     }
     pub(super) fn pop(&mut self) -> Option<Camera> {
         self.last_motion = None;
-        self.views.pop()
+        let (camera, depth) = self.views.pop()?;
+        self.fine_steps = depth;
+        Some(camera)
     }
     pub(super) fn pointer(&mut self, rect: Rect, p: Pos2) {
         self.anchor = Some((p - rect.center()) / rect.size().max(Vec2::splat(1.)));
     }
-    fn fine(&mut self, up: bool) -> f32 {
-        if !up {
-            self.fine_steps = (self.fine_steps - 1).max(-50);
-        }
-        let ratio = 1. + 0.05 * 0.96_f32.powi(self.fine_steps);
-        if up {
-            self.fine_steps = (self.fine_steps + 1).min(50);
-            ratio
-        } else {
-            ratio.recip()
-        }
+    pub(super) fn reset_fine(&mut self) {
+        self.fine_steps = 0;
     }
+}
+
+// Compute the candidate depth without advancing it until a scale change succeeds.
+fn fine_step(depth: i32, up: bool) -> (f32, i32) {
+    let next = (depth + if up { 1 } else { -1 }).clamp(-50, 50);
+    let ratio = 1. + 0.05 * 0.96_f32.powi(depth.min(next));
+    (if up { ratio } else { ratio.recip() }, next)
 }
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pages: Vec<PageZoom>,
     home: bool,
     absolute: Option<f32>,
     value: Option<String>,
     region: Option<Region>,
     drag: Option<Drag>,
+}
+enum PageZoom {
+    Pointer(Pos2),
+    FitObjects,
+    Absolute,
+    Relative { up: bool, fine: bool },
 }
 struct Drag {
     anchor: Pos2,
@@ -157,7 +164,11 @@ impl Navigation {
                             }
                             let delta = pos - d.last;
                             if d.zoom {
+                                let scale = camera.scale;
                                 camera.zoom_at(rect, d.anchor, drag_zoom_factor(delta.y));
+                                if camera.scale != scale {
+                                    history.reset_fine();
+                                }
                             } else {
                                 camera.pan(delta);
                             }
@@ -336,7 +347,16 @@ impl DesktopApp {
 
     pub(super) fn page_zoom_keys(&mut self, ui: &egui::Ui) {
         ui.input_mut(|input| {
+            if !input.key_pressed(Key::PageUp) && !input.key_pressed(Key::PageDown) {
+                return;
+            }
             input.events.retain(|event| {
+                if let egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } =
+                    event
+                {
+                    self.navigation.pages.push(PageZoom::Pointer(*pos));
+                    return true;
+                }
                 let egui::Event::Key {
                     key: key @ (Key::PageUp | Key::PageDown),
                     pressed: true,
@@ -350,24 +370,22 @@ impl DesktopApp {
                     return true;
                 }
                 let up = *key == Key::PageUp;
-                if modifiers.ctrl && !modifiers.shift && (!up || self.tab == Tab::Pcb) {
+                let action = if modifiers.ctrl && !modifiers.shift && (!up || self.tab == Tab::Pcb)
+                {
                     if up {
-                        self.navigation.absolute = Some(4.);
+                        PageZoom::Absolute
                     } else {
-                        self.fit_view = Some(FitTarget::Objects);
+                        PageZoom::FitObjects
                     }
-                    self.zoom_request = None;
                 } else if !modifiers.ctrl && !modifiers.command {
-                    let ratio = if modifiers.shift && self.tab == Tab::Pcb {
-                        self.zoom_history[1].fine(up)
-                    } else {
-                        let step = if modifiers.shift { 1.05 } else { 1.5 };
-                        if up { step } else { 1. / step }
-                    };
-                    self.zoom_request = Some(self.zoom_request.unwrap_or(1.) * ratio);
+                    PageZoom::Relative {
+                        up,
+                        fine: modifiers.shift,
+                    }
                 } else {
                     return true;
-                }
+                };
+                self.navigation.pages.push(action);
                 false
             })
         });
@@ -415,6 +433,14 @@ impl DesktopApp {
             && !nav.home
             && nav.absolute.is_none()
             && nav.region.is_none();
+        let object_bounds = || {
+            if pcb {
+                bounds(state, self.tab)
+            } else {
+                schematic_object_bounds(state).unwrap_or_else(|| bounds(state, self.tab))
+            }
+        };
+        let mut reset_fine = false;
         if let Some(target) = self.fit_view.take() {
             let extents = match target {
                 FitTarget::Filtered => self
@@ -424,9 +450,7 @@ impl DesktopApp {
                     .and_then(|f| self.selection.bounds_for(self.tab, self.revision, &f.ids)),
                 FitTarget::Selected => self.selection.visible_bounds(self.tab, self.revision),
                 FitTarget::Board => outline_bounds(&state.pcb.board.outline),
-                FitTarget::Objects if !pcb => {
-                    schematic_object_bounds(state).or_else(|| Some(bounds(state, self.tab)))
-                }
+                FitTarget::Objects => Some(object_bounds()),
                 _ => Some(bounds(state, self.tab)),
             };
             if extents.is_none()
@@ -441,6 +465,7 @@ impl DesktopApp {
                 self.fit_view = Some(target);
             }
             if let Some(extents) = extents {
+                reset_fine = true;
                 *camera = Camera::fit(rect, extents);
                 camera.vertical = old.vertical;
             }
@@ -491,6 +516,7 @@ impl DesktopApp {
             {
                 if let Some(area) = region.area(pos) {
                     if area.width() > 2. && area.height() > 2. {
+                        reset_fine = true;
                         camera.center = View {
                             rect,
                             camera: *camera,
@@ -509,6 +535,7 @@ impl DesktopApp {
         if !active {
             nav.drag = None;
         }
+        let previous_anchor = history.anchor;
         if let Some(p) = pointer
             && active
             && !region
@@ -554,6 +581,7 @@ impl DesktopApp {
             .world_mm(anchor);
         }
         if let Some(value) = nav.absolute.take() {
+            reset_fine = true;
             let factor = value * Camera::fit(rect, bounds(state, self.tab)).scale / camera.scale;
             camera.zoom_at(rect, anchor, factor);
         }
@@ -562,6 +590,75 @@ impl DesktopApp {
         }
         if !restoring && !dragging && old != *camera {
             history.remember(old, continuous);
+        }
+        if reset_fine || (!restoring && old.scale != camera.scale) {
+            history.reset_fine();
+        }
+
+        // A frame may contain several presses, even opposing steps at a clamp.
+        // Treat each as a separate navigation command, including for Zoom Last.
+        let mut document_fit = None;
+        let mut objects_fit = None;
+        // hover_pos is the final position of this frame. Start from the previous
+        // canvas point and replay moves without consuming them from other tools.
+        if nav
+            .pages
+            .iter()
+            .any(|action| matches!(action, PageZoom::Pointer(_)))
+        {
+            history.anchor = previous_anchor;
+        }
+        for action in nav.pages.drain(..) {
+            let anchor = rect.center() + history.anchor.unwrap_or_default() * rect.size();
+            let before = *camera;
+            let depth = history.fine_steps;
+            let mut next_depth = 0;
+            match action {
+                PageZoom::Pointer(pos) => {
+                    let local = ui
+                        .ctx()
+                        .layer_transform_from_global(r.layer_id)
+                        .map_or(pos, |t| t * pos);
+                    if active
+                        && !region
+                        && !dragging
+                        && r.interact_rect.contains(local)
+                        && !self.free.docks.covers(pos)
+                        && ui.ctx().layer_id_at(pos) == Some(r.layer_id)
+                    {
+                        history.pointer(rect, local);
+                    }
+                    continue;
+                }
+                PageZoom::FitObjects => {
+                    *camera =
+                        *objects_fit.get_or_insert_with(|| Camera::fit(rect, object_bounds()));
+                    camera.vertical = before.vertical;
+                }
+                PageZoom::Absolute => {
+                    let fit = document_fit
+                        .get_or_insert_with(|| Camera::fit(rect, bounds(state, self.tab)));
+                    camera.zoom_at(rect, anchor, 4. * fit.scale / camera.scale);
+                }
+                PageZoom::Relative { up, fine } => {
+                    let ratio = if fine && pcb {
+                        let (ratio, next) = fine_step(depth, up);
+                        next_depth = next;
+                        ratio
+                    } else {
+                        let step: f32 = if fine { 1.05 } else { 1.5 };
+                        if up { step } else { step.recip() }
+                    };
+                    camera.zoom_at(rect, anchor, ratio);
+                    if camera.scale == before.scale {
+                        continue;
+                    }
+                }
+            }
+            if before != *camera || next_depth != depth {
+                history.remember(before, false);
+                history.fine_steps = next_depth;
+            }
         }
         (
             View {
@@ -913,10 +1010,17 @@ mod tests {
     #[test]
     fn region_fine_and_history_limits() {
         let mut history = ZoomHistory::default();
-        let a = history.fine(true);
-        let b = history.fine(true);
+        let (a, depth) = fine_step(0, true);
+        let (b, depth) = fine_step(depth, true);
         assert!(a > b && b > 1.);
-        assert!(history.fine(false) > history.fine(false));
+        assert_eq!(fine_step(depth, false), (b.recip(), 1));
+        assert_eq!(fine_step(1, false), (a.recip(), 0));
+        assert_eq!(fine_step(0, false), ((1. + 0.05 / 0.96_f32).recip(), -1));
+        assert_eq!(fine_step(50, true), (1. + 0.05 * 0.96_f32.powi(50), 50));
+        assert_eq!(
+            fine_step(-50, false),
+            ((1. + 0.05 * 0.96_f32.powi(-50)).recip(), -50)
+        );
         let r = Region {
             centered: true,
             start: Some(Pos2::new(100., 80.)),
@@ -935,7 +1039,7 @@ mod tests {
             );
         }
         assert_eq!(history.views.len(), 32);
-        assert_eq!(history.views[0].scale, 9.);
+        assert_eq!(history.views[0].0.scale, 9.);
     }
     #[test]
     fn chord_owns_both_releases_and_one_history_item_per_drag() {
@@ -987,6 +1091,130 @@ mod tests {
         assert_eq!(frame(vec![Event::PointerMoved(p)]).2, 2);
         assert_eq!(frame(vec![Event::PointerMoved(q)]).2, 2);
     }
+    #[test]
+    fn page_presses_follow_interleaved_moves_and_keep_last_canvas_point_on_leave() {
+        use egui::Event::{PointerGone, PointerMoved};
+        let (_dir, mut app) = routed();
+        let ctx = egui::Context::default();
+        let a = Pos2::new(650., 420.);
+        let b = Pos2::new(925., 420.);
+        for tab in [Tab::Pcb, Tab::Schematic] {
+            app.select_tab(tab);
+            let camera = |app: &DesktopApp| {
+                if tab == Tab::Pcb {
+                    app.pcb_camera.unwrap()
+                } else {
+                    app.schematic_camera.unwrap()
+                }
+            };
+            let mut sequence = |batched: bool| {
+                app.fit_view = Some(FitTarget::Objects);
+                canvas_frame(&ctx, &mut app, vec![PointerMoved(a)]);
+                let initial = camera(&app);
+                let events = vec![
+                    key(Key::PageUp),
+                    PointerMoved(b),
+                    PointerMoved(Pos2::new(1200., 420.)),
+                    PointerGone,
+                    key(Key::PageDown),
+                ];
+                if batched {
+                    canvas_frame(&ctx, &mut app, events);
+                } else {
+                    for event in events {
+                        canvas_frame(&ctx, &mut app, vec![event]);
+                    }
+                }
+                let final_view = camera(&app);
+                assert!(
+                    ((initial.center.x - final_view.center.x) * initial.scale - (b.x - a.x) / 3.)
+                        .abs()
+                        < 1e-3
+                );
+                canvas_frame(&ctx, &mut app, vec![key(Key::PageUp)]);
+                (final_view, camera(&app))
+            };
+            assert!(sequence(false) == sequence(true));
+        }
+    }
+
+    #[test]
+    fn projects_owns_page_until_a_design_row_opens() {
+        let (_dir, mut app) = routed();
+        let ctx = egui::Context::default();
+        let panels = |app: &mut DesktopApp| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                    ..Default::default()
+                },
+                |ui| app.panel_frame(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        for tab in [Tab::Pcb, Tab::Schematic] {
+            app.reveal(PanelTab::Projects);
+            panels(&mut app);
+            assert!(app.free.docks.has_keyboard_focus());
+            canvas_frame(&ctx, &mut app, vec![]);
+            let before = (app.schematic_camera, app.pcb_camera);
+            canvas_frame(&ctx, &mut app, vec![key(Key::PageUp)]);
+            assert!(before == (app.schematic_camera, app.pcb_camera));
+            app.activate_row(EditorView::Document(tab));
+            panels(&mut app);
+            assert!(!app.free.docks.has_keyboard_focus());
+            canvas_frame(&ctx, &mut app, vec![]);
+            let before = (app.schematic_camera, app.pcb_camera);
+            canvas_frame(&ctx, &mut app, vec![key(Key::PageUp)]);
+            assert!(before != (app.schematic_camera, app.pcb_camera));
+        }
+    }
+
+    #[test]
+    fn page_sequence_preserves_anchor_depth_and_history_across_tabs() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Pcb);
+        let revision = app.revision;
+        let ctx = egui::Context::default();
+        let at = Pos2::new(680., 300.);
+        canvas_frame(&ctx, &mut app, vec![]);
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        let initial = app.pcb_camera.unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.));
+        let world = |camera| View { rect, camera }.world_mm(at);
+        let mut fine = key(Key::PageUp);
+        if let egui::Event::Key { modifiers, .. } = &mut fine {
+            *modifiers = Modifiers::SHIFT;
+        }
+        canvas_frame(
+            &ctx,
+            &mut app,
+            vec![
+                fine.clone(),
+                fine.clone(),
+                egui::Event::ModifiersChanged(Modifiers::NONE),
+            ],
+        );
+        let second = app.pcb_camera.unwrap();
+        assert!((second.scale / initial.scale - 1.05 * 1.048).abs() < 1e-5);
+        assert!((world(second) - world(initial)).length() < 1e-4);
+        app.restore_view = true;
+        canvas_frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.zoom_history[1].fine_steps, 1);
+        app.select_tab(Tab::Schematic);
+        canvas_frame(&ctx, &mut app, vec![fine.clone()]);
+        app.select_tab(Tab::Pcb);
+        canvas_frame(&ctx, &mut app, vec![egui::Event::PointerGone, fine.clone()]);
+        assert!(app.pcb_camera.unwrap() == second);
+        canvas_frame(&ctx, &mut app, vec![key(Key::PageDown), fine.clone()]);
+        assert!((app.pcb_camera.unwrap().scale / second.scale - 1.05 / 1.5).abs() < 1e-5);
+        app.fit_view = Some(FitTarget::Objects);
+        canvas_frame(&ctx, &mut app, vec![fine]);
+        assert!((app.pcb_camera.unwrap().scale / initial.scale - 1.05).abs() < 1e-5);
+        assert_eq!(app.revision, revision);
+    }
+
     #[test]
     fn page_keys_zoom_both_editors_using_each_press_modifiers() {
         let dir = tempfile::tempdir().unwrap();
@@ -1051,6 +1279,36 @@ mod tests {
             assert!(
                 (frame(&mut app, &[(Key::PageDown, Modifiers::CTRL)]) / base - 1.).abs() < 1e-5
             );
+            for mods in [
+                Modifiers::ALT,
+                Modifiers::CTRL | Modifiers::SHIFT,
+                Modifiers::MAC_CMD,
+            ] {
+                assert!((frame(&mut app, &[(Key::PageUp, mods)]) / base - 1.).abs() < 1e-5);
+            }
+        }
+        let fit = (Key::PageDown, Modifiers::CTRL);
+        let absolute = (Key::PageUp, Modifiers::CTRL);
+        let base = frame(&mut app, &[fit]);
+        assert!((frame(&mut app, &[fit, absolute]) / base - 4.).abs() < 1e-5);
+        assert!((frame(&mut app, &[absolute, fit]) / base - 1.).abs() < 1e-5);
+        for (outward, inward, limit, reverse) in [
+            (Key::PageUp, Key::PageDown, 4000., 1. / 1.5),
+            (Key::PageDown, Key::PageUp, 0.00005, 1.5),
+        ] {
+            let repeat = [(outward, Modifiers::NONE); 300];
+            assert_eq!(frame(&mut app, &repeat), limit);
+            let clamped = app.pcb_camera.unwrap();
+            assert!(clamped.center.is_finite());
+            frame(&mut app, &[(outward, Modifiers::SHIFT); 8]);
+            assert!(app.pcb_camera.unwrap() == clamped);
+            assert_eq!(app.zoom_history[1].fine_steps, 0);
+            let scale = frame(
+                &mut app,
+                &[(outward, Modifiers::NONE), (inward, Modifiers::NONE)],
+            );
+            assert!((scale / limit - reverse).abs() < 1e-5);
+            assert!(app.pcb_camera.unwrap().center.is_finite());
         }
     }
 }

@@ -245,6 +245,9 @@ impl DockState {
         self.drag = None;
         self.pending = None;
     }
+    pub(super) fn has_keyboard_focus(&self) -> bool {
+        self.focused && !self.full && self.last.is_some_and(|t| self.showing(t))
+    }
     pub fn owns_refresh(&self, viewport: egui::ViewportId) -> bool {
         let i = self.layout.index(Storage);
         let host = &self.layout.hosts[i];
@@ -502,6 +505,15 @@ impl DesktopApp {
                 self.free.windows.destination(),
                 egui::ViewportCommand::Focus,
             )
+        }
+        // Projects draws with the dock state temporarily moved out of the app.
+        // Release panel ownership after the row finishes handling the click.
+        let mut activated = std::mem::take(&mut self.documents.nav.panel.activated_design);
+        for owner in self.group.parked.values_mut() {
+            activated |= std::mem::take(&mut owner.documents.nav.panel.activated_design);
+        }
+        if activated && docks.last == Some(Projects) {
+            docks.document(ui.ctx());
         }
         if !docks.focused || docks.last != Some(Projects) {
             self.documents.nav.panel.set_focus(false)

@@ -2144,3 +2144,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux fixture checks](../verification/retro-q05-fabrication.md) include registered overlays, routed and individually tented vias, slivers, two-sided edge and cutout clipping, slot endpoints, mask and paste geometry, identical direct and job output and failed publication recovery.
 - Interaction. [Public references and differences](retro-q05-fabrication.md). X11 Mounting Holes, face toggles and Undo, interactive layer changes and Properties, File → Fabrication Outputs with occupied-folder retry, double-click setup and F9. CLI transfer only. No alternate entry or non-Linux claim. See [DC-079 and DC-128–130](../plans/deferred-capabilities.md).
+
+### Q06 · ENV-003 page navigation during editing · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-q06-zoom.md). Reconnected J1 and F1 independently in both editors with stationary pointer after zoom. Clean ERC and DRC on respective copies. Navigation alone left project revision unchanged. Imported four-layer Dual and child sheet retained anchors and reversible steps.
+- Interaction. [Reference and engineering choices](retro-q06-zoom.md). X11 Projects activation, View commands, plain and Shift Page presses, Ctrl+PgDn, wheel, right drag, Zoom Last, component overshoot and wire and route completion and cancellation. Physical input, other desktop systems and untested alternatives remain unverified.
