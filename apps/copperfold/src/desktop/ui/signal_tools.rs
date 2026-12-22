@@ -16,10 +16,83 @@ pub(super) enum Page {
 }
 use Page::*;
 type Alternatives = Result<Vec<signals::Suggestion>, String>;
+#[derive(Clone, Copy)]
+enum Navigation {
+    Close,
+    Open(usize, SwapTarget),
+}
+
+/// Remember the exact occurrence across shared symbols and multipart packages.
+#[derive(Clone, Copy, Default)]
+struct SwapTarget {
+    symbol: Id,
+    occurrence: Id,
+    board: Id,
+}
+impl SwapTarget {
+    fn resolve(s: &ProjectState, tab: usize, id: Id) -> Self {
+        let mut target = Self::default();
+        match tab {
+            1 => target.symbol = id,
+            2 => target.occurrence = id,
+            3 | 4 => target.board = id,
+            _ => return target,
+        }
+        let physical = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.id == target.board)
+            .map(|c| c.source_component_id);
+        let mut occurrences = s.schematic.components.iter().filter(|c| match tab {
+            1 => c.symbol_id == id,
+            2 => c.id == id,
+            _ => Some(c.physical_id()) == physical,
+        });
+        if let Some(c) = occurrences.next()
+            && occurrences.next().is_none()
+        {
+            target.occurrence = c.id;
+            target.symbol = c.symbol_id;
+            if target.board.is_nil() {
+                let mut boards = s
+                    .pcb
+                    .components
+                    .iter()
+                    .filter(|b| b.source_component_id == c.physical_id());
+                if let Some(board) = boards.next()
+                    && boards.next().is_none()
+                {
+                    target.board = board.id;
+                }
+            }
+        }
+        target
+    }
+    fn id(self, tab: usize) -> Id {
+        match tab {
+            1 => self.symbol,
+            2 => self.occurrence,
+            3 | 4 => self.board,
+            _ => Id::nil(),
+        }
+    }
+}
 #[derive(Default)]
 struct SwapEditor {
     tab: usize,
+    loaded: bool,
+    baseline: Option<serde_json::Value>,
+    dirty: bool,
+    pending: Option<Navigation>,
+    pins: std::collections::HashSet<Id>,
+    group_name: String,
+    focus_name: bool,
+    rename: Option<(&'static str, String)>,
+    selection: Id,
+    directives_only: bool,
     target: Id,
+    linked: SwapTarget,
     data: eda_model::signals::SwapGroups,
     inherit: bool,
     enabled: bool,
@@ -28,26 +101,299 @@ struct SwapEditor {
     selected: usize,
 }
 impl SwapEditor {
+    // Guard recovery against a replacement symbol or an edited declaration.
+    fn target_snapshot(&self, s: &ProjectState) -> Option<serde_json::Value> {
+        let component = match self.tab {
+            1 => None,
+            2 => Some(
+                s.schematic
+                    .components
+                    .iter()
+                    .find(|c| c.id == self.target)?,
+            ),
+            3 => {
+                return serde_json::to_value(
+                    s.pcb.components.iter().find(|c| c.id == self.target)?,
+                )
+                .ok();
+            }
+            _ => return None,
+        };
+        let symbol = component.map_or(self.target, |c| c.symbol_id);
+        let sym = s.symbols.symbols.iter().find(|v| v.id == symbol)?;
+        serde_json::to_value((component, sym, s.symbols.swap_groups.get(&symbol))).ok()
+    }
+    fn navigate(&mut self, tab: usize, linked: SwapTarget) {
+        if self.dirty {
+            self.pending = Some(Navigation::Open(tab, linked));
+        } else {
+            *self = Self {
+                tab,
+                target: linked.id(tab),
+                linked,
+                selection: linked.occurrence,
+                ..Default::default()
+            };
+        }
+    }
+    fn component_list(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        ui.collapsing(
+            "Components · Designator / Library / Footprint / Grouped pins / Total",
+            |ui| {
+                let mut open = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("swap_parts")
+                    .max_height(125.)
+                    .show(ui, |ui| {
+                        for c in &s.schematic.components {
+                            let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == c.symbol_id)
+                            else {
+                                continue;
+                            };
+                            let fp = s
+                                .footprints
+                                .footprints
+                                .iter()
+                                .find(|v| Some(v.id) == c.footprint_id)
+                                .map_or("—", |v| v.name.as_str());
+                            let count = signals::groups(s, c).map_or(0, |g| {
+                                sym.pins
+                                    .iter()
+                                    .filter(|p| {
+                                        g.pins.get(&p.id).is_some_and(|v| *v != Default::default())
+                                    })
+                                    .count()
+                            });
+                            let label = format!(
+                                "{} · {} · {} · {} / {}",
+                                sym.part_designator(&c.designator),
+                                sym.name,
+                                fp,
+                                count,
+                                sym.pins.len()
+                            );
+                            let row = ui.selectable_label(self.selection == c.id, label);
+                            if row.clicked() {
+                                self.selection = c.id;
+                            }
+                            if row.double_clicked() {
+                                open = Some(c.id);
+                            }
+                        }
+                    });
+                if ui
+                    .add_enabled(
+                        !self.selection.is_nil(),
+                        egui::Button::new("Configure Component"),
+                    )
+                    .clicked()
+                {
+                    open = Some(self.selection);
+                }
+                if let Some(id) = open
+                    && (self.tab != 2 || self.target != id)
+                {
+                    self.navigate(2, SwapTarget::resolve(s, 2, id));
+                }
+            },
+        );
+    }
+    fn pin_grid(&mut self, ui: &mut egui::Ui, sym: &eda_model::Symbol) {
+        let unit = sym.unit.is_some();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.directives_only, "Directives only");
+            ui.label(format!("{} selected", self.pins.len()));
+            ui.label("Group");
+            let input =
+                ui.add(egui::TextEdit::singleline(&mut self.group_name).desired_width(100.));
+            if std::mem::take(&mut self.focus_name) {
+                input.request_focus();
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input.id) {
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::default(),
+                            egui::text::CCursor::new(self.group_name.chars().count()),
+                        )));
+                    state.store(ui.ctx(), input.id);
+                }
+            }
+            if ui.button("Clear selection").clicked() {
+                self.pins.clear();
+            }
+        });
+        ui.small("Select pin numbers, then right-click to add or remove. Double-click a group to rename it.");
+        if let Some((kind, old)) = self.rename.clone() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Rename {kind} group {old} to {}", self.group_name));
+                if ui
+                    .add_enabled(
+                        !self.group_name.trim().is_empty(),
+                        egui::Button::new("Rename group"),
+                    )
+                    .clicked()
+                {
+                    if kind == "part" {
+                        self.data.part.clone_from(&self.group_name);
+                    } else {
+                        for v in self.data.pins.values_mut() {
+                            let field = if kind == "pin" {
+                                &mut v.pin
+                            } else {
+                                &mut v.pair
+                            };
+                            if *field == old {
+                                field.clone_from(&self.group_name);
+                            }
+                        }
+                    }
+                    self.rename = None;
+                }
+                if ui.button("Dismiss").clicked() {
+                    self.rename = None;
+                }
+            });
+        }
+        let mut assign = None;
+        let mut rename = None;
+        egui::Grid::new(("swap_attributes", sym.id))
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Pin");
+                ui.strong("Name");
+                ui.strong("Type");
+                if unit {
+                    ui.strong("Sequence ID");
+                    ui.strong("Part group");
+                } else {
+                    ui.strong("Pin group");
+                    ui.strong("Pair group");
+                }
+                ui.end_row();
+                for p in &sym.pins {
+                    let entry = self.data.pins.entry(p.id).or_default();
+                    if self.directives_only && *entry == Default::default() {
+                        continue;
+                    }
+                    let available =
+                        unit || !(p.hidden || p.shared || !p.additional_pad_numbers.is_empty());
+                    let row = ui.add_enabled(
+                        available,
+                        egui::Button::selectable(self.pins.contains(&p.id), &p.number),
+                    );
+                    if row.clicked() && !self.pins.insert(p.id) {
+                        self.pins.remove(&p.id);
+                    }
+                    if row.secondary_clicked() && !self.pins.contains(&p.id) {
+                        self.pins.clear();
+                        self.pins.insert(p.id);
+                    }
+                    row.context_menu(|ui| {
+                        ui.text_edit_singleline(&mut self.group_name);
+                        let kinds: &[&str] = if unit { &["part"] } else { &["pin", "pair"] };
+                        for &kind in kinds {
+                            if ui
+                                .add_enabled(
+                                    !self.group_name.trim().is_empty(),
+                                    egui::Button::new(format!("Add to {kind} group")),
+                                )
+                                .clicked()
+                            {
+                                assign = Some((kind, self.group_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button(format!("Remove from {kind} group")).clicked() {
+                                assign = Some((kind, String::new()));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.label(&p.name);
+                    ui.label(format!("{:?}", p.electrical_type));
+                    if !available {
+                        ui.label("Unavailable");
+                        ui.end_row();
+                        continue;
+                    }
+                    let mut field = |ui: &mut egui::Ui, v: &mut String, kind: &'static str| {
+                        let old = v.clone();
+                        if ui
+                            .add(egui::TextEdit::singleline(v).desired_width(98.))
+                            .double_clicked()
+                            && !old.is_empty()
+                            && kind != "sequence"
+                        {
+                            rename = Some((kind, old));
+                        }
+                    };
+                    if unit {
+                        field(ui, &mut entry.sequence, "sequence");
+                        if ui.selectable_label(false, &self.data.part).double_clicked() {
+                            rename = Some(("part", self.data.part.clone()));
+                        }
+                    } else {
+                        field(ui, &mut entry.pin, "pin");
+                        field(ui, &mut entry.pair, "pair");
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some((kind, old)) = rename
+            && !old.is_empty()
+        {
+            self.group_name.clone_from(&old);
+            self.rename = Some((kind, old));
+            self.focus_name = true;
+        }
+        if let Some((kind, value)) = assign {
+            if kind == "part" {
+                self.data.part = value;
+                if self.data.part.is_empty() {
+                    self.data.pins.clear();
+                } else {
+                    let mut pins = sym.pins.iter().collect::<Vec<_>>();
+                    pins.sort_by_key(|p| (p.position.y, p.position.x, &p.name));
+                    for (i, p) in pins.into_iter().enumerate() {
+                        let seq = &mut self.data.pins.entry(p.id).or_default().sequence;
+                        if seq.is_empty() {
+                            *seq = (i + 1).to_string();
+                        }
+                    }
+                }
+            } else {
+                for id in &self.pins {
+                    let attr = self.data.pins.entry(*id).or_default();
+                    if kind == "pair" {
+                        attr.pair = value.clone();
+                    } else {
+                        attr.pin = value.clone();
+                    }
+                }
+            }
+        }
+    }
+
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
         s: &ProjectState,
         reviewed: &mut bool,
     ) -> Option<Action> {
-        let old = self.tab;
+        let mut tab = self.tab;
         ui.horizontal(|ui| {
             for (i, title) in ["Manual", "Library", "Schematic", "PCB", "Optimize"]
                 .iter()
                 .enumerate()
             {
-                ui.selectable_value(&mut self.tab, i, *title);
+                ui.selectable_value(&mut tab, i, *title);
             }
         });
-        if self.tab != old {
+        if tab != self.tab {
+            self.navigate(tab, self.linked);
             *reviewed = false;
-            self.target = Id::nil();
-            self.worker = None;
-            self.result = None;
+        }
+        if self.tab != 4 {
+            self.component_list(ui, s);
         }
         if self.tab == 0 {
             return None;
@@ -98,22 +444,38 @@ impl SwapEditor {
                 .map(|c| (c.id, c.designator.clone()))
                 .collect(),
         };
-        let old = self.target;
+        let mut target = self.target;
         if self.target.is_nil()
+            && self.linked.symbol.is_nil()
+            && self.linked.occurrence.is_nil()
+            && self.linked.board.is_nil()
             && let Some((id, _)) = items.first()
         {
-            self.target = *id
+            target = *id
         }
         ui.horizontal(|ui| {
             choice(
                 ui,
                 if self.tab == 1 { "Symbol" } else { "Component" },
-                &mut self.target,
+                &mut target,
                 &items,
             )
         });
-        let changed = self.target != old;
+        if target != self.target {
+            self.navigate(self.tab, SwapTarget::resolve(s, self.tab, target));
+        }
+        if self.target.is_nil() {
+            ui.label("No unique match. Choose a target to continue.");
+            return Some(Action::Swap {
+                first: vec![],
+                second: vec![],
+                reviewed: false,
+            });
+        }
+        let changed = !self.loaded;
+        self.loaded = true;
         if changed {
+            self.baseline = self.target_snapshot(s);
             self.worker = None;
             self.result = None;
             *reviewed = false;
@@ -125,7 +487,17 @@ impl SwapEditor {
                 self.enabled = c.is_some_and(|c| c.swap_enabled == Some(true));
             }
             if self.tab == 3 {
-                ui.checkbox(&mut self.enabled, "Enable in PCB");
+                ui.label(match c.and_then(|c| c.swap_enabled) {
+                    None => "Current · legacy manual checks",
+                    Some(false) => "Current · disabled",
+                    Some(true) => "Current · enabled",
+                });
+                if ui.checkbox(&mut self.enabled, "Enable in PCB").changed() {
+                    self.dirty = c.and_then(|v| v.swap_enabled) != Some(self.enabled);
+                }
+                if self.dirty {
+                    ui.strong("Staged PCB permission");
+                }
                 ui.label("Enable after defining interchangeable functions. Disabling also blocks manual PCB swaps.");
                 return Some(Action::EnableSwapping {
                     component: self.target,
@@ -200,22 +572,24 @@ impl SwapEditor {
                     }
                     let row = &rows[self.selected];
                     ui.separator();
+                    ui.small(format!("PCB component {}", self.target));
                     for text in &row.changes {
                         ui.monospace(text);
                     }
                     let mut action = row.action.clone();
-                    ui.label(if matches!(action, Action::SwapParts { .. }) {
-                        "Stages a gate swap. Use Update Schematics to back-annotate or revert."
-                    } else {
-                        "Changes PCB pad assignments and schematic pin bindings together."
-                    });
+                    ui.label(
+                        if matches!(action, Action::ApproveSwap { parts: true, .. }) {
+                            "Stages a gate swap. Use Update Schematics to back-annotate or revert."
+                        } else {
+                            "Changes PCB pad assignments and schematic pin bindings together."
+                        },
+                    );
                     ui.checkbox(
                         reviewed,
                         "I checked electrical functions, firmware assignments and this mapping",
                     );
                     match &mut action {
-                        Action::Swap { reviewed: r, .. }
-                        | Action::SwapParts { reviewed: r, .. } => *r = *reviewed,
+                        Action::ApproveSwap { reviewed: r, .. } => *r = *reviewed,
                         _ => unreachable!(),
                     }
                     return Some(action);
@@ -270,24 +644,23 @@ impl SwapEditor {
                         }
                     });
                 }else{ui.small("Give interchangeable pins the same group. For pairs, assign both polarities of each pair the same pair group. Blank excludes a pin.");}
-                egui::Grid::new("swap_attributes").striped(true).show(ui,|ui|{
-                    ui.strong("Pin");ui.strong("Name");ui.strong("Type");
-                    if unit{ui.strong("Sequence ID");}else{ui.strong("Pin group");ui.strong("Pair group");}
-                    ui.end_row();
-                    for p in &sym.pins{
-                        ui.label(&p.number);ui.label(&p.name);ui.label(format!("{:?}",p.electrical_type));
-                        let entry=self.data.pins.entry(p.id).or_default();
-                        let field=|ui:&mut egui::Ui,v:&mut String|{ui.add(egui::TextEdit::singleline(v).desired_width(98.).char_limit(48));};
-                        if unit{field(ui,&mut entry.sequence)}
-                        else if p.hidden||p.shared||!p.additional_pad_numbers.is_empty(){ui.label("Unavailable");}
-                        else{field(ui,&mut entry.pin);field(ui,&mut entry.pair)}
-                        ui.end_row();
-                    }
-                });
-                if ui.button("Clear groups").clicked(){self.data=Default::default()}
+                self.pin_grid(ui,sym);
+                if ui.button("Clear groups").clicked(){self.data=Default::default();self.rename=None;self.pins.clear();}
             });
         }
         self.data.pins.retain(|_, v| *v != Default::default());
+        let saved = component.map_or_else(
+            || s.symbols.swap_groups.get(&symbol),
+            |c| c.part_options.swap_groups.as_deref(),
+        );
+        self.dirty = if component.is_some() {
+            saved != (!self.inherit).then_some(&self.data)
+        } else {
+            saved.cloned().unwrap_or_default() != self.data
+        };
+        if self.dirty {
+            ui.strong("Staged swap groups · Apply to save");
+        }
         Some(Action::SwapGroups {
             symbol,
             instance: component.map(|c| c.id),
@@ -817,23 +1190,27 @@ impl DesktopApp {
         }
         true
     }
+    pub(super) fn swap_setup(&mut self, optimize: bool) {
+        let pcb = self.tab == Tab::Pcb;
+        let selected = self.selection.single().filter(|id| {
+            self.state.as_ref().is_some_and(|s| {
+                if pcb {
+                    s.pcb.components.iter().any(|c| c.id == *id)
+                } else {
+                    s.schematic.components.iter().any(|c| c.id == *id)
+                }
+            })
+        });
+        self.configure_part_swap(selected.unwrap_or_default(), pcb);
+        if optimize && let Some(edit) = &mut self.signal_edit {
+            edit.groups.tab = 4;
+        }
+    }
     pub(super) fn configure_part_swap(&mut self, id: Id, pcb: bool) {
         self.open_signal_tool(Swap, None);
-        if let Some(edit) = &mut self.signal_edit {
-            edit.groups.tab = if pcb { 3 } else { 2 };
-            edit.groups.target = id;
-            if let Some(s) = &self.state {
-                if pcb {
-                    edit.groups.enabled = s
-                        .pcb
-                        .components
-                        .iter()
-                        .any(|c| c.id == id && c.swap_enabled == Some(true));
-                } else if let Some(c) = s.schematic.components.iter().find(|c| c.id == id) {
-                    edit.groups.inherit = c.part_options.swap_groups.is_none();
-                    edit.groups.data = signals::groups(s, c).cloned().unwrap_or_default();
-                }
-            }
+        if let (Some(edit), Some(s)) = (&mut self.signal_edit, &self.state) {
+            let tab = if pcb { 3 } else { 2 };
+            edit.groups.navigate(tab, SwapTarget::resolve(s, tab, id));
         }
     }
     fn open_signal_tool(&mut self, page: Page, source: Option<Pair>) {
@@ -910,6 +1287,14 @@ impl DesktopApp {
                 });
             }
         }
+        let mut groups = SwapEditor::default();
+        if page == Swap
+            && let [id] = selected.as_slice()
+            && self.tab == Tab::Pcb
+            && s.pcb.components.iter().any(|c| c.id == *id)
+        {
+            groups.navigate(0, SwapTarget::resolve(s, 3, *id));
+        }
         self.signal_edit = Some(Edit {
             revision: self.revision,
             page,
@@ -918,7 +1303,7 @@ impl DesktopApp {
             dirs,
             suffix: ["_P".into(), "_N".into()],
             bundle,
-            groups: SwapEditor::default(),
+            groups,
             swap: [Id::nil(); 4],
             eligible_sources: HashMap::new(),
             reviewed: false,
@@ -939,13 +1324,57 @@ impl DesktopApp {
         }
         let mut edit = self.signal_edit.take().unwrap();
         if edit.revision != self.revision {
-            self.status = "Project changed · reopen editor".into();
+            if edit.page == Swap && edit.groups.dirty {
+                let current = edit
+                    .revision
+                    .zip(self.revision)
+                    .is_some_and(|(a, b)| a.session_id == b.session_id)
+                    && edit.groups.baseline.is_some()
+                    && self
+                        .state
+                        .as_ref()
+                        .and_then(|s| edit.groups.target_snapshot(s))
+                        == edit.groups.baseline;
+                let mut discard = false;
+                surface::dialog(ctx, "stale_swap_draft").show(ctx, |ui| {
+                    ui.set_width(455.);
+                    ui.heading("Project changed · staged swap settings");
+                    ui.label(if current {
+                        "The target is unchanged. Review your draft against the current project before applying."
+                    } else {
+                        "The target changed. Copy the draft for reference before discarding it."
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy draft").clicked() {
+                            let g = &edit.groups;
+                            let text = serde_json::json!({
+                                "target":g.target, "groups":g.data, "inherit":g.inherit,
+                                "enabled":g.enabled, "original":g.baseline
+                            });
+                            ui.ctx().copy_text(text.to_string());
+                        }
+                        if ui.add_enabled(current, egui::Button::new("Review draft")).clicked() {
+                            edit.revision = self.revision;
+                            edit.groups.pending = None;
+                            edit.trial = None;
+                            edit.reviewed = false;
+                        }
+                        discard = ui.button("Discard draft").clicked();
+                    });
+                });
+                if !discard {
+                    self.signal_edit = Some(edit);
+                }
+            } else {
+                self.status = "Project changed · reopen editor".into();
+            }
             return;
         }
         let Some(s) = &self.state else { return };
         let mut apply = None;
         let mut cancel = false;
         let mut highlight = None;
+        let mut discard = false;
         let modal = surface::dialog(ctx, "signals").show(ctx, |ui| {
             ui.set_width(715.);
             ui.heading(match edit.page {
@@ -958,11 +1387,21 @@ impl DesktopApp {
             ui.separator();
             let spec = egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 215.).max(180.))
-                .show(ui, |ui| edit.controls(ui, s, &mut highlight))
+                .show(ui, |ui| {
+                    if edit.groups.pending.is_some() {
+                        ui.disable();
+                    }
+                    edit.controls(ui, s, &mut highlight)
+                })
                 .inner;
             let pick = edit.page == PairRoute && edit.bundle.pair.is_none();
             let route = matches!(edit.page, PairRoute | Bus);
-            let valid = if pick || edit.page == Swap && edit.groups.tab == 4 && !edit.reviewed {
+            let valid = if pick
+                || edit.page == Swap
+                    && ((edit.groups.tab != 0 && edit.groups.target.is_nil())
+                        || (edit.groups.tab == 4 && !edit.reviewed)
+                        || (edit.groups.tab == 3 && !edit.groups.dirty))
+            {
                 false
             } else {
                 match edit.test(s, &spec) {
@@ -990,6 +1429,19 @@ impl DesktopApp {
                 }
             };
             ui.separator();
+            if edit.groups.pending.is_some() {
+                ui.strong("Save staged swap changes before leaving?");
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(valid, egui::Button::new("Save")).clicked() {
+                        apply = Some(spec);
+                    }
+                    discard = ui.button("Discard").clicked();
+                    if ui.button("Stay").clicked() {
+                        edit.groups.pending = None;
+                    }
+                });
+                return;
+            }
             ui.horizontal(|ui| {
                 if route
                     && ui
@@ -1015,12 +1467,28 @@ impl DesktopApp {
         });
         if let Some(ids) = highlight {
             self.select_net_ids(ids.into_iter().collect());
-        } else if let Some(spec) = apply {
-            if self.execute_result(Command::SignalTools { spec }) {
-                self.status = "Signals updated · Ctrl+Z to undo".into()
+        } else if discard || apply.is_some() {
+            if let Some(spec) = apply {
+                if !self.execute_result(Command::SignalTools { spec }) {
+                    self.signal_edit = Some(edit);
+                    return;
+                }
+                self.status = "Signals updated · Ctrl+Z to undo".into();
             }
-        } else if !cancel && !modal.should_close() {
-            self.signal_edit = Some(edit)
+            if let Some(Navigation::Open(tab, linked)) = edit.groups.pending {
+                self.open_signal_tool(Swap, None);
+                if let Some(next) = &mut self.signal_edit {
+                    next.groups.navigate(tab, linked);
+                }
+            }
+        } else {
+            if cancel || modal.should_close() {
+                if !edit.groups.dirty {
+                    return;
+                }
+                edit.groups.pending = Some(Navigation::Close);
+            }
+            self.signal_edit = Some(edit);
         }
     }
     pub(super) fn signal_canvas(
@@ -1497,4 +1965,54 @@ pub(super) fn markers(p: &egui::Painter, s: &ProjectState, v: &View) {
             }
         }
     }
+}
+
+#[test]
+fn swap_tabs_preserve_the_occurrence_and_never_guess_an_unmapped_target() {
+    let mut e = eda_engine::Engine::new(eda_engine::fixture::power_io());
+    let proposal = eda_engine::eco::propose(e.snapshot(), e.revision());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    let mut s = e.snapshot().clone();
+    let board = s.pcb.components[1].id;
+    let occurrence = s.pcb.components[1].source_component_id;
+    let symbol = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == occurrence)
+        .unwrap()
+        .symbol_id;
+    let mut edit = SwapEditor::default();
+    edit.navigate(2, SwapTarget::resolve(&s, 2, occurrence));
+    edit.dirty = true;
+    edit.navigate(3, edit.linked);
+    let Some(Navigation::Open(tab, linked)) = edit.pending else {
+        panic!()
+    };
+    assert_eq!(edit.target, occurrence);
+    let mut reopened = SwapEditor::default();
+    reopened.navigate(tab, linked);
+    assert_eq!(reopened.target, board);
+    for (tab, id) in [(4, board), (1, symbol), (2, occurrence)] {
+        reopened.navigate(tab, reopened.linked);
+        assert_eq!(reopened.target, id);
+    }
+    assert_eq!(SwapTarget::resolve(&s, 3, board).occurrence, occurrence);
+    s.pcb.components.remove(1);
+    assert!(SwapTarget::resolve(&s, 2, occurrence).board.is_nil());
+    s.schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id != occurrence)
+        .unwrap()
+        .symbol_id = symbol;
+    assert!(SwapTarget::resolve(&s, 1, symbol).occurrence.is_nil());
 }

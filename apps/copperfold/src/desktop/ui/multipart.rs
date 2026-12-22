@@ -251,11 +251,11 @@ impl DesktopApp {
                 }
             });
         }
-        if c.package_id.is_none() {
+        if ui.button("Configure Pin Swapping…").clicked() {
+            self.configure_part_swap(c.id, false);
             return;
         }
-        if ui.button("Configure Part Swapping…").clicked() {
-            self.configure_part_swap(c.id, false);
+        if c.package_id.is_none() {
             return;
         }
         let mut options = c.part_options.clone();
@@ -308,13 +308,16 @@ impl DesktopApp {
             .schematic
             .components
             .iter()
-            .find(|c| Some(c.id) == self.selection.single() && c.package_id.is_some())
+            .find(|c| Some(c.id) == self.selection.single())
         else {
             return;
         };
-        if ui.button("Configure Part Swapping…").clicked() {
+        if ui.button("Configure Pin Swapping…").clicked() {
             self.configure_part_swap(c.id, false);
             ui.close();
+            return;
+        }
+        if c.package_id.is_none() {
             return;
         }
         let parts = self.free_parts(state, c);
@@ -450,10 +453,20 @@ impl DesktopApp {
             .filter(|c| c.package_id == Some(board.source_component_id))
             .collect();
         let mut toggle = None;
-        if !units.is_empty() {
+        {
             ui.collapsing("General · Swapping Options", |ui| {
                 let mut enabled = board.swap_enabled == Some(true);
-                if ui.checkbox(&mut enabled, "Enable Part Swapping").changed() {
+                if ui
+                    .checkbox(
+                        &mut enabled,
+                        if units.is_empty() {
+                            "Enable Pin Swapping"
+                        } else {
+                            "Enable Part Swapping"
+                        },
+                    )
+                    .changed()
+                {
                     toggle = Some(Command::SignalTools {
                         spec: eda_engine::signals::Action::EnableSwapping {
                             component: board.id,
@@ -467,7 +480,7 @@ impl DesktopApp {
             self.execute(command);
             return;
         }
-        if !units.is_empty() && ui.button("Configure Part Swapping…").clicked() {
+        if ui.button("Configure Pin/Part Swapping…").clicked() {
             self.configure_part_swap(board.id, true);
             return;
         }
@@ -590,6 +603,7 @@ impl DesktopApp {
         };
         let mut open = true;
         let mut action = None;
+        let mut reverse = None;
         surface::tool("Update Schematics · Engineering Change Order")
             .open(&mut open)
             .show(ctx, |ui| {
@@ -615,6 +629,9 @@ impl DesktopApp {
                         let right = label(swap.second_symbol);
                         ui.strong(format!("Change Sub-Part ID · {left} <-> {right}"));
                         ui.horizontal(|ui| {
+                            if ui.button("Reverse PCB swap").clicked() {
+                                reverse = Some(board.id);
+                            }
                             if ui.button("Execute schematic change").clicked() {
                                 action = Some((board.id, true));
                             }
@@ -633,6 +650,11 @@ impl DesktopApp {
                 }
             });
         self.review_back_annotation = open;
+        if let Some(component) = reverse {
+            self.execute(Command::SignalTools {
+                spec: eda_engine::signals::Action::ReverseGateSwap { component },
+            });
+        }
         if let Some((board_component_id, back_annotate)) = action
             && self.execute_result(Command::ResolveBoardGateSwap {
                 board_component_id,

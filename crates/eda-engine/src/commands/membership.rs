@@ -657,7 +657,18 @@ impl Command {
             Self::ResolveDimensions { command, .. } => return command.require_documents(m),
             Self::SetActiveBom { .. } => &[ActiveBom],
             Self::SignalTools {
-                spec: crate::signals::Action::Directives { .. },
+                spec:
+                    crate::signals::Action::Swap { .. }
+                    | crate::signals::Action::ApproveSwap { .. }
+                    | crate::signals::Action::ReverseGateSwap { .. }
+                    | crate::signals::Action::SwapParts { .. },
+            } => &[Schematic, Pcb],
+            Self::SignalTools {
+                spec:
+                    crate::signals::Action::Directives { .. }
+                    | crate::signals::Action::SwapGroups {
+                        instance: Some(_), ..
+                    },
             }
             | Self::Hierarchy { .. }
             | Self::PlaceSheetInstance { .. }

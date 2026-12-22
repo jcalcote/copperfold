@@ -448,10 +448,24 @@ fn declared_swaps_require_permission_review_and_fresh_revision() {
         assert_eq!(best.changes.len(), if pairs { 4 } else { 2 });
         assert!(preview(&s, &best.action).is_err());
         let mut approved = best.action.clone();
-        let Action::Swap { reviewed, .. } = &mut approved else {
+        let Action::ApproveSwap { reviewed, .. } = &mut approved else {
             panic!()
         };
         *reviewed = true;
+        for change_target in [false, true] {
+            let mut altered = approved.clone();
+            if let Action::ApproveSwap {
+                first, component, ..
+            } = &mut altered
+            {
+                if change_target {
+                    *component = s.pcb.components[1].id;
+                } else {
+                    first[0] = s.pcb.pads.iter().find(|p| p.id != first[0]).unwrap().id;
+                }
+            }
+            assert!(preview(&s, &altered).is_err());
+        }
         let rev = e.revision();
         run(&mut e, approved.clone());
         assert!(
@@ -544,17 +558,12 @@ fn crossed_bank_replans_after_each_review_then_routes() {
     for expected in [1, 0] {
         let candidate = suggestions(e.snapshot(), component).unwrap().remove(0);
         assert_eq!(candidate.after_crossings, expected);
-        let Action::Swap { first, second, .. } = candidate.action else {
+        let mut action = candidate.action;
+        let Action::ApproveSwap { reviewed, .. } = &mut action else {
             panic!()
         };
-        run(
-            &mut e,
-            Action::Swap {
-                first,
-                second,
-                reviewed: true,
-            },
-        );
+        *reviewed = true;
+        run(&mut e, action);
         assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
     }
     assert!(suggestions(e.snapshot(), component).unwrap().is_empty());
@@ -664,4 +673,66 @@ fn bus_clearance_and_reversed_lane() {
     let lane = &mut b.lanes[2];
     std::mem::swap(&mut lane.start, &mut lane.end);
     assert!(preview(&s, &Action::Route { bundle: b }).is_err());
+}
+
+#[test]
+fn pair_planning_follows_bindings_after_review_but_contact_vetoes_both_legs() {
+    let mut s = build(4, true);
+    let component = s.pcb.components[0].id;
+    s.pcb.components[0].rotation = 180;
+    s.pcb.components[0].swap_enabled = Some(true);
+    let mut s = preview(&s, &permission(&s, true)).unwrap();
+    let net = s.pcb.board.signals.pairs[0].negative;
+    let [a, b] = [0, 1].map(|i| {
+        s.pcb
+            .pads
+            .iter()
+            .find(|p| p.net_id == Some(net) && p.component_id == s.pcb.components[i].id)
+            .unwrap()
+            .id
+    });
+    let intent = s.pcb.board.routing.planning.nets.entry(net).or_default();
+    intent.roles.insert(a, eda_model::planning::Role::Source);
+    intent.order = vec![a, b];
+    intent.from_to = vec![[a, b]];
+    let mut action = suggestions(&s, component).unwrap().remove(0).action;
+    let Action::ApproveSwap { reviewed, .. } = &mut action else {
+        panic!()
+    };
+    *reviewed = true;
+    let mut blocked = s.clone();
+    let c = eda_engine::geometry::lands(&s)
+        .into_iter()
+        .find(|p| p.object_id == a)
+        .unwrap()
+        .shape
+        .center();
+    blocked.pcb.tracks.push(Track {
+        id: Id::new_v4(),
+        net_id: net,
+        locked: false,
+        layer: Layer::TopCopper,
+        width: u(150),
+        vertices: vec![c, Point::new(c.x + u(1200), c.y)],
+    });
+    assert!(preview(&blocked, &action).is_err());
+    assert!(suggestions(&blocked, component).is_err());
+    let next = reopen(&preview(&s, &action).unwrap());
+    let new = next
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.net_id == Some(net) && p.component_id == component)
+        .unwrap()
+        .id;
+    assert_ne!(a, new);
+    let intent = &next.pcb.board.routing.planning.nets[&net];
+    assert_eq!(intent.order, vec![new, b]);
+    assert_eq!(intent.from_to, vec![[new, b]]);
+    assert_eq!(intent.roles[&new], eda_model::planning::Role::Source);
+    assert!(
+        eco::propose(&next, ProjectRevision::new_session())
+            .rows
+            .is_empty()
+    );
 }

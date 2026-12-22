@@ -538,6 +538,14 @@ pub(crate) fn check_board_assignments(
             p.source_component_id == a.physical_id() && Some(p.footprint_id) == a.footprint_id
         })
         .ok_or(EngineError::MissingLibraryObject)?;
+    verify_assignments(state, first, second, board.id)
+}
+fn verify_assignments(
+    state: &ProjectState,
+    first: Id,
+    second: Id,
+    board_id: Id,
+) -> Result<(), EngineError> {
     for net in crate::connectivity::compile(state) {
         for pin in net
             .pins
@@ -546,7 +554,7 @@ pub(crate) fn check_board_assignments(
         {
             for pad in board_terminals(
                 state,
-                board.id,
+                board_id,
                 pin.component_id,
                 pin.symbol_pin_id,
                 &pin.number,
@@ -607,6 +615,14 @@ pub fn interactive_pads(
     first: Id,
     second: Id,
 ) -> Result<[Vec<Id>; 2], EngineError> {
+    gate_pads(state, first, second, true)
+}
+pub(crate) fn gate_pads(
+    state: &ProjectState,
+    first: Id,
+    second: Id,
+    interactive: bool,
+) -> Result<[Vec<Id>; 2], EngineError> {
     let [a, b] = gate_occurrences(state, first, second)?;
     let board = state
         .pcb
@@ -614,9 +630,9 @@ pub fn interactive_pads(
         .iter()
         .find(|c| c.source_component_id == a.physical_id())
         .ok_or(EngineError::UnknownId)?;
-    if board.swap_enabled != Some(true)
-        || board.pending_gate_swap.is_some()
-        || crate::signals::groups(state, a).is_none()
+    if board.pending_gate_swap.is_some()
+        || interactive
+            && (board.swap_enabled != Some(true) || crate::signals::groups(state, a).is_none())
     {
         return Err(EngineError::Signal(
             "Configure both part groups, enable PCB swapping and resolve pending swaps first"
@@ -682,6 +698,39 @@ pub(crate) fn stage_board_swap(
         first_symbol: a.symbol_id,
         second_symbol: b.symbol_id,
     };
+    exchange_terminals(state, board_id, swap, false)
+}
+pub(crate) fn reverse_board_swap(
+    state: &mut ProjectState,
+    component: Id,
+) -> Result<Vec<Id>, EngineError> {
+    let board = state
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.id == component)
+        .ok_or(EngineError::UnknownId)?;
+    let swap = board.pending_gate_swap.ok_or(EngineError::StaleEco)?;
+    for (id, symbol) in [
+        (swap.first, swap.first_symbol),
+        (swap.second, swap.second_symbol),
+    ] {
+        if !state.schematic.components.iter().any(|c| {
+            c.id == id && c.physical_id() == board.source_component_id && c.symbol_id == symbol
+        }) {
+            return Err(EngineError::StaleEco);
+        }
+    }
+    let changed = exchange_terminals(state, component, swap, true)?;
+    verify_assignments(state, swap.first, swap.second, component)?;
+    Ok(changed)
+}
+fn exchange_terminals(
+    state: &mut ProjectState,
+    board_id: Id,
+    swap: eda_model::pcb::GateSwap,
+    reverse: bool,
+) -> Result<Vec<Id>, EngineError> {
     let symbol = |id| {
         state
             .symbols
@@ -690,7 +739,7 @@ pub(crate) fn stage_board_swap(
             .find(|s| s.id == id)
             .ok_or(EngineError::MissingLibraryObject)
     };
-    let (left, right) = (symbol(a.symbol_id)?, symbol(b.symbol_id)?);
+    let (left, right) = (symbol(swap.first_symbol)?, symbol(swap.second_symbol)?);
     let mut moves = HashMap::new();
     for p in &left.pins {
         let q = right
@@ -703,8 +752,8 @@ pub(crate) fn stage_board_swap(
                     && q.shared == p.shared
             })
             .ok_or(EngineError::InvalidGeometry)?;
-        let from = board_terminals(state, board_id, a.id, p.id, &p.number)?;
-        let to = board_terminals(state, board_id, b.id, q.id, &q.number)?;
+        let from = board_terminals(state, board_id, swap.first, p.id, &p.number)?;
+        let to = board_terminals(state, board_id, swap.second, q.id, &q.number)?;
         // check_board_assignments established a common net for every terminal in each group.
         if from[0].net_id != to[0].net_id {
             for (terminal, net) in from
@@ -743,6 +792,24 @@ pub(crate) fn stage_board_swap(
                 .map(|id| (id, target)),
         );
     }
+    let pad_ids: Vec<_> = moves.keys().copied().collect();
+    let nets: Vec<_> = moves.values().flatten().copied().collect();
+    crate::signals::check_assignment(state, &pad_ids, &nets)?;
+    if state
+        .pcb
+        .tracks
+        .iter()
+        .any(|t| t.locked && copper.contains_key(&t.id))
+        || state
+            .pcb
+            .vias
+            .iter()
+            .any(|v| v.locked && copper.contains_key(&v.id))
+    {
+        return Err(EngineError::Signal(
+            "Unlock the attached tracks and vias before exchanging gate assignments".into(),
+        ));
+    }
     let ids = moves.keys().chain(copper.keys()).copied().collect();
     isolated(state, &ids, true)?;
     let mut changed = vec![board_id];
@@ -779,6 +846,13 @@ pub(crate) fn stage_board_swap(
             changed.push(id);
         }
     }
+    state
+        .pcb
+        .board
+        .routing
+        .planning
+        .validate(&state.pcb)
+        .map_err(|e| EngineError::Signal(e.into()))?;
     // Even touching pads with identical source nets can diverge after swap.
     isolated(state, &ids, true)?;
     state
@@ -787,6 +861,6 @@ pub(crate) fn stage_board_swap(
         .iter_mut()
         .find(|p| p.id == board_id)
         .unwrap()
-        .pending_gate_swap = Some(swap);
+        .pending_gate_swap = (!reverse).then_some(swap);
     Ok(changed)
 }

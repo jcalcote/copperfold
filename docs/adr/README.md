@@ -147,3 +147,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0142](0142-pour-policy.md) | Keep legacy pour behavior and distinguish via center measurements from shield edge gaps. |
 | [0143](0143-routing-intent.md) | Persist terminal roles and bind routing reviews to transient inputs. |
 | [0144](0144-batch-review.md) | Compare reviewed geometry and ownership with replay before committing a batch. |
+| [0145](0145-reviewed-assignment.md) | Check the exact reviewed optimizer action and support reversal of a pending exchange. |

@@ -26,3 +26,7 @@ The expected sequence is 6, 1, 0 crossings and 176, 164, 160 mm of estimated Man
 5. **Recheck parity and performance.** Repeat the desktop workflow on Windows and macOS, cover context menus and shortcuts, and independently check outputs. Measure cold and warm runs on larger boards. Track route identity and DRC alongside completion, since equal completion can conceal different opens.
 
 References reviewed 2026-12-17 include [Altium pin, pair and part swapping](https://www.altium.com/documentation/altium-designer/sch-pcb/swapping-pins-pairs-parts), [placement rules](https://www.altium.com/documentation/altium-designer/pcb-placement-rules) and [Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter). Public documentation only.
+
+## Assignment review follow-up · 2026-12-22
+
+[Requalification](../verification/retro-v16-optimization.md) covers pre-route approval, preserving declared polarity, refusal of contacted targets, planning endpoint transfer and reversal of pending gates. Compare with the Altium FPGA example in the [contract](../specs/retro-v16-optimization.md). Configure compatible functions, enable the device and run the optimizer. Copperfold presents individual proposals. There is no unattended fast pass or iterative prompt. Recompute after each approval. Pin and pair edits update both bindings together. Gate updates remain pending until schematic update or reversal. Track broader goals under DC-245–249.

@@ -389,15 +389,18 @@ pub(super) fn weights(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
 pub(super) struct Editor {
     rev: ProjectRevision,
     all: bool,
+    selected: Vec<Id>,
     scope: Scope,
     job: Job,
     proposal: Option<Proposal>,
 }
 impl DesktopApp {
     pub(super) fn start_preflight(&mut self, all: bool) {
+        let selected = std::mem::take(&mut self.selection.ids);
         self.reset_editor_interaction();
         if let (Some(s), Some(rev)) = (&self.state, self.revision) {
             self.preflight = Some(Editor {
+                selected,
                 all,
                 rev,
                 scope: Scope::default(),
@@ -580,7 +583,7 @@ impl DesktopApp {
                 self.status = "Reviewed route applied · Ctrl+Z to undo".into()
             }
         } else if batch {
-            self.batch_all(!e.all)
+            self.batch_all(!e.all, e.selected)
         } else if let Some((f, rule)) = goto {
             if !rule {
                 self.locate_finding(super::diagnostics::Check::Drc, &f, None)

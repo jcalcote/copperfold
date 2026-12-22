@@ -919,11 +919,13 @@ impl Panel {
                     format!("Trial {i}")
                 };
                 ui.label(format!(
-                    "{}{} · {:.1} mm airwires · {} crossings",
+                    "{}{} · {:.1} mm airwires · {} crossings · {} passes · {} open",
                     if i == c.selected { "✓ " } else { "" },
                     tag,
                     t.estimate.mm,
-                    t.estimate.crossings
+                    t.estimate.crossings,
+                    t.passes,
+                    t.remaining
                 ));
                 ui.small(format!(
                     "{} scarce · {} bottlenecks · {} joined · {} vias · {:.1} mm",
@@ -1037,8 +1039,8 @@ impl Panel {
 }
 
 impl DesktopApp {
-    pub(super) fn batch_all(&mut self, setup: bool) {
-        self.start_batch(Target::All);
+    pub(super) fn batch_all(&mut self, setup: bool, selected: Vec<Id>) {
+        self.start_batch_with_selection(Target::All, selected);
         if let Some(p) = &mut self.batch {
             p.setup = setup;
         }
@@ -1056,7 +1058,9 @@ impl DesktopApp {
         }
     }
     fn start_batch(&mut self, target: Target) {
-        let selected = self.selection.ids.clone();
+        self.start_batch_with_selection(target, self.selection.ids.clone());
+    }
+    fn start_batch_with_selection(&mut self, target: Target, selected: Vec<Id>) {
         self.reset_editor_interaction();
         let (Some(s), Some(rev)) = (&self.state, self.revision) else {
             return;
@@ -1179,19 +1183,27 @@ impl DesktopApp {
             };
             self.status = "Routing strategy updated".into()
         } else if apply {
-            let command = e
-                .job
+            let status = e.job.as_ref().unwrap().status.lock().unwrap();
+            let result = status.batch.as_ref().unwrap();
+            let what = if result
+                .placement
                 .as_ref()
-                .unwrap()
-                .status
-                .lock()
-                .unwrap()
-                .batch
-                .as_ref()
-                .unwrap()
-                .command();
+                .is_some_and(|p| !p.moves.is_empty())
+            {
+                if result.proposals.is_empty() {
+                    "Placement"
+                } else if result.remaining.is_empty() {
+                    "Placement and routes"
+                } else {
+                    "Placement and partial routes"
+                }
+            } else {
+                "Auto Route"
+            };
+            let command = result.command();
+            drop(status);
             if self.execute_result(command) {
-                self.status = "Auto Route applied · Ctrl+Z to undo".into()
+                self.status = format!("{what} applied · Ctrl+Z to undo")
             }
         } else if open {
             self.batch = Some(e)

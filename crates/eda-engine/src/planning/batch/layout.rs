@@ -51,6 +51,8 @@ pub struct Comparison {
 }
 #[derive(Debug, Serialize)]
 pub struct TrialScore {
+    pub passes: usize,
+    pub remaining: usize,
     pub estimate: Estimate,
     pub completed: usize,
     pub vias: usize,
@@ -399,6 +401,8 @@ fn recover(
 }
 fn score(s: &ProjectState, r: &Review) -> TrialScore {
     TrialScore {
+        passes: r.passes,
+        remaining: r.remaining.len(),
         estimate: estimate(&lines(s), &HashMap::new()),
         completed: r.completed,
         vias: r.vias.len(),

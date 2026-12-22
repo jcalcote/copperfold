@@ -895,6 +895,21 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
         width: 50_000,
         vertices: vec![center, Point::new(center.x - 200_000, center.y)],
     });
+    let mut locked = s.clone();
+    locked.pcb.tracks[0].locked = true;
+    let mut blocked = Engine::new(locked.clone());
+    assert!(
+        blocked
+            .execute(
+                blocked.revision(),
+                Command::StageBoardGateSwap {
+                    first: a.id,
+                    second: b.id
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(blocked.snapshot(), &locked);
     let mut e = Engine::new(s);
     apply(
         &mut e,
@@ -907,6 +922,18 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
     assert_eq!(state.pcb.tracks[0].net_id, out_b);
     assert_eq!(state.schematic.components[0].symbol_id, a.symbol_id);
     let board = state.pcb.components[0].id;
+    let mut locked = state.clone();
+    locked.pcb.tracks[0].locked = true;
+    let reverse = eda_engine::signals::Action::ReverseGateSwap { component: board };
+    assert!(eda_engine::signals::preview(&locked, &reverse).is_err());
+    assert_eq!(
+        eda_engine::signals::preview(state, &reverse)
+            .unwrap()
+            .pcb
+            .tracks[0]
+            .net_id,
+        out_a
+    );
     assert!(state.pcb.components[0].pending_gate_swap.is_some());
     assert_eq!(
         state
@@ -1156,6 +1183,37 @@ fn manual_swapping_requires_configuration_and_unrouted_sibling_pins() {
             },
         },
     );
+    let approve = Action::SwapParts {
+        first: a.id,
+        second: b.id,
+        reviewed: true,
+    };
+    let original = e.snapshot();
+    let staged = eda_engine::signals::preview(original, &approve).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("pending.edaproj");
+    eda_format::project_io::save_all(&file, &staged).unwrap();
+    let mut pending = eda_format::project_io::load_project(&file).unwrap();
+    pending.pcb.components[0].swap_enabled = Some(false);
+    let reversed =
+        eda_engine::signals::preview(&pending, &Action::ReverseGateSwap { component: board })
+            .unwrap();
+    assert_eq!(reversed.pcb.pads, original.pcb.pads);
+    assert_eq!(reversed.schematic, original.schematic);
+    assert!(reversed.pcb.components[0].pending_gate_swap.is_none());
+    assert!(eda_engine::signals::preview(&reversed, &approve).is_err());
+    let mut blocked = Engine::new(reversed);
+    assert!(
+        blocked
+            .execute(
+                blocked.revision(),
+                Command::SwapPackageUnits {
+                    first: a.id,
+                    second: b.id
+                }
+            )
+            .is_err()
+    );
     let mut overlap = e.snapshot().clone();
     let fp = overlap
         .footprints
@@ -1198,6 +1256,7 @@ fn manual_swapping_requires_configuration_and_unrouted_sibling_pins() {
         locked: false,
         vertices: vec![center, Point::new(center.x + 120000, center.y)],
     });
+    assert!(eda_engine::signals::preview(&routed, &approve).is_err());
     let mut blocked = Engine::new(routed.clone());
     assert!(blocked.execute(blocked.revision(), swap()).is_err());
     assert_eq!(&routed, blocked.snapshot());
@@ -1336,4 +1395,163 @@ fn a_locked_sibling_protects_shared_identity_but_not_value_or_caption_placement(
     );
     assert!(parts[0].part_options.designator_offset.is_some());
     assert!(parts[1].part_options.designator_offset.is_none());
+}
+
+#[test]
+fn automatic_gate_review_and_back_annotation() {
+    use eda_engine::signals::{Action, suggestions};
+    let (mut e, part) = gates();
+    let alternate = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    for (designator, names) in [("U1", ["A", "B"]), ("U2", ["B", "A"])] {
+        let a = put(&mut e, part.symbol.id, None, designator);
+        let b = put(&mut e, alternate.id, a.package_id, designator);
+        for (c, sym, out, net) in [
+            (&a, &part.symbol, "1", names[0]),
+            (&b, alternate, "4", names[1]),
+        ] {
+            let p = sym.pins.iter().find(|p| p.number == out).unwrap().position;
+            apply(
+                &mut e,
+                Command::PlaceNetLabel {
+                    sheet_id: c.sheet_id,
+                    position: at(c.position.x + p.x, c.position.y + p.y),
+                    name: net.into(),
+                },
+            );
+            if designator == "U1" {
+                let mut g = eda_model::signals::SwapGroups {
+                    part: "NOR".into(),
+                    ..Default::default()
+                };
+                for pin in &sym.pins {
+                    g.pins.entry(pin.id).or_default().sequence =
+                        format!("{}:{}", pin.position.x, pin.position.y);
+                }
+                apply(
+                    &mut e,
+                    Command::SignalTools {
+                        spec: Action::SwapGroups {
+                            instance: Some(c.id),
+                            symbol: sym.id,
+                            groups: Some(g),
+                        },
+                    },
+                );
+            }
+        }
+    }
+    transfer(&mut e);
+    let mut s = e.snapshot().clone();
+    for c in &mut s.pcb.components {
+        c.position = Point::new(
+            if c.designator == "U1" {
+                10000000
+            } else {
+                30000000
+            },
+            15000000,
+        );
+    }
+    let c = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|v| v.designator == "U1")
+        .unwrap();
+    c.swap_enabled = Some(true);
+    let board = c.id;
+    let mut e = Engine::new(s);
+    let row = suggestions(e.snapshot(), board).unwrap().remove(0);
+    assert!(row.after_crossings < row.before_crossings);
+    let mut spec = row.action;
+    let Action::ApproveSwap {
+        parts: true,
+        reviewed,
+        ..
+    } = &mut spec
+    else {
+        panic!()
+    };
+    *reviewed = true;
+    let mut protected = e.snapshot().clone();
+    protected
+        .pcb
+        .board
+        .routing
+        .planning
+        .nets
+        .entry(protected.pcb.nets[0].id)
+        .or_default()
+        .protect = true;
+    assert!(eda_engine::signals::preview(&protected, &spec).is_err());
+    let Action::ApproveSwap { first, second, .. } = &spec else {
+        panic!()
+    };
+    let (first, second) = (first[0], second[0]);
+    let mut timed = e.snapshot().clone();
+    let pad = timed
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.component_id == board && p.net_id.is_some())
+        .unwrap();
+    timed.pcb.board.timing.pins.insert(pad.id, 500);
+    for state in [protected, timed] {
+        for cmd in [
+            Command::StageBoardGateSwap { first, second },
+            Command::InteractiveGateSwap { first, second },
+        ] {
+            let mut probe = Engine::new(state.clone());
+            assert!(probe.execute(probe.revision(), cmd).is_err());
+            assert_eq!(probe.snapshot(), &state);
+        }
+    }
+    let mut mix = e.snapshot().clone();
+    let c = mix
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == first)
+        .unwrap();
+    mix.symbols
+        .swap_groups
+        .insert(c.symbol_id, *c.part_options.swap_groups.take().unwrap());
+    let mut probe = Engine::new(mix);
+    let mut approve = suggestions(probe.snapshot(), board)
+        .unwrap()
+        .remove(0)
+        .action;
+    if let Action::ApproveSwap { reviewed, .. } = &mut approve {
+        *reviewed = true;
+    }
+    apply(&mut probe, Command::SignalTools { spec: approve });
+    apply(
+        &mut probe,
+        Command::ResolveBoardGateSwap {
+            board_component_id: board,
+            back_annotate: true,
+        },
+    );
+    assert!(
+        eco::propose(probe.snapshot(), probe.revision())
+            .rows
+            .is_empty()
+    );
+    apply(&mut e, Command::SignalTools { spec });
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("approved.edaproj");
+    eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+    let mut e = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    apply(
+        &mut e,
+        Command::ResolveBoardGateSwap {
+            board_component_id: board,
+            back_annotate: true,
+        },
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
 }

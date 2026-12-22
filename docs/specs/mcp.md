@@ -169,7 +169,7 @@ Both route commit tools accept optional boolean `auto_neck`. A leg can produce m
 
 2026-12-22 · [Connected route editing](retro-v10-revise.md). With automatic narrowing, compare the resulting individual track widths and clearances. For protected detour behavior request `walkaround`. Do not assume a manual commit without obstacle handling guarantees clearance. Always inspect DRC. Generated terminal regions reference their track and land in the board. Re-read after either host changes. An imported region has no inferred owner.
 
-See [swap groups](pcb-signals.md#mcp-swap-workflow) for signal_tools configuration and revision-bound swap_suggestions.
+See [swap groups](pcb-signals.md#mcp-swap-workflow) for signal_tools configuration and revision-bound swap_suggestions. Pass the returned `approve_swap` action with only `reviewed` set to true. If rejected, request a fresh report and review it again. Never reconstruct a recommendation as a manual swap. Use `reverse_gate_swap` on the PCB component to undo a pending gate reassignment after reopening.
 
 ### Selected routing · 2026-12-17
 

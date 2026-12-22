@@ -97,6 +97,8 @@ Use `eda.routing_start` with the following shape, replacing the example ID with 
 
 Each inner array is one rigid group. Component IDs must be unique across all groups. Each proximity entry contains two different component IDs and a maximum distance in µm. Placement requires the whole board scope. Omit placement and propagate to retain the previous fixed-layout behavior.
 
+The [V16 comparison](retro-v16-optimization.md) shows passes and remaining connections for each trial. **Analyze** with placement enabled can offer a move even when zero routes were added. Review unresolved net names before accepting a partial result. Committing an incomplete plan applies the entire reviewed subset together with its approved placement. Validation failure leaves the live design unchanged.
+
 ## Reproduction
 
 Run `cargo run --release -p eda-engine --example batch_reference -- /tmp/route-maze` with a new directory. Open sample.edaproj, enable only Top Layer and use the defaults. Append `--via` to generate the separate surface-pad barrier board. For read-only real-board measurement pass a disposable .edaproj path instead of a directory. The default sample selects four open two-pad nets. Append `--board` for a single whole-board pass with 8000 nodes per search and a ten-minute cutoff (forty with placement trials). Use `--global 3 8000` in place of `--board` for three global passes with the same per-search limit. The external project is never saved. See [measurements](../benchmarks/batch-routing.md).

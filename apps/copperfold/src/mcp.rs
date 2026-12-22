@@ -243,6 +243,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("spec".into(),json!({"type":"object","oneOf":[
  {"required":["action","symbol","groups"],"properties":{"action":{"const":"swap_groups"},"symbol":id,"instance":{"anyOf":[id,{"type":"null"}]},"groups":{"type":["object","null"],"properties":{"part":text,"pins":{"type":"object","additionalProperties":{"type":"object","properties":{"pin":text,"pair":text,"sequence":text}}}}}}},
  {"required":["action","component","enabled"],"properties":{"action":{"const":"enable_swapping"},"component":id,"enabled":{"type":"boolean"}}},
+ {"required":["action","component"],"properties":{"action":{"const":"reverse_gate_swap"},"component":id}},
+ {"required":["action","component","first","second","reviewed","parts","proposal"],"properties":{"action":{"const":"approve_swap"},"component":id,"first":group,"second":group,"reviewed":{"const":true},"parts":{"type":"boolean"},"proposal":text}},
  {"required":["action","first","second","reviewed"],"properties":{"action":{"const":"swap_parts"},"first":id,"second":id,"reviewed":{"const":true}}},
  {"required":["action","plan"],"properties":{"action":{"const":"timing"},"plan":timing}},
  {"required":["action","tune"],"properties":{"action":{"const":"tune"},"tune":tune}},
@@ -904,7 +906,7 @@ fn definitions() -> Vec<Tool> {
  ("eda.copper_report","Retained islands, contact counts and paths to pads. Indices valid only at this revision.",vec![]),
 ("eda.copper_preview","Preview polygon, island or via field change. New IDs are provisional. Pitch and offset in µm.",vec!["spec"]),
 ("eda.copper_tools","Apply polygon, island or via field operation. See docs/specs/polygon-pours.md.",vec!["expected_revision","spec"]),
-("eda.swap_suggestions","Compare enabled PCB component mappings by Manhattan airwire length and crossings. Review changes, firmware and electrical functions with the user before applying one approved action via signal_tools.",vec!["component_id"]),
+("eda.swap_suggestions","Compare enabled PCB component mappings by Manhattan airwire length and crossings. Review changes, firmware and electrical functions with the user before submitting the unchanged action with reviewed=true via signal_tools.",vec!["component_id"]),
 ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
  ("eda.signal_tools","Configure swap groups, enable PCB swapping, stage approved gates, replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
  ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),

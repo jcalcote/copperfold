@@ -1003,7 +1003,7 @@ impl DesktopApp {
                                     }
                                 }
                             }
-                            if ui.button("Configure Part Swapping…").clicked() {
+                            if ui.button("Configure Pin/Part Swapping…").clicked() {
                                 self.configure_part_swap(id, true);
                                 ui.close();
                             }

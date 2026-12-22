@@ -5232,8 +5232,26 @@ fn apply_reporting(
             }
             crate::signals::check_gates(state, left, right)?;
             let (sa, sb) = (left.symbol_id, right.symbol_id);
+            // Preserve explicit occurrence overrides. If the other symbol has
+            // no equivalent default, carry its validated declaration across too.
+            let overrides = [
+                left.part_options.swap_groups.clone(),
+                right.part_options.swap_groups.clone(),
+            ];
             let mut ids = crate::multipart::rebind(state, a, sb)?;
             ids.extend(crate::multipart::rebind(state, b, sa)?);
+            for (i, source, override_group) in [
+                (a, sb, overrides[1].as_ref()),
+                (b, sa, overrides[0].as_ref()),
+            ] {
+                let options = &mut state.schematic.components[i].part_options;
+                if options.swap_groups.is_none()
+                    && let Some(group) = override_group
+                    && state.symbols.swap_groups.get(&source) != Some(group.as_ref())
+                {
+                    options.swap_groups = Some(group.clone());
+                }
+            }
             Ok((ids, vec![state.schematic.id], vec![]))
         }
         Command::SetComponentUnit {

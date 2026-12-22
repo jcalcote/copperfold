@@ -1,6 +1,104 @@
 use super::*;
 use crate::geometry::{copper, separation};
 use eda_model::PinBinding;
+pub(crate) fn check_assignment(s: &ProjectState, ids: &[Id], nets: &[Id]) -> Result<()> {
+    if nets.iter().any(|id| {
+        s.pcb
+            .board
+            .routing
+            .planning
+            .nets
+            .get(id)
+            .is_some_and(|p| p.protect)
+    }) || s
+        .pcb
+        .board
+        .timing
+        .paths
+        .iter()
+        .flat_map(|p| &p.legs)
+        .any(|l| {
+            s.pcb.pads.iter().any(|p| {
+                [l.start, l.end].contains(&p.id) && p.net_id.is_some_and(|n| nets.contains(&n))
+            })
+        })
+    {
+        return Err(invalid("Protected net or timing path endpoint"));
+    }
+    if s.pcb
+        .pads
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .any(|pad| {
+            let mut membership = s
+                .pcb
+                .nets
+                .iter()
+                .filter(|n| n.member_pad_ids.contains(&pad.id));
+            membership.next().map(|n| n.id) != pad.net_id || membership.next().is_some()
+        })
+        || s.pcb.board.timing.pins.keys().any(|id| ids.contains(id))
+    {
+        return Err(invalid("Stale pad assignment or package timing data"));
+    }
+    Ok(())
+}
+fn check_pre_route(s: &ProjectState, ids: &[Id], nets: &[Id]) -> Result<()> {
+    check_assignment(s, ids, nets)?;
+    let shapes = copper(s);
+    if ids
+        .iter()
+        .any(|id| !shapes.iter().any(|p| p.object_id == *id))
+    {
+        return Err(invalid("Missing copper shape for swap pad"));
+    }
+    if shapes
+        .iter()
+        .filter(|p| ids.contains(&p.object_id))
+        .any(|p| {
+            shapes.iter().any(|q| {
+                p.object_id != q.object_id
+                    && p.layers & q.layers != 0
+                    && separation(p.shape, q.shape) == 0.
+            })
+        })
+        || !s.pcb.board.pours.polygons.is_empty()
+        || s.pcb
+            .board
+            .stack
+            .iter()
+            .any(|r| r.plane.is_some_and(|n| nets.contains(&n)))
+        || !s.pcb.board.fixed_copper.is_empty()
+    {
+        return Err(invalid(
+            "Swap before routing or adding pours and fixed copper",
+        ));
+    }
+    Ok(())
+}
+pub(super) fn check_pre_route_gates(s: &ProjectState, first: Id, second: Id) -> Result<()> {
+    let ids = crate::multipart::gate_pads(s, first, second, false)?.concat();
+    let nets: Vec<_> = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .filter_map(|p| p.net_id)
+        .collect();
+    if nets.iter().any(|n| {
+        s.pcb
+            .board
+            .signals
+            .pairs
+            .iter()
+            .any(|p| p.nets().contains(n))
+    }) {
+        return Err(invalid(
+            "Swap declared pairs together using ordered P/N groups",
+        ));
+    }
+    check_pre_route(s, &ids, &nets)
+}
 /// A reviewed exchange is deliberately restricted to a single unpacked component.
 /// Update its explicit pin bindings in the same transaction as the PCB assignment.
 pub(super) fn exchange(
@@ -42,6 +140,9 @@ pub(super) fn exchange(
         .iter()
         .find(|c| c.id == comp.source_component_id && c.package_id.is_none())
         .ok_or(invalid("Use gate swap for multipart packages"))?;
+    if logical.part_options.locked || logical.part_options.lock_part {
+        return Err(invalid("Unlock the schematic component before swapping"));
+    }
     if comp.pending_gate_swap.is_some()
         || s.schematic
             .sheets
@@ -58,15 +159,29 @@ pub(super) fn exchange(
     if nets.iter().collect::<HashSet<_>>().len() != nets.len() {
         return Err(invalid("Choose different nets"));
     }
+    if a.len() == 2
+        && nets.iter().any(|n| {
+            s.pcb
+                .pads
+                .iter()
+                .filter(|p| p.component_id == comp.id && p.net_id == Some(*n))
+                .count()
+                != 1
+        })
+    {
+        return Err(invalid("Ambiguous pair assignment"));
+    }
     for half in nets.chunks(a.len()) {
-        let pair = s
+        let mut matching = s
             .pcb
             .board
             .signals
             .pairs
             .iter()
-            .find(|p| p.nets().contains(&half[0]));
-        if (a.len() == 1 && pair.is_some())
+            .filter(|p| p.nets().iter().any(|id| half.contains(id)));
+        let pair = matching.next();
+        if matching.next().is_some()
+            || (a.len() == 1 && pair.is_some())
             || (a.len() == 2 && !pair.is_some_and(|p| p.nets() == half))
         {
             return Err(invalid(
@@ -77,63 +192,7 @@ pub(super) fn exchange(
     if comp.swap_enabled == Some(false) {
         return Err(invalid("Swapping disabled on PCB"));
     }
-    if nets.iter().any(|id| {
-        s.pcb
-            .board
-            .routing
-            .planning
-            .nets
-            .get(id)
-            .is_some_and(|p| p.protect)
-    }) || s
-        .pcb
-        .board
-        .timing
-        .paths
-        .iter()
-        .flat_map(|p| &p.legs)
-        .any(|l| {
-            s.pcb.pads.iter().any(|p| {
-                [l.start, l.end].contains(&p.id) && p.net_id.is_some_and(|n| nets.contains(&n))
-            })
-        })
-    {
-        return Err(invalid("Protected net or timing path endpoint"));
-    }
-    if pads.iter().any(|pad| {
-        let mut membership = s
-            .pcb
-            .nets
-            .iter()
-            .filter(|n| n.member_pad_ids.contains(&pad.id));
-        membership.next().map(|n| n.id) != pad.net_id || membership.next().is_some()
-    }) || s.pcb.board.timing.pins.keys().any(|id| ids.contains(id))
-    {
-        return Err(invalid("Stale pad assignment or package timing data"));
-    }
-    let shapes = copper(s);
-    if shapes
-        .iter()
-        .filter(|p| ids.contains(&p.object_id))
-        .any(|p| {
-            shapes.iter().any(|q| {
-                p.object_id != q.object_id
-                    && p.layers & q.layers != 0
-                    && separation(p.shape, q.shape) == 0.
-            })
-        })
-        || !s.pcb.board.pours.polygons.is_empty()
-        || s.pcb
-            .board
-            .stack
-            .iter()
-            .any(|r| r.plane.is_some_and(|n| nets.contains(&n)))
-        || !s.pcb.board.fixed_copper.is_empty()
-    {
-        return Err(invalid(
-            "Swap before routing or adding pours and fixed copper",
-        ));
-    }
+    check_pre_route(s, &ids, &nets)?;
     let sym = s
         .symbols
         .symbols
@@ -146,13 +205,17 @@ pub(super) fn exchange(
             .pins
             .iter()
             .filter(|pin| {
-                !pin.hidden
-                    && pin.additional_pad_numbers.is_empty()
-                    && eco::mapped_footprint_pad(s, logical.id, pin.id, &pin.number)
-                        == Some(pad.footprint_pad_id)
+                eco::mapped_footprint_pads(s, logical.id, pin.id, &pin.number)
+                    .contains(&pad.footprint_pad_id)
             })
             .collect();
-        if candidates.len() != 1 {
+        if candidates.len() != 1
+            || candidates[0].hidden
+            || candidates[0].shared
+            || !candidates[0].additional_pad_numbers.is_empty()
+            || eco::mapped_footprint_pad(s, logical.id, candidates[0].id, &candidates[0].number)
+                .is_none()
+        {
             return Err(invalid("Need an unambiguous visible pin mapping"));
         }
         if s.schematic
@@ -167,6 +230,12 @@ pub(super) fn exchange(
         pins.push(candidates[0]);
     }
     if let Some(g) = groups(s, logical) {
+        if g.pins
+            .keys()
+            .any(|id| !sym.pins.iter().any(|p| p.id == *id))
+        {
+            return Err(invalid("Review stale swap groups after symbol changes"));
+        }
         let mut label = None;
         for pin in &pins {
             let v = g
@@ -211,6 +280,21 @@ pub(super) fn exchange(
             .find(|p| p.id == target.id)
             .unwrap()
             .net_id = pads[i].net_id;
+        // These references name logical terminals, which move with the net.
+        if let Some(intent) = s.pcb.board.routing.planning.nets.get_mut(&nets[i]) {
+            if let Some(role) = intent.roles.remove(&pads[i].id) {
+                intent.roles.insert(target.id, role);
+            }
+            for id in intent
+                .order
+                .iter_mut()
+                .chain(intent.from_to.iter_mut().flatten())
+            {
+                if *id == pads[i].id {
+                    *id = target.id;
+                }
+            }
+        }
         for net in &mut s.pcb.nets {
             if net.id == nets[i] {
                 for member in &mut net.member_pad_ids {
@@ -222,6 +306,12 @@ pub(super) fn exchange(
             }
         }
     }
+    s.pcb
+        .board
+        .routing
+        .planning
+        .validate(&s.pcb)
+        .map_err(invalid)?;
     if eco::propose(s, eda_model::ProjectRevision::new_session())
         .rows
         .iter()
@@ -321,12 +411,24 @@ pub(super) fn configure(
 }
 pub(crate) fn check_gates(s: &ProjectState, a: &Component, b: &Component) -> Result<()> {
     let (ga, gb) = (groups(s, a), groups(s, b));
+    let board = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.source_component_id == a.physical_id());
+    match board.and_then(|c| c.swap_enabled) {
+        Some(false) => return Err(invalid("Swapping disabled on PCB")),
+        Some(true) if ga.is_none() || gb.is_none() => {
+            return Err(invalid("Declare both part groups before swapping"));
+        }
+        _ => {}
+    }
     if ga.is_none() && gb.is_none() {
         return Ok(());
     }
     let err = || invalid("Choose gates in the same part group with corresponding sequence IDs");
     let (ga, gb) = ga.zip(gb).ok_or_else(err)?;
-    if ga.part.is_empty() || ga.part != gb.part {
+    if !text(&ga.part) || ga.part != gb.part {
         return Err(err());
     }
     let sym = |id| {
@@ -337,6 +439,9 @@ pub(crate) fn check_gates(s: &ProjectState, a: &Component, b: &Component) -> Res
             .ok_or_else(err)
     };
     let right = sym(b.symbol_id)?;
+    if ga.pins.len() != sym(a.symbol_id)?.pins.len() || gb.pins.len() != right.pins.len() {
+        return Err(err());
+    }
     let mut keys = HashSet::new();
     for p in &sym(a.symbol_id)?.pins {
         let q = right
@@ -349,10 +454,7 @@ pub(crate) fn check_gates(s: &ProjectState, a: &Component, b: &Component) -> Res
             })
             .ok_or_else(err)?;
         let key = &ga.pins.get(&p.id).ok_or_else(err)?.sequence;
-        if key.trim().is_empty()
-            || !keys.insert(key)
-            || *key != gb.pins.get(&q.id).ok_or_else(err)?.sequence
-        {
+        if !text(key) || !keys.insert(key) || *key != gb.pins.get(&q.id).ok_or_else(err)?.sequence {
             return Err(err());
         }
     }
@@ -369,12 +471,12 @@ pub struct Suggestion {
     pub after_crossings: usize,
     pub action: Action,
 }
-fn score(s: &ProjectState) -> (f64, usize) {
+fn score(s: &ProjectState) -> (u128, usize) {
     let edges = crate::planning::ratsnest(s);
-    let mut length = 0.;
+    let mut length = 0u128;
     let mut crossings = 0;
     for (i, &(n, a, b)) in edges.iter().enumerate() {
-        length += (a.x.abs_diff(b.x) + a.y.abs_diff(b.y)) as f64 * 0.00000254;
+        length += u128::from(a.x.abs_diff(b.x)) + u128::from(a.y.abs_diff(b.y));
         for &(other, p, q) in &edges[..i] {
             if other != n
                 && crate::geometry::segments_intersect(a.into(), b.into(), p.into(), q.into())
@@ -533,10 +635,40 @@ pub fn suggestions(s: &ProjectState, component: Id) -> Result<Vec<Suggestion>> {
             .find(|n| Some(n.id) == id)
             .map_or("—", |n| n.name.as_str())
     };
-    for (group, mut action) in candidates {
-        let Ok(next) = preview(s, &action) else {
-            continue;
+    let mut logical_pins = std::collections::HashMap::new();
+    for c in s
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.physical_id() == board.source_component_id)
+    {
+        if let Some(sym) = s.symbols.symbols.iter().find(|sym| sym.id == c.symbol_id) {
+            for pin in &sym.pins {
+                for land in eco::mapped_footprint_pads(s, c.id, pin.id, &pin.number) {
+                    logical_pins.insert(
+                        land,
+                        format!(
+                            "{}-{} {}",
+                            sym.part_designator(&board.designator),
+                            pin.number,
+                            pin.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let mut blocked = None;
+    let mut eligible = false;
+    for (group, action) in candidates {
+        let next = match preview(s, &action) {
+            Ok(next) => next,
+            Err(err) => {
+                blocked.get_or_insert(err);
+                continue;
+            }
         };
+        eligible = true;
         if next.pcb.tracks != s.pcb.tracks || next.pcb.vias != s.pcb.vias {
             continue;
         }
@@ -548,11 +680,14 @@ pub fn suggestions(s: &ProjectState, component: Id) -> Result<Vec<Suggestion>> {
             .filter(|(p, q)| p.net_id != q.net_id)
             .map(|(p, q)| {
                 format!(
-                    "{}-{}   {} → {}",
+                    "{}-{}   {} → {}   ({})",
                     board.designator,
                     p.number,
                     name(p.net_id),
-                    name(q.net_id)
+                    name(q.net_id),
+                    logical_pins
+                        .get(&p.footprint_pad_id)
+                        .map_or("unknown", String::as_str)
                 )
             })
             .collect();
@@ -561,15 +696,46 @@ pub fn suggestions(s: &ProjectState, component: Id) -> Result<Vec<Suggestion>> {
         }
         let (after_mm, after_crossings) = score(&next);
         if after_crossings > before_crossings
-            || after_mm > before_mm + 0.00001
-            || (after_crossings == before_crossings && after_mm >= before_mm - 0.00001)
+            || after_mm > before_mm
+            || (after_crossings == before_crossings && after_mm == before_mm)
         {
             continue;
         }
-        match &mut action {
-            Action::Swap { reviewed, .. } | Action::SwapParts { reviewed, .. } => *reviewed = false,
+        use sha2::{Digest, Sha256};
+        let proposal = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(
+                    component,
+                    s.pcb.revision,
+                    s.schematic.revision,
+                    s.symbols.revision,
+                    &action,
+                    &group,
+                    &changes,
+                    before_mm,
+                    after_mm,
+                    before_crossings,
+                    after_crossings
+                ))
+                .expect("serializable swap")
+            )
+        );
+        let (first, second, parts) = match action {
+            Action::Swap { first, second, .. } => (first, second, false),
+            Action::SwapParts { first, second, .. } => (vec![first], vec![second], true),
             _ => unreachable!(),
-        }
+        };
+        let action = Action::ApproveSwap {
+            component,
+            proposal,
+            first,
+            second,
+            parts,
+            reviewed: false,
+        };
+        let before_mm = before_mm as f64 * 0.00000254;
+        let after_mm = after_mm as f64 * 0.00000254;
         result.push(Suggestion {
             group,
             changes,
@@ -579,6 +745,9 @@ pub fn suggestions(s: &ProjectState, component: Id) -> Result<Vec<Suggestion>> {
             after_crossings,
             action,
         });
+    }
+    if !eligible && let Some(err) = blocked {
+        return Err(err);
     }
     result.sort_by(|a, b| {
         a.after_crossings

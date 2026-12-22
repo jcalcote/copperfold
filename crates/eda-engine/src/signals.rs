@@ -2,8 +2,8 @@
 mod measure;
 mod route;
 mod swap;
-pub(crate) use swap::check_gates;
 pub use swap::{Suggestion, groups, suggestions};
+pub(crate) use swap::{check_assignment, check_gates};
 pub mod timing;
 mod tune;
 use crate::{
@@ -28,6 +28,17 @@ fn invalid(reason: &str) -> EngineError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    ReverseGateSwap {
+        component: Id,
+    },
+    ApproveSwap {
+        component: Id,
+        proposal: String,
+        first: Vec<Id>,
+        second: Vec<Id>,
+        parts: bool,
+        reviewed: bool,
+    },
     SwapGroups {
         symbol: Id,
         instance: Option<Id>,
@@ -347,6 +358,33 @@ pub fn preview(s: &ProjectState, spec: &Action) -> Result<ProjectState> {
 }
 pub(crate) fn apply(s: &mut ProjectState, spec: &Action) -> Result<ApplyEffects> {
     let ids = match spec {
+        Action::ReverseGateSwap { component } => {
+            crate::multipart::reverse_board_swap(s, *component)?
+        }
+        Action::ApproveSwap {
+            component,
+            reviewed,
+            first,
+            second,
+            parts,
+            ..
+        } => {
+            let mut original = spec.clone();
+            if let Action::ApproveSwap { reviewed, .. } = &mut original {
+                *reviewed = false;
+            }
+            if !reviewed
+                || !suggestions(s, *component)?
+                    .iter()
+                    .any(|r| r.action == original)
+            {
+                return Err(invalid("Review a current, unchanged optimizer proposal"));
+            }
+            if !parts {
+                return swap::exchange(s, first, second, true);
+            }
+            crate::multipart::stage_board_swap(s, first[0], second[0])?
+        }
         Action::SwapGroups {
             symbol,
             instance,
@@ -373,6 +411,7 @@ pub(crate) fn apply(s: &mut ProjectState, spec: &Action) -> Result<ApplyEffects>
             if !reviewed {
                 return Err(invalid("Review the proposed gate mapping"));
             }
+            swap::check_pre_route_gates(s, *first, *second)?;
             crate::multipart::stage_board_swap(s, *first, *second)?
         }
         Action::Timing { plan } => {

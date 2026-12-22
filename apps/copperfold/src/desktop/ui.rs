@@ -2367,9 +2367,12 @@ self.requirement_menu(ui,active);
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard);ui.close();}
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){
-    self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");
+    if self.tab.is_schematic(){
+        if ui.button("Configure Pin Swapping…").clicked(){self.swap_setup(false);ui.close();}
+    }else{self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
     ui.menu_button("Pin/Part Swapping",|ui|{
-        self.signal_button(ui,signal_tools::Page::Swap,"Configure…");
+        if ui.button("Configure…").clicked(){self.swap_setup(false);ui.close();}
+        if self.tab==Tab::Pcb && ui.button("Automatic Pin/Net Optimizer…").clicked(){self.swap_setup(true);ui.close();}
         if self.tab==Tab::Pcb {self.interactive_swaps(ui);}
         if self.tab==Tab::Pcb&&ui.button("Interactive Part Swapping").clicked(){self.begin_manual_swap();ui.close();}
     });
@@ -5097,7 +5100,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .schematic
                         .components
                         .iter()
-                        .any(|c| Some(c.id) == self.selection.single() && c.package_id.is_some())
+                        .any(|c| Some(c.id) == self.selection.single())
                     {
                         ui.menu_button("Part Actions", |ui| self.increment_part_menu(ui));
                     }

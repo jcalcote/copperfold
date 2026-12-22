@@ -236,7 +236,15 @@ def main():
         assert {a["properties"]["action"]["const"] for a in actions} == {
             "timing", "tune", "directives", "configure", "route", "swap",
             "swap_groups", "enable_swapping", "swap_parts",
+            "approve_swap", "reverse_gate_swap",
         }
+        by_action = {a["properties"]["action"]["const"]: a for a in actions}
+        approval = by_action["approve_swap"]
+        assert set(approval["required"]) == {
+            "action", "component", "first", "second", "parts", "proposal", "reviewed",
+        }
+        assert approval["properties"]["reviewed"] == {"const": True}
+        assert set(by_action["reverse_gate_swap"]["required"]) == {"action", "component"}
         assert "component_id" in schemas["eda.swap_suggestions"]["required"]
         initial = call("eda.signal_report", {})["plan"]
         for plan in [dict(initial, rules=[dict(name="Pairs", gap_um=350)]), initial]:

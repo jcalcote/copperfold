@@ -708,12 +708,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a six-lane test copy Analyze considered eight positions for J1. Apply placement and Save All moved its origin from 5 to 6 mm on X. Reopening the manifest confirmed 234 mm of airwires, six opens, zero tracks and zero vias. Engine tests independently cover rotation, rooms, locks, invalid distance limits, rigid group refusal and recovery of an independent legal move.
 - **Interaction.** Opened Route → Auto Route → All… → Globally Optimized Main, checked Optimize placement and J1, clicked Analyze, reviewed the marked trial, green arrow, proposed pads and delta, scrolled to Apply placement and saved. This combined entry extends the reference. Selection reuse, grouping, proximity editor, context menu, alternate keys, other platforms and live comparison remain unverified.
 
+**V16 · Linux X11 · 2026-12-22** · [Public references](retro-v16-optimization.md) · [Evidence](../verification/retro-v16-optimization.md).
+
+- **Design result.** J1 moved 5 to 6 mm with no new copper and six opens. Rejected 49 and 10001 µm, accepted 50 and 10000 µm. Attached Dual parts remained fixed.
+- **Interaction.** Route → Auto Route → All, Global, Optimize placement, checked J1, Analyze, Apply placement, Ctrl+Z.
+
 ### W08-58
 
 **Joint comparison and propagation** · Linux X11 (Xvfb), 2026-12-17. [Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter) and [placement workflow](https://www.altium.com/documentation/altium-designer/pcb/placing-components/advanced-tools).
 
 - **Design result.** On the same generated layout the original and trial both connected all six with no vias. The selected trial saved 6 mm of copper. Reopened after Undo, Redo and Save All with zero opens and findings. MCP exercised global placement and batch replay on the via barrier with a stale replay refusal and four independently parsed drill hits. Tests cover resurvey, reservations and a rejected refinement. See [benchmark](../benchmarks/batch-routing.md#placement-comparison).
 - **Interaction.** In All, enabled the global placement option, saw Reserve scarce channels checked, checked J1 and clicked Route All in Scope. Reviewed both totals and the preview on the PCB, clicked Apply placement and routes, used Ctrl+Z and Ctrl+Y, then Save All. Combined placement and routing is a Copperfold extension. Partial acceptance, pause and cancellation in this combined dialog, context menu, alternate keys, other platforms and live comparison remain unverified. [Scope and limitations](batch-routing.md#placement-and-routing).
+
+**V16 · Linux X11 · 2026-12-22** · [Public references](retro-v16-optimization.md) · [Evidence](../verification/retro-v16-optimization.md).
+
+- **Design result.** Joint application moved J1 and completed six lanes in 234 mm on Inner 1, zero vias. Save and reopen matched attached board. Top-only trial used 339.72 mm.
+- **Interaction.** Reviewed both estimates and applied together. Ctrl+Z restored six opens and the initial position. Ctrl+Y restored both. MCP paused, resumed, stopped and accepted a partial result.
 
 ### W08-59
 
@@ -722,12 +732,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a disposable crossed.edaproj, J1 inherited no groups. An override grouped A1 and D1 and left B1 and C1 blank. After Save All and reopen the schematic retained both assignments, the board retained enablement and the accepted mapping offered no further eligible improvement. Engine tests cover library inheritance, a blank instance exclusion, restoration, pair exchange and part sequence mismatch. MCP set library defaults and PCB enablement.
 - **Interaction.** Opened Tools → Configure Pin Swapping in the schematic, used Schematic, cleared Inherit library groups, entered matching group IDs and applied. From the PCB Tools menu reopened the dialog and checked Enable in PCB on PCB. The Library tab substitutes for the separate reference library editor entry. Library, multipart, pair controls, context menus, shortcuts and other platforms unverified visually.
 
+**V16 · Linux X11 · 2026-12-22** · [Public references](retro-v16-optimization.md) · [Evidence](../verification/retro-v16-optimization.md).
+
+- **Design result.** J1 A1/D1 grouped with B1/C1 excluded. J2 remained 0/4. Device enabled separately.
+- **Interaction.** Schematic Tools, Components double-click, occurrence override, multi-select and right-click assignment, rename, Stay then Save on tab switch. See evidence for alternate entries.
+
 ### W08-60
 
 **Review optimized assignments** · Linux X11 (Xvfb), 2026-12-17. [Altium automatic pin/net optimizer](https://www.altium.com/documentation/altium-designer/sch-pcb/swapping-pins-pairs-parts).
 
 - **Design result.** Two separately approved exchanges on a crossed four-signal fixture reduced estimated crossings from six to one to zero. The first mapping survived save/reopen. MCP repeated discovery after each change and rejected stale application. The engine applied four straight top-layer routes without vias, reopened clean and checked ECO after swaps. [Reproduction and remaining work](../plans/routing-after-0.5.md).
 - **Interaction.** Used Optimize → Find improvements, inspected old and proposed pad nets, checked Apply was disabled before review, confirmed and applied. Reopened, added the second group and verified the revised estimated 164 to 160 mm and one to zero crossings. Exercised Ctrl+Z, Ctrl+Y and Save All. The preview ranks airwires only. Partial escape reassignment, alternate entries and other platforms remain unverified. No live reference comparison.
+
+**V16 · Linux X11 · 2026-12-22** · [Public references](retro-v16-optimization.md) · [Evidence](../verification/retro-v16-optimization.md).
+
+- **Design result.** J1 six crossings to one to zero. Four straight top-layer tracks, no vias, clean DRC and ECO. Pair reassignment, history and reopen exercised separately.
+- **Interaction.** PCB Tools → Pin/Part Swapping → Automatic Pin/Net Optimizer. Confirmed proposed pins and metrics before Apply. MCP refused changed and stale approvals. Escaped reassignment deferred DC-245.
 
 ### W09-01
 

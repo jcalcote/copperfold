@@ -44,7 +44,9 @@ Public reference reviewed 2026-12-17, [Swapping pins, pairs and parts in a desig
 
 ### Configure and review
 
-Open **Tools → Configure Pin Swapping** on a schematic or PCB. Apply commits the active tab and closes the dialog. Apply before changing tabs or components. Cancel discards the draft.
+Open **Tools → Configure Pin Swapping** on a schematic or PCB. From a part or component, use its context actions to target that occurrence. On the PCB use **Tools → Pin/Part Swapping** for configuration and the automatic optimizer. The Library tab edits the project symbol. Select a row and choose **Configure Component** or double-click it. Choose pin numbers, set a group name and right-click to assign or remove. Double-click a group to rename it. Staged edits belong to the current target. When prompted on leaving, Save commits, Discard abandons the draft and Stay keeps editing. A concurrent edit interrupts a dirty draft. Copy or discard it, or choose Review draft when the session, target and declaration still match. Check the active designator before applying.
+
+See the [V16 interaction contract](retro-v16-optimization.md) and [assignment review decision](../adr/0145-reviewed-assignment.md), 2026-12-22.
 
 1. **Library** edits a project symbol's defaults. In **Schematic**, select a component and clear **Inherit library groups** to override the whole definition. An empty override excludes every pin. Re-enable inheritance to remove the override. Group names use exact case. Blank fields give no permission.
 2. For a single-unit part, assign the same **Pin group** to mutually interchangeable pins. For differential pairs, put both polarities of both pairs in the same **Pair group**. PCB pair declarations determine P/N order. A pin cannot be in both categories. Hidden, shared and multiple-land pins are excluded.
@@ -65,6 +67,8 @@ Use `eda.document_get` on the symbol library, schematic and PCB to resolve the c
 | `enable_swapping` | PCB `component` UUID and boolean `enabled`. |
 | `swap` | Ordered pad arrays `first`, `second` and explicit `reviewed: true`. |
 | `swap_parts` | Two schematic occurrence UUIDs `first`, `second` and explicit `reviewed: true`. Stages PCB reassignment. |
+| `approve_swap` | Use the entire suggestion action, including `component`, `proposal`, `parts` and both ordered ID arrays. Change only `reviewed` to true. |
+| `reverse_gate_swap` | PCB `component` UUID. Restore a pending gate assignment before updating the schematic, including after reopening. |
 
 Call read-only `eda.swap_suggestions` with the PCB `component_id`. Each returned action has reviewed false. Present the mapping and consequences to the designer. Only after authorization submit the selected action with reviewed true and the report's project_revision as expected_revision. A stale revision requires a new report.
 
