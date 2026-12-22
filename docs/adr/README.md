@@ -143,3 +143,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0138](0138-occupied-drill-pairs.md) | Preserve occupied drill pairs and land geometry when publishing a stack. |
 | [0139](0139-effective-routing-limits.md) | Compose routing limits before fitting preferred sizes to the actual drill process. |
 | [0140](0140-generated-terminal-copper.md) | Retire only generated terminal copper with established host links. |
+| [0141](0141-room-ownership.md) | Separate PCB room geometry, membership locks and routing ownership. |

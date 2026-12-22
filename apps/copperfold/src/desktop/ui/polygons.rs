@@ -773,6 +773,9 @@ impl DesktopApp {
     ) -> bool {
         if !self.polygon_active() {
             if self.tool == Tool::Select && !self.polygons.open {
+                if self.room_canvas(ui, r, p, v, s) {
+                    return true;
+                }
                 if r.secondary_clicked() {
                     self.selection.wire_context = r.interact_pointer_pos();
                     self.polygons.component_context =
@@ -805,7 +808,7 @@ impl DesktopApp {
                 }
                 self.drc_cursor(ui, r, v);
                 r.context_menu(|ui| {
-                    self.fixed_context(ui,s,v);
+                    self.room_context(ui,s,v);self.fixed_context(ui,s,v);
                     if self.physical_ui.picking.is_none(){
                         self.rule_context(ui,s,v);
                     }
@@ -832,7 +835,7 @@ impl DesktopApp {
                             self.layout_button(
                                 ui,
                                 layout_tools::Mode::Fanout,
-                                "Fanout…",
+                                "Fanout Component…",
                                 Some((id, 0)),
                             );
                             self.layout_button(

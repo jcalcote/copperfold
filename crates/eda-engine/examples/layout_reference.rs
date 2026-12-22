@@ -30,6 +30,7 @@ fn main() -> anyhow::Result<()> {
                 routing: true,
             },
             "bga" => Action::Fanout {
+                exact_span: false,
                 pads: s
                     .pcb
                     .pads

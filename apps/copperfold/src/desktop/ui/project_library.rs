@@ -533,6 +533,10 @@ impl DesktopApp {
         let action = ui
             .push_id((TITLES[i], list), |ui| browser.show(ui, s, pcb, Some(list)))
             .inner;
+        if let Some(request) = browser.tools.take() {
+            self.footprint_request(request);
+            return;
+        }
         if action == Some(Add) {
             let mut editor = component_editor::Editor::new();
             editor.project(pcb, self.revision);
@@ -737,6 +741,22 @@ fn actions(readonly: bool, ui: &mut egui::Ui, pcb: bool, selected: bool) -> Opti
     }
     None
 }
+fn footprint_tools(
+    ui: &mut egui::Ui,
+    request: &mut Option<footprint_library::Request>,
+    loose: bool,
+    readonly: bool,
+) {
+    if readonly {
+        return;
+    }
+    if loose {
+        footprint_library::tools(ui, request);
+    } else if ui.button("Footprint Wizard…").clicked() {
+        *request = Some(footprint_library::Request::Wizard);
+        ui.close();
+    }
+}
 impl Browser {
     pub(super) fn select(&mut self, id: Id) {
         self.entries.click(id, &[id], Modifiers::NONE, false);
@@ -831,8 +851,8 @@ impl Browser {
                             action = Some(if pcb && !self.loose { Properties } else { Edit });
                         }
                         r.context_menu(|ui| {
-                            if self.loose && pcb {
-                                footprint_library::tools(ui, &mut self.tools);
+                            if pcb {
+                                footprint_tools(ui, &mut self.tools, self.loose, self.readonly);
                             }
                             if let Some(a) = actions(self.readonly, ui, pcb, true) {
                                 action = Some(a);

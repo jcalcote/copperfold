@@ -32,6 +32,8 @@ pub enum Action {
         layer: eda_model::Layer,
         run_um: u32,
         horizontal: bool,
+        #[serde(default)]
+        exact_span: bool,
     },
     Thermal {
         pad: Id,
@@ -106,6 +108,35 @@ pub(crate) fn guard(old: &ProjectState, new: &mut ProjectState) -> Result<()> {
             (c.position, c.rotation, c.bottom) != (d.position, d.rotation, d.bottom)
         }) {
             return Err(blocked("Unlock the component before moving or removing it"));
+        }
+    }
+    for r in &old.pcb.board.placement.rooms {
+        let new_room = new
+            .pcb
+            .board
+            .placement
+            .rooms
+            .iter()
+            .find(|other| other.name == r.name);
+        if r.locked && new_room.is_none_or(|other| other.outline != r.outline) {
+            return Err(blocked(
+                "Unlock room geometry before moving, renaming or removing it",
+            ));
+        }
+        if r.members_locked
+            && new_room.is_none_or(|other| other.outline == r.outline)
+            && old
+                .pcb
+                .components
+                .iter()
+                .filter(|c| r.members.contains(&c.id))
+                .any(|c| {
+                    all.get(&c.id).is_some_and(|d| {
+                        (c.position, c.rotation, c.bottom) != (d.position, d.rotation, d.bottom)
+                    })
+                })
+        {
+            return Err(blocked("Move the whole room or unlock its members first"));
         }
     }
     let ids = all.keys().copied().collect();
@@ -277,6 +308,69 @@ pub fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
     }
     list
 }
+// Derive ownership from actual copper contacts. Crossing branches and isolated
+// same-net islands cannot safely be included or silently left behind.
+fn owned_routes(s: &ProjectState, r: &Room) -> Result<HashSet<Id>> {
+    let region = polygon(r);
+    let pads: HashMap<_, _> = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| r.members.contains(&p.component_id))
+        .map(|p| (p.id, p.net_id))
+        .collect();
+    let routes: HashSet<_> = s
+        .pcb
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .chain(s.pcb.vias.iter().map(|v| v.id))
+        .collect();
+    let mut owned = HashSet::new();
+    let copper = geometry::copper(s);
+    for c in copper.iter().filter(|c| {
+        routes.contains(&c.object_id)
+            || s.pcb
+                .board
+                .primitives
+                .iter()
+                .any(|p| p.id == c.object_id && p.stroke())
+    }) {
+        let (inside, gap) = board_distance(c.shape, &region);
+        if (inside || gap <= 0.)
+            && (!routes.contains(&c.object_id)
+                || !pads.values().any(|n| n.is_some() && *n == c.net_id))
+        {
+            return Err(blocked("Unmapped or unsupported routing in source room"));
+        }
+    }
+    for net in pads.values().filter_map(|n| *n).collect::<HashSet<_>>() {
+        let shapes: Vec<_> = copper.iter().filter(|c| c.net_id == Some(net)).collect();
+        let groups = geometry::copper_groups(&shapes);
+        let roots: HashSet<_> = shapes
+            .iter()
+            .zip(&groups)
+            .filter_map(|(c, i)| pads.contains_key(&c.object_id).then_some(*i))
+            .collect();
+        for (c, i) in shapes.into_iter().zip(groups) {
+            if pads.contains_key(&c.object_id) {
+                continue;
+            }
+            let (inside, gap) = board_distance(c.shape, &region);
+            if roots.contains(&i) {
+                if !inside || !routes.contains(&c.object_id) {
+                    return Err(blocked(
+                        "Member connects outside room or to unsupported copper",
+                    ));
+                }
+                owned.insert(c.object_id);
+            } else if (inside || gap <= 0.) && !s.pcb.pads.iter().any(|p| p.id == c.object_id) {
+                return Err(blocked("Unrelated or crossing same-net routing in room"));
+            }
+        }
+    }
+    Ok(owned)
+}
 fn channel(s: &ProjectState, members: &[Id]) -> Result<HashMap<Id, Id>> {
     let mut map = HashMap::new();
     let mut instance = None;
@@ -303,116 +397,190 @@ fn room(s: &ProjectState, name: &str) -> Result<Room> {
         .ok_or(blocked("Choose a populated room"))
 }
 fn replicate(s: &mut ProjectState, a: &Room, b: &Room, routing: bool) -> Result<Vec<Id>> {
+    // Unique foils make stack equality independent of checkbox order.
+    verify_inner(s, &s.pcb.board.placement)?;
     let src = channel(s, &a.members)?;
     let dst = channel(s, &b.members)?;
     if src.len() != dst.len() || a.members.iter().any(|id| b.members.contains(id)) {
         return Err(blocked("Choose two matching independent channels"));
     }
+    if b.locked
+        || b.members_locked
+        || b.members
+            .iter()
+            .any(|i| s.pcb.board.placement.locked.contains(i))
+    {
+        return Err(blocked("Unlock target room and members first"));
+    }
+    let owned = if routing {
+        owned_routes(s, a)?
+    } else {
+        HashSet::new()
+    };
     let from = a.outline[0];
     let to = b.outline[0];
     let offset = |p: Point| Point::new(p.x - from.x + to.x, p.y - from.y + to.y);
+    let outline: Vec<_> = a.outline.iter().copied().map(offset).collect();
+    let target: Vec<P> = outline.iter().copied().map(Into::into).collect();
+    let prior = polygon(b);
+    let source = polygon(a);
+    if s.pcb.board.fixed_copper.iter().any(|f| {
+        let ring = crate::fixed_copper::outline(f);
+        [&source, &prior, &target]
+            .into_iter()
+            .any(|room| crate::fixed_copper::meets(&ring, std::slice::from_ref(room)))
+    }) {
+        return Err(blocked(
+            "Fixed copper intersects a copy boundary or its interior",
+        ));
+    }
+    let target_pads: HashSet<_> = s
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| b.members.contains(&p.component_id))
+        .map(|p| p.id)
+        .collect();
+    let copper = geometry::copper(s);
+    for c in &copper {
+        if target_pads.contains(&c.object_id) {
+            continue;
+        }
+        if [&target, &prior].iter().any(|region| {
+            let (inside, gap) = board_distance(c.shape, region);
+            inside || gap <= 0.
+        }) || copper.iter().any(|d| {
+            target_pads.contains(&d.object_id)
+                && d.layers & c.layers != 0
+                && separation(c.shape, d.shape) <= 0.
+        }) {
+            return Err(blocked(
+                "Destination already contains copper or attached routing",
+            ));
+        }
+    }
+    s.pcb
+        .board
+        .placement
+        .rooms
+        .iter_mut()
+        .find(|r| r.name == b.name)
+        .unwrap()
+        .outline = outline;
     let mut nets = HashMap::new();
+    let mut copies = HashMap::new();
     let mut ids = b.members.clone();
     for (key, i) in src {
         let j = *dst.get(&key).ok_or(blocked("Different channel members"))?;
         let c = s.pcb.components.iter().find(|c| c.id == i).unwrap().clone();
         let d = s.pcb.components.iter_mut().find(|c| c.id == j).unwrap();
+        if c.source_component_id == d.source_component_id {
+            return Err(blocked("Choose distinct occurrences of the channel"));
+        }
         if c.footprint_id != d.footprint_id {
             return Err(blocked("Different channel footprints"));
         }
         d.position = offset(c.position);
         d.rotation = c.rotation;
         d.bottom = c.bottom;
-        if routing {
-            for pad in s.pcb.pads.iter().filter(|p| p.component_id == i) {
-                let other = s
-                    .pcb
-                    .pads
-                    .iter()
-                    .find(|p| p.component_id == j && p.footprint_pad_id == pad.footprint_pad_id)
-                    .ok_or(blocked("Different pad maps"))?;
-                match (pad.net_id, other.net_id) {
-                    (None, None) => (),
-                    (Some(n), Some(m)) => {
-                        if nets.insert(n, m).is_some_and(|x| x != m) {
-                            return Err(blocked("Ambiguous channel net split"));
-                        }
-                    }
-                    _ => return Err(blocked("Different net assignments")),
+        let f = s
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)
+            .ok_or(blocked("Missing footprint"))?;
+        for id in [i, j] {
+            let mut seen = HashSet::new();
+            for p in s.pcb.pads.iter().filter(|p| p.component_id == id) {
+                if !seen.insert(p.footprint_pad_id)
+                    || !f
+                        .pads
+                        .iter()
+                        .any(|d| d.id == p.footprint_pad_id && d.number == p.number)
+                {
+                    return Err(blocked("Mismatched footprint pad map"));
                 }
             }
+            if seen.len() != f.pads.len() {
+                return Err(blocked("Incomplete footprint pad map"));
+            }
         }
-    }
-    if !routing {
-        return Ok(ids);
+        for pad in s.pcb.pads.iter().filter(|p| p.component_id == i) {
+            let other = s
+                .pcb
+                .pads
+                .iter()
+                .find(|p| p.component_id == j && p.footprint_pad_id == pad.footprint_pad_id)
+                .ok_or(blocked("Different pad maps"))?;
+            let inner = &s.pcb.board.placement.inner;
+            let source = inner.get(&pad.id).map(Vec::as_slice).unwrap_or_default();
+            let target = inner.get(&other.id).map(Vec::as_slice).unwrap_or_default();
+            if source.len() != target.len() || !source.iter().all(|entry| target.contains(entry)) {
+                return Err(blocked("Different inner pad stacks"));
+            }
+            copies.insert(pad.id, other.id);
+            match (pad.net_id, other.net_id) {
+                (None, None) => (),
+                (Some(n), Some(m)) => {
+                    if nets.insert(n, m).is_some_and(|x| x != m) {
+                        return Err(blocked("Ambiguous channel net split"));
+                    }
+                }
+                _ => return Err(blocked("Different net assignments")),
+            }
+        }
     }
     if nets.values().collect::<HashSet<_>>().len() != nets.len() {
         return Err(blocked("Ambiguous channel net merge"));
     }
-    let poly = polygon(a);
-    let target = polygon(b);
-    let inside = |p: Point| geometry::inside_polygon(p.into(), &poly);
-    let within = |p: Point| geometry::inside_polygon(p.into(), &target);
-    let contained = |points: &[Point], w: i64, region: &[P]| {
-        points.windows(2).all(|v| {
-            let (ok, d) = board_distance(
-                Shape::Capsule(v[0].into(), v[1].into(), w as f64 / 2.),
-                region,
-            );
-            ok && d > 0.
-        })
-    };
-    let mut tracks = vec![];
-    let mut vias = vec![];
-    for t in &s.pcb.tracks {
-        if nets.values().any(|&n| t.net_id == n) && t.vertices.iter().any(|&p| within(p)) {
-            return Err(blocked("Target already routed"));
-        }
-        if let Some(&n) = nets.get(&t.net_id)
-            && t.vertices.iter().all(|&p| inside(p))
-        {
+    let tracks: Vec<_> = s
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| owned.contains(&t.id))
+        .map(|t| {
             let mut copy = t.clone();
             copy.id = Id::new_v4();
-            copy.net_id = n;
+            copies.insert(t.id, copy.id);
+            copy.net_id = nets[&t.net_id];
             copy.vertices = t.vertices.iter().copied().map(offset).collect();
-            if !contained(&t.vertices, t.width, &poly)
-                || !contained(&copy.vertices, t.width, &target)
-            {
-                return Err(blocked("Track crosses a room boundary"));
-            }
             ids.push(copy.id);
-            tracks.push(copy);
-        }
-    }
-    for v in &s.pcb.vias {
-        if nets.values().any(|&n| v.net_id == n) && within(v.position) {
-            return Err(blocked("Target already routed"));
-        }
-        if let Some(&n) = nets.get(&v.net_id)
-            && inside(v.position)
-        {
+            copy
+        })
+        .collect();
+    let vias: Vec<_> = s
+        .pcb
+        .vias
+        .iter()
+        .filter(|v| owned.contains(&v.id))
+        .map(|v| {
             let mut copy = v.clone();
             copy.id = Id::new_v4();
-            copy.net_id = n;
+            copies.insert(v.id, copy.id);
+            copy.net_id = nets[&v.net_id];
             copy.position = offset(v.position);
-            if !board_distance(
-                Shape::Circle(copy.position.into(), copy.diameter as f64 / 2.),
-                &target,
-            )
-            .0 || !board_distance(
-                Shape::Circle(v.position.into(), v.diameter as f64 / 2.),
-                &poly,
-            )
-            .0
-            {
-                return Err(blocked("Via outside destination room"));
-            }
             ids.push(copy.id);
-            vias.push(copy);
-        }
-    }
+            copy
+        })
+        .collect();
     s.pcb.tracks.extend(tracks);
     s.pcb.vias.extend(vias);
+    if routing {
+        // Compare actual pad, track and via contacts after translation and remapping.
+        let before = route_nodes::contacts(&copper, &copies.keys().copied().collect());
+        let after =
+            route_nodes::contacts(&geometry::copper(s), &copies.values().copied().collect());
+        if before.len() != after.len()
+            || before.into_iter().any(|(a, b)| {
+                let (Some(&x), Some(&y)) = (copies.get(&a), copies.get(&b)) else {
+                    return true;
+                };
+                !after.contains(&(x.min(y), x.max(y)))
+            })
+        {
+            return Err(blocked("Copy would lose or add a channel contact"));
+        }
+    }
     Ok(ids)
 }
 pub fn preview(s: &ProjectState, action: &Action) -> Result<ProjectState> {
@@ -442,6 +610,7 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                 );
                 route_nodes::validate(&before, s, &changes)?;
             }
+            guard(&before, s)?;
             return Ok(changes);
         }
         Action::Place {
@@ -526,17 +695,12 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                 if &r.members != members {
                     return Err(blocked("Select all room members"));
                 }
-                let region = polygon(&r);
-                let nets: HashSet<_> = s
-                    .pcb
-                    .pads
-                    .iter()
-                    .filter(|p| members.contains(&p.component_id))
-                    .filter_map(|p| p.net_id)
-                    .collect();
-                let inside = |p: Point| geometry::inside_polygon(p.into(), &region);
+                if r.locked {
+                    return Err(blocked("Unlock room geometry first"));
+                }
+                let owned = owned_routes(s, &r)?;
                 for t in &mut s.pcb.tracks {
-                    if nets.contains(&t.net_id) && t.vertices.iter().copied().all(inside) {
+                    if owned.contains(&t.id) {
                         if *flip || t.locked {
                             return Err(blocked(
                                 "Unlock or unroute internal tracks before flipping a routed room",
@@ -549,7 +713,7 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                     }
                 }
                 for v in &mut s.pcb.vias {
-                    if nets.contains(&v.net_id) && inside(v.position) {
+                    if owned.contains(&v.id) {
                         if *flip || v.locked {
                             return Err(blocked(
                                 "Unlock or unroute internal vias before flipping a routed room",
@@ -586,6 +750,9 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
             routing,
         } => replicate(s, &room(s, source)?, &room(s, target)?, *routing)?,
     };
+    if matches!(action, Action::Replicate { .. }) && s.pcb == before.pcb {
+        return Err(blocked("Destination already matches source"));
+    }
     guard(&before, s)?;
     let previous = issues(&before);
     if issues(s).iter().any(|i| !previous.contains(i)) {
@@ -621,6 +788,7 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                     | "DRC_MIN_HOLE_SIZE"
                     | "DRC_MAX_HOLE_SIZE"
                     | "DRC_VIA_LAMINATION"
+                    | "DRC_FABRICATION_SPAN"
                     | "DRC_DRILL_COPPER"
                     | "DRC_CLEARANCE"
                     | "DRC_POLYGON_CLEARANCE"

@@ -41,6 +41,12 @@ impl Plan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Room {
+    /// Boundary and deletion lock. Independent of individual component locks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// Move the members only together with the outline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub members_locked: bool,
     /// KiCad placement areas provide replication boundaries, not clearance rules.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub placement_only: bool,

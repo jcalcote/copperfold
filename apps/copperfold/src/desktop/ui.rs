@@ -87,6 +87,7 @@ mod layer_sets;
 mod layout_tools;
 mod panes;
 mod planning;
+mod room_pick;
 mod route_display;
 mod route_edit;
 mod signal_tools;
@@ -614,6 +615,7 @@ pub struct DesktopApp {
     preflight: Option<planning::Editor>,
     speed: Option<timing::Editor>,
     signal_edit: Option<signal_tools::Edit>,
+    room_pick: Option<room_pick::Pick>,
     layout_tools: Option<layout_tools::Layout>,
     footprint_batch: Option<footprint_batch::Dialog>,
     package_wizard: Option<layout_tools::Wizard>,
@@ -942,6 +944,7 @@ impl DesktopApp {
             preflight: None,
             speed: None,
             signal_edit: None,
+            room_pick: None,
             layout_tools: None,
             footprint_batch: None,
             package_wizard: None,
@@ -1504,6 +1507,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.room_pick = None;
         self.sch_nets.interactive = false;
         self.navigation = Default::default();
         self.zoom_open = false;
@@ -2211,9 +2215,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
             ui.menu_button("Design", |ui| {
  if active&&self.tab==Tab::Pcb{self.timing_button(ui);self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
  if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{
+ if ui.button("Create Rectangular Room from selected components").clicked(){self.create_room();ui.close();}
  self.layout_button(ui,layout_tools::Mode::Rooms,"Define Rooms…",None);
+ if ui.button("Move Room").clicked(){self.start_pick(room_pick::Stage::Move);ui.close();}
  self.layout_button(ui,layout_tools::Mode::Move,"Move Room or Selection…",None);
- self.layout_button(ui,layout_tools::Mode::Copy,"Copy Room Formats…",None);});}
+ if ui.button("Copy Room Formats…").clicked(){self.start_pick(room_pick::Stage::Copy(None));ui.close();}});}
                 self.hierarchy_menu(ui);
                 if active && self.tab.is_schematic() && ui.button(&pcb_update).clicked() {
                     self.propose();
@@ -2277,7 +2283,11 @@ self.requirement_menu(ui,active);
  if ui.button("ActiveRoute    Shift+A").clicked(){ui.close();self.open_guided(true)}
  self.tune_buttons(ui,None);self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
  self.signal_button(ui,signal_tools::Page::Bus,"Interactive Multi-Routing");
- self.layout_button(ui,layout_tools::Mode::Fanout,"Fanout…",None);
+ ui.menu_button("Fanout",|ui|{
+ if ui.button("Component").clicked(){self.start_pick(room_pick::Stage::Fanout(false));ui.close();}
+ if ui.button("Selected Components").clicked(){self.selected_fanout();ui.close();}
+ if ui.button("Pad").clicked(){self.start_pick(room_pick::Stage::Fanout(true));ui.close();}
+ });
  self.layout_button(ui,layout_tools::Mode::Thermal,"Thermal Via Array…",None);
                     ui.menu_button("Un-Route", |ui| {
                         if ui.button("All").clicked(){
@@ -2356,7 +2366,7 @@ self.requirement_menu(ui,active);
         if self.tab==Tab::Pcb&&ui.button("Interactive Part Swapping").clicked(){self.begin_manual_swap();ui.close();}
     });
  }
- if active&&self.tab==Tab::Pcb{ui.menu_button("Via Stitching / Shielding",|ui|{
+ if active&&self.tab==Tab::Pcb{self.layout_button(ui,layout_tools::Mode::Lands,"Remove Unused Pad Shapes…",None);ui.menu_button("Via Stitching / Shielding",|ui|{
 self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
 self.copper_button(ui,copper::Mode::Shield,"Add Shielding to Net…",None);
 self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
@@ -7293,6 +7303,7 @@ impl DesktopApp {
             || self.speed.is_some()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
+            || self.room_pick.is_some()
             || self.bom_creation.is_some()
             || self.bom.is_some()
             || self.library_updates.is_some()

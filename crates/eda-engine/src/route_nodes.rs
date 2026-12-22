@@ -131,7 +131,7 @@ pub fn deform_corner(
     Ok(vec![id])
 }
 
-fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
+pub(crate) fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id, Id)> {
     let mut result = HashSet::new();
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
         for b in shapes.iter().filter(|b| {

@@ -366,6 +366,15 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
 
 // The common annulus joins every foil and owns the sole drill. Wider lands
 // overlap it on just their own foil. CAM emits the largest disc per layer.
+pub fn via_land_diameter(
+    board: &eda_model::pcb::Board,
+    via: &eda_model::Via,
+    layer: eda_model::Layer,
+) -> i64 {
+    board
+        .via_type(via.layer_mask)
+        .map_or(via.diameter, |ty| ty.diameter(layer, via.diameter))
+}
 pub(crate) fn stack_land(
     out: &mut Vec<Copper>,
     board: &eda_model::pcb::Board,

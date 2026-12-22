@@ -46,6 +46,7 @@ pub(super) struct Layout {
     cols: u8,
     layer: Layer,
     horizontal: bool,
+    exact_span: bool,
     both: bool,
     run: u32,
     trial: Option<(Action, Result<ProjectState, String>)>,
@@ -85,6 +86,23 @@ fn xy(ui: &mut egui::Ui, p: &mut Point) {
     }
 }
 impl Layout {
+    fn create(&mut self, s: &ProjectState) {
+        self.room = self.plan.rooms.len();
+        self.plan.rooms.push(Room {
+            locked: false,
+            members_locked: false,
+            placement_only: false,
+            name: (1..)
+                .map(|i| format!("Room {i}"))
+                .find(|n| self.plan.rooms.iter().all(|r| r.name != *n))
+                .unwrap(),
+            outline: placement::enclose(s, &self.ids, 2000),
+            members: self.ids.clone(),
+            max_height_um: 0,
+            exclude_others: false,
+        });
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> Option<Action> {
         let b = &s.pcb.board;
         ui.horizontal(|ui| {
@@ -124,6 +142,7 @@ impl Layout {
         match self.mode {
             Lands => {
                 ui.label("Round plated pads · inner diameter in mm · zero requests unused flash removal in CAM");
+                ui.label("Uncheck to restore. Connections and ambiguous pours retain the land. Holes and clearance remain.");
                 for pad in s
                     .pcb
                     .pads
@@ -280,15 +299,7 @@ impl Layout {
                         )
                         .clicked()
                     {
-                        self.room = self.plan.rooms.len();
-                        self.plan.rooms.push(Room {
-                            placement_only: false,
-                            name: format!("Room {}", self.room + 1),
-                            outline: placement::enclose(s, &self.ids, 2000),
-                            members: self.ids.clone(),
-                            max_height_um: 0,
-                            exclude_others: false,
-                        });
+                        self.create(s);
                     }
                     if self.room < self.plan.rooms.len() && ui.button("Remove").clicked() {
                         self.plan.rooms.remove(self.room);
@@ -316,6 +327,11 @@ impl Layout {
                             r.outline = placement::enclose(s, &r.members, 2000)
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut r.locked, "Lock room geometry");
+                        ui.checkbox(&mut r.members_locked, "Lock members together");
+                    });
+                    ui.label("Same-side planar bounds only · no 3D clearance check");
                     ui.label("Boundary vertices · X / Y in mm");
                     let mut insert = None;
                     let mut remove = None;
@@ -399,6 +415,35 @@ impl Layout {
                     &mut self.routing,
                     "Copy contained tracks and vias to unrouted destination",
                 );
+                let a = self.plan.rooms.get(self.room)?;
+                let target = self.plan.rooms.get(self.target)?;
+                ui.label(format!(
+                    "Copy {} vertices and source poses · ΔX {:.3}, ΔY {:.3} mm",
+                    a.outline.len(),
+                    authoring::length(target.outline[0].x - a.outline[0].x),
+                    authoring::length(target.outline[0].y - a.outline[0].y)
+                ));
+                for c in s
+                    .pcb
+                    .components
+                    .iter()
+                    .filter(|c| a.members.contains(&c.id))
+                {
+                    let logical =
+                        |id| eda_engine::channels::locate(&s.schematic, id).map(|(p, _, _)| p.id);
+                    let matched = s.pcb.components.iter().find(|d| {
+                        target.members.contains(&d.id)
+                            && logical(c.source_component_id).is_some()
+                            && logical(d.source_component_id) == logical(c.source_component_id)
+                    });
+                    ui.label(format!(
+                        "{} → {} · {}° · {}",
+                        c.designator,
+                        matched.map_or("unmatched", |d| d.designator.as_str()),
+                        c.rotation,
+                        if c.bottom { "Bottom" } else { "Top" }
+                    ));
+                }
                 Some(Action::Replicate {
                     source: self.plan.rooms.get(self.room)?.name.clone(),
                     target: self.plan.rooms.get(self.target)?.name.clone(),
@@ -413,7 +458,11 @@ impl Layout {
                     .filter(|p| self.ids.contains(&p.component_id) && p.net_id.is_some())
                     .collect();
                 self.pads.retain(|id| pads.iter().any(|p| p.id == *id));
-                ui.label("Assigned pads · dimensions in mm");
+                if self.ids.len() != 1 {
+                    ui.label("Choose exactly one component.");
+                    return None;
+                }
+                ui.label("Select assigned pads in escape order · dimensions in mm");
                 egui::ScrollArea::vertical()
                     .id_salt("pads")
                     .max_height(96.)
@@ -458,6 +507,10 @@ impl Layout {
                         mm(ui, "Escape length", &mut self.run);
                         ui.checkbox(&mut self.horizontal, "Along X");
                     });
+                    ui.checkbox(
+                        &mut self.exact_span,
+                        "Require exact pad-to-exit via span (no through fallback)",
+                    );
                     egui::ComboBox::from_label("Exit layer")
                         .selected_text(b.title(self.layer))
                         .show_ui(ui, |ui| {
@@ -472,6 +525,7 @@ impl Layout {
                         return None;
                     }
                     Some(Action::Fanout {
+                        exact_span: self.exact_span,
                         pads: self.pads.clone(),
                         dx_um: self.dx,
                         dy_um: self.dy,
@@ -482,7 +536,8 @@ impl Layout {
                 }
             }
             Shield => {
-                ui.label("Select a track first. Pitch and center offset in mm. Zero pitch creates guard traces only.");
+                ui.label("Left of directed edge · center offset and maximum center pitch in mm · zero pitch for traces only.");
+                ui.label("Altium uses edge distances. Check actual copper gaps and connect the return net before release.");
                 let t = s.pcb.tracks.iter().find(|t| Some(t.id) == self.track)?;
                 ui.horizontal(|ui| {
                     ui.label("Segment (from 0)");
@@ -494,6 +549,15 @@ impl Layout {
                     mm(ui, "Max pitch", &mut self.pitch);
                     ui.checkbox(&mut self.both, "Both sides");
                 });
+                if let Some(edge) = t.vertices.windows(2).nth(self.edge) {
+                    ui.label(format!(
+                        "({:.3}, {:.3}) → ({:.3}, {:.3}) mm",
+                        authoring::length(edge[0].x),
+                        authoring::length(edge[0].y),
+                        authoring::length(edge[1].x),
+                        authoring::length(edge[1].y)
+                    ));
+                }
                 egui::ComboBox::from_label("Shield net")
                     .selected_text(
                         s.pcb
@@ -530,6 +594,10 @@ impl DesktopApp {
         if !ui.button(label).clicked() {
             return;
         }
+        self.open_layout(mode, hit);
+        ui.close();
+    }
+    pub(super) fn open_layout(&mut self, mode: Mode, hit: Option<(Id, usize)>) {
         let Some(s) = &self.state else { return };
         let mut ids = self.selection.ids.clone();
         if let Some((i, _)) = hit {
@@ -565,11 +633,43 @@ impl DesktopApp {
             cols: 2,
             layer: Layer::BottomCopper,
             horizontal: false,
+            exact_span: false,
             both: true,
             run: 0,
             trial: None,
         });
-        ui.close();
+    }
+    pub(super) fn create_room(&mut self) {
+        self.open_layout(Rooms, None);
+        if let Some(edit) = self.layout_tools.as_mut() {
+            if edit.ids.is_empty() {
+                self.layout_tools = None;
+                self.status = "Select one or more components first".into();
+            } else {
+                edit.create(self.state.as_ref().unwrap());
+            }
+        }
+    }
+    pub(super) fn selected_fanout(&mut self) {
+        self.open_layout(Fanout, None);
+        if self.layout_tools.as_ref().is_some_and(|e| e.ids.len() != 1) {
+            self.layout_tools = None;
+            self.status = "Fanout requires exactly one selected component".into();
+        }
+    }
+    pub(super) fn picked_layout(&mut self, mode: Mode, index: usize, target: usize) {
+        self.open_layout(mode, None);
+        if let Some(edit) = &mut self.layout_tools {
+            edit.room = index;
+            edit.target = target;
+            edit.ids = edit.plan.rooms[index].members.clone();
+        }
+    }
+    pub(super) fn picked_fanout(&mut self, id: Id, pad: Option<Id>) {
+        self.open_layout(Fanout, Some((id, 0)));
+        if let Some(edit) = &mut self.layout_tools {
+            edit.pads.extend(pad)
+        }
     }
     pub(super) fn layout_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut edit) = self.layout_tools.take() else {
@@ -609,6 +709,34 @@ impl DesktopApp {
                 match &edit.trial.as_ref().unwrap().1 {
                     Ok(next) => {
                         diagram(ui, s, next, &edit.ids);
+                        if let Action::Shield {
+                            track_id,
+                            offset_um,
+                            ..
+                        } = &spec
+                        {
+                            let src = s.pcb.tracks.iter().find(|t| t.id == *track_id).unwrap();
+                            let gap = |w| {
+                                f64::from(*offset_um) / 1000.
+                                    - authoring::length(src.width + w) / 2.
+                            };
+                            let trace = &next.pcb.tracks[s.pcb.tracks.len()];
+                            let via = next
+                                .pcb
+                                .vias
+                                .get(s.pcb.vias.len())
+                                .map_or(String::new(), |v| {
+                                    format!(" · via {:.3} mm", gap(eda_engine::geometry::via_land_diameter(&next.pcb.board,v,src.layer)))
+                                });
+                            ui.label(format!("Edge gaps · trace {:.3} mm{via}", gap(trace.width)));
+                        }
+                        if edit.mode==Lands{
+                            let requested=edit.plan.inner.values().flatten().filter(|(_,size)|*size==0).count();
+                            if requested>0{
+                                let omitted=eda_engine::export::omitted_lands(next).len();
+                                ui.label(format!("CAM · {omitted} omitted · {} retained due to contacts or uncertainty",requested-omitted));
+                            }
+                        }
                         let issues = placement::issues(next);
                         if let Some((_, msg)) = issues.first() {
                             ui.colored_label(
@@ -788,10 +916,22 @@ fn diagram(ui: &mut egui::Ui, before: &ProjectState, next: &ProjectState, ids: &
             ),
         ));
     }
+    let foil = tracks.first().map(|t| t.layer).unwrap_or_else(|| {
+        if pcb
+            .components
+            .iter()
+            .any(|c| ids.contains(&c.id) && c.bottom)
+        {
+            Layer::BottomCopper
+        } else {
+            Layer::TopCopper
+        }
+    });
     for v in vias {
+        let diameter = eda_engine::geometry::via_land_diameter(&pcb.board, v, foil);
         painter.circle_filled(
             at(v.position),
-            (v.diameter as f32 * scale / 2.).max(2.),
+            (diameter as f32 * scale / 2.).max(2.),
             Color32::GOLD,
         );
     }

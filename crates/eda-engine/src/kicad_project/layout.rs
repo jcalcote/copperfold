@@ -613,6 +613,8 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .placement
             .rooms
             .push(eda_model::placement::Room {
+                locked: false,
+                members_locked: false,
                 placement_only: true,
                 name,
                 outline,

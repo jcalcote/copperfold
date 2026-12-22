@@ -803,7 +803,22 @@ impl Editor {
                     );
                 }
                 if p.drill > 0 {
-                    painter.circle_filled(loc, length(p.drill) as f32 * scale / 2., Color32::BLACK);
+                    if let Some(slot) = part.footprint.details.slots.iter().find(|d| d.pad == p.id)
+                    {
+                        let size =
+                            vec2(length(slot.width) as f32, length(slot.height) as f32) * scale;
+                        painter.rect_filled(
+                            egui::Rect::from_center_size(loc, size),
+                            size.min_elem() / 2.,
+                            Color32::BLACK,
+                        );
+                    } else {
+                        painter.circle_filled(
+                            loc,
+                            length(p.drill) as f32 * scale / 2.,
+                            Color32::BLACK,
+                        );
+                    }
                 }
                 painter.text(
                     loc,
@@ -1155,7 +1170,7 @@ impl Editor {
                             }
                         } else {
                             for t in [
-                                "", "Pad", "Shape", "X", "Y", "Width", "Height", "Drill", "Layer",
+                                "", "Pad", "Shape", "X", "Y", "Width", "Height", "Drill", "Layer", "Slot Y (mm)",
                                 "",
                             ] {
                                 ui.label(t);
@@ -1164,10 +1179,11 @@ impl Editor {
                             for (i, p) in part.footprint.pads.iter_mut().enumerate() {
                                 ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
                                 pad_properties(ui,p,true);
-                                let details = &part.footprint.details;
+                                let details = &mut part.footprint.details;
+                                slot_control(ui,p,&mut details.slots);
                                 let linked = details.slots.iter().any(|s| s.pad == p.id)
                                     || details.copper.iter().any(|r| r.pad == Some(p.id));
-                                let tip = "A slot or copper region uses this pad. Regenerate the package to change it.";
+                                let tip = "A slot or copper region uses this pad. Restore a round hole before removing a slotted pad.";
                                 if ui.add_enabled(!linked, egui::Button::new("Remove"))
                                     .on_disabled_hover_text(tip).clicked() {
                                     remove = Some(i);
@@ -1621,6 +1637,57 @@ fn pin_properties(ui: &mut egui::Ui, p: &mut eda_model::Pin, metric: bool, posit
         );
     }
 }
+// Slot orientation is encoded by the longer dimension. Never write a partial
+// or invalid Y edit that would turn a vertical slot into a horizontal import.
+fn slot_y(ui: &mut egui::Ui, slot: &mut eda_model::schematic::PlatedSlot, pad_height: i64) {
+    let message = ui.make_persistent_id(("slot_limit", slot.pad));
+    let mut proposed = slot.height;
+    dim(ui, &mut proposed, 0.001);
+    if proposed != slot.height {
+        let valid = proposed > slot.width && proposed < pad_height;
+        ui.data_mut(|data| data.insert_temp(message, !valid));
+        if valid {
+            slot.height = proposed;
+        }
+    }
+    if ui.data(|data| data.get_temp::<bool>(message).unwrap_or_default()) {
+        ui.colored_label(Color32::ORANGE,"Invalid length").on_hover_text("Keep Slot Y longer than the drill and shorter than the pad. Previous value retained.");
+    }
+}
+
+fn slot_control(
+    ui: &mut egui::Ui,
+    p: &eda_model::FootprintPad,
+    slots: &mut Vec<eda_model::schematic::PlatedSlot>,
+) {
+    let existing = slots.iter().position(|slot| slot.pad == p.id);
+    if let Some(i) = existing {
+        let slot = &mut slots[i];
+        if slot.width > slot.height {
+            ui.label("X slot");
+            return;
+        }
+        if ui
+            .horizontal(|ui| {
+                slot_y(ui, slot, p.height);
+                ui.small_button("Round").clicked()
+            })
+            .inner
+        {
+            slots.remove(i);
+        }
+    } else if p.layer_mask == 3 && p.drill > 0 && p.height > p.drill + 1 {
+        if ui.small_button("Add slot").clicked() {
+            slots.push(eda_model::schematic::PlatedSlot {
+                pad: p.id,
+                width: p.drill,
+                height: p.drill + (p.height - p.drill) / 2,
+            });
+        }
+    } else {
+        ui.label("—");
+    }
+}
 fn pad_properties(ui: &mut egui::Ui, p: &mut eda_model::FootprintPad, position: bool) {
     if !position {
         ui.label("Pad · Number, shape, width, height, drill (mm)");
@@ -1683,8 +1750,12 @@ fn dim(ui: &mut egui::Ui, n: &mut i64, min: f64) {
         .add(
             egui::DragValue::new(&mut v)
                 .speed(0.01)
+                // Converting partial input back through native units changes its floating
+                // point value and can reset egui's in-progress text between keystrokes.
+                .update_while_editing(false)
                 .range(min..=1000.)
-                .max_decimals(5),
+                .custom_formatter(|v, _| super::requirements::length(mm(v), true))
+                .max_decimals(6),
         )
         .changed()
     {
@@ -1837,6 +1908,51 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slot_dimension_commits_decimal_text_on_enter() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        let mut slot = eda_model::schematic::PlatedSlot {
+            pad: Id::new_v4(),
+            width: mm(0.8),
+            height: mm(1.2),
+        };
+        let mut frame = |events: Vec<Event>, focus: bool| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(ui.next_auto_id()));
+                    }
+                    slot_y(ui, &mut slot, mm(1.6));
+                },
+            )
+            .textures_delta
+            .clear();
+            slot.height
+        };
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        for (text, expected) in [("0.6", 1.2), ("0.8", 1.2), ("1.7", 1.2), ("1.3", 1.3)] {
+            frame(vec![], true);
+            frame(vec![], false);
+            frame(vec![key(Key::A, Modifiers::COMMAND)], false);
+            for c in text.chars() {
+                frame(vec![Event::Text(c.to_string())], false);
+                frame(vec![], false);
+            }
+            frame(vec![key(Key::Enter, Modifiers::NONE)], false);
+            assert_eq!(frame(vec![], false), mm(expected));
+        }
+    }
     #[test]
     fn low_zoom_pad_pick_prefers_exact_center_over_earlier_nearby_pad() {
         let pads = [Pos2::new(12., 24.), Pos2::new(20., 24.)];

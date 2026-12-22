@@ -244,13 +244,13 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
                 .as_object()
                 .unwrap()
                 .keys()
-                .filter(|k| k.as_str() != "room")
+                .filter(|k| !matches!(k.as_str(), "room" | "exact_span"))
                 .collect();
             json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
         };
         let plan = json!({"type":"object","description":"Replace board.placement. Begin with document_get. Omitted fields reset.","properties":{
         "required_bottom":{"type":"object","additionalProperties":{"type":"boolean"}},"locked":ids,"heights_um":{"type":"object","additionalProperties":dim},"clearance_um":dim,"inner":{"type":"object","description":"Map of pad UUID to [inner layer, diameter µm] pairs."},
-        "rooms":{"type":"array","items":{"type":"object","required":["name","outline","members"],"properties":{"name":{"type":"string"},"members":ids,"max_height_um":dim,"exclude_others":{"type":"boolean"},"outline":{"type":"array","items":pt}}}}}});
+        "rooms":{"type":"array","items":{"type":"object","required":["name","outline","members"],"properties":{"name":{"type":"string"},"members":ids,"locked":{"type":"boolean"},"members_locked":{"type":"boolean"},"placement_only":{"type":"boolean"},"max_height_um":dim,"exclude_others":{"type":"boolean"},"outline":{"type":"array","items":pt}}}}}});
         let variants = [
             make("configure", json!({"plan":plan})),
             make(
@@ -263,7 +263,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             ),
             make(
                 "fanout",
-                json!({"pads":ids,"layer":layer,"dx_um":{"type":"integer"},"dy_um":{"type":"integer"},"run_um":dim,"horizontal":{"type":"boolean"}}),
+                json!({"pads":ids,"layer":layer,"dx_um":{"type":"integer"},"dy_um":{"type":"integer"},"run_um":dim,"exact_span":{"type":"boolean"},"horizontal":{"type":"boolean"}}),
             ),
             make(
                 "thermal",

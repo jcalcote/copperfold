@@ -432,6 +432,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a catalog Power IO copy saved a four-corner room around J1. Confirmed membership and geometry via MCP with clean DRC. Reopened the Dual coupon with the second 3 mm VCC track translated 10 mm. Independent Gerber readback confirmed both paths. Two stub findings and one unfinished VCC connection are expected on this stripped example. Engine tests also displace the target component, remap a local net and via, move a routed room, reject locked edits, check height and spacing, undo and reopen. A KiCad project copy with a locked footprint preserved its lock.
 - **Interaction.** Used Design → Rooms → Define Rooms, clicked J1, Create from selection, Apply and Save All. On Dual used Design → Rooms → Copy Room Formats with A and B and routing enabled. Repeating the copy blocked Apply. Escape closed the draft. Numerical vertex, rotation, reflection, alignment with locked members, context access and alternative shortcuts remain unverified on desktop. Direct polygon drawing and spatial routing rules remain open.
 
+**V11 · Linux X11 · 2026-12-22** · [Public references](retro-v11-rooms.md) · [Evidence](../verification/retro-v11-rooms.md) · [DC-227–231](../plans/deferred-capabilities.md)
+
+- **Design result.** J1 retained a four-corner room and clean DRC. Dual translated the member and attached track. Copy added one track at +10 mm, retained two intended stubs and one open. Checked the independent plot. KiCad retained both placement-only members.
+- **Interaction.** Overlap picker → Component, Design → Rooms → Create Rectangular Room from selected components. Moved interior, Ctrl-clicked edge, deleted vertex, slid edge, double-clicked boundary, cancelled and undid. Copy Room Formats accepted both targets and cancelled on right-click after Enter. Guides, context carry and full ECO pruning not independently exercised on desktop.
+
 ### W08-35
 
 **Create packages and manage inner copper** · Linux X11 (Xvfb), 2026-12-17. [Footprint Wizard](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint), [pad stacks](https://www.altium.com/documentation/altium-designer/pcb/pads-vias) and [unused pads](https://www.altium.com/documentation/altium-designer/pcb/removing-unused-pads-adding-teardrops).
@@ -439,12 +444,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved a 33-pad QFN on disposable Power IO. Verified generated examples for eight families and rejected overlapping lands. Independent CAM on the QFN coupon identified 32 perimeter apertures and four 1.2 mm square paste windows. On PGA, A1 persisted at 1900 µm on inner 1. The separate CAM case verified 36 plated drills, one enlarged land and 35 flashes on inner 2 after unused land omission. MCP generated a preset and saved a BGA. The atlas includes eight example cards.
 - **Interaction.** Tools → Footprint Wizard, inspected BGA, chose QFN, inspected four windows, opened Component Editor → PCB Footprint and clicked Save to Project. Design → Pad Stacks, selected U1, enabled A1 Mid-Layer 1, entered 1.9, pressed Enter, applied and saved. Library context entry, desktop slot editing, unused-land removal gesture and alternate entry points unverified. The editor uses project components. Full custom per-layer shapes and IPC calculation remain open.
 
+**V11 · Linux X11 · 2026-12-22** · [Public references](retro-v11-rooms.md) · [Evidence](../verification/retro-v11-rooms.md) · [DC-227–231](../plans/deferred-capabilities.md)
+
+- **Design result.** A1 inner 1 measured 1.90 mm, inner 2 omitted one land and retained 36 drills. Verified connected and uncertain retention. All eight package previews matched created pad geometry and reopened library.
+- **Interaction.** Tools → Remove Unused Pad Shapes, U1, A1, set both overrides, checked omission count, applied and saved. See V11 evidence for wizard and slot checks. Automatic IPC generation remains open.
+
 ### W08-36
 
 **Escape and protect package connections** · Linux X11 (Xvfb), 2026-12-17. [Fanout](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive), [routing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing) and [shielding](https://www.altium.com/documentation/altium-designer/pcb/via-stitching-via-shielding).
 
 - **Design result.** On a four-layer 6 × 6 BGA coupon, saved and reopened twelve tracks and six vias with zero DRC findings. Gerbonara matched the six diagonal top tracks, six inner tracks, via centers and receiver drills. On the QFN coupon a 2 × 2 thermal array at 1.5 mm pitch reopened cleanly. The independent 1.2 mm pitch case yielded four plated holes. Engine tests reject duplicate routes, oversized arrays and a shield too close to its source. A two-sided shield added two tracks and twelve vias. Zero pitch generated traces alone.
 - **Interaction.** Route → Fanout, selected U1, clicked C1 through C6, accepted positive 0.635 mm offsets, typed 5 mm, pressed Enter, picked Mid-Layer 1, checked preview counts, applied and saved. Route → Thermal Via Array, clicked U1 and pad 33, reviewed four markers, applied and saved. Shield gestures, context menus, hotkeys and the final preview spacing and shape refinements remain unverified. Explicit offsets replace automatic direction selection. No complete-package automatic escape claim. Windows, macOS and live Altium comparisons unverified across W08-34 through W08-36.
+
+**V11 · Linux X11 · 2026-12-22** · [Public references](retro-v11-rooms.md) · [Evidence](../verification/retro-v11-rooms.md) · [DC-227–231](../plans/deferred-capabilities.md)
+
+- **Design result.** Verified six diagonal entries, six inner exits, six via drills and six receivers on BGA. QFN retained four plated vias. Both projects reopened clean. Guard edges and drill pitch checked separately on an isolated coupon.
+- **Interaction.** Route → Fanout → Selected Components with empty selection refused. Component → U1 → C1 through C6, Enter, Mid-Layer 1. Missing exact span refused with guidance. Through fallback confirmed explicitly. Thermal Via Array → U1 → 33 → 1.2 mm → Apply. Pad-only entry, component context and live shield selection unverified here.
 
 ### W08-37
 

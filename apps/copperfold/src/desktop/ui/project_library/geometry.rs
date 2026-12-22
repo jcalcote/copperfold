@@ -329,7 +329,12 @@ impl Primitive<'_> {
             if self.kind == "Pad" {
                 let _ = writeln!(
                     text,
-                    "Drill {:.5} × {:.5} mm",
+                    "{} {:.5} × {:.5} mm",
+                    if self.drill.0 == self.drill.1 {
+                        "Drill"
+                    } else {
+                        "Plated slot"
+                    },
                     lib::length(self.drill.0),
                     lib::length(self.drill.1)
                 );
@@ -414,9 +419,18 @@ impl Primitive<'_> {
                 );
             }
             if mode == 0 && rect.width() > 14. {
+                let slotted = self.drill.0 != self.drill.1;
                 p.text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
+                    if slotted {
+                        rect.center_bottom()
+                    } else {
+                        center
+                    },
+                    if slotted {
+                        egui::Align2::CENTER_TOP
+                    } else {
+                        egui::Align2::CENTER_CENTER
+                    },
                     &self.name,
                     egui::FontId::monospace(12.),
                     if self.drill.0 > 0 {
@@ -785,8 +799,8 @@ impl Browser {
         let context_hit = self.context_hit.filter(|&i| self.filter.allowed(i));
         r.context_menu(|ui| {
             ui.menu_button("Tools", |ui| {
-                if self.loose && sym.is_none() {
-                    footprint_library::tools(ui, &mut self.tools);
+                if sym.is_none() {
+                    footprint_tools(ui, &mut self.tools, self.loose, self.readonly);
                 }
                 for (label, key) in [
                     ("First", Key::Home),
@@ -820,5 +834,31 @@ impl Browser {
             }
         });
         (next, a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn project_browser_retains_slot_dimensions_and_omissions() {
+        use eda_engine::library::packages::{self, Family};
+        let mut spec = Family::Pga.preset();
+        spec.slot_um = 1200;
+        spec.omit = vec!["A1".into()];
+        let f = packages::generate(&spec).unwrap().footprint;
+        let id = f.id;
+        let mut s = eda_engine::fixture::empty_project("Slots");
+        s.footprints.footprints.push(f);
+        let items = items(&s, id, true);
+        let slots: Vec<_> = items.iter().filter(|item| item.kind == "Pad").collect();
+        assert_eq!(slots.len(), 35);
+        assert_eq!(slots[0].name, "A2");
+        assert!(
+            slots
+                .iter()
+                .all(|item| item.drill == (lib::mm(0.8), lib::mm(1.2))
+                    && item.inspect().contains("Plated slot"))
+        );
     }
 }

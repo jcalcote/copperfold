@@ -38,8 +38,9 @@ fn track(s: &mut ProjectState, n: Id, l: Layer, a: Point, b: Point) -> Result<Id
 fn hole(s: &mut ProjectState, n: Id, p: Point, l: Layer, dest: Layer) -> Result<Id> {
     let b = &s.pcb.board;
     let layer_mask = b.transition(l, dest);
-    let r = physical::settings(s, n, b.expand(layer_mask));
+    let r = physical::via_settings(s, n, layer_mask);
     let (diameter, drill) = via::size(&r, width(s, n, l), via::SizeMode::Preferred)?;
+    via::validate_span(s, layer_mask, &r, diameter, drill)?;
     if s.pcb.vias.iter().any(|v| v.position == p) {
         return Err(fail("Via already present"));
     }
@@ -59,9 +60,25 @@ fn hole(s: &mut ProjectState, n: Id, p: Point, l: Layer, dest: Layer) -> Result<
     Ok(id)
 }
 fn land(s: &ProjectState, id: Id) -> Result<(Id, Point, Layer, Shape)> {
+    let pad = s
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or(fail("Choose a component pad"))?;
+    let def = s
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .find(|d| d.id == pad.footprint_pad_id)
+        .ok_or(fail("Missing library pad"))?;
+    if def.drill != 0 || !matches!(def.layer_mask, 1 | 2) {
+        return Err(fail("Choose a surface pad"));
+    }
     let x = geometry::lands(s)
         .into_iter()
-        .find(|x| x.object_id == id && s.pcb.pads.iter().any(|p| p.id == id))
+        .find(|x| x.object_id == id)
         .ok_or(fail("Choose a component pad"))?;
     let layer = match x.layers {
         1 => Layer::TopCopper,
@@ -85,6 +102,7 @@ pub(crate) fn generate(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>>
             layer,
             run_um,
             horizontal,
+            exact_span,
         } => {
             let x = native_um(dx_um.unsigned_abs()) * i64::from(dx_um.signum());
             let y = native_um(dy_um.unsigned_abs()) * i64::from(dy_um.signum());
@@ -98,10 +116,30 @@ pub(crate) fn generate(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>>
                     "Select surface pads, a signal layer and a 45° or axial offset",
                 ));
             }
+            let mut package = None;
             for &pad in pads {
+                let part = s
+                    .pcb
+                    .pads
+                    .iter()
+                    .find(|p| p.id == pad)
+                    .ok_or(fail("Choose a component pad"))?
+                    .component_id;
+                if package.replace(part).is_some_and(|id| id != part) {
+                    return Err(fail("Fan out one component at a time"));
+                }
+                if *run_um > 0 && (if *horizontal { x } else { y }) == 0 {
+                    return Err(fail("Set an offset along the selected escape axis"));
+                }
+
                 let (n, a, l, _) = land(s, pad)?;
                 if l == *layer {
                     return Err(fail("Choose another signal layer"));
+                }
+                if *exact_span
+                    && s.pcb.board.span(l, *layer) != Some(s.pcb.board.transition(l, *layer))
+                {
+                    return Err(fail("Define this via span in Layer Stack Manager first"));
                 }
                 let p = Point::new(a.x + x, a.y + y);
                 ids.push(track(s, n, l, a, p)?);
@@ -146,7 +184,9 @@ pub(crate) fn generate(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>>
                             Layer::TopCopper
                         },
                     )?);
-                    let r = s.pcb.vias.last().unwrap().diameter as f64 / 2.;
+                    let r = geometry::via_land_diameter(&s.pcb.board, s.pcb.vias.last().unwrap(), l)
+                        as f64
+                        / 2.;
                     if (q.x as f64) - r < a.x
                         || (q.y as f64) - r < a.y
                         || q.x as f64 + r > b.x
@@ -184,7 +224,8 @@ pub(crate) fn generate(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>>
             } else {
                 (len / native_um(*pitch_um) as f64).ceil() as usize
             };
-            if count == 0
+            if len == 0.
+                || count == 0
                 || count > 512
                 || *offset_um == 0
                 || *net == t.net_id

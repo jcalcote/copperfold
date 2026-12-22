@@ -245,3 +245,7 @@ For linear measurements use [PCB dimension references](pcb-primitives.md#pcb-lin
 ### Stack replacement · 2026-12-22
 
 Supply the complete ordered stack and current revision to `eda.pcb_set_stack`. Use stable layer keys for `via_types` on each first foil, `end` on the last foil, `micro` for adjacent laser drilling and optional `lands_um` pairs of layer and diameter. A change that alters an occupied hole's effective drilling method or lands fails as one operation. Read the affected vias and the current stack before repairing. Reordering or renaming rows cannot be used to change drill technology. Read [the stack contract](layer-stack.md) and [ADR 0138](../adr/0138-occupied-drill-pairs.md).
+
+### V11 placement and package controls · 2026-12-22
+
+[Board tools](pcb-placement.md) use the same revision and transaction as the desktop. Optional room flags `locked` and `members_locked` default to false. For `eda.pcb_board_tools` with `spec.action` set to `fanout`, set `exact_span` true to require the selected foil pair. Default false allows through fallback. The shield action applies to one directed track segment and takes center distances in µm. Inspect clearances and return connectivity after applying.

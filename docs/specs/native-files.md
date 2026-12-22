@@ -430,3 +430,7 @@ The optional manifest section `[extension.net_colors]` stores `compare` and `gen
 ### Generated terminal copper · 2026-12-22
 
 [ADR 0140](../adr/0140-generated-terminal-copper.md) adds Board/Data record 40 field 19 (wire 5, UTF-8 JSON, required when present). The fixed region remains the copper geometry. The extension holds board teardrop settings and associations from generated region ID to track ID, terminal ID, land geometry, component and pad references where applicable, and original region snapshot. Project validation checks placed terminal data against library geometry on load and save. Omission means default settings and no known owners. Loading an older project does not infer provenance from geometry.
+
+### Room movement controls · 2026-12-22
+
+Board/Data field 12 stores optional booleans `locked` and `members_locked` in each placement room. Missing or false leaves that restriction off. Both default to false on older boards. The original per-component lock list and the imported `placement_only` marker are independent. See [ADR 0141](../adr/0141-room-ownership.md).

@@ -26,6 +26,8 @@ fn translate_routed_room_and_reject_locked_member() {
         .unwrap();
     let id = c.id;
     let room = Room {
+        locked: false,
+        members_locked: false,
         placement_only: true,
         name: "Probes".into(),
         outline: [(40, 6), (45, 6), (45, 10), (40, 10)]
