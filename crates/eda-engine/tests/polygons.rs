@@ -614,6 +614,10 @@ fn xy(x: f64, y: f64) -> Point {
 }
 
 fn dual() -> ProjectState {
+    dual_with_board(std::convert::identity)
+}
+
+fn dual_with_board(edit: impl FnOnce(String) -> String) -> ProjectState {
     use std::fs::write;
     let d = tempfile::tempdir().unwrap();
     let project = d.path().join("Dual.kicad_pro");
@@ -646,7 +650,7 @@ fn dual() -> ProjectState {
         (polygon(pts(xy 46 44)(xy 65 44)(xy 65 48)(xy 60.8 48)(xy 60.8 50.1)(xy 59.7 50.1)(xy 59.7 48)
             (xy 50.8 48)(xy 50.8 50.1)(xy 49.7 50.1)(xy 49.7 48)(xy 46 48)))))");
     write(project.with_extension("kicad_sch"), sch).unwrap();
-    write(project.with_extension("kicad_pcb"), pcb).unwrap();
+    write(project.with_extension("kicad_pcb"), edit(pcb)).unwrap();
     let (s, _) = eda_engine::kicad_project::convert_project(&project).unwrap();
     reopen(&s)
 }
@@ -1174,4 +1178,159 @@ fn track_identity_cannot_alias_a_polygon() {
             .is_err()
     );
     assert_eq!(engine.snapshot().pcb, s.pcb);
+}
+
+#[test]
+fn zero_clearance_distinguishes_touch_from_positive_gap_on_tracks_and_pours() {
+    use eda_model::{Layer::*, Severity, Track, project::Constraint};
+    let mut s = board();
+    s.pcb.vias.clear();
+    s.pcb.applied_constraints.push(Constraint {
+        id: Id::new_v4(),
+        rule_id: "DRC_CLEARANCE".into(),
+        scope_kind: "project".into(),
+        scope_id: s.manifest.id,
+        value: "0".into(),
+        unit: "mm".into(),
+    });
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.neck = 0;
+    z.remove_dead = false;
+    z.outline = rect(2, 2, 10, 18);
+    let polygon = z.id;
+    let [a, b] = [s.pcb.nets[0].id, s.pcb.nets[1].id];
+    let track = |x, net_id, layer| Track {
+        id: Id::new_v4(),
+        net_id,
+        layer,
+        width: 800000,
+        locked: false,
+        vertices: vec![at(x, 5), at(x, 15)],
+    };
+    let reference = track(9, a, BottomCopper);
+    let first = reference.id;
+    s.pcb.tracks.push(reference);
+    for (x, net, layer, short) in [
+        (12, b, BottomCopper, false),
+        (11, b, TopCopper, false),
+        (11, a, BottomCopper, false),
+        (11, b, BottomCopper, true),
+        (10, b, BottomCopper, true),
+    ] {
+        let other = track(x, net, layer);
+        let second = other.id;
+        s.pcb.tracks.push(other);
+        let findings = eda_engine::checks::drc(&s);
+        for (rule, id) in [("DRC_CLEARANCE", first), ("DRC_POLYGON_CLEARANCE", polygon)] {
+            let found = findings.iter().any(|f| {
+                f.rule_id == rule
+                    && f.object_ids.contains(&id)
+                    && f.object_ids.contains(&second)
+                    && f.explanation.to_lowercase().contains("short")
+                    && f.severity == Severity::Error
+                    && f.position.is_some()
+            });
+            assert_eq!(found, short, "{rule}, {x}, {layer:?}: {findings:?}");
+        }
+        s.pcb.tracks.pop();
+    }
+}
+
+#[test]
+fn thermal_direction_survives_import_reopen_and_two_arm_repour() {
+    for bottom in [false, true] {
+        for (field, angle) in [
+            ("", 75.),
+            ("(thermal_bridge_angle 0)", 30.),
+            ("(thermal_bridge_angle 20)", 50.),
+        ] {
+            let mut s = dual_with_board(|pcb| {
+                let pcb = pcb
+                    .replace(" 50 0)", " 50 90)")
+                    .replace(
+                        "rect(at 0.5 0)(size 0.3 1.55)",
+                        "rect(at 3 0 90)(size 0.3 1.55)",
+                    )
+                    .replace(
+                        "rect(at 0 0)(size 0.3 1.55)",
+                        &format!("circle(at 0 0 30)(size 2 2){field}"),
+                    );
+                if bottom {
+                    pcb.replace("F.", "B.")
+                        .replace("(0 B.Cu signal)", "(0 F.Cu signal)")
+                } else {
+                    pcb
+                }
+            });
+            let sample = |s: &ProjectState, degrees: f64| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                contains(s, xy(10. + 1.25 * cos, 10. + 1.25 * sin))
+            };
+            let z = &mut s.pcb.board.pours.polygons[0];
+            z.outline = s.pcb.board.outline.clone();
+            z.width = mm(0.25);
+            z.neck = 0;
+            assert!(sample(&s, angle) && sample(&s, angle + 90.) && !sample(&s, angle + 45.));
+            s.pcb.board.pours.polygons[0].spokes = 2;
+            assert!(sample(&s, angle) && !sample(&s, angle + 90.));
+        }
+    }
+}
+
+#[test]
+fn tilted_pour_track_tangency_survives_overlay_rounding() {
+    use eda_model::{Track, project::Constraint};
+    let mut s = board();
+    s.pcb.vias.clear();
+    s.pcb.applied_constraints.push(Constraint {
+        id: Id::new_v4(),
+        rule_id: "DRC_CLEARANCE".into(),
+        scope_kind: "project".into(),
+        scope_id: s.manifest.id,
+        value: "0".into(),
+        unit: "mm".into(),
+    });
+    // Along (a,b) the perpendicular (-b,a) has length c. The track
+    // radius is 10000*c. An extra perpendicular step leaves c units clear.
+    for (a, b, c) in [
+        (0i64, 1i64, 1i64),
+        (3, 4, 5),
+        (5, 12, 13),
+        (7, 24, 25),
+        (8, 15, 17),
+        (9, 40, 41),
+        (20, 21, 29),
+    ] {
+        for k in 0..10 {
+            for gap in [0, 1] {
+                s.pcb.tracks.clear();
+                let z = &mut s.pcb.board.pours.polygons[0];
+                z.neck = 0;
+                z.remove_dead = false;
+                let point =
+                    |i: i64, j: i64| Point::new(5000000 + a * i - b * j, 2000000 + b * i + a * j);
+                z.outline = vec![
+                    point(0, 0),
+                    point(110000 + k, 0),
+                    point(110000 + k, 80000),
+                    point(0, 80000),
+                ];
+                s.pcb.tracks.push(Track {
+                    id: Id::new_v4(),
+                    net_id: s.pcb.nets[1].id,
+                    layer: Layer::BottomCopper,
+                    width: c * 20000,
+                    locked: false,
+                    vertices: vec![point(1000, -10000 - gap), point(90000, -10000 - gap)],
+                });
+                let issues = eda_engine::checks::drc(&s);
+
+                assert_eq!(
+                    issues.iter().any(|f| f.rule_id == "DRC_POLYGON_CLEARANCE"),
+                    gap == 0,
+                    "{a} {b} {c} {k} {gap} {issues:?}"
+                );
+            }
+        }
+    }
 }

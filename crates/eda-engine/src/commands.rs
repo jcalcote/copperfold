@@ -1453,8 +1453,14 @@ impl Engine {
                 if changed.contains(&self.state.$field.id)
                     && !self.pending.contains_key(&self.state.$field.id)
                 {
-                    self.saved.$field.revision = self.state.$field.revision;
-                    if self.saved.$field == self.state.$field {
+                    // Keep the disk snapshot intact for tagged release and
+                    // checkout checks. Normalize only during the comparison.
+                    let current = &mut self.state.$field;
+                    let stamp =
+                        std::mem::replace(&mut current.revision, self.saved.$field.revision);
+                    let unchanged = self.saved.$field == *current;
+                    current.revision = stamp;
+                    if unchanged {
                         self.dirty.remove(&self.state.$field.id);
                     } else {
                         self.dirty.insert(self.state.$field.id);

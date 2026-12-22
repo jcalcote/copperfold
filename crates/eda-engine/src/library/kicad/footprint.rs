@@ -203,7 +203,7 @@ fn polygon(node: &Node, owner: &str, kind: &str, index: usize) -> Result<SymbolS
     })
 }
 
-fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintPad> {
+fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Result<FootprintPad> {
     let number = node.atom(1)?;
     let custom = node.atom(3)? == "custom";
     if custom {
@@ -321,15 +321,27 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         zone_connect.is_none_or(|z| z <= 3),
         "invalid zone connection"
     );
-    let thermal_angle = node
-        .children("thermal_bridge_angle")
-        .next()
-        .map(|n| n.atom(1))
-        .transpose()?;
-    if let Some(a) = thermal_angle {
-        ensure!(a.parse::<f64>()?.is_finite(), "invalid thermal angle");
-    }
-    if zone_connect.is_some() || thermal_angle.is_some() {
+    // placed_part already reduced the land's absolute rotation into the
+    // footprint frame. KiCad adds the spoke offset in board coordinates,
+    // so undo the reflection on that offset too. Native fills transform the
+    // resulting local direction once, including after a move or flip.
+    let local = pad_angle(at)?.parse::<f64>()?.rem_euclid(360.);
+    let explicit = node.children("thermal_bridge_angle").next().is_some();
+    let offset = if explicit {
+        let a = node.scalar("thermal_bridge_angle")?.parse::<f64>()?;
+        ensure!(a.is_finite(), "invalid thermal angle");
+        a.rem_euclid(360.)
+    } else if shape == PadShape::Circle {
+        45.
+    } else {
+        0.
+    };
+    let thermal_angle = (explicit || local != 0. || (bottom && offset != 0.)).then(|| {
+        (local + if bottom { -offset } else { offset })
+            .rem_euclid(360.)
+            .to_string()
+    });
+    if zone_connect.is_some() || explicit {
         notice(
             notices,
             "Pad connection overrides apply to solid pours. Review the regenerated thermal spoke angles.",
@@ -346,7 +358,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>) -> Result<FootprintP
         clearance,
         paste_expansion: margin(node, "solder_paste_margin")?,
         zone_connect,
-        thermal_angle: thermal_angle.map(str::to_owned),
+        thermal_angle,
         footprint_only: false,
         corner_radius,
         process,
@@ -827,8 +839,13 @@ pub(super) fn footprint(
                 });
             }
             "pad" => {
-                let mut land = pad(node, owner, notices)
-                    .with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?;
+                let mut land = pad(
+                    node,
+                    owner,
+                    notices,
+                    placement.is_some_and(|(_, bottom)| bottom),
+                )
+                .with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?;
                 land.clearance = land.clearance.filter(|c| *c != 0).or(local_clearance);
                 land.mask_expansion = land
                     .mask_expansion
@@ -1266,4 +1283,41 @@ fn read_process_polygon(poly: &Node, pads: &mut [FootprintPad]) -> Result<()> {
         radius: radius.round() as i64 + stroke / 2,
     };
     Ok(())
+}
+
+#[test]
+fn thermal_direction_includes_local_land_rotation_and_board_side() {
+    let read = |local, offset: &str, bottom| {
+        let node = Node::parse(&format!(
+            "(pad 1 smd circle (at 0 0 {local})(size 2 2)(layers F.Cu) {offset})"
+        ))?;
+        pad(&node, "test", &mut vec![], bottom).map(|land| land.thermal_angle)
+    };
+    // A 30 degree pad in a 90 degree package has local rotation 300 on
+    // the front, 60 after unflipping the back. Reapply placement here.
+    for (bottom, local) in [(false, 300), (true, 60)] {
+        for (field, expected) in [
+            ("", 75.),
+            ("(thermal_bridge_angle 0)", 30.),
+            ("(thermal_bridge_angle 20)", 50.),
+        ] {
+            let angle = read(local, field, bottom)
+                .unwrap()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            assert_eq!(
+                (90. + if bottom { -angle } else { angle }).rem_euclid(360.),
+                expected
+            );
+        }
+    }
+    assert_eq!(read(30, "", false).unwrap().as_deref(), Some("75"));
+    for field in [
+        "(thermal_bridge_angle nan)",
+        "(thermal_bridge_angle 0 10)",
+        "(thermal_bridge_angle 0)(thermal_bridge_angle 20)",
+    ] {
+        assert!(read(0, field, false).is_err());
+    }
 }

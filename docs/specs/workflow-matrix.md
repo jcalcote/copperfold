@@ -2189,3 +2189,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t05-git.md). Verified scoped history, restore and backup, protected confirmations, conflict stage choices, local push and pull, TP40 and 17 physical mappings, empty ECO and extracted r1 sources and fabrication outputs.
 - Interaction. [Public controls and substitutions](retro-t05-git.md). X11 Projects, document context and Project menu, Commit, Show History, Restore, Undo/Redo, Save All, recovery, F5, branch creation and switching, Push cancellation and confirmation, Fetch, Pull, conflict choices, tag and folder release. Unexercised alternates and other platforms remain unverified. Whole-project scope and local branch UI remain alternatives.
+
+### T06 · LAY-005, RUL-001/004/005 and MFG-005 readiness · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t06-readiness.md). Five KiCad Gerber comparisons, selective diagonal contact, NC persistence, exact contact and Undo regression. Verified three to two groups, historical restore, recovery, blocked partial release and 40 connected terminals in the clean package.
+- Interaction. [Reference and substitutions](retro-t06-readiness.md). X11 Polygon Manager fixed angle and undo/redo, Projects validation, Messages navigation, Tools → Design Rule Check, duplicate via cleanup, Ctrl+W completion, Git history and tagged release. Alternate commands, all online timings and other platforms remain unverified.

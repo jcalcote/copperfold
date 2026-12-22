@@ -881,3 +881,59 @@ fn tagged_source_must_match_actual_attachment_bytes() {
     );
     assert!(!dest.exists());
 }
+
+#[test]
+fn release_after_undo_uses_the_unchanged_saved_revision() {
+    use eda_engine::Command::{SetStack, Undo};
+    let dir = tempfile::tempdir().unwrap();
+    let path = setup(dir.path());
+    let saved = load_project(&path).unwrap();
+    let mut partial = saved.clone();
+    partial.pcb.tracks.pop().unwrap();
+    save_all(&path, &partial).unwrap();
+    let mut e = Engine::new(partial);
+    let first = run(&path, &mut e, Action::Commit("Incomplete board".into()))
+        .status
+        .head;
+    save_all(&path, &saved).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    run(&path, &mut e, Action::Commit("Finish routing".into()));
+    run(&path, &mut e, Action::Tag("A".into()));
+    for restore in [false, true] {
+        if restore {
+            run(&path, &mut e, Action::Restore(first.clone()));
+        } else {
+            e.execute(
+                e.revision(),
+                SetStack {
+                    stack: eda_model::stack::preset(4),
+                },
+            )
+            .unwrap();
+        }
+        assert!(e.dirty_documents().contains(&saved.pcb.id));
+        e.execute(
+            e.revision(),
+            Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(e.dirty_documents().is_empty());
+        assert_ne!(e.snapshot().pcb.revision, saved.pcb.revision);
+        assert_eq!(e.saved_snapshot(), &saved);
+    }
+    let destination = dir.path().join("release");
+    run(
+        &path,
+        &mut e,
+        Action::Release {
+            tag: "A".into(),
+            destination: destination.clone(),
+        },
+    );
+    assert_eq!(
+        load_project(&destination.join("Source/Power IO.edaproj")).unwrap(),
+        saved
+    );
+}

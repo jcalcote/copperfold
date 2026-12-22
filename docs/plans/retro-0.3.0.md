@@ -11,7 +11,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 | T03 | cc9bd3b. Parameter and temperature sweeps, tolerance passes, waveform comparison and operating limits. | Accepted locally |
 | T04 | 5e4d054. Digital stimuli, synchronized buses and mixed-signal behavior. Recheck DC-136 on original bus editor. | Accepted locally |
 | T05 | 01c90d9, 5b61766. Local Git initiation, project scope, state, compare, restore, branch and tagged manufacturing. | Accepted locally |
-| T06 | 3cae5d5. Diagonal thermal and engineering readiness, native and source-control round trips. | After T05 |
+| T06 | 3cae5d5. Diagonal thermal and engineering readiness, native and source-control round trips. | Accepted locally |
 | T07 | 6b1db37, db2e0ea. Author and edit a symbol, footprint, body and SPICE model, reuse, links and ECO. DC-015, 016, 018, 051. | After T06 |
 | T08 | 76f5030. Inspect, associate, align and export mechanical assembly. DC-041 and 080. | After T07 |
 | T09 | e09ead7, 3e32312. 3D navigation, rendering, orbit performance, views and projections. | After T08 |
@@ -38,3 +38,7 @@ Baseline 4400843. [Contract](../specs/retro-t04-logic.md) · [Evidence](../verif
 ## T05 · Project version control
 
 Baseline 44f774e. [Contract](../specs/retro-t05-git.md) · [Evidence](../verification/retro-t05-git.md). Design approved at d8d5a7a4. Accepted 2aea80b8 after independent retest. Continue to T06.
+
+## T06 · Engineering readiness
+
+Baseline 4fd1843. [Contract](../specs/retro-t06-readiness.md) · [Evidence](../verification/retro-t06-readiness.md). Design 04b79e39 approved. Accepted 71f5789a after independent retest. Continue to T07.

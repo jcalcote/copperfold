@@ -672,8 +672,15 @@ fn run(s: &mut ProjectState, action: &Action) -> Result<Summary> {
 pub fn preview(s: &ProjectState, action: &Action) -> Result<(ProjectState, Summary)> {
     let mut next = s.clone();
     let mut summary = run(&mut next, action)?;
-    summary.clearance_conflicts =
-        clearance_errors(&next, &geometry::copper(&next), &checks::constraints(&next));
+    summary.clearance_conflicts = clearance_errors(
+        &next,
+        &geometry::copper(&next),
+        &checks::constraints(&next),
+        &crate::artwork::placed(&next),
+    )
+    .into_iter()
+    .map(|f| (f.polygon, f.at))
+    .collect();
     Ok((next, summary))
 }
 pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {

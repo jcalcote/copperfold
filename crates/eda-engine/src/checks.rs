@@ -446,7 +446,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         for pin in &net.pins {
             if (pin.electrical_type == ElectricalType::NoConnect
                 || intentional.contains(&(pin.component_id, pin.number.as_str())))
-                && (net.wired || !net.names.is_empty() || net.pins.len() > 1)
+                && (net.wired || has_terminal || !net.names.is_empty() || contacts.len() > 1)
             {
                 findings.push(located(
                     finding(
@@ -898,15 +898,21 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         findings.push(finding("DRC_PLACEMENT", document_id, ids, msg));
     }
     let art = crate::artwork::placed(state);
-    for (id, at) in crate::pours::clearance_errors(state, &shapes, &rules) {
+    for conflict in crate::pours::clearance_errors(state, &shapes, &rules, &art) {
         findings.push(located(
             finding(
                 "DRC_POLYGON_CLEARANCE",
                 document_id,
-                vec![id],
-                "Poured copper violates foreign-net clearance".into(),
+                std::iter::once(conflict.polygon)
+                    .chain(conflict.contact)
+                    .collect(),
+                if conflict.contact.is_some() {
+                    "Poured copper touches foreign copper · possible short".into()
+                } else {
+                    "Poured copper violates foreign-net clearance".into()
+                },
             ),
-            at,
+            conflict.at,
         ));
     }
     let owners: HashMap<_, _> = state
@@ -1547,7 +1553,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         vec![a.object_id, b.object_id],
                         gap,
                         clearance,
-                        "different-net copper clearance is too small",
+                        if gap == 0. && a.net_id.is_some() && b.net_id.is_some() {
+                            "Short between copper objects on different nets"
+                        } else {
+                            "different-net copper clearance is too small"
+                        },
                     ),
                     gap_position(a.shape, b.shape),
                 ));

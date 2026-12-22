@@ -167,6 +167,10 @@ pub(crate) fn envelope(shape: Shape, gap: f64) -> Ring {
     path
 }
 pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
+    within(shape, outline, 0.)
+}
+
+fn within(shape: Shape, outline: &[Vec<P>], tolerance: f64) -> bool {
     let p = shape.center().into();
     if geometry::inside_polygon(p, &outline[0])
         && !outline[1..].iter().any(|h| geometry::inside_polygon(p, h))
@@ -178,6 +182,7 @@ pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
         Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
         Shape::Capsule(a, b, r) => (a, b, r),
     };
+    let r = r + tolerance;
     let (x, y, u, v) = (
         a.x.min(b.x) - r,
         a.y.min(b.y) - r,
@@ -192,7 +197,7 @@ pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
                     && c.x.max(d.x) >= x
                     && c.y.min(d.y) <= v
                     && c.y.max(d.y) >= y
-                    && geometry::separation(shape, Shape::Capsule(c, d, 0.)) <= 0.
+                    && geometry::separation(shape, Shape::Capsule(c, d, 0.)) <= tolerance
             })
     })
 }
@@ -742,15 +747,86 @@ pub fn groups(state: &ProjectState, members: &[&Copper]) -> Vec<usize> {
     groups
 }
 
+pub(crate) struct PourConflict {
+    pub polygon: Id,
+    pub contact: Option<Id>,
+    pub at: Point,
+}
+
+/// With zero clearance the subtraction leaves coincident boundaries. An
+/// area intersection cannot see a short along such an edge or at a point.
+fn check_contacts(
+    island: &Island,
+    islands: &[Island],
+    shapes: &[Copper],
+    art: &crate::artwork::Artwork,
+    reported: &mut HashSet<(Id, Id)>,
+    errors: &mut Vec<PourConflict>,
+) {
+    let outline = island.outline();
+    // Overlay quantization can move a tangent edge slightly off its
+    // supporting line. Use half a native unit for the short check only.
+    // Connectivity must never gain a contact from this tolerance.
+    let contact = |shape| within(shape, &outline, 0.5);
+    let mut report = |other: Id, at| {
+        if reported.insert((island.polygon, other)) {
+            errors.push(PourConflict {
+                polygon: island.polygon,
+                contact: Some(other),
+                at,
+            });
+        }
+    };
+    for c in shapes {
+        if c.layers & island.bit != 0 && c.net_id != Some(island.net) && contact(c.shape) {
+            report(c.object_id, c.shape.center());
+        }
+    }
+    for r in &art.regions {
+        if r.legend || r.bit != island.bit || r.net == Some(island.net) || r.points.is_empty() {
+            continue;
+        }
+        let points: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+        if (r.filled && geometry::inside_polygon(outline[0][0], &points))
+            || r.edges(&points).any(contact)
+        {
+            report(r.id, r.points[0]);
+        }
+    }
+    for other in islands {
+        if other.bit != island.bit || other.net == island.net || other.polygon >= island.polygon {
+            continue;
+        }
+        for ring in other.outline() {
+            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                if contact(Shape::Capsule(a, b, 0.)) {
+                    report(
+                        other.polygon,
+                        Point::new(a.x.round() as i64, a.y.round() as i64),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Recheck final regions after neck filtering and priority clipping. Allow one
 /// native unit for float overlay quantization at coincident boundaries.
 pub(crate) fn clearance_errors(
     s: &ProjectState,
     shapes: &[Copper],
     rules: &eda_model::RuleSettings,
-) -> Vec<(Id, Point)> {
+    art: &crate::artwork::Artwork,
+) -> Vec<PourConflict> {
     let mut errors = Vec::new();
     let islands = fill(s);
+    let mut reported = HashSet::new();
+    if rules.copper_clearance <= 1 {
+        for island in islands.iter() {
+            check_contacts(island, &islands, shapes, art, &mut reported, &mut errors);
+        }
+    }
     for z in s.pcb.board.pours.polygons.iter().chain(&planes(s)) {
         let Zone::Pour(net) = z.zone else { continue };
         let body: Areas = islands
@@ -791,7 +867,18 @@ pub(crate) fn clearance_errors(
             .and_then(|a| a.first())
             .and_then(|r| r.first())
         {
-            errors.push((z.id, Point::new(*x as i64, *y as i64)));
+            if rules.copper_clearance > 1 {
+                for island in islands.iter().filter(|i| i.polygon == z.id) {
+                    check_contacts(island, &islands, shapes, art, &mut reported, &mut errors);
+                }
+            }
+            if !reported.iter().any(|&(id, _)| id == z.id) {
+                errors.push(PourConflict {
+                    polygon: z.id,
+                    contact: None,
+                    at: Point::new(*x as i64, *y as i64),
+                });
+            }
         }
     }
     errors

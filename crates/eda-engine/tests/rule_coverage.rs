@@ -967,3 +967,37 @@ fn duplicate_pad_identifies_both_pin_targets_and_accepts_multiple_lands() {
             .any(|f| f.rule_id == "ERC_UNMAPPED_PIN")
     );
 }
+
+#[test]
+fn lone_wired_no_connect_obeys_reporting_and_recovers() {
+    const RULE: &str = "ERC_NO_CONNECT_WIRED";
+    for kind in [NoConnect, Passive] {
+        let mut s = contacts(&[kind]);
+        let pin = &s.symbols.symbols[0].pins[0];
+        let c = &mut s.schematic.components[0];
+        if kind == Passive {
+            c.part_options.no_connect.push(pin.number.clone());
+        }
+        let ids = [c.id, pin.id];
+        let wire = Wire {
+            width_um: None,
+            color: None,
+            id: Id::new_v4(),
+            sheet_id: c.sheet_id,
+            vertices: vec![c.position, Point::new(1_500_000, 1_000_000)],
+        };
+        let result = |s: &ProjectState| checks::erc(s).into_iter().find(|f| f.rule_id == RULE);
+        assert!(result(&s).is_none());
+        s.schematic.wires.push(wire);
+        mode(&mut s, RULE, ReportMode::Warning);
+        let f = result(&s).unwrap();
+        assert_eq!(f.object_ids, ids);
+        assert_eq!(f.severity, Severity::Warning);
+        mode(&mut s, RULE, ReportMode::NoReport);
+        assert!(result(&s).is_none());
+        mode(&mut s, RULE, ReportMode::Error);
+        assert_eq!(result(&s).unwrap().severity, Severity::Error);
+        s.schematic.wires.clear();
+        assert!(result(&s).is_none());
+    }
+}
