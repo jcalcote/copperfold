@@ -645,7 +645,7 @@ impl DesktopApp {
             .as_ref()
             .filter(|_| b.coverage.markers)
     }
-    fn edit_check(&mut self, id: &str, finding: Option<&Finding>) {
+    pub(in crate::desktop::ui) fn edit_check(&mut self, id: &str, finding: Option<&Finding>) {
         if let Some(f) = finding {
             if f.explanation.contains(" · Profile · ") {
                 self.edit_report_owner(2, 0);

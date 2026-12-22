@@ -56,6 +56,7 @@ fn coupled(
     let req = guided::Request {
         connections: vec![],
         layers: vec![layer],
+        seed_tracks: vec![],
         guide: vec![],
         width_um: 0,
     };

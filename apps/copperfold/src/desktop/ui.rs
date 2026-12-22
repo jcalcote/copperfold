@@ -610,6 +610,7 @@ pub struct DesktopApp {
     routing_mode: ConflictMode,
     unwind: route_edit::Front,
     copper_edit: Option<copper::Editor>,
+    from_to: Option<planning::Controls>,
     guided: Option<guided::Panel>,
     batch: Option<batch::Panel>,
     preflight: Option<planning::Editor>,
@@ -939,6 +940,7 @@ impl DesktopApp {
             routing_mode: ConflictMode::Walkaround,
             unwind: Default::default(),
             copper_edit: None,
+            from_to: None,
             guided: None,
             batch: None,
             preflight: None,
@@ -1520,6 +1522,7 @@ impl DesktopApp {
         self.harness = None;
         self.harness_dialog = None;
         self.copper_edit = None;
+        self.from_to = None;
         self.guided = None;
         self.batch = None;
         self.preflight = None;
@@ -4895,6 +4898,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if self.tab == Tab::Pcb && self.batch_canvas(ui, &response, &state, &view) {
             return;
         }
+        if self.tab == Tab::Pcb && self.paint_from_to_canvas(ui, &response, &state, &view) {
+            return;
+        }
         if self.tab == Tab::Pcb && self.guided_canvas(ui, &response, &state, &view) {
             return;
         }
@@ -7347,6 +7353,12 @@ impl DesktopApp {
             }
             return;
         }
+        if self.from_to.is_some() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.from_to = None;
+            }
+            return;
+        }
         if self.guided_keys(ui) {
             return;
         }
@@ -8315,6 +8327,7 @@ impl eframe::App for DesktopApp {
         self.free.docks.save_layout_dialog(ui.ctx());
         self.copper_dialog(ui.ctx());
         self.planning_dialog(ui.ctx());
+        self.show_from_to_window(ui.ctx());
         self.guided_window(ui.ctx());
         self.batch_window(ui.ctx());
         self.timing_dialog(ui.ctx());

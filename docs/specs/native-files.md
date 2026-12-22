@@ -294,6 +294,8 @@ Board/Data record 40 field 11 (wire 5) stores the [routing policy](physical-rule
 
 2026-12-22 · In routing field 11 each profile may store `mechanical_drill_only`. Absent or false applies the profile drill floor to both processes. True excludes laser vias from that floor. Older strict readers can reject the new member. [Decision](../adr/0139-effective-routing-limits.md).
 
+2026-12-22 · Field 11 planning net intent may include `roles` keyed by pad UUID with `source`, `load` or `terminator`. Omit an empty map. The topology also accepts `horizontal` and `vertical`. Older strict readers can reject these additions. See [ADR 0143](../adr/0143-routing-intent.md).
+
 2026-12-17 · Optional field 11 JSON members `planning`, `generated` (object UUID to generation batch UUID) and `import_notes` default to empty. Omit empty members. Older strict readers may reject populated policies. Derived groups, spatial indexes, trials and scores remain transient. See [ADR 0054](../adr/0054-routing-planning.md).
 
 2026-12-17 · Each size triple in PCB routing field 11 can contain null cells for inherited bounds or preferences. Existing all-integer triples still decode. A pre-change development build cannot read a triple containing null. See [ADR 0048](../adr/0048-kicad-physical-import.md).

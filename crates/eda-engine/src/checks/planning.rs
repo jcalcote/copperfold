@@ -149,7 +149,12 @@ pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> 
                 .enumerate()
                 .find(|(_, r)| applies(s, r, a, b, x, y))
                 && d < u(r.gap_um) as f64
-                && !(r.same_net && d == 0.)
+                && !(r.same_net
+                    && d == 0.
+                    && !matches!((x,y),
+                    (Kind::Via,Kind::Pad) if b.drill.is_none())
+                    && !matches!((x,y),
+                    (Kind::Pad,Kind::Via) if a.drill.is_none()))
             {
                 violation = Some(format!("Clearance row {} requires {} µm", i + 1, r.gap_um))
             }
@@ -175,14 +180,16 @@ pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> 
         }
     }
     // Splitting a change of width into separate track records must not reset the budget.
-    if esc.neck_below_um > 0 {
-        let mut ends = HashMap::new();
-        let key = |t: &eda_model::Track, p| (t.net_id, t.layer.bit(), p);
+    let mut ends = HashMap::new();
+    let key = |t: &eda_model::Track, p| (t.net_id, t.layer.bit(), p);
+    if esc.neck_below_um > 0 || esc.first_bend_um > 0 {
         for t in &p.tracks {
             for q in [t.vertices[0], *t.vertices.last().unwrap()] {
                 ends.entry(key(t, q)).or_insert_with(Vec::new).push(t);
             }
         }
+    }
+    if esc.neck_below_um > 0 {
         let mut visited = HashSet::new();
         for t in &p.tracks {
             if t.width >= u(esc.neck_below_um) || visited.contains(&t.id) {
@@ -240,22 +247,41 @@ pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> 
                         "Surface pad needs axial entry".into(),
                     )
                 }
-                for j in 1..pts.len() - 1 {
-                    let (v, w) = (at(j), at(j + 1));
-                    if (v.x - a.x) as i128 * (w.y - v.y) as i128
-                        != (v.y - a.y) as i128 * (w.x - v.x) as i128
-                    {
-                        if geometry::separation(c.shape, Shape::Circle(v.into(), 0.))
-                            < u(esc.first_bend_um) as f64
+                if esc.first_bend_um == 0 {
+                    continue;
+                }
+                // Follow the full exit through degree-two joins, including
+                // records stored in reverse and changes of trace width.
+                let mut ids = vec![c.object_id];
+                let mut current = t;
+                let mut reversed = rev;
+                let mut v = a;
+                'exit: loop {
+                    ids.push(current.id);
+                    let points = &current.vertices;
+                    for j in 1..points.len() {
+                        let w = points[if reversed { points.len() - 1 - j } else { j }];
+                        if (b.x - a.x) as i128 * (w.y - v.y) as i128
+                            != (b.y - a.y) as i128 * (w.x - v.x) as i128
                         {
-                            flag(
-                                vec![t.id, c.object_id],
-                                v,
-                                "First bend too close to surface pad".into(),
-                            )
+                            if geometry::separation(c.shape, Shape::Circle(v.into(), 0.))
+                                < u(esc.first_bend_um) as f64
+                            {
+                                flag(ids, v, "First bend too close to surface pad".into());
+                            }
+                            break 'exit;
                         }
+                        v = w;
+                    }
+                    let adjacent = &ends[&key(t, v)];
+                    if adjacent.len() != 2 {
                         break;
                     }
+                    let Some(next) = adjacent.iter().find(|n| !ids.contains(&n.id)) else {
+                        break;
+                    };
+                    current = next;
+                    reversed = current.vertices[0] != v;
                 }
             }
         }

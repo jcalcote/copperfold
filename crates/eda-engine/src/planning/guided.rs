@@ -8,6 +8,8 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_tracks: Vec<Id>,
     pub connections: Vec<(Id, Point, Point)>,
     pub layers: Vec<Layer>,
     #[serde(default)]
@@ -37,7 +39,7 @@ fn corridor(req: &Request, a: Point, b: Point) -> Vec<Point> {
     }
     g.insert(0, a);
     g.push(b);
-    g.dedup();
+    // Keep explicit entry and exit indices even when a terminal is on the guide.
     g
 }
 // Each capsule is convex. Prove coverage of whole segments, never just the
@@ -90,14 +92,21 @@ fn elbow(v: &mut Vec<Point>, b: Point, first: bool) {
         v.push(b)
     }
 }
-fn paths(a: Point, b: Point, g: &[Point], d: i64) -> Vec<Vec<Point>> {
+fn paths(a: Point, b: Point, g: &[Point], d: i64, width: u32, track: i64) -> Vec<Vec<Point>> {
     let vertical = (b.x - a.x).abs() < (b.y - a.y).abs();
     let mut paths = vec![];
     for first in [true, false] {
         let mut v = vec![a];
         if !g.is_empty() {
-            for &q in &g[1..g.len() - 1] {
+            let spine = &g[1..g.len() - 1];
+            elbow(&mut v, shift(spine[0], vertical, d), first);
+            let entry = v.len() - 1;
+            for &q in &spine[1..] {
                 elbow(&mut v, shift(q, vertical, d), first)
+            }
+            // Neither outside lead can cover an excursion along the run.
+            if !fits(spine, width, track, &v[entry..]) {
+                continue;
             }
             elbow(&mut v, b, !first);
         } else if d == 0 {
@@ -187,6 +196,29 @@ fn slots(req: &Request, a: Point, b: Point, width: i64, gap: i64) -> Vec<i64> {
     }
     candidates
 }
+impl Request {
+    pub fn track_width(
+        &self,
+        s: &ProjectState,
+        (id, a, b): (Id, Point, Point),
+        layer: Layer,
+    ) -> i64 {
+        let rules = checks::physical::settings(s, id, layer.bit());
+        s.pcb
+            .tracks
+            .iter()
+            .find(|t| {
+                t.net_id == id
+                    && self.seed_tracks.contains(&t.id)
+                    && [a, b]
+                        .iter()
+                        .any(|q| t.vertices.first() == Some(q) || t.vertices.last() == Some(q))
+                    && t.width >= rules.default_track_width
+                    && rules.maximum_track_width.is_none_or(|w| w >= t.width)
+            })
+            .map_or_else(|| super::route_width(&rules), |t| t.width)
+    }
+}
 fn single(
     s: &ProjectState,
     req: &Request,
@@ -198,7 +230,7 @@ fn single(
 ) -> Result<ProjectState> {
     let (net, start, end) = edge;
     let rules = checks::physical::settings(s, net, l.bit());
-    let width = crate::planning::route_width(&rules);
+    let width = req.track_width(s, (net, start.position, end.position), l);
     let mut work = super::Workspace::new(s);
     let mut best = None;
     if !req.guide.is_empty() && u(req.width_um) < width {
@@ -219,7 +251,7 @@ fn single(
                 if !progress(done) {
                     return Err("Cancelled".into());
                 }
-                for v in paths(a, b, &guide, off) {
+                for v in paths(a, b, &guide, off, req.width_um, width) {
                     if v.len() < 2 || !fits(&tube, req.width_um, width, &v) {
                         continue;
                     }
@@ -270,6 +302,74 @@ fn single(
         }
     }
     Err(last)
+}
+/// Require both lanes to pass every guide station in order. Intersect the
+/// centerline with perpendicular cross sections at the ends and angle
+/// bisectors at bends. Between crossings a convex capsule contains each
+/// complete straight run iff it contains both ends with the trace radius.
+fn traverses(req: &Request, t: &Track) -> bool {
+    use crate::geometry::{P, Shape, separation};
+    if req.guide.is_empty() {
+        return true;
+    }
+    let margin = (u(req.width_um) - t.width) as f64 / 2.;
+    if margin < 0. {
+        return false;
+    }
+    let g = corridor(req, t.vertices[0], *t.vertices.last().unwrap());
+    let spine = &g[1..g.len() - 1];
+    let unit = |a: Point, b: Point| {
+        let length = distance(a, b);
+        ((b.x - a.x) as f64 / length, (b.y - a.y) as f64 / length)
+    };
+    let mut vertices = t.vertices.iter().copied().map(P::from);
+    let mut a = vertices.next().unwrap();
+    let mut b = vertices.next().unwrap();
+    for (j, &q) in spine.iter().enumerate() {
+        let (dx, dy) = if j == 0 {
+            unit(q, spine[1])
+        } else if j + 1 == spine.len() {
+            unit(spine[j - 1], q)
+        } else {
+            let left = unit(spine[j - 1], q);
+            let right = unit(q, spine[j + 1]);
+            (left.0 + right.0, left.1 + right.1)
+        };
+        let along = |p: P| (p.x - q.x as f64) * dx + (p.y - q.y as f64) * dy;
+        let inside = |p: P| {
+            j == 0
+                || separation(
+                    Shape::Capsule(spine[j - 1].into(), q.into(), margin),
+                    Shape::Circle(p, 0.),
+                ) <= 0.
+        };
+        if !inside(a) {
+            return false;
+        }
+        loop {
+            let (x, y) = (along(a), along(b));
+            if x <= 0. && y >= 0. && y > x {
+                let f = -x / (y - x);
+                a = P {
+                    x: a.x + f * (b.x - a.x),
+                    y: a.y + f * (b.y - a.y),
+                };
+                if !inside(a) {
+                    return false;
+                }
+                break;
+            }
+            if !inside(b) {
+                return false;
+            }
+            a = b;
+            let Some(next) = vertices.next() else {
+                return false;
+            };
+            b = next;
+        }
+    }
+    true
 }
 pub(super) fn pair(
     s: &ProjectState,
@@ -332,12 +432,7 @@ pub(super) fn pair(
             continue;
         }
         let tracks = &next.pcb.tracks[s.pcb.tracks.len()..];
-        if tracks.len() != 2
-            || !tracks.iter().all(|t| {
-                let g = corridor(req, t.vertices[0], *t.vertices.last().unwrap());
-                fits(&g, req.width_um, t.width, &t.vertices)
-            })
-        {
+        if tracks.len() != 2 || !tracks.iter().all(|t| traverses(req, t)) {
             continue;
         }
         let new_shapes = super::graph::shapes(&next);
@@ -398,6 +493,56 @@ fn run(
         return Err(
             "Use 2–64 distinct successive guide points and a positive width up to 100 mm".into(),
         );
+    }
+    for &(id, a, b) in &r.connections {
+        let n = s
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.id == id)
+            .ok_or("Unknown net")?;
+        let nets = board
+            .signals
+            .pairs
+            .iter()
+            .find(|p| p.nets().contains(&id))
+            .map_or(vec![id], |p| p.nets().to_vec());
+        for id in &nets {
+            let member = s
+                .pcb
+                .nets
+                .iter()
+                .find(|n| n.id == *id)
+                .ok_or("Missing pair member")?;
+            if board.stack.iter().any(|row| row.plane == Some(*id)) {
+                return Err(format!("{} · ActiveRoute excludes plane nets", member.name));
+            }
+            if member.member_pad_ids.len() > 20 {
+                return Err(format!(
+                    "{} · ActiveRoute supports up to 20 pads per net",
+                    member.name
+                ));
+            }
+        }
+        if !Graph::build(s, n).connections.iter().any(|c| {
+            [a, b] == [c.start.position, c.end.position]
+                || [b, a] == [c.start.position, c.end.position]
+        }) {
+            return Err(format!("{} · select a current airwire", n.name));
+        }
+    }
+    if r.seed_tracks.iter().any(|id| {
+        !s.pcb.tracks.iter().any(|t| {
+            t.id == *id
+                && r.connections.iter().any(|&(net, a, b)| {
+                    net == t.net_id
+                        && [a, b]
+                            .iter()
+                            .any(|q| t.vertices.first() == Some(q) || t.vertices.last() == Some(q))
+                })
+        })
+    }) {
+        return Err("Select an airwire attached to each seed track".into());
     }
     let count = s.pcb.tracks.len();
     let mut paired = HashSet::new();

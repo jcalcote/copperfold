@@ -344,24 +344,13 @@ pub(super) fn inspect(s: &ProjectState, findings: &mut Vec<Finding>) {
     }
     for v in &s.pcb.vias {
         let span = b.expand(v.layer_mask);
-        let partial = v.layer_mask != 3;
-        let laser = b.laser(v);
         let start = b
             .stack
             .iter()
             .position(|l| span & l.layer.bit() != 0)
             .unwrap_or(0)
             + 1;
-        let invalid = match profile.build {
-            Build::Review => false,
-            Build::ThroughOnly => partial || laser,
-            Build::Standard | Build::Reversed => {
-                partial
-                    && !laser
-                    && (!span.count_ones().is_multiple_of(2)
-                        || start.is_multiple_of(2) != (profile.build == Build::Standard))
-            }
-        };
+        let invalid = !construction_allowed(&s.pcb, v.layer_mask, b.laser(v));
         if invalid {
             let mut f = finding(
                 "DRC_FABRICATION_SPAN",
@@ -732,4 +721,29 @@ pub fn object_rules(s: &ProjectState, id: Id, net: Id, mask: u64) -> Effective {
         .iter()
         .any(|v| v.id == id && s.pcb.board.laser(v));
     resolve_process(s, net, mask, &constraints(s), laser)
+}
+
+pub(crate) fn construction_allowed(p: &Pcb, mask: u64, laser: bool) -> bool {
+    use eda_model::routing::Build;
+    let b = &p.board;
+    let Some(profile) = b.routing.profile() else {
+        return true;
+    };
+    let span = b.expand(mask);
+    let start = b
+        .stack
+        .iter()
+        .position(|l| span & l.layer.bit() != 0)
+        .unwrap_or(0)
+        + 1;
+    match profile.build {
+        Build::Review => true,
+        Build::ThroughOnly => mask == 3 && !laser,
+        Build::Standard | Build::Reversed => {
+            mask == 3
+                || laser
+                || (span.count_ones().is_multiple_of(2)
+                    && start.is_multiple_of(2) == (profile.build == Build::Standard))
+        }
+    }
 }

@@ -280,6 +280,9 @@ impl DesktopApp {
                     }
                 });
             if self.tab == Tab::Pcb {
+                if ui.small_button("ActiveRoute").clicked() {
+                    self.open_guided(true)
+                }
                 ui.menu_button("Move", |ui| self.move_menu(ui));
                 for (name, k) in [
                     ("Pad", eda_model::primitive::Kind::Pad),

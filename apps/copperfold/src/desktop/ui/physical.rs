@@ -5,7 +5,7 @@ use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
 pub(super) struct Editor {
     pub(super) mm: Option<bool>,
     pub(super) hide_defaults: bool,
-    planning: super::planning::Controls,
+    pub(super) planning: super::planning::Controls,
     draft: Option<Policy>,
     revision: Option<ProjectRevision>,
     pub(super) tab: usize,

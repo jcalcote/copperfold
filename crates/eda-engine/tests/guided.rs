@@ -11,6 +11,7 @@ fn request(s: &ProjectState) -> Request {
     Request {
         connections: ratsnest(s),
         layers: vec![Layer::TopCopper, Layer::BottomCopper],
+        seed_tracks: vec![],
         guide: vec![],
         width_um: 0,
     }
@@ -163,4 +164,107 @@ fn failure_after_successful_lane_leaves_no_copper() {
     assert!(e.execute(rev, Command::ApplyGuidedRoutes { spec }).is_err());
     assert_eq!(e.revision(), rev);
     assert_eq!(e.snapshot().pcb, s.pcb);
+}
+
+#[test]
+fn guided_seed_width_and_reversed_corridor() {
+    let mut s = fixture::build(2, false);
+    let (net, a, b) = ratsnest(&s)[0];
+    let id = Id::new_v4();
+    let exit = Point::new(a.x + (b.x - a.x) / 8, a.y);
+    s.pcb.tracks.push(Track {
+        id,
+        net_id: net,
+        width: u(200),
+        layer: Layer::TopCopper,
+        locked: false,
+        vertices: vec![a, exit],
+    });
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Signal width".into(),
+        net: Some(net),
+        width: Some([Some(200), Some(250), Some(300)]),
+        ..Default::default()
+    });
+    let mut spec = request(&s);
+    spec.connections.retain(|e| e.0 == net);
+    spec.layers.truncate(1);
+    let trace = |r: &Request| review(&s, r, |_| true).unwrap().tracks.remove(0);
+    assert_eq!(trace(&spec).width, u(250));
+    spec.seed_tracks.push(id);
+    let t = trace(&spec);
+    assert_eq!(t.width, u(200));
+    assert!(t.vertices.contains(&exit));
+    let q = |x, y| Point::new(u(x), a.y + u(y));
+    spec.guide = vec![
+        q(15000, 2000),
+        q(20000, 2000),
+        q(22000, 4000),
+        q(35000, 4000),
+    ];
+    spec.width_um = 385;
+    let forward = trace(&spec);
+    spec.guide.reverse();
+    assert_eq!(trace(&spec).vertices, forward.vertices);
+    spec.guide[1] = q(25000, 4000);
+    assert!(review(&s, &spec, |_| true).is_err());
+}
+
+#[test]
+fn exclusion_boundaries() {
+    let mut s = fixture::build(11, false);
+    let mut net = s.pcb.nets.remove(0);
+    for n in s.pcb.nets.drain(..9) {
+        net.member_pad_ids.extend(n.member_pad_ids)
+    }
+    for p in &mut s.pcb.pads {
+        if net.member_pad_ids.contains(&p.id) {
+            p.net_id = Some(net.id)
+        }
+    }
+    let id = net.id;
+    s.pcb.nets.push(net);
+    let mut r = request(&s);
+    r.connections.retain(|c| c.0 == id);
+    r.connections.truncate(1);
+    assert_eq!(review(&s, &r, |_| true).unwrap().tracks.len(), 1);
+    s.pcb.board.stack[1].plane = Some(id);
+    assert!(review(&s, &r, |_| true).unwrap_err().contains("plane"));
+    s.pcb.board.stack[1].plane = None;
+    let extra = s.pcb.nets[0].member_pad_ids.pop().unwrap();
+    s.pcb.nets[1].member_pad_ids.push(extra);
+    s.pcb
+        .pads
+        .iter_mut()
+        .find(|p| p.id == extra)
+        .unwrap()
+        .net_id = Some(id);
+    r.connections = vec![ratsnest(&s).into_iter().find(|c| c.0 == id).unwrap()];
+    assert!(review(&s, &r, |_| true).unwrap_err().contains("20 pads"));
+}
+
+#[test]
+fn pair_must_cross_the_guide_and_cancel_discards_completed_review() {
+    let s = fixture::build(2, true);
+    let mut req = request(&s);
+    req.connections.truncate(1);
+    req.width_um = 3000;
+    let at = |x, y| Point::new(u(x), u(y));
+    req.guide = vec![at(47000, 15000), at(49000, 15000)];
+    assert!(review(&s, &req, |_| true).is_err());
+    req.guide = vec![at(12000, 15000), at(22000, 27000), at(37000, 15000)];
+    assert!(review(&s, &req, |_| true).is_err());
+    req.guide = vec![at(37000, 15000), at(12000, 15000)];
+    let rev = Engine::new(s.clone()).revision();
+    let job = eda_engine::planning::Job::guided(s, rev, req.clone());
+    while !job.status.lock().unwrap().finished {
+        std::thread::yield_now()
+    }
+    let cmd = Command::ApplyGuidedRoutes { spec: req };
+    job.check_review(rev, &cmd).unwrap();
+    job.cancel();
+    assert!(job.check_review(rev, &cmd).is_err());
+    let result = job.status.lock().unwrap();
+    assert!(result.guided.is_none());
+    assert_eq!(result.error.as_deref(), Some("Cancelled"));
 }

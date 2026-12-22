@@ -179,7 +179,7 @@ See [swap groups](pcb-signals.md#mcp-swap-workflow) for signal_tools configurati
 
 ## Routing preflight and trials
 
-See [routing planning](routing-planning.md#mcp) for the revision-bound analysis, status, cancellation, policy and application tools.
+See [routing planning](routing-planning.md#mcp) for the revision-bound analysis, status, cancellation, policy and application tools. As of 2026-12-22, after requesting a trial or guided review, apply its exact inputs on that connection. Reissue the review after edits, cancellation or supersession. Independent direct requests still undergo engine validation. See [ADR 0143](../adr/0143-routing-intent.md).
 
 [Guided routing](guided-routing.md#mcp) uses the same job controls and a separate atomic application command for selected connections.
 

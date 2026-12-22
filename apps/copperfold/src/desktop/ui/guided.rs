@@ -8,6 +8,7 @@ pub(super) struct Panel {
     drawing: bool,
     drag: Option<Pos2>,
     job: Option<Job>,
+    using_layer: Layer,
 }
 fn toggle<T: PartialEq>(v: &mut Vec<T>, x: T) {
     if let Some(i) = v.iter().position(|t| *t == x) {
@@ -36,53 +37,104 @@ fn box_hit(a: Pos2, b: Pos2, origin: Pos2, end: Pos2) -> bool {
     ) == 0.
 }
 impl Panel {
+    fn effective(&self, s: &ProjectState) -> Request {
+        let mut spec = self.spec.clone();
+        if spec.layers.is_empty() && s.pcb.board.signal(self.using_layer) {
+            spec.layers.push(self.using_layer)
+        }
+        spec.seed_tracks.retain(|id| {
+            s.pcb.tracks.iter().any(|t| {
+                t.id == *id
+                    && spec.connections.iter().any(|c| {
+                        t.net_id == c.0
+                            && [c.1, c.2].iter().any(|q| {
+                                t.vertices.first() == Some(q) || t.vertices.last() == Some(q)
+                            })
+                    })
+            })
+        });
+        spec
+    }
     fn start(&mut self, s: &ProjectState) {
-        if !self.spec.connections.is_empty() && !self.spec.layers.is_empty() {
+        let spec = self.effective(s);
+        self.job = None;
+        if !spec.connections.is_empty() && !spec.layers.is_empty() {
             self.drawing = false;
-            self.job = Some(Job::guided(s.clone(), self.rev, self.spec.clone()));
+            self.job = Some(Job::guided(s.clone(), self.rev, spec));
         }
     }
-    fn default_width(&mut self, s: &ProjectState) {
-        let Some(layer) = self.spec.layers.first() else {
-            return;
+    fn unit(&self, s: &ProjectState) -> f64 {
+        let req = self.effective(s);
+        let Some(&layer) = req.layers.first() else {
+            return 1.;
         };
-        let total = self
-            .spec
+        let total = req
             .connections
             .iter()
-            .map(|(id, ..)| {
-                let r = eda_engine::checks::physical::settings(s, *id, layer.bit());
-                (eda_engine::planning::route_width(&r) + r.copper_clearance) as f64 * 0.00254
+            .map(|&edge| {
+                let r = eda_engine::checks::physical::settings(s, edge.0, layer.bit());
+                (req.track_width(s, edge, layer) + r.copper_clearance) as f64 * 0.00254
             })
             .sum::<f64>();
-        self.spec.width_um = (total * 1.3 / self.spec.layers.len() as f64)
-            .round()
-            .clamp(1., 100000.) as u32;
+        (total / req.layers.len() as f64).max(1.)
     }
+    fn default_width(&mut self, s: &ProjectState) {
+        self.spec.width_um = (self.unit(s) * 1.3).round().clamp(1., 100000.) as u32;
+    }
+}
+fn attached(s: &ProjectState, ids: &[Id], (net, a, b): Edge) -> bool {
+    if ids.is_empty() {
+        return false;
+    }
+    if ids.contains(&net) {
+        return true;
+    }
+    s.pcb.nets.iter().find(|n| n.id == net).is_some_and(|n| {
+        let graph = eda_engine::planning::Graph::build(s, n);
+        graph.terminals.iter().any(|t| {
+            [a, b].contains(&t.position)
+                && (ids.contains(&t.id)
+                    || s.pcb
+                        .pads
+                        .iter()
+                        .any(|p| p.id == t.id && ids.contains(&p.component_id)))
+        })
+    })
 }
 impl DesktopApp {
     pub(super) fn open_guided(&mut self, run: bool) {
+        if let Some(e) = self.guided.as_mut() {
+            if run && let Some(s) = &self.state {
+                e.start(s)
+            }
+            return;
+        }
+        let ids = self.selection.ids.clone();
         self.reset_editor_interaction();
         let (Some(s), Some(rev)) = (&self.state, self.revision) else {
             return;
         };
-        let chosen = |id| self.selection.ids.contains(&id);
         let connections = self
             .ratsnest
             .iter()
             .copied()
-            .filter(|(n, _, _)| {
-                !self.hidden_connections.contains(n)
-                    && (chosen(*n)
-                        || s.pcb.pads.iter().any(|p| {
-                            p.net_id == Some(*n) && (chosen(p.id) || chosen(p.component_id))
-                        })
-                        || s.pcb.tracks.iter().any(|t| t.net_id == *n && chosen(t.id)))
+            .filter(|&c| {
+                self.view_connections
+                    && !self.hidden_connections.contains(&c.0)
+                    && attached(s, &ids, c)
             })
             .collect();
         let mut e = Panel {
             rev,
+            using_layer: self.layer,
             spec: Request {
+                seed_tracks: s
+                    .pcb
+                    .tracks
+                    .iter()
+                    .filter(|t| ids.contains(&t.id))
+                    .map(|t| t.id)
+                    .collect(),
                 connections,
                 layers: vec![Layer::TopCopper],
                 guide: vec![],
@@ -115,6 +167,7 @@ impl DesktopApp {
                 e.drawing = false;
                 e.spec.guide.clear()
             } else {
+                self.status = "ActiveRoute canceled".into();
                 self.guided = None
             }
             return true;
@@ -123,11 +176,16 @@ impl DesktopApp {
             if pressed(egui::Key::Backspace) {
                 e.spec.guide.pop();
             }
-            if pressed(egui::Key::ArrowUp) {
-                e.spec.width_um = (e.spec.width_um + 100).min(100000)
-            }
-            if pressed(egui::Key::ArrowDown) {
-                e.spec.width_um = e.spec.width_um.saturating_sub(100).max(1)
+            let delta =
+                i32::from(pressed(egui::Key::ArrowUp)) - i32::from(pressed(egui::Key::ArrowDown));
+            if delta != 0
+                && let Some(s) = &self.state
+            {
+                let unit = e.unit(s);
+                e.spec.width_um = (e.spec.width_um as f64 + 100. * delta as f64)
+                    .clamp(unit, 10. * unit)
+                    .round()
+                    .min(100000.) as u32;
             }
         }
         if pressed(egui::Key::Tab) {
@@ -136,7 +194,11 @@ impl DesktopApp {
                 .ratsnest
                 .iter()
                 .copied()
-                .filter(|c| nets.contains(&c.0) && !self.hidden_connections.contains(&c.0))
+                .filter(|c| {
+                    nets.contains(&c.0)
+                        && self.view_connections
+                        && !self.hidden_connections.contains(&c.0)
+                })
                 .collect();
             e.job = None;
         }
@@ -153,8 +215,9 @@ impl DesktopApp {
         v: &View,
     ) -> bool {
         if self.guided.is_none()
-            && response.drag_started_by(egui::PointerButton::Primary)
-            && ui.input(|i| i.modifiers.alt)
+            && ((response.drag_started_by(egui::PointerButton::Primary)
+                && ui.input(|i| i.modifiers.alt || i.modifiers.ctrl))
+                || (response.clicked() && ui.input(|i| i.modifiers.alt)))
         {
             self.open_guided(false)
         }
@@ -168,7 +231,7 @@ impl DesktopApp {
         draw_pcb_components(&p, s, v, &self.selection, self.pcb_options());
         let e = self.guided.as_mut().unwrap();
         let selected = &mut e.spec.connections;
-        let visible = |c: &&Edge| !self.hidden_connections.contains(&c.0);
+        let visible = |c: &&Edge| self.view_connections && !self.hidden_connections.contains(&c.0);
         if e.drawing {
             if response.secondary_clicked() {
                 e.drawing = false
@@ -196,9 +259,22 @@ impl DesktopApp {
                     if !ui.input(|i| i.modifiers.shift) {
                         selected.clear()
                     }
+                    let pads = ui.input(|i| i.modifiers.ctrl).then(|| {
+                        let rect = Rect::from_two_pos(origin, pos);
+                        eda_engine::geometry::lands(s)
+                            .into_iter()
+                            .filter(|t| {
+                                rect.contains(v.screen(t.shape.center()))
+                                    && s.pcb.pads.iter().any(|p| p.id == t.object_id)
+                            })
+                            .map(|t| t.object_id)
+                            .collect::<Vec<_>>()
+                    });
                     for &c in self.ratsnest.iter().filter(visible) {
-                        if box_hit(v.screen(c.1), v.screen(c.2), origin, pos)
-                            && !selected.contains(&c)
+                        if pads.as_ref().map_or_else(
+                            || box_hit(v.screen(c.1), v.screen(c.2), origin, pos),
+                            |ids| attached(s, ids, c),
+                        ) && !selected.contains(&c)
                         {
                             selected.push(c)
                         }
@@ -218,7 +294,12 @@ impl DesktopApp {
                     .filter(|c| distance(c) < 7.)
                     .min_by(|a, b| distance(a).total_cmp(&distance(b)))
                 {
-                    toggle(selected, *c);
+                    if ui.input(|i| i.modifiers.alt && !i.modifiers.shift) {
+                        selected.clear()
+                    }
+                    if !ui.input(|i| i.modifiers.shift) || !selected.contains(c) {
+                        toggle(selected, *c);
+                    }
                     e.job = None;
                 }
             }
@@ -232,8 +313,9 @@ impl DesktopApp {
         {
             guide.push(v.native(q, self.grid))
         }
-        let color = if e.spec.layers.len() == 1 {
-            pcb_copper_color(e.spec.layers[0])
+        let layers = e.effective(s).layers;
+        let color = if layers.len() == 1 {
+            pcb_copper_color(layers[0])
         } else {
             Color32::LIGHT_BLUE
         };
@@ -272,20 +354,32 @@ impl DesktopApp {
             return;
         }
         let Some(s) = &self.state else { return };
+        let count = e.spec.connections.len();
+        e.spec
+            .connections
+            .retain(|c| self.view_connections && !self.hidden_connections.contains(&c.0));
+        if e.spec.connections.len() != count
+            || (e.spec.layers.is_empty() && self.layer != e.using_layer)
+        {
+            e.job = None;
+        }
+        e.using_layer = self.layer;
         let mut open = true;
         let mut apply = false;
         let contents = |ui: &mut egui::Ui| {
             ui.set_width(295.);
             let old = e.spec.clone();
             ui.label(format!("{} selected", e.spec.connections.len()));
-            ui.small("Click airwires or drag a box. Shift adds. Tab extends to nets. Pairs route together.");
+            ui.small("Alt+click or drag airwires. Ctrl+drag pads. Shift adds. Tab extends to nets. Pairs route together.");
             ui.horizontal(|ui| {
                 if ui.button("Select visible").clicked() {
                     e.spec.connections = self
                         .ratsnest
                         .iter()
                         .copied()
-                        .filter(|c| !self.hidden_connections.contains(&c.0))
+                        .filter(|c| {
+                            self.view_connections && !self.hidden_connections.contains(&c.0)
+                        })
                         .collect()
                 }
                 if ui.button("Clear selection").clicked() {
@@ -296,12 +390,9 @@ impl DesktopApp {
                 .id_salt("connections")
                 .max_height(110.)
                 .show(ui, |ui| {
-                    for (i, &c) in self
-                        .ratsnest
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| !self.hidden_connections.contains(&c.0))
-                    {
+                    for (i, &c) in self.ratsnest.iter().enumerate().filter(|(_, c)| {
+                        self.view_connections && !self.hidden_connections.contains(&c.0)
+                    }) {
                         let name = s
                             .pcb
                             .nets
@@ -327,6 +418,19 @@ impl DesktopApp {
                 });
             ui.separator();
             ui.strong("Routing layers");
+            if e.spec.layers.is_empty() {
+                if s.pcb.board.signal(e.using_layer) {
+                    ui.small(format!(
+                        "Using active layer · {}",
+                        s.pcb.board.title(e.using_layer)
+                    ));
+                } else {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Active plane unavailable. Choose a signal layer.",
+                    );
+                }
+            }
             egui::ScrollArea::vertical()
                 .id_salt("layers")
                 .max_height(98.)
@@ -351,15 +455,16 @@ impl DesktopApp {
                 if ui
                     .button(if e.drawing {
                         "Finish guide"
-                    } else {
+                    } else if e.spec.guide.is_empty() {
                         "Route Guide"
+                    } else {
+                        "Replace guide"
                     })
                     .clicked()
                 {
                     if !e.drawing {
-                        if e.spec.guide.is_empty() {
-                            e.default_width(s)
-                        }
+                        e.spec.guide.clear();
+                        e.default_width(s);
                         e.job = None
                     }
                     e.drawing = !e.drawing;
@@ -392,7 +497,7 @@ impl DesktopApp {
                 .add_enabled(
                     !busy
                         && !e.spec.connections.is_empty()
-                        && !e.spec.layers.is_empty()
+                        && !e.effective(s).layers.is_empty()
                         && e.spec.guide.len() != 1,
                     egui::Button::new("ActiveRoute    Shift+A"),
                 )
@@ -408,7 +513,7 @@ impl DesktopApp {
                         status.done as f32 / status.total.max(1) as f32,
                     ));
                     if ui.button("Stop").clicked() {
-                        job.cancel()
+                        job.request_cancel()
                     }
                 } else if let Some(msg) = &status.error {
                     ui.colored_label(Color32::YELLOW, msg);
@@ -419,7 +524,7 @@ impl DesktopApp {
                         r.tracks.len(),
                         r.pairs
                     ));
-                    for l in &e.spec.layers {
+                    for l in &e.effective(s).layers {
                         let n = r.tracks.iter().filter(|t| t.layer == *l).count();
                         if n != 0 {
                             ui.label(format!("{} · {n}", s.pcb.board.title(*l)));
@@ -436,8 +541,18 @@ impl DesktopApp {
             .resizable(false)
             .show(ctx, contents);
 
+        self.status = if open {
+            format!(
+                "ActiveRoute · {} connections selected",
+                e.spec.connections.len()
+            )
+        } else {
+            "ActiveRoute closed".into()
+        };
         if apply {
-            if self.execute_result(Command::ApplyGuidedRoutes { spec: e.spec }) {
+            if self.execute_result(Command::ApplyGuidedRoutes {
+                spec: e.effective(s),
+            }) {
                 self.status = "ActiveRoute applied · Ctrl+Z to undo".into()
             }
         } else if open {

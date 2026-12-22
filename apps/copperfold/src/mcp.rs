@@ -15,10 +15,15 @@ use rmcp::{ErrorData as McpError, ServerHandler};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
+struct RoutingSession {
+    id: Id,
+    job: eda_engine::planning::Job,
+    requires_review: bool,
+}
 #[derive(Clone)]
 struct EdaMcp {
     client: Client,
-    routing: std::sync::Arc<std::sync::Mutex<Option<(Id, eda_engine::planning::Job)>>>,
+    routing: std::sync::Arc<std::sync::Mutex<Option<RoutingSession>>>,
 }
 
 fn coordinate_schema(description: &str) -> Value {
@@ -139,8 +144,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let uint = json!({"type":"integer","minimum":0});
         let layers = json!({"type":"array","items":layer});
         let pair = json!({"type":"array","items":id,"minItems":2,"maxItems":2});
-        let scope = json!({"type":"object","additionalProperties":false,"properties":{"nets":ids,"components":ids,"between":flag,"connection":pair,"class":{"type":"string"},"room":{"type":"string"},"guided":flag,"area":{"type":"array","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}}});
-        let intent = json!({"type":"object","additionalProperties":false,"properties":{"max_stub_um":{"type":["integer","null"],"minimum":0,"maximum":u32::MAX},"order":ids,"branches":uint,"from_to":{"type":"array","items":pair},"priority":{"type":"integer","minimum":0,"maximum":100},"protect":flag,"allowed":layers,"topology":{"enum":["shortest","star","daisy","mid_driven","balanced"]}}});
+        let scope = json!({"type":"object","additionalProperties":false,"properties":{"layer":layer,"nets":ids,"components":ids,"between":flag,"connection":pair,"class":{"type":"string"},"room":{"type":"string"},"guided":flag,"area":{"type":"array","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}}});
+        let intent = json!({"type":"object","additionalProperties":false,"properties":{"max_stub_um":{"type":["integer","null"],"minimum":0,"maximum":u32::MAX},"roles":{"type":"object","additionalProperties":{"enum":["source","load","terminator"]}},"order":ids,"branches":uint,"from_to":{"type":"array","items":pair},"priority":{"type":"integer","minimum":0,"maximum":100},"protect":flag,"allowed":layers,"topology":{"enum":["shortest","horizontal","vertical","star","daisy","mid_driven","balanced"]}}});
         let kind = json!({"enum":["any","track","via","pad"]});
         let plan = json!({"type":"object","additionalProperties":false,"properties":{"check_thermals":flag,"check_apertures":flag,"check_unassigned":flag,"min_angle_deg":{"type":["integer","null"],"minimum":1,"maximum":180},"max_plane_um":{"type":["integer","null"],"minimum":1},"nets":{"type":"object","additionalProperties":intent},"matrix":{"type":"array","items":{"type":"object","required":["gap_um"],"properties":{"first":kind,"second":kind,"room":{"type":["string","null"]},"layer":{"type":["string","null"]},"net":{"type":["string","null"]},"same_net":flag,"gap_um":uint}}},"directions":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"description":"[layer, undirected angle in degrees]","items":{"type":["integer","string"]}}},"costs":{"type":"object","properties":{"length":uint,"bend":uint,"via":uint,"wrong_way":uint,"congestion":uint,"timing":uint}},"escape":{"type":"object","properties":{"axial":flag,"first_bend_um":uint,"via_distance_um":uint,"no_via_under_smd":flag,"neck_below_um":uint,"max_neck_um":uint}}}});
         let mut legs =
@@ -149,7 +154,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let proposal = json!({"type":"object","additionalProperties":false,"required":["net_id","width","width_unit","legs"],"properties":{"net_id":id,"width":{"type":"string"},"width_unit":{"enum":["millimeter","mil","native"]},"legs":legs,"replace":ids,"guided":flag}});
         let point = json!({"type":"object","required":["x","y"],"additionalProperties":false,"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}});
         let guided = json!({"type":"object","additionalProperties":false,"required":["layers","connections"],"properties":{
-        "connections":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"array","minItems":3,"maxItems":3,"description":"[net UUID, native start point, native end point]","prefixItems":[id,point,point]}},
+        "seed_tracks":ids,"connections":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"array","minItems":3,"maxItems":3,"description":"[net UUID, native start point, native end point]","prefixItems":[id,point,point]}},
         "layers":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":layer},
         "guide":{"type":"array","maxItems":64,"items":point},"width_um":{"type":"integer","minimum":0,"maximum":100000}}});
         let retry = json!({"type":"object","additionalProperties":false,"required":["grid_um","max_nodes","reverse","displace","via_miser"],"properties":{"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"reverse":flag,"displace":flag,"via_miser":flag,"fallback_um":{"type":["integer","null"],"minimum":1,"maximum":100000}}});
@@ -886,7 +891,7 @@ fn definitions() -> Vec<Tool> {
  ("eda.routing_status","Read revision-bound preflight results, protected IDs and optional trial score.",vec!["job_id"]),
  ("eda.routing_pause","Pause a batch job after the current work unit.",vec!["job_id"]),
  ("eda.routing_resume","Continue the paused batch.",vec!["job_id"]),
- ("eda.routing_stop","Stop batch search and retain a partial result for review.",vec!["job_id"]),
+ ("eda.routing_stop","Cancel preflight or guided work. Stop batch search and retain a partial result for review.",vec!["job_id"]),
  ("eda.routing_apply_batch","Recheck and commit reviewed placement and route changes at the job revision.",vec!["job_id","expected_revision"]),
  ("eda.routing_cancel","Cancel this client's active routing analysis.",vec!["job_id"]),
  ("eda.routing_set_plan","Replace board planning rules and intent. Dimensions in µm. See docs/specs/routing-planning.md.",vec!["expected_revision","spec"]),
@@ -1088,7 +1093,7 @@ impl EdaMcp {
                     .map_err(|_| "Routing worker unavailable")?;
                 if slot
                     .as_ref()
-                    .is_some_and(|(_, j)| j.status.lock().is_ok_and(|s| !s.finished))
+                    .is_some_and(|j| j.job.status.lock().is_ok_and(|s| !s.finished))
                 {
                     return Err("Cancel or wait for the current routing job".into());
                 }
@@ -1105,6 +1110,9 @@ impl EdaMcp {
                 if spec.alternatives.len() > 64 {
                     return Err("Up to 64 routing alternatives per analysis".into());
                 }
+                let requires_review = spec.proposal.is_some()
+                    || spec.guided.is_some()
+                    || slot.as_ref().is_some_and(|j| j.requires_review);
                 let worker = if let Some(b) = spec.batch {
                     if spec.guided.is_some()
                         || spec.scope != Default::default()
@@ -1131,7 +1139,11 @@ impl EdaMcp {
                         spec.alternatives,
                     )
                 };
-                *slot = Some((id, worker));
+                *slot = Some(RoutingSession {
+                    id,
+                    job: worker,
+                    requires_review,
+                });
                 Ok(CallToolResult::structured(
                     json!({"job_id":id,"project_revision":rev}),
                 ))
@@ -1147,12 +1159,27 @@ impl EdaMcp {
                     .routing
                     .lock()
                     .map_err(|_| "Routing worker unavailable")?;
-                let (_, job) = slot
+                let job = &slot
                     .as_ref()
-                    .filter(|(key, _)| *key == id)
-                    .ok_or("Unknown or superseded job")?;
-                if !matches!(name, "eda.routing_status" | "eda.routing_cancel")
-                    && job.status.lock().unwrap().routing.is_none()
+                    .filter(|j| j.id == id)
+                    .ok_or("Unknown or superseded job")?
+                    .job;
+                let revision = job.status.lock().unwrap().revision;
+                if name != "eda.routing_apply_batch"
+                    && self
+                        .client
+                        .request(Operation::ProjectGet)
+                        .map_err(|e| e.to_string())?
+                        .project_revision
+                        != revision
+                {
+                    job.cancel();
+                    return Err("Board changed · discard routing result and restart".into());
+                }
+                if !matches!(
+                    name,
+                    "eda.routing_status" | "eda.routing_cancel" | "eda.routing_stop"
+                ) && job.status.lock().unwrap().routing.is_none()
                 {
                     return Err("Expected a batch job".into());
                 }
@@ -1172,7 +1199,11 @@ impl EdaMcp {
                         .map_err(|e| e.to_string());
                 }
                 if name == "eda.routing_stop" {
-                    job.stop()
+                    if job.status.lock().unwrap().routing.is_some() {
+                        job.stop()
+                    } else {
+                        job.cancel()
+                    }
                 }
                 if matches!(name, "eda.routing_pause" | "eda.routing_resume") {
                     job.pause(name == "eda.routing_pause")
@@ -1632,6 +1663,10 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 }else{
                     serde_json::from_value(payload).map_err(|error|error.to_string())?
                 };
+                if matches!(name,"eda.routing_apply"|"eda.routing_apply_guided")
+                    && let Some(session)=self.routing.lock().map_err(|_|"Routing worker unavailable")?.as_ref() && session.requires_review{
+                    session.job.check_review(expected_revision,&command)?;
+                }
                 // A read-modify-write client may simply be echoing the old review.
                 // Unlike the interactive Apply button it carries no fresh confirmation.
                 if let Command::PutGeneric { spec, target: eda_engine::generic::Target::Edit{component_id,..} } = &mut command

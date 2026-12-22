@@ -6,7 +6,7 @@ Public reference reviewed 2026-12-17, [Altium Situs Topological Autorouter](http
 
 ## Desktop workflow
 
-1. Open a PCB and choose **Route → Auto Route**. Setup retains the [preflight](routing-planning.md). Choose **All…** to route open connections across the board, or choose Net, Net Class, Connection, Area, Room, Component or connections on or between selected components.
+1. Open a PCB and choose **Route → Auto Route**. Setup retains the [preflight](routing-planning.md). Choose **All…**, review preflight and continue to Auto Route All to route open connections across the board, or choose Net, Net Class, Connection, Area, Room, Component or connections on or between selected components.
 2. For Connection click an airwire. Net accepts an airwire or list entry. Area uses two opposite corners. Both endpoints must be inside an area or room. Routes can leave that perimeter. Use [Route Guide](guided-routing.md) for a hard corridor. Choose a component, class or room from the list. Select components before using the two selection commands. A specific scope needs a selection before starting.
 3. Review imported rule notes. Select signal layers, strategy, search resolution, maximum via count per connection, maximum expanded nodes per search, pass count and optional cleanup. All existing copper stays protected. Include both lanes of each pair. **Route All in Scope** starts work on a revision-bound copy.
 4. Inspect the pass, current net and progress. **Pause** and **Resume** suspend and continue between work units. **Stop** keeps the best completed work for review. A current validation may finish first. **Cancel**, Reset, Escape and closing the window discard results. A changed revision invalidates the review.

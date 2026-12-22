@@ -512,7 +512,7 @@ impl DesktopApp {
         })
     }
 
-    fn locate_finding(&mut self, check: Check, finding: &Finding, target: Option<Id>) {
+    pub(super) fn locate_finding(&mut self, check: Check, finding: &Finding, target: Option<Id>) {
         if check == Check::Erc {
             let Some(t) = finding.targets.first() else {
                 self.status = "No drawing target available".into();

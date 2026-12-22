@@ -51,6 +51,10 @@ impl DesktopApp {
     }
 
     pub(super) fn board_nets_panel(&mut self, ui: &mut egui::Ui) {
+        if ui.button("From-To Editor").clicked() {
+            self.reset_editor_interaction();
+            self.from_to = Some(Default::default())
+        }
         self.timing_button(ui);
         self.signal_button(ui, signal_tools::Page::Pairs, "Differential Pairs Editor…");
         if ui.button("Clear").clicked() {

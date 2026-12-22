@@ -103,19 +103,8 @@ impl Graph {
                 ordered.push(t)
             }
         }
-        let mut desired = intent.from_to;
-        let count = match intent.topology {
-            Topology::Shortest => 0,
-            Topology::Star => ordered.len(),
-            Topology::Daisy => 1,
-            Topology::MidDriven => 2,
-            Topology::Balanced => intent.branches.max(2) as usize,
-        };
-        if count > 0 {
-            for j in 1..ordered.len() {
-                desired.push([ordered[j.saturating_sub(count)].id, ordered[j].id])
-            }
-        }
+        let mut desired = intent.from_to.clone();
+        desired.extend(super::topology::edges(&ordered, &intent));
         let mut parent: Vec<_> = (0..g
             .terminals
             .iter()
@@ -131,7 +120,7 @@ impl Graph {
                     g.connections.push(Connection {
                         start,
                         end,
-                        explicit: true,
+                        explicit: intent.from_to.contains(&[a, b]),
                     });
                     for v in &mut parent {
                         if *v == right {
@@ -154,7 +143,20 @@ impl Graph {
                     if reached.contains(&parent[b.group]) {
                         continue;
                     }
-                    let d = distance(*a, b);
+                    let mut weighted = *a;
+                    let mut other = b;
+                    match intent.topology {
+                        Topology::Horizontal => {
+                            weighted.position.y *= 5;
+                            other.position.y *= 5;
+                        }
+                        Topology::Vertical => {
+                            weighted.position.x *= 5;
+                            other.position.x *= 5;
+                        }
+                        _ => {}
+                    }
+                    let d = distance(weighted, other);
                     if best[i].is_none_or(|(old, _)| d < old) {
                         best[i] = Some((d, *a))
                     }

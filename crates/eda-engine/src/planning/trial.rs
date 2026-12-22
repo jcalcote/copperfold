@@ -152,6 +152,9 @@ pub(super) fn install(s: &mut ProjectState, p: Proposal) -> Result<Vec<Id>, Engi
         return Err(bad("Check legs. Guided trials cannot add vias"));
     }
     let remove: HashSet<_> = p.replace.iter().copied().collect();
+    if remove.len() != p.replace.len() {
+        return Err(bad("Duplicate replacement ID"));
+    }
     for id in &remove {
         if !board.routing.generated.contains_key(id)
             || !(s
@@ -219,6 +222,21 @@ fn run(
     let remove: HashSet<_> = p.replace.iter().copied().collect();
     let mut ids = install(s, p.clone())?;
     crate::route_nodes::validate(before, s, &ids)?;
+    if !before
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| !remove.contains(&t.id))
+        .eq(s.pcb.tracks.iter().filter(|t| !ids.contains(&t.id)))
+        || !before
+            .pcb
+            .vias
+            .iter()
+            .filter(|v| !remove.contains(&v.id))
+            .eq(s.pcb.vias.iter().filter(|v| !ids.contains(&v.id)))
+    {
+        return Err(bad("Trial changed existing copper"));
+    }
     let b = graph::shapes(s);
     let mut checked_nets = vec![];
     let mut counts = (0, 0);

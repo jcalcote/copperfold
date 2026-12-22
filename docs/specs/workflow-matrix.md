@@ -564,12 +564,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a disposable four-layer planning_reference project the desktop showed four eligible open connections. The D2 trial from J1-C1 to J2-C1 showed two groups becoming one with 40 mm of 0.25 mm track, no bends and no via. The attached session still had revision zero and no track. Engine tests checked explicit pad order, star source and connection filtering. A converted Dual KiCad board retained policy review notes and protected imported tracks and vias after native reopen.
 - **Interaction.** Used Route → Auto Route → Setup… and clicked Try on Top Layer. Observed the connection list and trial summary. Straight trials are a Copperfold extension. Filters, imported note expansion, Stop, alternate menus and keyboard dismissal remain unverified in the desktop. No path finder or strategy passes.
 
+**V14 · Linux X11 · 2026-12-22** · [Public references](retro-v14-guided.md) · [Evidence](../verification/retro-v14-guided.md) · [DC-240–242](../plans/deferred-capabilities.md)
+
+- **Design result.** Four single edges at revision zero. Filtering to J1-C1 → J2-C1 retained all four board findings. Straight trial measured 40 mm without edits.
+- **Interaction.** Setup → Rules, drill pairs and protected copper → Only → Try Top. Inspected score and endpoints. Busy Stop timing unverified visually.
+
 ### W08-46
 
 **Apply and protect reviewed copper** · Linux X11 (Xvfb), 2026-12-17. [ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute) and [pre-route protection](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
 
 - **Design result.** Applying D2 reduced four opens to three. Save and reopen retained the track identity and generation record. The separate stdio fixture compared a forbidden and a legal proposal, rejected stale application and independently decoded a 40 mm top Gerber stroke. Engine tests exercised generated replacement, rejection of manual replacement and undo.
 - **Interaction.** Clicked Apply reviewed route and Save All, then reopened Setup and saw Connected and one replaceable track. Verified disk state through a fresh session. Desktop retry after rejection, alternate entry, hotkeys and cancellation during a trial remain unverified. No coupled or guided path generation.
+
+**V14 · Linux X11 · 2026-12-22** · [Public references](retro-v14-guided.md) · [Evidence](../verification/retro-v14-guided.md) · [DC-240–242](../plans/deferred-capabilities.md)
+
+- **Design result.** D2 reduced two groups to one. Three opens remained. Stale, changed-width and superseded requests failed without editing.
+- **Interaction.** Apply reviewed route then reopen Setup, checked connected and replaceable. Verified Undo recovery with the subsequent rule change.
 
 ### W08-47
 
@@ -578,6 +588,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Restricting D2 to Bottom Layer produced DRC_ROUTING_PLAN on the existing top track. Undo removed the restriction finding and left three unrelated opens. Engine tests checked track-to-pad spacing, SMD exits, via overlap and narrow length across separate records.
 - **Interaction.** From Setup used Routing rules… → Routing Topology, selected Bottom Layer only, Add From To and Starburst, clicked Apply PCB Rules and used toolbar Undo. Checked findings through the attached session. Direct Design menu, shortcuts, context menus and the Clearance & Escape and Routing Costs controls remain unverified in this run. See [9A limits](routing-planning.md).
 
+**V14 · Linux X11 · 2026-12-22** · [Public references](retro-v14-guided.md) · [Evidence](../verification/retro-v14-guided.md) · [DC-240–242](../plans/deferred-capabilities.md)
+
+- **Design result.** Bottom alone on a Top route gave DRC_ROUTING_PLAN. Saved Source persisted. Permitting Top cleared only that violation.
+- **Interaction.** Setup and Design → Constraint Manager, last-layer warning, Source assignment and finding → Rule after restart. PCB panel → From-To Editor, pick two pads, Add, dashed line and Remove.
+
 ### W08-48
 
 **Draw and adjust a route guide** · Linux X11 (Xvfb), 2026-12-17. [Altium ActiveRoute](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute).
@@ -585,12 +600,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a disposable four-layer planning_reference board, a 185 µm guide rejected the 250 µm D0 route. Widening to 385 µm showed a bent top trace with no new via. On a second copy, two middle lanes fit the default 1170 µm guide. Escape left zero tracks and four opens. Repeating and applying produced two four-vertex tracks and only the two unselected opens. The reopened PCB matched the saved snapshot.
 - **Interaction.** Exercised Shift+A, direct airwire click, Alt-drag across two airwires right to left, Route Guide, point clicks, Backspace, Down, Up, right-click, Shift+A preview, failure text, Escape, Apply reviewed routes and Save All. Confirmed pads and existing copper stay visible. Left-to-right enclosure, Shift-add, Tab, context and active bar entries, and stopping a busy desktop worker remain unverified. The movable review panel and explicit apply are local choices.
 
+**V14 · Linux X11 · 2026-12-22** · [Public references](retro-v14-guided.md) · [Evidence](../verification/retro-v14-guided.md) · [DC-240–242](../plans/deferred-capabilities.md)
+
+- **Design result.** D0 blocked at 185 µm and previewed at 385. Two middle lanes at 1170 µm reopened with four vertices each. Editing during review discarded the preview.
+- **Interaction.** Active Bar, bottom Panels, Shift+A, crossing drag, Ctrl+drag pads, click points, Backspace, arrows, right-click, Escape, repeat and Apply. View menu unverified.
+
 ### W08-49
 
 **Distribute connections and keep pairs together** · Linux X11 (Xvfb), 2026-12-17. [Altium layers and pair routing](https://www.altium.com/documentation/altium-designer/pcb/routing/activeroute).
 
 - **Design result.** With D0 already routed, three selected airwires produced one top and two bottom tracks. Undo restored three opens. Redo and reopen gave four tracks, identical PCB data and no DRC findings. Stdio review matched committed geometry and Gerbonara read back four 40 mm tracks on two layers on a separate copy. Engine tests exercised a locked escape, obstacle avoidance, off-grid precision, cancelled search, protected late lane, pair inclusion and two-lane rejection without edits. A disposable KiCad Dual source with a shortened track imported through convert_project, gained one bridge and reopened with original tracks, locked arc and blind via intact.
 - **Interaction.** Used Route → ActiveRoute, dragged a crossing box, enabled Bottom alongside Top, inspected color and layer counts, applied, used Ctrl+Z, toolbar Redo and Save All. Pair selection through the desktop, KiCad wizard entry and alternative shortcuts remain unverified. [Supported geometry and limitations](guided-routing.md) include the parallel-bank restriction. No live Altium comparison.
+
+**V14 · Linux X11 · 2026-12-22** · [Public references](retro-v14-guided.md) · [Evidence](../verification/retro-v14-guided.md) · [DC-240–242](../plans/deferred-capabilities.md)
+
+- **Design result.** Applied three routes across two layers, reopened with no findings. USB pair both joined. Imported VCC bridged with original tracks, locked arc and blind via retained.
+- **Interaction.** Route → ActiveRoute, one USB member and Shift+A. Cleared layer check for VCC fallback. Tested Undo, Redo and Save All on the bank. Pair guide boundaries checked in engine.
 
 ### W08-50
 

@@ -6,9 +6,11 @@ use eda_model::planning::{Kind, Matrix, Plan, Topology};
 
 #[derive(Default)]
 pub(super) struct Controls {
-    net: Id,
+    pub(super) net: Id,
     from: Id,
     to: Id,
+    picking_to: bool,
+    last_layer: bool,
 }
 fn signal_layers(p: &ProjectState) -> impl Iterator<Item = Layer> + '_ {
     p.pcb
@@ -40,6 +42,8 @@ impl Controls {
         ui.horizontal_wrapped(|ui| {
             for (top, label) in [
                 (Topology::Shortest, "Shortest"),
+                (Topology::Horizontal, "Horizontal"),
+                (Topology::Vertical, "Vertical"),
                 (Topology::Star, "Starburst"),
                 (Topology::Daisy, "Daisy Simple"),
                 (Topology::MidDriven, "Daisy MidDriven"),
@@ -47,7 +51,7 @@ impl Controls {
             ] {
                 ui.selectable_value(&mut i.topology, top, label);
             }
-            if i.topology == Topology::Balanced {
+            if i.topology == Topology::Balanced && !i.order.is_empty() && i.roles.is_empty() {
                 ui.label("Branches");
                 i.branches = i.branches.max(2);
                 ui.add(egui::DragValue::new(&mut i.branches).range(2..=64));
@@ -75,6 +79,7 @@ impl Controls {
                 .selectable_label(i.allowed.is_empty(), "All signal layers")
                 .clicked()
             {
+                self.last_layer = false;
                 i.allowed.clear()
             }
             for l in signal_layers(s) {
@@ -83,13 +88,23 @@ impl Controls {
                     .clicked()
                 {
                     if i.allowed.contains(&l) {
-                        i.allowed.retain(|x| *x != l)
+                        self.last_layer = i.allowed.iter().all(|x| *x == l);
+                        if !self.last_layer {
+                            i.allowed.retain(|x| *x != l)
+                        }
                     } else {
+                        self.last_layer = false;
                         i.allowed.push(l)
                     }
                 }
             }
         });
+        if self.last_layer {
+            ui.colored_label(
+                Color32::YELLOW,
+                "Keep one layer selected. Choose Protect from automation to disable routing.",
+            );
+        }
         let pads: Vec<_> = s
             .pcb
             .pads
@@ -133,6 +148,7 @@ impl Controls {
             {
                 i.order.retain(|v| *v != self.from);
                 i.order.insert(0, self.from);
+                i.roles.insert(self.from, eda_model::planning::Role::Source);
             }
         });
         i.from_to.retain(|&[a, b]| {
@@ -142,7 +158,30 @@ impl Controls {
             })
             .inner
         });
-        ui.label("Source and load order · unspecified pads follow in document order");
+        ui.horizontal_wrapped(|ui| {
+            use eda_model::planning::Role;
+            ui.label("From node role");
+            for (label, role) in [
+                ("Source", Role::Source),
+                ("Load", Role::Load),
+                ("Terminator", Role::Terminator),
+            ] {
+                if ui
+                    .selectable_label(i.roles.get(&self.from) == Some(&role), label)
+                    .clicked()
+                    && !self.from.is_nil()
+                {
+                    i.roles.insert(self.from, role);
+                }
+            }
+            if ui.button("Reset role").clicked() {
+                i.roles.remove(&self.from);
+            }
+        });
+        for (id, role) in &i.roles {
+            ui.small(format!("{} · {role:?}", name(*id)));
+        }
+        ui.label("Explicit order · remaining pads follow in document order");
         ui.horizontal_wrapped(|ui| {
             let mut drop = None;
             for (k, &id) in i.order.iter().enumerate() {
@@ -182,7 +221,7 @@ fn kind(ui: &mut egui::Ui, label: &str, k: &mut Kind) {
 }
 pub(super) fn escape(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
     ui.strong("Clearance matrix · first matching row · minimum gaps in µm");
-    ui.small("A room applies when either shape enters it. Same-net contacts remain connected.");
+    ui.small("A room applies when either shape enters it. Same-net track contacts are exempt. Via to SMD gaps apply even on contact.");
     let mut up = None;
     let mut remove = None;
     for (j, r) in p.matrix.iter_mut().enumerate() {
@@ -349,25 +388,30 @@ pub(super) fn weights(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
 
 pub(super) struct Editor {
     rev: ProjectRevision,
+    all: bool,
     scope: Scope,
     job: Job,
     proposal: Option<Proposal>,
 }
 impl DesktopApp {
+    pub(super) fn start_preflight(&mut self, all: bool) {
+        self.reset_editor_interaction();
+        if let (Some(s), Some(rev)) = (&self.state, self.revision) {
+            self.preflight = Some(Editor {
+                all,
+                rev,
+                scope: Scope::default(),
+                proposal: None,
+                job: Job::start(s.clone(), rev, Scope::default(), None),
+            });
+        }
+    }
     pub(super) fn setup_button(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Auto Route", |ui| {
             self.batch_menu(ui);
             if ui.button("Setup…").clicked() {
                 ui.close();
-                self.reset_editor_interaction();
-                if let (Some(s), Some(rev)) = (&self.state, self.revision) {
-                    self.preflight = Some(Editor {
-                        rev,
-                        scope: Scope::default(),
-                        proposal: None,
-                        job: Job::start(s.clone(), rev, Scope::default(), None),
-                    });
-                }
+                self.start_preflight(false)
             }
         });
     }
@@ -382,6 +426,8 @@ impl DesktopApp {
         }
         let (mut close, mut rules, mut commit, mut restart) = (false, false, false, false);
         let mut review = None;
+        let mut goto = None;
+        let mut batch = false;
         let contents = |ui: &mut egui::Ui| {
             ui.set_width(780.);
             ui.heading("Auto Route Setup · Preflight");
@@ -419,7 +465,31 @@ impl DesktopApp {
                         .iter()
                         .map(|r| (r.name.clone(), r.name.clone())),
                 );
+                pick(
+                    ui,
+                    "Layer",
+                    &mut e.scope.layer,
+                    signal_layers(s).map(|l| (l, s.pcb.board.title(l))),
+                );
                 ui.checkbox(&mut e.scope.guided, "Guided");
+                ui.menu_button("Components", |ui| {
+                    ui.checkbox(&mut e.scope.between, "Both endpoints");
+                    for c in &s.pcb.components {
+                        if ui
+                            .checkbox(&mut e.scope.components.contains(&c.id), &c.designator)
+                            .changed()
+                        {
+                            if e.scope.components.contains(&c.id) {
+                                e.scope.components.retain(|id| *id != c.id)
+                            } else {
+                                e.scope.components.push(c.id)
+                            }
+                        }
+                    }
+                });
+                if e.scope.connection.is_some() && ui.button("All connections").clicked() {
+                    e.scope.connection = None;
+                }
                 restart = ui.button("Recheck").clicked() || e.scope != old;
             });
             ui.separator();
@@ -429,7 +499,7 @@ impl DesktopApp {
                     egui::ProgressBar::new(job.done as f32 / job.total as f32).show_percentage(),
                 );
                 if ui.button("Stop").clicked() {
-                    e.job.cancel()
+                    e.job.request_cancel()
                 }
             } else if let Some(err) = &job.error {
                 ui.colored_label(Color32::YELLOW, err);
@@ -444,7 +514,17 @@ impl DesktopApp {
                 egui::ScrollArea::vertical()
                     .max_height(315.)
                     .show(ui, |ui| {
-                        review = report_rows(ui, s, report);
+                        ui.small(
+                            report
+                                .counts
+                                .iter()
+                                .map(|(k, v)| format!("{k} {v}"))
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        );
+                        let old = e.scope.connection;
+                        review = report_rows(ui, s, report, &mut goto, &mut e.scope.connection);
+                        restart |= old != e.scope.connection;
                     });
             }
             if let Some(t) = &job.trial
@@ -478,6 +558,14 @@ impl DesktopApp {
             }
             ui.separator();
             ui.horizontal(|ui| {
+                if e.all {
+                    batch = ui
+                        .add_enabled(
+                            job.report.is_some() && !restart,
+                            egui::Button::new("Continue to Auto Route All…"),
+                        )
+                        .clicked();
+                }
                 rules = ui.button("Routing rules…").clicked();
                 close = ui.button("Close").clicked();
                 ui.small("Recheck discards the trial. Closing leaves copper untouched.");
@@ -487,6 +575,29 @@ impl DesktopApp {
         if commit && let Some(spec) = e.proposal.take() {
             if self.execute_result(Command::ApplyRouteTrial { spec }) {
                 self.status = "Reviewed route applied · Ctrl+Z to undo".into()
+            }
+        } else if batch {
+            self.batch_all()
+        } else if let Some((f, rule)) = goto {
+            if !rule {
+                self.locate_finding(super::diagnostics::Check::Drc, &f, None)
+            } else if f.rule_id == "DRC_ROUTING_PLAN" {
+                if let Some(net) = eda_engine::geometry::copper(s)
+                    .iter()
+                    .find_map(|c| c.net_id.filter(|_| f.object_ids.contains(&c.object_id)))
+                {
+                    self.physical_ui.planning.net = net;
+                }
+                self.edit_report_owner(
+                    if f.explanation.contains("layer") {
+                        5
+                    } else {
+                        6
+                    },
+                    0,
+                )
+            } else {
+                self.edit_check(&f.rule_id, Some(&f))
             }
         } else if rules {
             self.physical_ui.tab = 5;
@@ -505,6 +616,8 @@ fn report_rows(
     ui: &mut egui::Ui,
     s: &ProjectState,
     report: &eda_engine::planning::Report,
+    goto: &mut Option<(eda_model::Finding, bool)>,
+    connection: &mut Option<[Id; 2]>,
 ) -> Option<Proposal> {
     let mut review = None;
     if !report.import_notes.is_empty() {
@@ -533,6 +646,40 @@ fn report_rows(
                     row.replaceable.len()
                 ));
             });
+            ui.collapsing("Rules, drill pairs and protected copper", |ui| {
+                ui.small(&row.hint);
+                let source = |idx: Option<usize>| {
+                    idx.and_then(|i| s.pcb.board.routing.rules.get(i))
+                        .map_or("Default", |r| r.name.as_str())
+                };
+                for c in &row.coverage {
+                    ui.label(format!(
+                        "{} · {} · width {:.1} µm ({}) · gap {:.1} µm ({})",
+                        s.pcb.board.title(c.layer),
+                        c.direction.map_or("Any".into(), |d| format!("{d}°")),
+                        c.width as f64 * 0.00254,
+                        source(c.width_rule),
+                        c.clearance as f64 * 0.00254,
+                        source(c.clearance_rule)
+                    ));
+                    if let Some(msg) = &c.conflict {
+                        ui.colored_label(Color32::YELLOW, msg);
+                    }
+                }
+                for &[a, b] in &row.drill_pairs {
+                    ui.label(format!(
+                        "Drill · {} to {}",
+                        s.pcb.board.title(a),
+                        s.pcb.board.title(b)
+                    ));
+                }
+                for id in &row.protected {
+                    ui.label(format!(
+                        "Protected · {} · {id}",
+                        super::diagnostics::object_name(s, *id)
+                    ));
+                }
+            });
             for &idx in &row.selected {
                 let c = &row.graph.connections[idx];
                 let name = |id: Id| {
@@ -552,6 +699,9 @@ fn report_rows(
                 ui.push_id(idx, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} to {}", name(c.start.id), name(c.end.id)));
+                        if ui.small_button("Only").clicked() {
+                            *connection = Some([c.start.id, c.end.id]);
+                        }
                         if row.status == "Eligible" {
                             for &l in &row.layers {
                                 if c.start.layers & c.end.layers & l.bit() == 0 {
@@ -591,9 +741,173 @@ fn report_rows(
     }
     ui.collapsing("Board findings", |ui| {
         for f in &report.findings {
-            ui.label(format!("{} · {}", f.rule_id, f.explanation));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Locate").clicked() {
+                    *goto = Some((f.clone(), false))
+                }
+                if ui.button("Rule…").clicked() {
+                    *goto = Some((f.clone(), true))
+                }
+                ui.label(format!("{} · {}", f.rule_id, f.explanation));
+            });
         }
     });
 
     review
+}
+
+impl DesktopApp {
+    pub(super) fn paint_from_to_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        s: &ProjectState,
+        v: &View,
+    ) -> bool {
+        if self.from_to.is_none() {
+            return false;
+        }
+        let painter = ui.painter_at(v.rect);
+        painter.rect_filled(v.rect, 0., self.workspace_color);
+        self.paint_board(&painter, s, v, &self.selection, self.grid, false);
+        draw_pcb_components(&painter, s, v, &self.selection, self.pcb_options());
+        let e = self.from_to.as_mut().unwrap();
+        let lands = eda_engine::geometry::lands(s);
+        let point = |id| {
+            lands
+                .iter()
+                .find(|c| c.object_id == id)
+                .map(|c| v.screen(c.shape.center()))
+        };
+        if response.clicked()
+            && let Some(pos) = response.hover_pos()
+            && let Some((pad, net, _)) = s
+                .pcb
+                .pads
+                .iter()
+                .filter_map(|p| Some((p.id, p.net_id?, point(p.id)?.distance(pos))))
+                .filter(|p| p.2 < 12.)
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+        {
+            if !e.picking_to || e.net != net {
+                e.net = net;
+                e.from = pad;
+                e.picking_to = true
+            } else {
+                e.to = pad;
+                e.picking_to = false
+            }
+        }
+        if let Some(i) = s.pcb.board.routing.planning.nets.get(&e.net) {
+            for &[a, b] in &i.from_to {
+                if let (Some(a), Some(b)) = (point(a), point(b)) {
+                    painter.extend(egui::Shape::dashed_line(
+                        &[a, b],
+                        Stroke::new(2., Color32::YELLOW),
+                        7.,
+                        4.,
+                    ));
+                }
+            }
+        }
+        for id in [e.from, e.to] {
+            if let Some(q) = point(id) {
+                painter.circle_stroke(q, 8., Stroke::new(1., Color32::WHITE));
+            }
+        }
+        if response.secondary_clicked() {
+            self.from_to = None;
+        }
+        true
+    }
+    pub(super) fn show_from_to_window(&mut self, ctx: &egui::Context) {
+        let Some(mut e) = self.from_to.take() else {
+            return;
+        };
+        let Some(s) = &self.state else { return };
+        if self.tab != Tab::Pcb {
+            return;
+        }
+        let mut plan = s.pcb.board.routing.planning.clone();
+        let mut open = true;
+        surface::tool("PCB · From-To Editor")
+            .open(&mut open)
+            .default_width(330.)
+            .show(ctx, |ui| {
+                let nets: Vec<_> = s.pcb.nets.iter().map(|n| (n.id, n.name.clone())).collect();
+                if !nets.iter().any(|n| n.0 == e.net) {
+                    e.net = self
+                        .highlight_net
+                        .or_else(|| nets.first().map(|n| n.0))
+                        .unwrap_or_default()
+                }
+                ui.horizontal(|ui| choice(ui, "Net", &mut e.net, &nets));
+                let pads: Vec<_> = s
+                    .pcb
+                    .pads
+                    .iter()
+                    .filter(|p| p.net_id == Some(e.net))
+                    .map(|p| (p.id, super::diagnostics::object_name(s, p.id)))
+                    .collect();
+                ui.small(if e.picking_to {
+                    "Pick the second pad."
+                } else {
+                    "Pick two pads or choose nodes below."
+                });
+                ui.horizontal(|ui| {
+                    for (k, (label, id)) in [("From", &mut e.from), ("To", &mut e.to)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if !pads.iter().any(|p| p.0 == *id) {
+                            *id = pads.get(k).map_or(Id::nil(), |p| p.0)
+                        }
+                        choice(ui, label, id, &pads);
+                    }
+                });
+                if pads.len() < 2 {
+                    return;
+                }
+                let mut intent = plan.nets.get(&e.net).cloned().unwrap_or_default();
+                let edge = [e.from, e.to];
+                let ok = e.from != e.to
+                    && !intent
+                        .from_to
+                        .iter()
+                        .any(|x| *x == edge || *x == [e.to, e.from]);
+                if ui
+                    .add_enabled(ok, egui::Button::new("Add From To"))
+                    .clicked()
+                {
+                    intent.from_to.push(edge);
+                    e.picking_to = false;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(220.)
+                    .show(ui, |ui| {
+                        intent.from_to.retain(|&[a, b]| {
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "{} to {}",
+                                    super::diagnostics::object_name(s, a),
+                                    super::diagnostics::object_name(s, b)
+                                ));
+                                !ui.button("Remove").clicked()
+                            })
+                            .inner
+                        });
+                    });
+                if intent == Default::default() {
+                    plan.nets.remove(&e.net);
+                } else {
+                    plan.nets.insert(e.net, intent);
+                }
+            });
+        if plan != s.pcb.board.routing.planning {
+            self.execute_result(Command::SetRoutingPlan { spec: plan });
+        }
+        if open {
+            self.from_to = Some(e)
+        }
+    }
 }

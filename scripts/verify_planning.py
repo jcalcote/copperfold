@@ -156,6 +156,18 @@ def verify(root, batch=False, strategy="default", swaps=False):
             assert "forbidden" in analysis["screens"][0]["Err"]
             assert analysis["screens"][1]["Ok"]["score"] == analysis["trial"]["score"]
             assert len(analysis["report"]["rows"]) == 1
+            def reject_changed(name, revision, changed):
+                response = request("tools/call", dict(name="eda." + name,
+                                   arguments=dict(expected_revision=revision, spec=changed)))
+                assert response.get("isError") or response["structuredContent"].get("error_code"), response
+                assert call("project_get")["project_revision"] == revision
+
+            # Both widths are legal. Only the most recently reviewed one may commit.
+            wider = dict(spec, width="0.26")
+            reject_changed("routing_apply", rev, wider)
+            assert run(proposal=wider)["trial"]
+            reject_changed("routing_apply", rev, spec)
+            assert run(proposal=spec)["trial"]
             unchanged = call("document_get", document_id=doc["id"])
             assert unchanged["project_revision"] == rev and unchanged["result"]["tracks"] == []
             edit = call("routing_apply", expected_revision=rev, spec=spec)
@@ -177,6 +189,8 @@ def verify(root, batch=False, strategy="default", swaps=False):
             route = check["guided"]
             assert route["completed"] == 3 and len(route["tracks"]) == 3
             assert {t["layer"] for t in route["tracks"]} == set(guided["layers"])
+            reject_changed("routing_apply_guided", check["revision"],
+                           dict(guided, connections=connections[:-1]))
             assert call("document_get", document_id=doc["id"])["project_revision"] == check["revision"]
             change = call("routing_apply_guided", expected_revision=check["revision"], spec=guided)
             assert not run()["report"]["findings"]

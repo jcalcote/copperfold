@@ -212,6 +212,28 @@ fn smd_exit_and_drills() {
     for msg in ["Via", "axial", "bend"] {
         assert!(r.iter().any(|f| f.explanation.contains(msg)), "{r:?}")
     }
+    let plan = &mut s.pcb.board.routing.planning;
+    plan.escape = Default::default();
+    plan.matrix.push(Matrix {
+        first: Kind::Pad,
+        second: Kind::Via,
+        same_net: true,
+        gap_um: 200,
+        ..Default::default()
+    });
+    let row = |s: &ProjectState| {
+        checks::planning::inspect(s, None)
+            .into_iter()
+            .any(|f| f.explanation.contains("Clearance row 1"))
+    };
+    assert!(row(&s));
+    s.pcb.board.routing.planning.matrix[0].first = Kind::Via;
+    s.pcb.board.routing.planning.matrix[0].second = Kind::Pad;
+    assert!(row(&s));
+    s.pcb.vias[0].position.x += u(1100) / 2 + u(600) / 2 + u(200) + 1;
+    assert!(!row(&s));
+    s.pcb.vias[0].position.x -= 2;
+    assert!(row(&s));
 }
 
 fn tagged(s: &ProjectState, key: &str) -> Vec<Finding> {
@@ -509,4 +531,49 @@ fn daisy_branch_length_follows_bends_and_stops_at_first_junction() {
         assert_eq!(hits, checks::planning::inspect(&s, Some(&dirty)));
         s.pcb.tracks.pop();
     }
+}
+
+#[test]
+fn reject_duplicate_allowlist_and_check_bends_across_records() {
+    let mut s = fixture::build(2, false);
+    let (id, a, b) = ratsnest(&s)[0];
+    let mut plan = s.pcb.board.routing.planning.clone();
+    plan.nets.entry(id).or_default().allowed = vec![Layer::TopCopper; 2];
+    let mut engine = Engine::new(s.clone());
+    assert!(
+        engine
+            .execute(engine.revision(), Command::SetRoutingPlan { spec: plan })
+            .is_err()
+    );
+    assert_eq!(engine.snapshot().pcb, s.pcb);
+    for f in &mut s.footprints.footprints {
+        for p in &mut f.pads {
+            p.drill = 0;
+            p.layer_mask = 1;
+        }
+    }
+    s.pcb.board.routing.planning.escape.first_bend_um = 500;
+    let point = |x, y| Point::new(a.x + (b.x - a.x).signum() * u(x), a.y + u(y));
+    let bend = point(700, 0);
+    let end = point(1200, 500);
+    let count = |s: &ProjectState, dirty: Option<&std::collections::HashSet<Id>>| {
+        checks::planning::inspect(s, dirty)
+            .into_iter()
+            .filter(|f| f.explanation.starts_with("First bend"))
+            .count()
+    };
+    s.pcb.tracks.push(test_track(id, vec![a, bend, end]));
+    assert_eq!(count(&s, None), 1);
+    s.pcb.tracks[0].vertices.pop();
+    s.pcb.tracks.push(test_track(id, vec![end, bend]));
+    assert_eq!(count(&s, None), 1);
+    assert_eq!(
+        count(
+            &s,
+            Some(&std::collections::HashSet::from([s.pcb.tracks[1].id]))
+        ),
+        1
+    );
+    s.pcb.tracks[1].vertices[0] = point(1400, 0);
+    assert_eq!(count(&s, None), 0);
 }

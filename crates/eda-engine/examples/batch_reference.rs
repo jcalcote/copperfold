@@ -99,6 +99,7 @@ fn main() -> anyhow::Result<()> {
     if !external {
         let now = std::time::Instant::now();
         let req = guided::Request {
+            seed_tracks: vec![],
             connections,
             layers: vec![Layer::TopCopper],
             guide: vec![],

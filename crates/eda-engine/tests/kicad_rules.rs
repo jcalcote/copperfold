@@ -270,6 +270,7 @@ fn guided_bridge_preserves_imported_fanout_and_locked_arc() {
     let spec = Request {
         connections: ratsnest(&s),
         layers: vec![Layer::TopCopper],
+        seed_tracks: vec![],
         guide: vec![],
         width_um: 0,
     };

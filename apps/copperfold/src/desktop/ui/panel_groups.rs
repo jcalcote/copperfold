@@ -453,6 +453,13 @@ impl DesktopApp {
         }
     }
     pub(super) fn panel_entries(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Pcb
+            && self.free.active.is_none()
+            && ui.button("PCB ActiveRoute").clicked()
+        {
+            ui.close();
+            self.open_guided(false)
+        }
         let editor = self.panel_editor();
         self.free.docks.entries(ui, editor)
     }

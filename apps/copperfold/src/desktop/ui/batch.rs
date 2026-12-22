@@ -618,7 +618,7 @@ impl Panel {
                     job.stop()
                 }
                 if ui.button("Cancel").clicked() {
-                    job.cancel()
+                    job.request_cancel()
                 }
             });
             return false;
@@ -778,56 +778,66 @@ impl Panel {
 }
 
 impl DesktopApp {
+    pub(super) fn batch_all(&mut self) {
+        self.start_batch(Target::All)
+    }
+    fn start_batch(&mut self, target: Target) {
+        self.reset_editor_interaction();
+        let (Some(s), Some(rev)) = (&self.state, self.revision) else {
+            return;
+        };
+        let mut scope = Scope::default();
+        if matches!(target, Target::On | Target::Between) {
+            scope.components = s
+                .pcb
+                .components
+                .iter()
+                .filter(|c| self.selection.ids.contains(&c.id))
+                .map(|c| c.id)
+                .collect();
+            scope.between = target == Target::Between;
+        }
+        let layers = s
+            .pcb
+            .board
+            .layers()
+            .into_iter()
+            .filter(|l| s.pcb.board.signal(*l))
+            .collect();
+        self.batch = Some(Panel {
+            rev,
+            spec: Request {
+                scope,
+                layers,
+                ..Default::default()
+            },
+            job: None,
+            target,
+            first: None,
+            name: String::new(),
+            note: String::new(),
+            preview: None,
+            filter: String::new(),
+            selected: s
+                .pcb
+                .components
+                .iter()
+                .filter(|c| self.selection.ids.contains(&c.id))
+                .map(|c| c.id)
+                .collect(),
+            heat: false,
+            focus: None,
+        });
+    }
     pub(super) fn batch_menu(&mut self, ui: &mut egui::Ui) {
         for (target, title) in MODES {
             if ui.button(title).clicked() {
                 ui.close();
-                self.reset_editor_interaction();
-                let (Some(s), Some(rev)) = (&self.state, self.revision) else {
-                    return;
-                };
-                let mut scope = Scope::default();
-                if matches!(target, Target::On | Target::Between) {
-                    scope.components = s
-                        .pcb
-                        .components
-                        .iter()
-                        .filter(|c| self.selection.ids.contains(&c.id))
-                        .map(|c| c.id)
-                        .collect();
-                    scope.between = target == Target::Between;
+                if target == Target::All {
+                    self.start_preflight(true)
+                } else {
+                    self.start_batch(target)
                 }
-                let layers = s
-                    .pcb
-                    .board
-                    .layers()
-                    .into_iter()
-                    .filter(|l| s.pcb.board.signal(*l))
-                    .collect();
-                self.batch = Some(Panel {
-                    rev,
-                    spec: Request {
-                        scope,
-                        layers,
-                        ..Default::default()
-                    },
-                    job: None,
-                    target,
-                    first: None,
-                    name: String::new(),
-                    note: String::new(),
-                    preview: None,
-                    filter: String::new(),
-                    selected: s
-                        .pcb
-                        .components
-                        .iter()
-                        .filter(|c| self.selection.ids.contains(&c.id))
-                        .map(|c| c.id)
-                        .collect(),
-                    heat: false,
-                    focus: None,
-                });
             }
         }
         if let Some(e) = &mut self.batch

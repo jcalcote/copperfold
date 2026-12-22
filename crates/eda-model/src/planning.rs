@@ -7,10 +7,20 @@ use std::collections::{BTreeMap, HashSet};
 pub enum Topology {
     #[default]
     Shortest,
+    Horizontal,
+    Vertical,
     Star,
     Daisy,
     MidDriven,
     Balanced,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Source,
+    #[default]
+    Load,
+    Terminator,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +38,8 @@ pub struct Intent {
     pub max_stub_um: Option<u32>,
     pub topology: Topology,
     /// Source first. Unlisted loads follow in stable document order.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<Id, Role>,
     pub order: Vec<Id>,
     pub branches: u8,
     pub from_to: Vec<[Id; 2]>,
@@ -125,8 +137,13 @@ impl Plan {
             {
                 return Err("Stub length requires a daisy-chain topology");
             }
+            let mut allowed = HashSet::new();
+            if !i.allowed.iter().all(|l| allowed.insert(l.bit())) {
+                return Err("Choose each permitted layer only once");
+            }
             if i.priority > 100
                 || i.branches > 64
+                || i.roles.keys().any(|id| !net.member_pad_ids.contains(id))
                 || !i.allowed.iter().all(signal)
                 || i.order
                     .iter()

@@ -4,6 +4,7 @@ mod graph;
 pub mod guided;
 mod index;
 mod job;
+mod topology;
 mod trial;
 pub use graph::{Connection, Graph, Terminal, ratsnest};
 pub use index::Index;

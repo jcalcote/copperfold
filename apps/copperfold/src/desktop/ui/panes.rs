@@ -230,6 +230,9 @@ impl DesktopApp {
                     .all(|p| visible.contains(&(Some(*id), p.x, p.y)))
             });
         }
+        if self.from_to.is_some() {
+            preview_ratsnest.clear()
+        }
         preview_ratsnest.retain(|(id, _, _)| !self.hidden_connections.contains(id));
         draw_pcb(
             painter,

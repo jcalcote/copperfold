@@ -11,6 +11,7 @@ use std::sync::{
 #[serde(default, deny_unknown_fields)]
 pub struct Scope {
     pub nets: Vec<Id>,
+    pub layer: Option<Layer>,
     pub class: Option<String>,
     pub components: Vec<Id>,
     pub between: bool,
@@ -20,7 +21,20 @@ pub struct Scope {
     pub guided: bool,
 }
 #[derive(Debug, Serialize)]
+pub struct Coverage {
+    pub layer: Layer,
+    pub direction: Option<u16>,
+    pub width: i64,
+    pub clearance: i64,
+    pub width_rule: Option<usize>,
+    pub clearance_rule: Option<usize>,
+    pub conflict: Option<String>,
+}
+#[derive(Debug, Serialize)]
 pub struct Row {
+    pub coverage: Vec<Coverage>,
+    pub drill_pairs: Vec<[Layer; 2]>,
+    pub hint: String,
     pub net: Id,
     pub name: String,
     pub priority: u8,
@@ -33,6 +47,7 @@ pub struct Row {
 }
 #[derive(Debug, Serialize)]
 pub struct Report {
+    pub counts: std::collections::BTreeMap<String, usize>,
     pub import_notes: Vec<String>,
     pub rows: Vec<Row>,
     pub findings: Vec<Finding>,
@@ -84,6 +99,20 @@ pub(super) fn scan(
     {
         return Err("Unknown net or component".into());
     }
+    if scope.layer.is_some_and(|l| !b.signal(l)) {
+        return Err("Select a signal layer".into());
+    }
+    let base = checks::constraints(s);
+    let spans: std::collections::BTreeSet<_> = std::iter::once(3)
+        .chain(b.stack.iter().flat_map(|row| {
+            row.via_types
+                .iter()
+                .filter_map(|v| b.span(row.layer, v.end))
+        }))
+        .filter(|&m| {
+            checks::physical::construction_allowed(p, m, b.via_type(m).is_some_and(|v| v.micro))
+        })
+        .collect();
     let all = graph::shapes(s);
     let mut rows = vec![];
     for (k, n) in p.nets.iter().enumerate() {
@@ -106,7 +135,43 @@ pub(super) fn scan(
         let layers: Vec<_> = b
             .layers()
             .into_iter()
-            .filter(|&l| b.signal(l) && (intent.allowed.is_empty() || intent.allowed.contains(&l)))
+            .filter(|&l| {
+                scope.layer.is_none_or(|v| v == l)
+                    && b.signal(l)
+                    && (intent.allowed.is_empty() || intent.allowed.contains(&l))
+            })
+            .collect();
+        let coverage = layers
+            .iter()
+            .map(|&layer| {
+                let r = checks::physical::resolve(s, n.id, layer.bit(), &base);
+                Coverage {
+                    layer,
+                    direction: b
+                        .routing
+                        .planning
+                        .directions
+                        .iter()
+                        .find(|v| v.0 == layer)
+                        .map(|v| v.1),
+                    width: super::route_width(&r.settings),
+                    clearance: r.settings.copper_clearance,
+                    width_rule: r.width,
+                    clearance_rule: r.clearance,
+                    conflict: r.conflict.map(|v| v.1),
+                }
+            })
+            .collect();
+        let drill_pairs = spans
+            .iter()
+            .filter_map(|&m| {
+                let rules = checks::physical::via_settings(s, n.id, m);
+                let (d, h) =
+                    checks::via::size(&rules, super::route_width(&rules), Default::default())
+                        .ok()?;
+                checks::via::validate_span(s, m, &rules, d, h).ok()?;
+                b.terminals(m)
+            })
             .collect();
         let component = |id| {
             p.pads
@@ -139,6 +204,12 @@ pub(super) fn scan(
             {
                 continue;
             }
+            if scope
+                .layer
+                .is_some_and(|l| a.layers & d.layers & l.bit() == 0)
+            {
+                continue;
+            }
             let access = |group| {
                 graph
                     .terminals
@@ -146,18 +217,29 @@ pub(super) fn scan(
                     .filter(|t| t.group == group)
                     .fold(0, |v, t| v | t.layers)
             };
-            let (x, y) = (access(a.group), access(d.group));
+            let (x, y) = if scope.connection.is_some() {
+                (a.layers, d.layers)
+            } else {
+                (access(a.group), access(d.group))
+            };
             let available = layers.iter().fold(0, |m, l| m | l.bit());
             blocked |=
                 x & available == 0 || y & available == 0 || scope.guided && x & y & available == 0;
             selected.push(j)
         }
         if selected.is_empty()
-            && (!scope.components.is_empty() || !region.is_empty() || scope.connection.is_some())
+            && (scope.layer.is_some()
+                || !scope.components.is_empty()
+                || !region.is_empty()
+                || scope.connection.is_some())
         {
             continue;
         }
-        let status = if graph.groups == 0 {
+        let status = if graph.groups == 0
+            || n.member_pad_ids
+                .iter()
+                .any(|id| !graph.terminals.iter().any(|t| t.id == *id))
+        {
             "Missing terminals"
         } else if graph.connections.is_empty() {
             "Connected"
@@ -203,6 +285,17 @@ pub(super) fn scan(
                 .map(|v| v.id),
         );
         rows.push(Row {
+            coverage,
+            drill_pairs,
+            hint: match status {
+                "Missing terminals" => "Check pad assignment and update the PCB",
+                "Protected" => "Review Protect from automation in Routing Topology",
+                "Needs pair routing" => "Select either member in ActiveRoute",
+                "No legal endpoint layer" => "Review permitted layers or add an escape",
+                "Eligible" => "Check endpoint layers and board findings before a trial",
+                _ => "No open connections",
+            }
+            .into(),
             net: n.id,
             name: n.name.clone(),
             priority: intent.priority,
@@ -218,7 +311,12 @@ pub(super) fn scan(
     if !progress(p.nets.len()) {
         return Err("Cancelled".into());
     }
+    let mut counts = std::collections::BTreeMap::new();
+    for r in &rows {
+        *counts.entry(r.status.clone()).or_default() += 1;
+    }
     Ok(Report {
+        counts,
         import_notes: b.routing.import_notes.clone(),
         rows,
         findings: checks::drc(s),
@@ -243,6 +341,7 @@ pub struct Progress {
     pub screens: Vec<Result<Trial, String>>,
 }
 pub struct Job {
+    reviewed: Option<Box<crate::Command>>,
     pub status: Arc<Mutex<Progress>>,
     cancel: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -265,6 +364,7 @@ impl Job {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
+        let reviewed = None;
         let discard = cancel.clone();
         let halt = stop.clone();
         let shared = status.clone();
@@ -312,6 +412,7 @@ impl Job {
             out.finished = true;
         });
         Self {
+            reviewed,
             status,
             cancel,
             stop,
@@ -328,6 +429,9 @@ impl Job {
     }
 
     pub fn guided(s: ProjectState, revision: ProjectRevision, r: super::guided::Request) -> Self {
+        let reviewed = Some(Box::new(crate::Command::ApplyGuidedRoutes {
+            spec: r.clone(),
+        }));
         let status = Arc::new(Mutex::new(Progress {
             batch: None,
             routing: None,
@@ -365,6 +469,7 @@ impl Job {
             progress.finished = true;
         });
         Self {
+            reviewed,
             status,
             cancel,
             stop: Default::default(),
@@ -385,6 +490,9 @@ impl Job {
         proposal: Option<Proposal>,
         alternatives: Vec<Proposal>,
     ) -> Self {
+        let reviewed = proposal
+            .clone()
+            .map(|spec| Box::new(crate::Command::ApplyRouteTrial { spec }));
         let status = Arc::new(Mutex::new(Progress {
             batch: None,
             routing: None,
@@ -419,6 +527,9 @@ impl Job {
                     }
                     let result = workspace.screen(candidate).map_err(|e| e.to_string());
                     let mut out = shared.lock().unwrap();
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("Cancelled".to_string());
+                    }
                     out.screens.push(result);
                     out.done += 1;
                 }
@@ -434,6 +545,7 @@ impl Job {
             .unwrap_or_else(|_| Err("Routing worker failed".into()));
             let mut out = shared.lock().unwrap();
             if stop.load(Ordering::Relaxed) {
+                out.screens.clear();
                 out.error = Some("Cancelled".into())
             } else {
                 match result {
@@ -451,17 +563,53 @@ impl Job {
             out.finished = true;
         });
         Self {
+            reviewed,
             status,
             cancel,
             stop: Default::default(),
         }
     }
-    pub fn cancel(&self) {
+    pub fn check_review(
+        &self,
+        rev: ProjectRevision,
+        command: &crate::Command,
+    ) -> Result<(), String> {
+        use crate::Command::*;
+        let Some(prior) = self.reviewed.as_deref() else {
+            return Err("Review superseded. Review the route again".into());
+        };
+        let state = self.status.lock().unwrap();
+        let same = match (prior, command) {
+            (ApplyRouteTrial { spec: a }, ApplyRouteTrial { spec: b }) => {
+                a == b && state.trial.is_some()
+            }
+            (ApplyGuidedRoutes { spec: a }, ApplyGuidedRoutes { spec: b }) => {
+                a == b && state.guided.is_some()
+            }
+            _ => false,
+        };
+        if !same || state.revision != rev || self.cancel.load(Ordering::Relaxed) {
+            return Err("Review the current route inputs before applying".into());
+        }
+        Ok(())
+    }
+    /// UI actions already holding the progress lock can signal a running worker.
+    pub fn request_cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed)
+    }
+    pub fn cancel(&self) {
+        self.request_cancel();
+        let mut state = self.status.lock().unwrap();
+        state.error = Some("Cancelled".into());
+        state.guided = None;
+        state.trial = None;
+        state.report = None;
+        state.batch = None;
+        state.screens.clear();
     }
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        self.cancel()
+        self.request_cancel()
     }
 }
