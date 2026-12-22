@@ -100,13 +100,43 @@ impl Query {
             && package_matches(&self.package, &r.package)
     }
 }
+fn metric_code(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "0100" => "0402",
+        "0201" => "0603",
+        "0402" => "1005",
+        "0603" => "1608",
+        "0805" => "2012",
+        "1206" => "3216",
+        "1210" => "3225",
+        "2010" => "5025",
+        "2512" => "6432",
+        _ => return None,
+    })
+}
+
+/// An imperial size may be followed by its metric equivalent. The two
+/// codes are not interchangeable, even if they are both four digits.
+pub(crate) fn chip_case(package: &str) -> Option<&str> {
+    let mut fields = package.split_whitespace();
+    let code = fields.next()?;
+    if code.len() != 4 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(second) = fields.next() {
+        let metric = metric_code(code)?;
+        if second.strip_prefix('(') != Some(metric)
+            || !fields.next()?.eq_ignore_ascii_case("metric)")
+            || fields.next().is_some()
+        {
+            return None;
+        }
+    }
+    Some(code)
+}
+
 fn package_matches(filter: &str, package: &str) -> bool {
-    filter.is_empty()
-        || package.eq_ignore_ascii_case(filter)
-        || package
-            .split_whitespace()
-            .next()
-            .is_some_and(|p| p.eq_ignore_ascii_case(filter))
+    filter.is_empty() || package.eq_ignore_ascii_case(filter) || chip_case(package) == Some(filter)
 }
 pub struct LocalCatalog(pub Vec<Product>);
 impl Supplier for LocalCatalog {
@@ -142,7 +172,15 @@ impl Supplier for LocalCatalog {
 }
 pub fn merge_product(rows: &mut Vec<Product>, p: Product) {
     if let Some(existing) = rows.iter_mut().find(|v| {
-        v.supplier == p.supplier
+        !p.resistor.manufacturer.trim().is_empty()
+            && !p.resistor.mpn.trim().is_empty()
+            && !p.resistor.package.trim().is_empty()
+            && v.resistor.package.eq_ignore_ascii_case(&p.resistor.package)
+            && v.resistor.mount == p.resistor.mount
+            && v.resistor.resistance_milliohms == p.resistor.resistance_milliohms
+            && v.resistor.tolerance_ppm == p.resistor.tolerance_ppm
+            && v.resistor.power_milliwatts == p.resistor.power_milliwatts
+            && v.supplier == p.supplier
             && v.resistor
                 .manufacturer
                 .eq_ignore_ascii_case(&p.resistor.manufacturer)

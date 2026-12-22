@@ -135,7 +135,11 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
     ];
     header.extend(variants.iter().map(|(_, v)| v.name.as_str()));
     let mut out = String::new();
-    let sourced = !s.symbols.solutions.is_empty()
+    let imported = crate::assembly::bom_for(s, None, true)
+        .iter()
+        .any(|l| crate::assembly::imported_ratings(s, l).is_some());
+    let sourced = imported
+        || !s.symbols.solutions.is_empty()
         || s.schematic.components.iter().any(|c| {
             c.part_options.catalog_part.is_some()
                 || c.part_options
@@ -143,11 +147,11 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
                     .as_ref()
                     .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
         });
-    let generic = s
-        .schematic
-        .components
-        .iter()
-        .any(|c| c.part_options.generic.is_some());
+    let generic = imported
+        || s.schematic
+            .components
+            .iter()
+            .any(|c| c.part_options.generic.is_some() || c.part_options.catalog_part.is_some());
     if generic {
         header.extend(crate::assembly::GENERIC_COLUMNS);
     }
@@ -171,7 +175,7 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
                 line.footprint,
                 line.symbol_id,
                 line.footprint_id,
-                line.generic,
+                crate::assembly::rating_cells(s, &line),
                 crate::active_bom::cells(s, &line),
             );
             let (counts, designators) = groups.entry(key).or_insert_with(|| {
@@ -184,12 +188,11 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
             designators.extend(line.designators);
         }
     }
-    for ((symbol, value, fp, symbol_id, fp_id, rating, sourcing), (counts, designators)) in groups {
+    for ((symbol, value, fp, symbol_id, fp_id, fields, sourcing), (counts, designators)) in groups {
         let counts: Vec<_> = counts.iter().map(usize::to_string).collect();
         let designators = designators.into_iter().collect::<Vec<_>>().join(", ");
         let mut cells = vec![symbol, value, fp, &designators];
         cells.extend(counts.iter().map(String::as_str));
-        let fields = crate::assembly::generic_cells(rating);
         if generic {
             cells.extend(fields.iter().map(String::as_str));
         }
@@ -231,7 +234,11 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
         escape_markup(v.map_or("", |v| &v.description))
     );
     let lines = crate::assembly::bom_for(s, v, true);
-    let sourced = !s.symbols.solutions.is_empty()
+    let imported = crate::assembly::bom_for(s, None, true)
+        .iter()
+        .any(|l| crate::assembly::imported_ratings(s, l).is_some());
+    let sourced = imported
+        || !s.symbols.solutions.is_empty()
         || lines
             .iter()
             .any(|l| !crate::active_bom::cells(s, l)[1].is_empty());

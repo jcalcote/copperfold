@@ -18,7 +18,7 @@ pub(super) fn mm(value: &str) -> Result<i64> {
     librepcb::mm(value)
 }
 
-fn three_point_arc(item: &Node) -> Result<Vec<Point>> {
+fn three_point_arc(item: &Node) -> Result<(Vec<Point>, Point)> {
     let a = coord(item.one("start")?)?;
     let m = coord(item.one("mid")?)?;
     let b = coord(item.one("end")?)?;
@@ -31,7 +31,10 @@ fn three_point_arc(item: &Node) -> Result<Vec<Point>> {
     let mut vertices = vec![a];
     append_arc(&mut vertices, a, b, sweep)?;
     vertices.push(b);
-    Ok(vertices)
+    let k = 0.5 / (sweep.to_radians() / 2.).tan();
+    let x = (a.x + b.x) as f64 / 2. - (b.y - a.y) as f64 * k;
+    let y = (a.y + b.y) as f64 / 2. + (b.x - a.x) as f64 * k;
+    Ok((vertices, Point::new(x.round() as i64, y.round() as i64)))
 }
 
 pub(super) fn footprint_arc(item: &Node) -> Result<Vec<Point>> {
@@ -42,7 +45,7 @@ pub(super) fn footprint_arc(item: &Node) -> Result<Vec<Point>> {
         );
     }
     if item.children("angle").next().is_none() {
-        return three_point_arc(item);
+        return Ok(three_point_arc(item)?.0);
     }
     ensure!(
         item.children("mid").next().is_none(),
@@ -432,10 +435,13 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                     continue;
                 }
                 "arc" | "circle" | "rectangle" | "polyline" => {
+                    let mut center = None;
                     let mut pts = if kind == "circle" {
                         symbol_circle(item)?
                     } else if kind == "arc" {
-                        three_point_arc(item)?
+                        let (path, c) = three_point_arc(item)?;
+                        center = Some(c);
+                        path
                     } else if kind == "rectangle" {
                         let a = coord(item.one("start")?)?;
                         let b = coord(item.one("end")?)?;
@@ -451,12 +457,20 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                             "none" => hollow = true,
                             mode @ ("background" | "outline") => {
                                 let mut boundary = pts.clone();
+                                // KiCad fills a sector. Its radii close the area only.
+                                if let Some(c) = center {
+                                    ensure!(
+                                        c.x.unsigned_abs() <= i32::MAX as u64
+                                            && c.y.unsigned_abs() <= i32::MAX as u64,
+                                        "filled arc center outside supported range"
+                                    );
+                                    boundary.push(c);
+                                }
                                 let retraced = split_retraced_edges(&mut boundary);
                                 match librepcb::validate_symbol_fill(&mut boundary) {
                                     Ok(()) => {
                                         background = mode == "background";
                                         filled = true;
-                                        // A chord closes the fill of an arc, not its pen path.
                                         separate_outline =
                                             if kind == "arc" { Some(pts) } else { retraced };
                                         pts = boundary;
@@ -536,4 +550,13 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
         artwork: strokes,
         annotations,
     })
+}
+
+#[test]
+fn semicircle_keeps_the_pen_path_open() {
+    let arc = Node::parse("(arc (start -1 0) (mid 0 1) (end 1 0))").unwrap();
+    let (pen, center) = three_point_arc(&arc).unwrap();
+    assert_eq!(center, Point::new(0, 0));
+    assert!(!pen.contains(&center));
+    assert_eq!(pen.last(), Some(&Point::new(mm("1").unwrap(), 0)));
 }

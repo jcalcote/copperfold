@@ -112,9 +112,13 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 - R03c · Navigation, command interruption, keyboard, mouse and preferences for tagged tasks. Check R02b3 stale X11 delivery, active settings persistence and existing navigation behavior. [Contract](../specs/retro-03-navigation.md) and [review](../verification/retro-03-navigation.md). Baseline b0d815b (code unchanged at 2347497). Design approved at 4abcbc90 after D1–6 on 4688ac6b. Local batch 2e173345 passed IR1–2 retest and combined gates. R05 retains multipart and ambiguous lookup checks. Reconcile unobserved paths at R15. Carry selection settings and filtered-only bounds to R03d, placement and paste to R05, and wire settings to R06.
 - R03d · Selection, filter, Properties, find and cross-probe. Include original object tools and selection portions of the tagged document exercise. R10 separately verifies dense layer inspection. Retest IN5 highlights for regressions. [Contract](../specs/retro-03-selection.md) and [review](../verification/retro-03-selection.md). Baseline 3d8e72d. Design approved c77c71c4 after D1–6 on 4c16b8a8. Accepted local batch 0b5c1713 after A1–3 and IR1–5 retest and combined gates. Carry unobserved interaction routes to R15.
 
+## R04 · Component acquisition
+
+[Contract](../specs/retro-04-parts.md) and [review](../verification/retro-04-parts.md). Baseline 2ccbe91. Design approved at 5911cb95 after D1–D6 on d15f7c3a. IR1–8 independently closed, batch 43619761 passed combined gates. DC-038–044 track adjacent work. R05 next.
+
 ## Queue
 
-Each subsequent slot is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.
+Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.
 
 | Slot | Tagged scope | Matrix |
 | --- | --- | --- |

@@ -442,8 +442,64 @@ pub(crate) const GENERIC_COLUMNS: [&str; 7] = [
     "Tempco (ppm/K)",
     "Construction",
 ];
-pub(crate) fn generic_cells(r: Option<&eda_model::schematic::GenericRatings>) -> [String; 7] {
-    let Some(r) = r else {
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+pub(crate) struct ImportedRatings<'a> {
+    manufacturer: &'a str,
+    mpn: &'a str,
+    tolerance: &'a str,
+    power: &'a str,
+}
+pub(crate) fn imported_ratings<'a>(
+    s: &'a ProjectState,
+    line: &BomLine<'_>,
+) -> Option<ImportedRatings<'a>> {
+    if line.catalog.is_some()
+        || line.generic.is_some()
+        || line.alternate.is_some()
+        || crate::active_bom::selected(s, line).is_some()
+    {
+        return None;
+    }
+    let source = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|sym| sym.id == line.symbol_id)?
+        .import
+        .as_ref()?;
+    if source.provider != "datasheets" || Some(source.footprint_id) != line.footprint_id {
+        return None;
+    }
+    let fields = &source.parameters;
+    if crate::sourcing::resistance(line.value)?
+        != fields.get("Resistance (mΩ)")?.parse::<u64>().ok()?
+    {
+        return None;
+    }
+    Some(ImportedRatings {
+        manufacturer: fields.get("Manufacturer")?,
+        mpn: fields.get("Manufacturer Part Number")?,
+        tolerance: fields.get("Tolerance (ppm)")?,
+        power: fields.get("Power (mW)")?,
+    })
+}
+pub(crate) fn rating_cells(state: &ProjectState, line: &BomLine<'_>) -> [String; 7] {
+    if let Some(part) = line.catalog
+        && line.alternate.is_none()
+        && crate::active_bom::selected(state, line).is_none()
+    {
+        let mut fields: [String; 7] = Default::default();
+        fields[1] = part.resistor.tolerance_ppm.to_string();
+        fields[2] = part.resistor.power_milliwatts.to_string();
+        return fields;
+    }
+    if let Some(i) = imported_ratings(state, line) {
+        let mut fields: [String; 7] = Default::default();
+        fields[1] = i.tolerance.into();
+        fields[2] = i.power.into();
+        return fields;
+    }
+    let Some(r) = line.generic else {
         return Default::default();
     };
     let number = |n: u32| if n == 0 { String::new() } else { n.to_string() };
@@ -462,10 +518,11 @@ pub(crate) fn generic_cells(r: Option<&eda_model::schematic::GenericRatings>) ->
         r.construction.clone(),
     ]
 }
-pub(crate) fn sourcing_cells<'a>(
-    part: Option<&'a eda_model::schematic::CatalogPart>,
-    generic: Option<&'a eda_model::schematic::GenericRatings>,
-) -> [&'a str; 4] {
+pub(crate) fn sourcing_cells<'a>(state: &'a ProjectState, line: &BomLine<'a>) -> [&'a str; 4] {
+    let (part, generic) = (line.catalog, line.generic);
+    if let Some(i) = imported_ratings(state, line) {
+        return [i.manufacturer, i.mpn, "", ""];
+    }
     if let Some(g) = generic {
         return [&g.manufacturer, &g.mpn, &g.supplier, &g.order_code];
     }
@@ -500,7 +557,9 @@ pub fn bom_table(state: &ProjectState) -> PlacementTable {
     if annotated {
         header.push("Fitted");
     }
-    let sourced = report.is_some()
+    let imported = lines.iter().any(|l| imported_ratings(state, l).is_some());
+    let sourced = imported
+        || report.is_some()
         || lines
             .iter()
             .any(|l| crate::active_bom::selected(state, l).is_some())
@@ -509,7 +568,11 @@ pub fn bom_table(state: &ProjectState) -> PlacementTable {
                 || l.generic
                     .is_some_and(|r| !r.mpn.is_empty() || !r.order_code.is_empty())
         });
-    let generic = report.is_some() || lines.iter().any(|l| l.generic.is_some());
+    let generic = imported
+        || report.is_some()
+        || lines
+            .iter()
+            .any(|l| l.generic.is_some() || l.catalog.is_some());
     if generic {
         header.extend(GENERIC_COLUMNS);
     }
@@ -539,7 +602,7 @@ pub fn bom_table(state: &ProjectState) -> PlacementTable {
         if annotated {
             row.push(if line.fitted { "Fitted" } else { "Not Fitted" });
         }
-        let fields = generic_cells(line.generic);
+        let fields = rating_cells(state, &line);
         if generic {
             row.extend(fields.iter().map(String::as_str));
         }

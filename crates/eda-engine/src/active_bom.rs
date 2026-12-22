@@ -304,7 +304,7 @@ pub fn cells<'a>(s: &'a ProjectState, l: &BomLine<'a>) -> [&'a str; 4] {
     if l.alternate.is_some() {
         [""; 4]
     } else {
-        assembly::sourcing_cells(l.catalog, l.generic)
+        assembly::sourcing_cells(s, l)
     }
 }
 
@@ -425,7 +425,7 @@ pub fn line<'a>(s: &'a ProjectState, l: &BomLine<'a>, boards: u32) -> Line<'a> {
         if l.alternate.is_some() {
             [""; 4]
         } else {
-            assembly::sourcing_cells(l.catalog, l.generic)
+            assembly::sourcing_cells(s, l)
         }
     };
     if l.generic.is_some_and(|r| !r.reviewed) {

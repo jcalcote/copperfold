@@ -185,11 +185,10 @@ fn qualified_resistors_keep_geometry_and_purchasing_identity_across_eco_and_offl
         variants::consolidated_bom(&state),
     ] {
         assert_eq!(csv.lines().count(), 4);
-        for (i, (_, _, _, sku, ..)) in cases.iter().enumerate() {
-            assert!(
-                csv.lines()
-                    .any(|l| l.contains(sku) && l.contains(&format!("R{}", i + 1)))
-            );
+        for (i, (_, mw, _, sku, ..)) in cases.iter().enumerate() {
+            assert!(csv.lines().any(|l| l.contains(sku)
+                && l.contains(&format!("R{}", i + 1))
+                && l.contains(&format!(",10000,{mw},"))));
         }
     }
     let first = state.schematic.components[0].id;
@@ -235,4 +234,31 @@ fn incompatible_model_leaves_catalog_and_definitions_unchanged() {
             .is_err()
     );
     assert_eq!(engine.snapshot(), &state);
+}
+
+#[test]
+fn offers_do_not_cross_conflicting_specs_or_missing_identity() {
+    let sample = sourcing::examples().0.remove(0);
+    let mut rows = vec![sample.clone()];
+    for i in 0..5 {
+        let mut other = sample.clone();
+        other.offers[0].sku = format!("conflicting-{i}");
+        match i {
+            0 => other.resistor.package = "0805".into(),
+            1 => other.resistor.mpn.push('X'),
+            2 => other.resistor.manufacturer.clear(),
+            3 => other.resistor.power_milliwatts = 200,
+            _ => other.resistor.manufacturer.clear(),
+        }
+        sourcing::merge_product(&mut rows, other);
+    }
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], sample);
+}
+
+#[test]
+fn resistance_prefix_case_distinguishes_mega_from_milli() {
+    let wanted = sourcing::examples().0[0].resistor.resistance_milliohms;
+    assert_eq!(sourcing::resistance("20000000m"), Some(wanted));
+    assert_ne!(sourcing::resistance("20000000M"), Some(wanted));
 }

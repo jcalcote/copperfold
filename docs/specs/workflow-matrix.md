@@ -2040,3 +2040,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - **Design.** Linux disposable Power IO copies. After save, independent native object readback found only three capacitor values changed among 17 components, and only 35 track widths changed among 103 PCB records. CLI and MCP returned the same seven fabrication testpoint IDs as the archived CSV. Paged object discovery rejected the stale cursor after an edit.
 - **Interaction.** Exercised F12, Enter, favorite, helper, Shift+F and footprint Same, Apply, OK, undo/redo, List Matches, row range, copy, horizontal split, Ctrl+Shift+X, Ctrl+A, F11 and type narrowing. Second-owner and repeated-channel combinations need additional physical desktop coverage. Windows and macOS unverified.
+
+### 2026-12-21 · W02 · Acquire and place a part
+
+[Public references and AC1–6](retro-04-parts.md) · [Linux evidence and review](../verification/retro-04-parts.md) · [DC-018, DC-038–044](../plans/deferred-capabilities.md)
+
+- **Design.** Empty native projects, disposable Power IO and repository fixtures. Two public 0603 resistors retained manufacturer, value, tolerance, power and footprint through ECO and offline assembly BOM. Chosen local supplier packaging remained separate. Verified STM32 48 pads, four NOR gates plus supply as one 14-pad package, corrected arc fill, repeat import, stale edit rejection and recovery after failed catalog refresh.
+- **Interaction.** X11/KWin. P,P, Place menu and context, Active Bar, search from Panels, focused-row Enter, repeat placement, single drop, Esc, compact results, selecting another offer, inspecting models and canceling overwrite exercised across the review. Mouser and credential tests used controlled substitutes. Tutorial BC547CG, exact manufacturer capacitor and header, live supplier accounts, other platforms and unobserved alternate paths remain unverified.

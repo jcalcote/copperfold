@@ -196,7 +196,7 @@ impl DesktopApp {
                 )
                 .clicked()
             {
-                self.bar_tool(Tool::Component);
+                self.open_parts();
             }
             let sheet = self.tab.is_schematic();
             let tools: &[_] = if sheet {

@@ -134,10 +134,11 @@ pub struct Cad {
     pub footprint: Result<Asset>,
 }
 fn asset(items: &[Item], kind: &str, ext: &str, data: Option<String>) -> Result<Asset> {
-    let item = items
-        .iter()
-        .find(|i| i.kind == kind && i.status == "ok")
+    let mut candidates = items.iter().filter(|i| i.kind == kind && i.status == "ok");
+    let item = candidates
+        .next()
         .with_context(|| format!("No {kind} in this rendering"))?;
+    ensure!(candidates.next().is_none(), "Ambiguous {kind} export");
     let [member] = item.files.as_slice() else {
         anyhow::bail!("Ambiguous {kind} export")
     };
@@ -177,7 +178,7 @@ impl Cad {
         let items = &render.manifest.items;
         let identity = render.manifest.metadata;
         ensure!(
-            !identity.part_number.trim().is_empty(),
+            !identity.part_number.trim().is_empty() && !identity.manufacturer.trim().is_empty(),
             "Missing manufacturer part number"
         );
         Ok(Self {
@@ -189,6 +190,65 @@ impl Cad {
             footprint: asset(items, "footprint", ".kicad_mod", render.kicad_mod),
         })
     }
+    pub fn matches(&self, hit: &Hit) -> bool {
+        self.uuid == hit.uuid
+            && self.manufacturer.eq_ignore_ascii_case(&hit.manufacturer)
+            && self.mpn.eq_ignore_ascii_case(&hit.part_number)
+    }
+    /// Preview and import must agree on the same catalog record and ratings.
+    pub fn reviewed_preview(&self, detail: &Detail) -> Result<LibraryPart> {
+        ensure!(
+            detail.uuid == self.uuid
+                && !detail.metadata.is_empty()
+                && detail
+                    .metadata
+                    .iter()
+                    .all(|m| m.manufacturer.eq_ignore_ascii_case(&self.manufacturer)
+                        && m.part_number.eq_ignore_ascii_case(&self.mpn)),
+            "CAD and catalog identity disagree or are incomplete"
+        );
+        let mut part = self.preview()?;
+        if let Some(r) = detail.fixed_resistor() {
+            let fp = &part.footprint;
+            ensure!(
+                fp.pads.len() == 2
+                    && fp.pads.iter().all(|pad| match r.mount {
+                        eda_model::schematic::ResistorMount::Surface => pad.drill == 0,
+                        eda_model::schematic::ResistorMount::Axial => pad.drill > 0,
+                    }),
+                "Resistor model and mounting type disagree"
+            );
+            if let Some(case) = crate::sourcing::chip_case(&r.package) {
+                for token in fp.name.split(|c: char| !c.is_ascii_alphanumeric()) {
+                    if token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit()) {
+                        ensure!(token == case, "Resistor footprint and package disagree");
+                    }
+                }
+            }
+            for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
+                let origin = unit.import.as_mut().context("Missing source record")?;
+                let fields = &mut origin.parameters;
+                for (name, value) in [
+                    ("Manufacturer", r.manufacturer.clone()),
+                    ("Manufacturer Part Number", r.mpn.clone()),
+                    ("Resistance", r.value_label()),
+                    ("Resistance (mΩ)", r.resistance_milliohms.to_string()),
+                    ("Tolerance (ppm)", r.tolerance_ppm.to_string()),
+                    ("Power (mW)", r.power_milliwatts.to_string()),
+                    ("Package", r.package.clone()),
+                ] {
+                    fields.insert(name.into(), value);
+                }
+                origin.revision = format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&(&origin.revision, fields))?)
+                );
+            }
+        }
+        part.validate()?;
+        Ok(part)
+    }
+
     pub fn preview(&self) -> Result<LibraryPart> {
         let sym = self.symbol.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
         let fp = self
@@ -226,6 +286,16 @@ impl Cad {
         part.validate()?;
         Ok(part)
     }
+}
+
+/// Only reuse reviewed resistor data on its original model and matching value.
+pub fn placement_value(symbol: &eda_model::Symbol) -> &str {
+    symbol
+        .import
+        .as_ref()
+        .filter(|o| o.provider == "datasheets")
+        .and_then(|o| o.parameters.get("Resistance"))
+        .unwrap_or(&symbol.name)
 }
 
 impl Catalog {
@@ -303,11 +373,11 @@ impl LibrarySource for Catalog {
             .collect())
     }
     fn resolve(&self, key: &str) -> Result<LibraryPart> {
-        self.cad(
-            key.parse()
-                .context("expected a Datasheets.md component UUID")?,
-        )?
-        .preview()
+        let id = key
+            .parse()
+            .context("expected a Datasheets.md component UUID")?;
+        let detail = self.detail(id)?;
+        self.cad(id)?.reviewed_preview(&detail)
     }
 }
 
@@ -379,6 +449,26 @@ mod tests {
         );
     }
     #[test]
+    fn conflicting_identity_and_duplicate_members_are_not_selectable() {
+        let id = Uuid::new_v4();
+        let mut wire = rendering(id);
+        let fp = wire["manifest"]["items"][1].clone();
+        wire["manifest"]["items"].as_array_mut().unwrap().push(fp);
+        let cad = decode(id, wire).unwrap();
+        assert!(cad.footprint.is_err());
+        assert!(cad.symbol.is_ok());
+        let mut hit = Hit {
+            uuid: id,
+            manufacturer: "Copperfold".into(),
+            part_number: "CF-D2".into(),
+            category: None,
+        };
+        assert!(cad.matches(&hit));
+        hit.part_number.push('X');
+        assert!(!cad.matches(&hit));
+    }
+
+    #[test]
     fn missing_or_corrupt_footprint_leaves_symbol_downloadable() {
         let id = Uuid::new_v4();
         for failure in ["missing", "digest", "path"] {
@@ -411,6 +501,11 @@ mod tests {
                 .fixed_resistor()
         };
         let r = read(&wire).unwrap();
+        let mut bad = wire.clone();
+        bad["metadata"][0]["package"] = "Axial".into();
+        assert!(read(&bad).is_none());
+        bad["metadata"][0]["package"] = "0805 (2012 Metric)".into();
+        assert!(read(&bad).is_none());
         assert_eq!(
             (r.resistance_milliohms, r.tolerance_ppm, r.power_milliwatts),
             (20_000_000, 50_000, 50)
@@ -422,6 +517,137 @@ mod tests {
             "Package = RC1210".into();
         wire["param_data"]["electrical_characteristics"][0]["_pn_derived"] = Value::Null;
         assert!(read(&wire).is_none());
+    }
+
+    #[test]
+    fn reviewed_record_survives_offline_reuse_without_supplier_claims() -> Result<()> {
+        use crate::{Command, Coordinate, Engine, assembly, fixture, variants};
+        let id = Uuid::new_v4();
+        let cad = decode(id, rendering(id))?;
+        let mut detail: Detail = serde_json::from_value(json!({
+            "uuid":id,"metadata":[{"manufacturer":"Copperfold","part_number":"CF-D2","category":"Fixed Resistors","package":"Axial"}],"documents":[],
+            "param_data":{"package_information":[{"name":"Mounting Type","value":"Through Hole"}],
+            "electrical_characteristics":[
+                {"name":"Resistance","typ":20,"unit":"kOhm","_status":"canonical","_pn_derived":true},
+                {"name":"Tolerance","typ":"±1","unit":"%","_status":"canonical","_pn_derived":true},
+                {"name":"Power","typ":100,"unit":"mW","_status":"canonical","_pn_derived":true}
+            ]}
+        }))?;
+        let part = cad.reviewed_preview(&detail)?;
+        assert_eq!(part.footprint, cad.preview()?.footprint);
+        let mut e = Engine::new(fixture::empty_project("Review"));
+        e.execute(
+            e.revision(),
+            Command::ImportLibraryPart {
+                part: Box::new(part),
+            },
+        )?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Review.edaproj");
+        for i in 1..=2 {
+            eda_format::project_io::save_all(&path, e.snapshot())?;
+            e = Engine::new(eda_format::project_io::load_project(&path)?);
+            let symbol = e
+                .snapshot()
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.name == "CF-D2")
+                .unwrap();
+            assert_eq!(placement_value(symbol), "20 kΩ");
+            e.execute(
+                e.revision(),
+                Command::AddComponent {
+                    sheet_id: e.snapshot().schematic.sheets[0].id,
+                    symbol_id: symbol.id,
+                    package_id: None,
+                    catalog_part: None,
+                    footprint_id: None,
+                    designator: format!("R{i}"),
+                    value: placement_value(symbol).into(),
+                    position: Coordinate {
+                        x: (10 * i).to_string(),
+                        y: "10".into(),
+                        unit: eda_model::Unit::Millimeter,
+                    },
+                    mirrored: false,
+                    rotation: 0,
+                    cut_wire: None,
+                },
+            )?;
+        }
+        eda_format::project_io::save_all(&path, e.snapshot())?;
+        let state = eda_format::project_io::load_project(&path)?;
+        for bom in [
+            assembly::bom_csv(&state),
+            variants::consolidated_bom(&state),
+        ] {
+            assert!(
+                bom.contains("10000,100,") && bom.contains("Copperfold,CF-D2,,"),
+                "{bom}"
+            );
+        }
+        // A local offer on the same BOM must retain its own ratings and order.
+        use crate::sourcing;
+        let local = sourcing::examples().0.remove(1);
+        let selection = eda_model::schematic::CatalogPart {
+            id: Uuid::new_v4(),
+            supplier: local.supplier,
+            source: local.source,
+            symbol_id: sourcing::FIXED_SYMBOL_ID,
+            footprint_id: sourcing::pattern(local.resistor.mount).id,
+            order_code: local.offers[0].sku.clone(),
+            packing: local.offers[0].packing.clone(),
+            resistor: local.resistor,
+        };
+        let mut mixed = Engine::new(state);
+        mixed.execute(
+            mixed.revision(),
+            Command::AcquireResistor {
+                part: Box::new(selection.clone()),
+            },
+        )?;
+        mixed.execute(
+            mixed.revision(),
+            Command::AddComponent {
+                sheet_id: mixed.snapshot().schematic.sheets[0].id,
+                symbol_id: selection.symbol_id,
+                package_id: None,
+                catalog_part: Some(selection.id),
+                footprint_id: Some(selection.footprint_id),
+                designator: "R3".into(),
+                value: selection.resistor.value_label(),
+                position: Coordinate {
+                    x: "30".into(),
+                    y: "10".into(),
+                    unit: eda_model::Unit::Millimeter,
+                },
+                mirrored: false,
+                rotation: 0,
+                cut_wire: None,
+            },
+        )?;
+        for bom in [
+            assembly::bom_csv(mixed.snapshot()),
+            variants::consolidated_bom(mixed.snapshot()),
+        ] {
+            assert!(
+                bom.lines()
+                    .any(|l| l.contains("Copperfold,CF-D2,,") && l.contains(",10000,100,")),
+                "{bom}"
+            );
+            assert!(
+                bom.lines()
+                    .any(|l| l.contains(&selection.order_code) && l.contains(",10000,250,")),
+                "{bom}"
+            );
+        }
+        detail.metadata[0].part_number.push('X');
+        assert!(cad.reviewed_preview(&detail).is_err());
+        detail.metadata[0].part_number.pop();
+        detail.metadata[0].manufacturer = "Other".into();
+        assert!(cad.reviewed_preview(&detail).is_err());
+        Ok(())
     }
 
     #[test]

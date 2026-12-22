@@ -827,3 +827,34 @@ fn gate_sequence_must_correspond_before_staging() {
     apply(&mut e, swap());
     assert!(e.snapshot().pcb.components[0].pending_gate_swap.is_some());
 }
+
+#[test]
+fn editing_an_occupied_gate_cannot_change_pad_mapping_or_consume_redo() {
+    let (mut engine, part) = gates();
+    let family_id = part.symbol.id;
+    put(&mut engine, family_id, None, "U1");
+    transfer(&mut engine);
+    put(&mut engine, family_id, None, "U2");
+    let transaction_id = engine.undo_tip().unwrap();
+    apply(&mut engine, Command::Undo { transaction_id });
+    let revision = engine.revision();
+    let original = engine.snapshot().clone();
+    for remove in [true, false] {
+        let mut units = vec![part.symbol.clone()];
+        units.extend(part.other_units.clone());
+        if remove {
+            units[0].pins.remove(0);
+        } else {
+            units[0].pins[0].number = "14".into();
+        }
+        assert!(
+            engine
+                .execute(revision, Command::UpdateLibraryUnits { family_id, units })
+                .is_err()
+        );
+        assert_eq!(engine.snapshot(), &original);
+        assert_eq!(engine.revision(), revision);
+        assert_eq!(engine.redo_tip(), Some(transaction_id));
+    }
+    apply(&mut engine, Command::Redo { transaction_id });
+}

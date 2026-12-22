@@ -344,6 +344,36 @@ fn passive_query(token: &str) -> Option<(&'static str, String)> {
     };
     Some((key, v))
 }
+/// Plain fragments match anywhere. A wildcard pattern anchors both ends.
+pub fn component_match(name: &str, pattern: &str) -> bool {
+    let name = name.to_lowercase();
+    let pattern = pattern.trim().to_lowercase();
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return name.contains(&pattern);
+    };
+    let Some(mut remaining) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut fragments = rest.split('*');
+    let suffix = fragments.next_back().unwrap_or_default();
+    for fragment in fragments {
+        let Some((_, tail)) = remaining.split_once(fragment) else {
+            return false;
+        };
+        remaining = tail;
+    }
+    remaining.ends_with(suffix)
+}
+
+#[test]
+fn project_search_wildcards() {
+    assert!(component_match("Quad NOR", "q*a* nor"));
+    assert!(component_match("Quad NOR", "no"));
+    assert!(!component_match("Quad NOR", "n*"));
+    assert!(!component_match("abc", "ab*bc"));
+    assert!(!search("Resis*").is_empty());
+}
+
 pub fn search(query: &str) -> Vec<Spec> {
     let q = query.trim().to_lowercase();
     let mut mount = None;
@@ -397,6 +427,10 @@ pub fn search(query: &str) -> Vec<Spec> {
                     }
                     spec.value = value.clone();
                 } else if !(text.contains(term)
+                    || (term.contains('*')
+                        && [f.name, f.key, f.prefix, f.default, f.group, pkg]
+                            .iter()
+                            .any(|name| component_match(name, term)))
                     || term == "op-amp" && f.glyph == "amp"
                     || term == "bjt" && matches!(f.glyph, "npn" | "pnp"))
                 {
@@ -695,11 +729,10 @@ impl Spec {
         );
         ensure!(
             match r.mount {
-                ResistorMount::Surface => r
-                    .package
-                    .split(|c: char| !c.is_ascii_digit())
-                    .any(|p| p == self.package),
-                ResistorMount::Axial => self.package.starts_with("Axial"),
+                ResistorMount::Surface =>
+                    crate::sourcing::chip_case(&r.package) == Some(self.package.as_str()),
+                ResistorMount::Axial =>
+                    self.package.starts_with("Axial") && r.package.eq_ignore_ascii_case("Axial"),
             },
             "Package differs"
         );

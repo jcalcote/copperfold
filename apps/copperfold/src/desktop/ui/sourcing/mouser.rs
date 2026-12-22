@@ -163,29 +163,38 @@ impl Search {
                 }
             }
         });
-        let mpn = part.manufacturer_part_number.as_deref()?;
-        let manufacturer = part.manufacturer.as_deref()?;
-        let matches = |r: &eda_model::schematic::FixedResistor| {
-            r.manufacturer.eq_ignore_ascii_case(manufacturer) && r.mpn.eq_ignore_ascii_case(mpn)
-        };
+        ui.label(format!(
+            "Lifecycle · {}",
+            part.lifecycle_status.as_deref().unwrap_or("unknown")
+        ));
+        for attr in part.product_attributes.iter().flatten() {
+            if let (Some(key), Some(value)) = (&attr.attribute_name, &attr.attribute_value) {
+                ui.label(format!("{key} · {value}"));
+            }
+        }
+        ui.weak("Supplier information only. Electrical specifications have not been checked.");
         let model = state
             .symbols
             .catalog_parts
             .iter()
-            .find(|p| matches(&p.resistor))
+            .find(|p| part.matches_local(&p.resistor))
             .map(Product::from)
             .or_else(|| {
                 catalog::examples()
                     .0
                     .into_iter()
-                    .find(|p| matches(&p.resistor))
+                    .find(|p| part.matches_local(&p.resistor))
             });
         if let Some(product) = model {
+            ui.label(format!(
+                "Keeps local {} order code {} · {}",
+                product.supplier, product.offers[0].sku, product.resistor.package
+            ));
             if ui.button("Use matching local catalog part…").clicked() {
                 return Some(product);
             }
         } else {
-            ui.weak("No matching local catalog part for placement.");
+            ui.weak("No verified local manufacturer, part and package match.");
         }
         None
     }

@@ -67,6 +67,9 @@ fn reviewed_order_identity_and_shared_definitions() {
     s.ratings.power_mw = 10000;
     assert!(s.match_resistor(&example.resistor, "Test", "A").is_err());
     s.ratings.power_mw = 10;
+    let mut smaller = example.resistor.clone();
+    smaller.package = "0201 (0603 Metric)".into();
+    assert!(s.match_resistor(&smaller, "Test", "B").is_err());
 
     s.match_resistor(&example.resistor, "Test", "A").unwrap();
     s.ratings.reviewed = true;

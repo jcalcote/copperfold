@@ -1628,3 +1628,30 @@ fn eco_layer_spellings_are_preserved_and_validated_in_library_parts() {
     }
     assert!(resolve("(fp_line(start 1 2)(end 3 4)(width 0.2)(layer User.Extra))").is_ok());
 }
+
+#[test]
+fn quad_nor_filled_arcs_close_through_their_centers_without_radial_strokes() {
+    let dir = fixture_path().with_file_name("kicad-74hc02");
+    let part = open_source("kicad", dir.to_str().unwrap())
+        .unwrap()
+        .resolve("74HC02")
+        .unwrap();
+    let artwork = &part.symbol.artwork;
+    // Relative to the symbol origin in the independently exported KiCad SVG.
+    for (x, y) in [("-1.2072", "-1.3511"), ("-1.1652", "1.3029")] {
+        let sector = artwork
+            .iter()
+            .find(|g| {
+                g.filled
+                    && g.vertices.last().is_some_and(|p| {
+                        (p.x - mm(x)).abs() < mm("0.003") && (p.y - mm(y)).abs() < mm("0.003")
+                    })
+            })
+            .unwrap();
+        assert_eq!(sector.width, 0);
+        assert!(artwork.iter().any(|g| !g.filled
+            && g.width > 0
+            && g.vertices == sector.vertices[..sector.vertices.len() - 1]));
+    }
+    assert!(part.symbol.pins.iter().any(|p| p.inversion.is_some()));
+}

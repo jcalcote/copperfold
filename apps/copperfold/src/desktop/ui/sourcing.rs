@@ -62,6 +62,7 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    owner: Option<(Option<ProjectRevision>, Tab)>,
     pub(super) candidate: Option<eda_model::sourcing::ManufacturerPart>,
     pub(super) linking: bool,
     pub(super) linked: Option<Product>,
@@ -212,6 +213,8 @@ impl Browser {
         p: &Product,
     ) -> Option<CatalogPart> {
         let r = &p.resistor;
+        ui.label(format!("{} · {} · {}", r.manufacturer, r.mpn, r.package));
+        ui.weak(format!("Source · {}", p.source));
         let reference = catalog::pattern(r.mount);
         let mut footprints: Vec<_> = state.footprints.footprints.iter().collect();
         if !footprints.iter().any(|f| f.id == reference.id) {
@@ -415,6 +418,15 @@ impl Browser {
                     self.public = Default::default();
                     self.reset_results();
                 }
+                if ui.button("Clear search").clicked() {
+                    self.query = Default::default();
+                    self.exact = false;
+                    self.tolerance.clear();
+                    self.power.clear();
+                    self.mouser = Default::default();
+                    self.public = Default::default();
+                    self.reset_results();
+                }
                 if self.distributor == Source::Datasheets {
                     self.public.linking = self.linking;
                     self.public.show(ui, &mut self.query.text, can_place);
@@ -474,6 +486,10 @@ impl Browser {
                 }
                 if ui.button("Search").clicked() || enter {
                     if catalog::resistance(&self.query.text).is_none()
+                        && self.query.mount.is_none()
+                        && self.query.package.is_empty()
+                        && self.tolerance.is_empty()
+                        && self.power.is_empty()
                         && !self.query.text.trim().is_empty()
                     {
                         self.exact = true;
@@ -546,7 +562,9 @@ impl Browser {
                 }
             });
         self.open = open && self.linked.is_none() && self.candidate.is_none();
-        if !open {
+        if !self.open {
+            self.owner = None;
+            self.pending = None;
             self.public = Default::default();
             self.mouser = Default::default();
         }
@@ -561,6 +579,17 @@ impl DesktopApp {
         let Some(state) = self.state.as_ref() else {
             return;
         };
+        let owner = (self.revision, self.tab);
+        if self
+            .sourcing
+            .owner
+            .is_some_and(|previous| previous != owner)
+        {
+            self.sourcing = Default::default();
+            self.status = "Project or document changed. Search and review the part again.".into();
+            return;
+        }
+        self.sourcing.owner = Some(owner);
         let placement = self.sourcing.show(
             ctx,
             state,
@@ -622,6 +651,8 @@ impl DesktopApp {
             p.symbol_id,
         );
 
+        self.cancel_foreign();
+        self.offline.pending = None;
         self.symbol = Some(p.symbol_id);
         self.placement_footprint = Some(p.footprint_id);
         self.placement_catalog = Some(p.id);

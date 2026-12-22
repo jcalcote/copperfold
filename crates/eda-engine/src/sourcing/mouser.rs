@@ -13,11 +13,131 @@ pub struct Part {
     pub manufacturer_part_number: Option<String>,
     pub mouser_part_number: Option<String>,
     pub description: Option<String>,
+    pub lifecycle_status: Option<String>,
+    pub product_attributes: Option<Vec<Attribute>>,
     pub availability: Option<String>,
     pub product_detail_url: Option<String>,
     pub data_sheet_url: Option<String>,
     pub price_breaks: Option<Vec<Price>>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Attribute {
+    pub attribute_name: Option<String>,
+    pub attribute_value: Option<String>,
+}
+
+impl Part {
+    /// Require positive package evidence, including any explicit case and mount claims.
+    pub fn matches_local(&self, r: &eda_model::schematic::FixedResistor) -> bool {
+        use eda_model::schematic::ResistorMount;
+        let Some(mpn) = self.manufacturer_part_number.as_deref() else {
+            return false;
+        };
+        let Some(mfr) = self.manufacturer.as_deref() else {
+            return false;
+        };
+        if mpn.trim().is_empty()
+            || mfr.trim().is_empty()
+            || !mpn.eq_ignore_ascii_case(&r.mpn)
+            || !mfr.eq_ignore_ascii_case(&r.manufacturer)
+        {
+            return false;
+        }
+        let package = match r.mount {
+            ResistorMount::Surface => match super::chip_case(&r.package) {
+                Some(case) => case,
+                None => return false,
+            },
+            ResistorMount::Axial if r.package.eq_ignore_ascii_case("Axial") => "Axial",
+            _ => return false,
+        };
+        let mut known = false;
+        for attr in self.product_attributes.iter().flatten() {
+            let value = attr.attribute_value.as_deref().unwrap_or_default().trim();
+            match attr
+                .attribute_name
+                .as_deref()
+                .unwrap_or_default()
+                .trim_end_matches(':')
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "casecodemm" | "casecodemetric" | "metriccasecode" => {
+                    if super::metric_code(package) != Some(value) {
+                        return false;
+                    }
+                    known = true;
+                }
+                "packagecase"
+                | "package"
+                | "casecodein"
+                | "casecodeimperial"
+                | "imperialcasecode"
+                | "supplierdevicepackage" => {
+                    if !super::package_matches(package, value) {
+                        return false;
+                    }
+                    known = true;
+                }
+                "mountingstyle" | "mountingtype" | "mount" | "mounting"
+                    if !matches!(
+                        (r.mount, value),
+                        (ResistorMount::Surface, "SMD/SMT" | "Surface Mount" | "SMD")
+                            | (ResistorMount::Axial, "Through Hole" | "Through-Hole")
+                    ) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        let description = self
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let tokens = description
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>();
+        let through = tokens
+            .iter()
+            .any(|t| matches!(*t, "axial" | "tht" | "through" | "thru"));
+        let surface = tokens
+            .iter()
+            .any(|t| matches!(*t, "smd" | "smt" | "surface"));
+        if (r.mount == ResistorMount::Surface && through)
+            || (r.mount == ResistorMount::Axial && surface)
+        {
+            return false;
+        }
+        for (index, &token) in tokens.iter().enumerate() {
+            if token.eq_ignore_ascii_case(package) {
+                if tokens.get(index + 1) == Some(&"metric")
+                    || (index > 0 && tokens[index - 1] == "metric")
+                {
+                    return false;
+                }
+                known = true;
+            } else if token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit()) {
+                // Do not interpret a metric suffix as an independent case.
+                if index == 0
+                    || tokens[index - 1] != package
+                    || tokens.get(index + 1) != Some(&"metric")
+                    || super::metric_code(package) != Some(token)
+                {
+                    return false;
+                }
+            }
+        }
+        known
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Price {
@@ -87,7 +207,24 @@ pub fn search(key: &str, text: &str, exact: bool, offset: usize) -> Result<Resul
         .limit(4 * 1024 * 1024)
         .read_to_vec()
         .map_err(|_| anyhow!("Could not read Mouser search results"))?;
-    parse(&bytes)
+    parse_page(&bytes, text, exact)
+}
+
+fn parse_page(bytes: &[u8], text: &str, exact: bool) -> Result<Results> {
+    let mut page = parse(bytes)?;
+    if exact {
+        page.parts.retain(|part| {
+            [
+                part.manufacturer_part_number.as_deref(),
+                part.mouser_part_number.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|n| n.eq_ignore_ascii_case(text.trim()))
+        });
+        page.number_of_result = page.parts.len();
+    }
+    Ok(page)
 }
 fn parse(bytes: &[u8]) -> Result<Results> {
     let reply: Response =
@@ -134,6 +271,64 @@ mod tests {
         assert_eq!(page.parts[0].mouser_part_number.as_deref(), Some("EX-A1"));
         assert_eq!(page.parts[0].price_breaks.as_ref().unwrap()[0].quantity, 10);
         assert!(page.parts[1].price_breaks.is_none());
+    }
+
+    #[test]
+    fn exact_and_keyword_results_require_package_evidence_for_local_handoff() {
+        let body=br#"{"Errors":[],"SearchResults":{"NumberOfResult":42,"Parts":[
+        {"Manufacturer":"YAGEO","ManufacturerPartNumber":"RC0603FR-0720KL","MouserPartNumber":"XYZ","Description":"Chip resistor 0603","PriceBreaks":[{"Quantity":10,"Price":"$0.19"}],"ProductDetailUrl":"https://example.org/XYZ"},
+        {"Manufacturer":"YAGEO","ManufacturerPartNumber":"RC0603FR-0720KLX","Description":"Chip resistor 0603"}]}}"#;
+        let page = parse_page(body, "resistor", false).unwrap();
+        assert_eq!((page.parts.len(), page.number_of_result), (2, 42));
+        let r = &super::super::examples().0[0].resistor;
+        assert!(!page.parts[1].matches_local(r));
+        for text in ["XYZ", &r.mpn] {
+            let mut exact = parse_page(body, text, true).unwrap();
+            assert_eq!(exact.parts.len(), 1);
+            let part = &mut exact.parts[0];
+            assert!(part.matches_local(r));
+            assert_eq!(
+                part.product_detail_url.as_deref(),
+                Some("https://example.org/XYZ")
+            );
+            assert_eq!(part.price_breaks.as_ref().unwrap()[0].quantity, 10);
+            part.description = None;
+            assert!(!part.matches_local(r));
+            for description in [
+                "0603 0805",
+                "0603 Metric",
+                "0603 through hole",
+                "0603 (0201 Metric)",
+                "0603 thru-hole",
+            ] {
+                part.description = Some(description.into());
+                assert!(!part.matches_local(r));
+            }
+            part.description = Some("0603 (1608 Metric)".into());
+            assert!(part.matches_local(r));
+            part.description = Some("0603".into());
+            part.manufacturer = Some("Other".into());
+            assert!(!part.matches_local(r));
+        }
+    }
+
+    #[test]
+    fn structured_case_and_mount_must_agree_with_each_other_and_the_description() {
+        let r = &super::super::examples().0[0].resistor;
+        for (field, value, ok) in [
+            ("Case Code - mm", "2012", false),
+            ("Case Code - mm", "1608", true),
+            ("Package / Case", "0805 (2012 Metric)", false),
+            ("Mounting Type", "Through Hole", false),
+            ("Mounting Style", "SMD/SMT", true),
+        ] {
+            let part:Part=serde_json::from_value(json!({
+                "Manufacturer":r.manufacturer,"ManufacturerPartNumber":r.mpn,
+                "Description":"Chip resistor 0603",
+                "ProductAttributes":[{"AttributeName":"Case Code - in","AttributeValue":"0603"},{"AttributeName":field,"AttributeValue":value}]
+            })).unwrap();
+            assert_eq!(part.matches_local(r), ok, "{field} {value}");
+        }
     }
 
     #[test]

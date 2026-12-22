@@ -33,6 +33,7 @@ enum Lookup {
 #[derive(Default)]
 pub(super) struct LibraryBrowser {
     pub open: bool,
+    owner: Option<eda_model::ProjectRevision>,
     provider: usize,
     initialized: bool,
     locator: String,
@@ -48,6 +49,14 @@ pub(super) struct LibraryBrowser {
 }
 
 impl LibraryBrowser {
+    pub fn files(&mut self) {
+        *self = Self {
+            open: true,
+            provider: PROVIDERS.iter().position(|p| p.key == "kicad").unwrap(),
+            ..Default::default()
+        };
+    }
+
     fn reset(&mut self) {
         self.preview_unit = 0;
         self.loading = None;
@@ -58,6 +67,7 @@ impl LibraryBrowser {
     }
 
     fn lookup(&mut self, ctx: &egui::Context, key: Option<String>, refresh: bool) {
+        self.preview_unit = 0;
         self.preview = None;
         let query = self.query.clone();
         let offset = self.offset;
@@ -133,11 +143,20 @@ impl LibraryBrowser {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<(LibraryPart, Id, Id)> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        revision: Option<eda_model::ProjectRevision>,
+    ) -> Option<(LibraryPart, Id, Id)> {
         if !self.initialized {
             self.locator = PROVIDERS[self.provider].default_locator.into();
             self.initialized = true;
         }
+        if self.owner.is_some() && self.owner != revision {
+            self.reset();
+            self.message = "Project changed. Search and review the part again.".into();
+        }
+        self.owner = revision;
         self.poll();
         let mut open = self.open;
         let mut import = None;
@@ -207,6 +226,13 @@ impl LibraryBrowser {
                         }
                     }
                 });
+                if provider.key == "kicad"
+                    && !self.locator.is_empty()
+                    && ui.button("Remove file or folder").clicked()
+                {
+                    self.reset();
+                    self.locator.clear();
+                }
                 ui.horizontal(|ui| {
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
@@ -279,7 +305,11 @@ impl LibraryBrowser {
                 if key.is_some() {
                     self.lookup(ctx, key, false);
                 }
+                if self.preview.is_some() && ui.button("Back to selection").clicked() {
+                    self.preview = None;
+                }
                 if let Some(part) = &self.preview {
+                    ui.label("Destination · Project symbol and footprint libraries");
                     ui.separator();
                     ui.strong(&part.symbol.name);
                     let models = || std::iter::once(&part.footprint).chain(&part.alternates);
@@ -358,7 +388,11 @@ impl LibraryBrowser {
                     }
                 }
             });
-        self.open = open;
+        self.open = open && import.is_none();
+        if !self.open {
+            self.reset();
+            self.owner = None;
+        }
         import
     }
 }

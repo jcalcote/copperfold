@@ -48,7 +48,8 @@ impl<T: Send + 'static> Load<T> {
 }
 #[derive(Default)]
 struct Selection {
-    id: Option<Id>,
+    hit: Option<Hit>,
+    expected: Option<Detail>,
     details: Load<Detail>,
     cad: Load<Arc<Cad>>,
     model: Load<LibraryPart>,
@@ -69,6 +70,7 @@ pub(super) struct Search {
     pub(super) submit_on_open: bool,
     page: Load<Results>,
     keyword: bool,
+    compact: bool,
     filter: Query,
     tolerance: String,
     power: String,
@@ -110,10 +112,10 @@ impl Search {
                             .ok_or_else(|| anyhow::anyhow!("Enter positive power in milliwatts"))?,
                     );
                 }
-                let limit = 6;
+                let limit = 40;
                 let p = service.resistors(&filter, offset, limit)?;
                 let message = format!(
-                    "{} verified matches · {} candidates checked · {} incomplete · {} unavailable",
+                    "Verified matches · {} of {} candidates checked · {} incomplete · {} unavailable",
                     p.matches.len(),
                     p.examined,
                     p.incomplete,
@@ -144,7 +146,11 @@ impl Search {
                 })
             } else {
                 let page = service.find(&text, offset, COUNT)?;
-                let message = format!("{} catalog matches", page.total_count);
+                let message = if page.total_count == 0 {
+                    "No matches. Try a shorter part number or another source.".into()
+                } else {
+                    format!("Catalog matches · {}", page.total_count)
+                };
                 let examined = page.components.len();
                 let rows = page
                     .components
@@ -169,13 +175,12 @@ impl Search {
             }
         });
     }
-    fn select(&mut self, ctx: &egui::Context, id: Id, cached: Option<Detail>) {
+    fn select(&mut self, ctx: &egui::Context, hit: Hit, expected: Option<Detail>) {
+        let id = hit.uuid;
         self.selection = Selection {
-            id: Some(id),
-            details: cached.map_or_else(
-                || Load::start(ctx, move || Catalog::default().detail(id)),
-                Load::Ready,
-            ),
+            hit: Some(hit),
+            details: Load::start(ctx, move || Catalog::default().detail(id)),
+            expected,
             ..Default::default()
         };
     }
@@ -227,16 +232,35 @@ impl Search {
         let mut offset = None;
         if let Load::Ready(page) = &self.page {
             ui.label(&page.message);
+            ui.checkbox(&mut self.compact, "Compact results");
             egui::ScrollArea::vertical()
                 .id_salt("datasheets-results")
                 .max_height(160.)
                 .show(ui, |ui| {
                     for (hit, label, cached) in &page.rows {
-                        if ui
-                            .selectable_label(self.selection.id == Some(hit.uuid), label)
-                            .clicked()
-                        {
-                            selected = Some((hit.uuid, cached.clone()));
+                        let row = ui
+                            .selectable_label(
+                                self.selection
+                                    .hit
+                                    .as_ref()
+                                    .is_some_and(|h| h.uuid == hit.uuid),
+                                if self.compact {
+                                    &hit.part_number
+                                } else {
+                                    label
+                                },
+                            )
+                            .on_hover_text(label);
+                        let mut inspect = row.clicked();
+                        row.context_menu(|ui| {
+                            if ui.button("View details").clicked() {
+                                inspect = true;
+                                ui.close();
+                            }
+                            search_digikey_link(ui, &hit.part_number);
+                        });
+                        if inspect {
+                            selected = Some((hit.clone(), cached.clone()));
                         }
                     }
                 });
@@ -261,7 +285,9 @@ impl Search {
             ui.label(format!("Saved {path}"));
         }
         let sel = &mut self.selection;
-        let Some(id) = sel.id else { return };
+        let Some(hit) = sel.hit.clone() else { return };
+        let id = hit.uuid;
+        ui.strong(format!("{} · {}", hit.manufacturer, hit.part_number));
         ui.separator();
         ui.hyperlink_to(
             "Open catalog record",
@@ -271,7 +297,28 @@ impl Search {
         if matches!(sel.details, Load::Error(_)) && ui.button("Retry part details").clicked() {
             sel.details = Load::start(ui.ctx(), move || Catalog::default().detail(id));
         }
+        if let Load::Ready(d) = &sel.details
+            && (d.metadata.iter().any(|m| {
+                !m.manufacturer.eq_ignore_ascii_case(&hit.manufacturer)
+                    || !m.part_number.eq_ignore_ascii_case(&hit.part_number)
+            }) || sel
+                .expected
+                .as_ref()
+                .is_some_and(|old| d.fixed_resistor() != old.fixed_resistor()))
+        {
+            sel.details =
+                Load::Error("Catalog identity or specifications changed. Search again.".into());
+        }
         if let Load::Ready(d) = &sel.details {
+            if let Some(r) = d.fixed_resistor() {
+                ui.label(format!(
+                    "{} · ±{}% · {} mW",
+                    r.value_label(),
+                    r.tolerance_ppm as f64 / 10000.,
+                    r.power_milliwatts
+                ));
+            }
+            ui.weak("Datasheets.md · Supplier order and lifecycle unchecked");
             for m in &d.metadata {
                 if self.linking
                     && ui
@@ -337,7 +384,14 @@ impl Search {
         if matches!(sel.cad, Load::Idle | Load::Error(_))
             && ui.button("Inspect symbol and footprint").clicked()
         {
-            sel.cad = Load::start(ui.ctx(), move || Catalog::default().cad(id).map(Arc::new));
+            sel.cad = Load::start(ui.ctx(), move || {
+                let cad = Catalog::default().cad(id)?;
+                anyhow::ensure!(
+                    cad.matches(&hit),
+                    "CAD manufacturer or part number does not match the selected record"
+                );
+                Ok(Arc::new(cad))
+            });
         }
         if let Load::Ready(cad) = &sel.cad {
             for (symbol, result, label) in [
@@ -372,9 +426,14 @@ impl Search {
                     }
                 }
             }
-            if matches!(sel.model, Load::Idle) && cad.symbol.is_ok() && cad.footprint.is_ok() {
+            if matches!(sel.model, Load::Idle)
+                && cad.symbol.is_ok()
+                && cad.footprint.is_ok()
+                && let Load::Ready(detail) = &sel.details
+            {
                 let cad = cad.clone();
-                sel.model = Load::start(ui.ctx(), move || cad.preview());
+                let detail = detail.clone();
+                sel.model = Load::start(ui.ctx(), move || cad.reviewed_preview(&detail));
             }
         }
         sel.model.poll(ui, "Validating pin and pad mapping…");
@@ -392,6 +451,10 @@ impl Search {
                     });
             }
             let sym = units[sel.unit];
+            if !matches!(sel.details, Load::Ready(_)) {
+                ui.weak("Confirm catalog details before acquisition");
+                return;
+            }
             ui.strong(&part.symbol.name);
             ui.horizontal(|ui| {
                 let acquire = ui.button("Acquire into project").clicked();
