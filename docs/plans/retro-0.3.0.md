@@ -17,7 +17,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 | T09 | e09ead7, 3e32312. 3D navigation, rendering, orbit performance, views and projections. | Accepted locally |
 | T10 | 3956f4e, 43a1c54, eafc268. KiCad reference orientation, polygon import, editable board artwork, mask and copper output. | Accepted locally |
 | T11 | 9b8410f, c9db2a3. ERC/DRC coverage, rule inventory, batch verification and preview fixture. | Accepted locally |
-| T12 | 8c348c5, eebd17e. Reconcile delta, compatibility, linked models and extracted package rehearsal. | After T11 |
+| T12 | 8c348c5, eebd17e. Reconcile delta, compatibility, linked models and extracted package rehearsal. | Accepted locally |
 
 ## T01 · Model acquisition and verification
 
@@ -62,3 +62,7 @@ Baseline ccc16c1. [Contract](../specs/retro-t10-artwork.md) · [Evidence](../ver
 ## T11 · Rule coverage
 
 Baseline 04abc77. [Contract](../specs/retro-t11-coverage.md) · [Evidence](../verification/retro-t11-coverage.md). Independent design review required more specific fault, repair and attribution controls and approved 2a5cda0c. Independent review returned 5349fde3. Corrected matrix suppression and four control scenarios. Independent retest approved 6bdf886d. Accepted locally. Continue to T12.
+
+## T12 · Compatibility and package rehearsal
+
+Baseline e9a2c2f. [Contract](../specs/retro-t12-exit.md) 21b74445 · [Evidence](../verification/retro-t12-exit.md). Copperfold-specific review returned E3 missing vendored dependency notices. Independent retest approved 267b341a. All twelve milestones accepted locally. Continue to 0.4.0.

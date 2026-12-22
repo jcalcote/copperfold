@@ -12,11 +12,31 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from package_preview import ROOT, validate_solver
-from smoke_package import verify
+from package_preview import ROOT, validate_solver, write_notices
+from smoke_package import verify, verify_notices
 
 
 class Preview(unittest.TestCase):
+    def test_vendored_notices(self):
+        vendor = ROOT / "vendor/egui-winit"
+        crate = dict(id="patch", name="egui-winit", version="0.37.0", source=None,
+                     manifest_path=str(vendor / "Cargo.toml"), license="MIT OR Apache-2.0",
+                     license_file=None, repository=None, authors=[])
+        app = crate | dict(id="app", name="copperfold")
+        metadata = dict(workspace_members=["app"], packages=[app, crate])
+        tree = "copperfold v0.37.0\negui-winit v0.37.0 (vendor/egui-winit)"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "notices"
+            with patch("package_preview.output", side_effect=[json.dumps(metadata), tree]):
+                write_notices(path, "x86_64-unknown-linux-gnu")
+            notices = path.read_text(encoding="utf-8")
+        self.assertNotIn("\n copperfold ", notices)
+        verify_notices(notices)
+        for name in ("COPPERFOLD.md", "LICENSE-APACHE", "LICENSE-MIT"):
+            text = (vendor / name).read_text(encoding="utf-8")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                verify_notices(notices.replace(text, ""))
+
     def test_download(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "preview.zip"

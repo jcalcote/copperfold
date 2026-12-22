@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 
 class Atlas(HTMLParser):
@@ -31,6 +32,23 @@ class Atlas(HTMLParser):
             self.options.add(attributes["value"])
 
 
+def verify_notices(notices):
+    vendor = Path(__file__).resolve().parents[1] / "vendor/egui-winit"
+    package = tomllib.loads((vendor / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+    header = f"\n egui-winit {package['version']} {package['license']} "
+    _, found, section = notices.partition(header)
+    if not found:
+        raise ValueError("Missing egui-winit notice")
+    # Keep the licenses tied to this crate, even when other crates share their text.
+    section = section.partition("\n")[2]
+    for name in ("COPPERFOLD.md", "LICENSE-APACHE", "LICENSE-MIT"):
+        text = (vendor / name).read_text(encoding="utf-8")
+        expected = f"{name}\n{text}\n"
+        if not text.strip() or not section.startswith(expected):
+            raise ValueError(f"Missing or incorrect egui-winit {name}")
+        section = section[len(expected):]
+
+
 def verify(archive):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_name(archive.name + ".sha256").read_text().strip()
@@ -39,6 +57,7 @@ def verify(archive):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         shutil.unpack_archive(archive, folder)
+        verify_notices((folder / "Third-party notices.txt").read_text(encoding="utf-8"))
         guide = (folder / "Copperfold for Altium users.md").read_text(encoding="utf-8")
         assert "https://www.altium.com/documentation/altium-designer" in guide
         for image in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", guide):

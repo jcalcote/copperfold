@@ -32,7 +32,8 @@ def write_notices(destination, target):
     with destination.open("w", encoding="utf-8") as notices:
         notices.write("Copperfold executable dependencies and bundled notices\n")
         for p in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
-            if not p["source"] or (p["name"], "v" + p["version"]) not in identities:
+            # Cargo gives vendored path patches and first-party crates a null source.
+            if p["id"] in metadata["workspace_members"] or (p["name"], "v" + p["version"]) not in identities:
                 continue
             base = Path(p["manifest_path"]).parent
             print("\n", p["name"], p["version"], p["license"] or p["license_file"],
@@ -44,6 +45,8 @@ def write_notices(destination, target):
                 files.add(base / p["license_file"])
             if p["name"] == "epaint_default_fonts":
                 files.update((base / "fonts").glob("*.txt"))
+            if base == ROOT / "vendor/egui-winit":
+                files.update(base / name for name in ("COPPERFOLD.md", "LICENSE-APACHE", "LICENSE-MIT"))
             for path in sorted(files):
                 if path.suffix.lower() in {".rs", ".c", ".h", ".py", ".sh"}:
                     continue

@@ -2219,3 +2219,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. RUL-004, RUL-005. [Synthetic controls and independent CAM measurements](../verification/retro-t11-coverage.md). One isolated wire, one added mask collision. Confirmed severity and owner identities across interfaces. Preview minimum on the sampled top layer was 0.302 mm. Check [inventory](rule-coverage.md) for actual coverage, mode differences and disabled checks.
 - Interaction. [Public references and acceptance](retro-t11-coverage.md), 2026-12-22 Linux X11. Project menu, Projects toolbar and context, Error Reporting, Connection Matrix inspection, Messages finding and object, Delete, stale state, rerun and Undo. Tools → Design Rule Check, Manufacturing checkboxes and batch, locate, move opening, Messages rerun and save. Other platforms and alternate paths beyond the linked checks unverified.
+
+## T12 local packaging and upgrade
+
+- Design. [Historical and current examples](../verification/retro-t12-exit.md). Two-save compatibility, retained TP3 attachments, STEP source removal and ten identical job files from desktop, CLI and MCP at one revision. Corrected package contains vendored windowing notices.
+- Interaction. Linux X11, 2026-12-22. Extracted local candidate, F9, AC sample, 3D orbit and projection, connected pad drag, cancel close, Undo, repeat and save at close. Opened fabrication job from Projects, generated content. [Original walkthrough](../releases/0.3.0.md). No native Windows or macOS run. Packaging is specific to Copperfold.
