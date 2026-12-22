@@ -2849,6 +2849,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         ui.strong("Project Components");
         let mut symbols = state.symbols.symbols.clone();
         symbols.sort_by(|left, right| left.name.cmp(&right.name));
+        let duplicate_names: HashSet<_> = symbols
+            .windows(2)
+            .filter(|pair| pair[0].name == pair[1].name)
+            .map(|pair| pair[0].name.as_str())
+            .collect();
         let search = self.component_search.clone();
         let resistance = eda_engine::sourcing::resistance(&search);
         egui::ScrollArea::vertical()
@@ -2920,10 +2925,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             })
                         });
                     matched_selected |= selected;
+                    let details = duplicate_names
+                        .contains(symbol.name.as_str())
+                        .then(|| component_identity(&state, symbol));
                     let response = ui.add(
-                        egui::Button::selectable(selected, &symbol.name)
-                            .sense(Sense::click_and_drag()),
+                        egui::Button::selectable(
+                            selected,
+                            details
+                                .as_ref()
+                                .map_or(symbol.name.as_str(), |(label, _)| label.as_str()),
+                        )
+                        .sense(Sense::click_and_drag()),
                     );
+                    if let Some((_, tooltip)) = details {
+                        response.clone().on_hover_text(tooltip);
+                    }
                     let can_place =
                         self.tab.is_schematic() && self.documents.tabs.contains(&self.tab);
                     let mut place =
@@ -7692,20 +7708,52 @@ fn file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+// Saved placements can have different geometry under identical library names.
+fn component_identity(state: &ProjectState, symbol: &eda_model::Symbol) -> (String, String) {
+    let origin = symbol.import.as_ref();
+    let id = origin
+        .and_then(|o| o.device_key.parse::<Id>().ok())
+        .unwrap_or(symbol.id);
+    let label = format!("{} · {}", symbol.name, &id.to_string()[..8]);
+    let mut lines = vec![symbol.name.clone()];
+    if let Some(origin) = origin {
+        lines.push(format!("{} · {}", origin.provider, origin.device_key));
+        if let Some(fp) = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|fp| fp.id == origin.footprint_id)
+        {
+            lines.push(format!("{} · {} pads", fp.name, fp.pads.len()));
+            for p in fp.pads.iter().take(6) {
+                let mm = |v: i64| v as f64 / f64::from(NATIVE_PER_MM);
+                lines.push(format!(
+                    "Pad {} · {:.3} × {:.3} mm",
+                    p.number,
+                    mm(p.width),
+                    mm(p.height)
+                ));
+            }
+        }
+    } else {
+        lines.push(symbol.id.to_string());
+    }
+    (label, lines.join("\n"))
+}
+
 fn repeat_reference(sheet: &eda_model::Schematic, current: &str) -> Option<String> {
     if current.ends_with('?') {
         return Some(current.to_owned());
     }
     let prefix = current.trim_end_matches(|c: char| c.is_ascii_digit());
     let mut n = current[prefix.len()..].parse::<u64>().ok()?;
+    let reserved: HashSet<_> = eda_engine::channels::occurrences(sheet)
+        .map(|(_, _, name)| name.trim().to_lowercase())
+        .collect();
     loop {
         n = n.checked_add(1)?;
         let candidate = format!("{prefix}{n}");
-        if !sheet
-            .components
-            .iter()
-            .any(|c| c.designator.eq_ignore_ascii_case(&candidate))
-        {
+        if !reserved.contains(&candidate.to_lowercase()) {
             return Some(candidate);
         }
     }
@@ -7736,13 +7784,12 @@ fn next_designator(state: &ProjectState, sheet: &eda_model::Schematic, symbol_id
                 .filter(|p| !p.is_empty())
         })
         .unwrap_or_else(|| "U".into());
-    let next = sheet
-        .components
-        .iter()
-        .filter_map(|component| {
-            component
-                .designator
-                .strip_prefix(&prefix)?
+    let folded = prefix.to_lowercase();
+    let next = eda_engine::channels::occurrences(sheet)
+        .filter_map(|(_, _, name)| {
+            name.trim()
+                .to_lowercase()
+                .strip_prefix(&folded)?
                 .parse::<u32>()
                 .ok()
         })
@@ -9940,6 +9987,114 @@ mod workspace_tests {
         assert_eq!(
             corner_path(start, Point::new(5, 5), CornerStyle::Track45, true),
             vec![Point::new(5, 5)]
+        );
+    }
+
+    #[test]
+    fn recovered_part_placement_and_repeat_reserve_physical_references() {
+        use eda_engine::{Command, Engine, eco, kicad_project, library::open_source};
+        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/kicad_rules/Dual.kicad_pro");
+        let (state, _) = kicad_project::convert_project(&project).unwrap();
+        let root = state.schematic.sheets[0].id;
+        let source = open_source("kicad", project.to_str().unwrap()).unwrap();
+        let key = source
+            .search("D2")
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name.starts_with("D2 "))
+            .unwrap()
+            .key;
+        let part = source.resolve(&key).unwrap();
+        let symbol_id = part.symbol.id;
+        let mut engine = Engine::new(state);
+        engine
+            .execute(
+                engine.revision(),
+                Command::ImportLibraryPart {
+                    part: Box::new(part),
+                },
+            )
+            .unwrap();
+        let state = engine.snapshot();
+        let rows: Vec<_> = state
+            .symbols
+            .symbols
+            .iter()
+            .filter(|s| s.name == "CF-D2")
+            .map(|s| super::component_identity(state, s))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].0, rows[1].0);
+        assert!(
+            rows.iter().any(|(_, details)| details.contains(&key)
+                && details.contains("Pad A · 2.000 × 1.000 mm"))
+        );
+        let first = next_designator(state, &state.schematic, symbol_id);
+        assert_eq!(first, "D3");
+        assert_eq!(
+            super::repeat_reference(&state.schematic, "D1"),
+            Some(first.clone())
+        );
+        let place = |designator: String, x| Command::AddComponent {
+            catalog_part: None,
+            package_id: None,
+            mirrored: false,
+            cut_wire: None,
+            footprint_id: None,
+            sheet_id: root,
+            symbol_id,
+            position: super::coordinate(Point::new(x, 30_000_000)),
+            rotation: 0,
+            designator,
+            value: "LED".into(),
+        };
+        let mut duplicate = Engine::new(state.clone());
+        duplicate
+            .execute(duplicate.revision(), place("D2".into(), 40_000_000))
+            .unwrap();
+        let proposal = eco::propose(duplicate.snapshot(), duplicate.revision());
+        assert!(proposal.rows.iter().any(|r| {
+            !r.valid
+                && r.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("Duplicate physical designator D2"))
+        }));
+
+        engine
+            .execute(engine.revision(), place(first.clone(), 40_000_000))
+            .unwrap();
+        let repeat = super::repeat_reference(&engine.snapshot().schematic, &first).unwrap();
+        assert_eq!(repeat, "D4");
+        engine
+            .execute(engine.revision(), place(repeat, 50_000_000))
+            .unwrap();
+        let proposal = eco::propose(engine.snapshot(), engine.revision());
+        assert!(proposal.rows.iter().all(|r| r.valid));
+        let enabled_row_ids: Vec<_> = proposal.rows.iter().map(|r| r.id).collect();
+        engine.check_eco(&proposal, &enabled_row_ids).unwrap();
+        engine
+            .execute(
+                engine.revision(),
+                Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )
+            .unwrap();
+        let mut names: Vec<_> = engine
+            .snapshot()
+            .pcb
+            .components
+            .iter()
+            .map(|c| c.designator.as_str())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["D1", "D2", "D3", "D4"]);
+        assert!(
+            eco::propose(engine.snapshot(), engine.revision())
+                .rows
+                .is_empty()
         );
     }
 

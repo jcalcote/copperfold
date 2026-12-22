@@ -2124,3 +2124,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Linux X11 on copies of Dual, three sheet occurrences and one exact connected group. CLI mismatch controls, four ordered copper layers, correct source attribution, successful offline reopen, optional one-track repair and separate microvia consent. Recovery exercised on short writes and destination replacement.
 - Interaction. File → Import Wizard at startup and on an edited project, path entry, chooser cancellation, Tab and Enter, Back, Next, review, retry and Finish. Projects → Channel, move component annotation, fail and retry Save All while another import is open. See Q01 for gesture coverage. Full geometry translation and platform equivalence remain separate checks.
+
+### Q02 · Imported placed parts and repeated sheets · 2026-12-22
+
+- Result. Linux Dual copies. Checked pad and slot output, local variants, both transfers, channel marks, family paper sizes, moved board and opt-in repair against [translation evidence](../verification/retro-q02-translation.md).
+- Interaction. Components → Import from File, chooser cancel, search, preview, hover, placement and repeat, Space, undo/redo, Properties, channel tabs, ECO and Design → Move Board. [Public references, scope and differences](retro-q02-translation.md). Per-reference acquisition and repair are Copperfold alternatives. No untested alternate commands or platform behavior inferred.

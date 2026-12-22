@@ -7,7 +7,7 @@ Compare d6f1e5f → 60d24fd with current main from 4e177a7. Work serially on dis
 | ID | Original tasks and sources | Next gate |
 | --- | --- | --- |
 | Q01 | 31cc60f, 20a25bd. File → Import Wizard, inspection, destination, review and recovery. | Accepted locally |
-| Q02 | 31cc60f, 9cd925e, 75067f8, 20a25bd, 5e77b46. Components → Import Library Part → Import from File by project reference, occurrences and board links, schematic and placed geometry, annotated groups, schematic-only transfer, routed import, gap repair, paper. | After Q01 |
+| Q02 | 31cc60f, 9cd925e, 75067f8, 20a25bd, 5e77b46. Components → Import Library Part → Import from File by project reference, occurrences and board links, schematic and placed geometry, annotated groups, schematic-only transfer, routed import, gap repair, paper. | Accepted locally |
 | Q03 | 9185c74. W03-03. Reuse and edit an explicit channel, physical identity, navigation, ECO, assembly and schematic_place_sheet_instance. Review DC-009, DC-025 and DC-055 against tagged tasks. | After Q02 |
 | Q04 | a55502d. Editable pours, zone transfer, repour, DRC, CAM groups, import-kicad-pours and pcb_set_polygons. | After Q03 |
 | Q05 | c4605e3, 8c18a12. Mask, stencil, tenting, plated slots, clipped silk, drill and actual output comparison including import-kicad-masks. | After Q04 |
@@ -19,3 +19,7 @@ Compare d6f1e5f → 60d24fd with current main from 4e177a7. Work serially on dis
 ## Q01 · Import a modern KiCad project
 
 Baseline 4e177a7. [Contract](../specs/retro-q01-wizard.md) · IO-001. R02 established general project opening, dirty-switch and retry behavior. R04 established separate part acquisition. Neither proves wizard publication. Check full and schematic-only entry separately. Design approved at 23110c17. [Evidence](../verification/retro-q01-wizard.md). Implementation c1ee6954 accepted after independent retest. Continue to Q02.
+
+## Q02 · Recover placed parts and translate a routed project
+
+Baseline c44e56c. [Contract](../specs/retro-q02-translation.md) · IO-001. Q01 verified navigation, publication, comparison counts and three fixture outcomes. Reuse its controls, independently check source geometry and physical pin groups. Design accepted at f31f47ed. [Evidence](../verification/retro-q02-translation.md). Implementation ce93b0b4 accepted after independent retest. Continue to Q03.

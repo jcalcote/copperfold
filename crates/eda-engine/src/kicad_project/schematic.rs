@@ -127,17 +127,21 @@ fn paper_size(paper: &Node) -> Result<Option<(i64, i64)>> {
         "E" => "ANSI E",
         name => name,
     };
+    ensure!(
+        paper.items().len() == 2 || (paper.items().len() == 3 && paper.atom(2)? == "portrait"),
+        "Invalid paper orientation for {name}"
+    );
     let Some(&(_, w, h)) = eda_model::schematic::STANDARD_PAPER
         .iter()
         .find(|p| p.0 == name)
     else {
         return Ok(None);
     };
-    match paper.items().len() {
-        2 => Ok(Some((w, h))),
-        3 if paper.atom(2)? == "portrait" => Ok(Some((h, w))),
-        _ => bail!("Invalid paper orientation for {name}"),
-    }
+    Ok(Some(if paper.items().len() == 3 {
+        (h, w)
+    } else {
+        (w, h)
+    }))
 }
 
 fn drawing(
@@ -795,8 +799,58 @@ fn path_for(sheet: &SheetInstance, uuid: Id) -> String {
     }
 }
 
-// A repeated channel uses one physical definition. Validate drilled stacks
-// before reusing it, since placement matching alone skips unnumbered holes.
+// Placement matching checks pad positions and nets, but cannot establish
+// that one library definition is safe to use for all occurrences.
+fn local_geometry(mut fp: eda_model::Footprint) -> Result<eda_model::Footprint> {
+    // Acquisition gives each occurrence its own IDs. Retain the association
+    // between copper, slots and individual pads even for duplicate numbers.
+    fp.id = Id::nil();
+    fp.name.clear();
+    fp.pads.sort_by(|a, b| {
+        (&a.number, a.position.x, a.position.y).cmp(&(&b.number, b.position.x, b.position.y))
+    });
+    let mut pads = BTreeMap::new();
+    for (index, pad) in fp.pads.iter_mut().enumerate() {
+        let key = Id::from_u128(index as u128);
+        pads.insert(pad.id, key);
+        pad.id = key;
+    }
+    for slot in &mut fp.details.slots {
+        slot.pad = *pads.get(&slot.pad).context("Missing slot pad")?;
+    }
+    fp.details.slots.sort_by_key(|s| s.pad);
+    for region in &mut fp.details.copper {
+        if let Some(id) = &mut region.pad {
+            *id = *pads.get(id).context("Missing copper pad")?;
+        }
+        region.outline.id = Id::nil();
+    }
+    fp.details.copper.sort_by_key(|region| region.pad);
+    for path in fp
+        .mask_artwork
+        .iter_mut()
+        .chain(&mut fp.paste_artwork)
+        .chain(&mut fp.details.top_legend)
+    {
+        path.id = Id::nil();
+    }
+    // Fixed text is checked separately as a multiset. Its generated strokes
+    // can also appear in a different order.
+    fp.details.legend_text.clear();
+    for line in &mut fp.legend {
+        line.id = Id::nil();
+    }
+    fp.legend.sort_unstable_by(|a, b| {
+        (a.bottom, a.width).cmp(&(b.bottom, b.width)).then_with(|| {
+            a.vertices
+                .iter()
+                .map(|p| (p.x, p.y))
+                .cmp(b.vertices.iter().map(|p| (p.x, p.y)))
+        })
+    });
+    Ok(fp)
+}
+
 fn check_repeated_footprint(
     source: &Source,
     state: &ProjectState,
@@ -882,6 +936,8 @@ fn check_repeated_footprint(
         );
     }
     notices.extend(part.notices);
+    let shared = local_geometry(shared.clone())?;
+    let current = local_geometry(part.footprint)?;
     let lengths = |f: &eda_model::Footprint| {
         f.pads
             .iter()
@@ -889,29 +945,12 @@ fn check_repeated_footprint(
             .collect::<Vec<_>>()
     };
     ensure!(
-        lengths(shared) == lengths(&part.footprint),
+        lengths(&shared) == lengths(&current),
         "Repeated channels must share package pin lengths"
     );
-    let drilled = |f: &eda_model::Footprint| {
-        f.pads
-            .iter()
-            .filter(|p| p.drill != 0)
-            .map(|p| {
-                let slot = f
-                    .details
-                    .slots
-                    .iter()
-                    .find(|s| s.pad == p.id)
-                    .map(|s| (s.width, s.height));
-                let mut pad = p.clone();
-                pad.id = Id::nil();
-                (pad, slot)
-            })
-            .collect::<Vec<_>>()
-    };
     ensure!(
-        shared.holes == part.footprint.holes && drilled(shared) == drilled(&part.footprint),
-        "Repeated channels must share hole and drilled pad geometry"
+        shared == current,
+        "Repeated channels must share footprint geometry and fabrication settings. Correct the source or import the parts individually by reference."
     );
     Ok(())
 }
@@ -1277,7 +1316,13 @@ mod paper_tests {
                 &mut notices,
             )
         };
-        for bad in ["User 300", "User -1 300", "User 0 0", "A3 sideways"] {
+        for bad in [
+            "User 300",
+            "User -1 300",
+            "User 0 0",
+            "A3 sideways",
+            "Unknown sideways",
+        ] {
             assert!(read(bad).is_err());
         }
         read("Unknown").unwrap();

@@ -866,6 +866,22 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             });
         }
     }
+    // Check the intended names after all renames. Comparing against today's
+    // PCB names alone misses duplicate additions and blocks legitimate swaps.
+    let mut owners = HashMap::new();
+    let mut duplicates = HashSet::new();
+    for part in &state.schematic.components {
+        if part.part_options.mechanical.is_some() || part.designator.ends_with('?') {
+            continue;
+        }
+        let key = part.designator.trim().to_lowercase();
+        if owners
+            .insert(key.clone(), part.physical_id())
+            .is_some_and(|id| id != part.physical_id())
+        {
+            duplicates.insert(key);
+        }
+    }
     for row in &mut rows {
         let (id, name) = match &row.operation {
             EcoOperation::AddComponent { component, .. } => (component.id, &component.designator),
@@ -875,7 +891,12 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             } => (*pcb_component_id, designator),
             _ => continue,
         };
-        if state.pcb.components.iter().any(|c| {
+        if duplicates.contains(&name.trim().to_lowercase()) {
+            row.valid = false;
+            row.reason = Some(format!(
+                "Duplicate physical designator {name}. Review schematic annotation."
+            ));
+        } else if state.pcb.components.iter().any(|c| {
             c.id != id
                 && c.designator.eq_ignore_ascii_case(name)
                 && !source_ids.contains(&c.source_component_id)

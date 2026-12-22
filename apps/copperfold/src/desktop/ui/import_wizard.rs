@@ -747,11 +747,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let project = fixture(d.path());
         let board = project.with_extension("kicad_pcb");
+        // Move only D1's VCC assignment from K to A. The shared footprint
+        // stays identical while one of the two physical members differs.
         let text = fs::read_to_string(&board)
             .unwrap()
-            .replacen("(pad A ", "(pad TMP ", 1)
-            .replacen("(pad K ", "(pad A ", 1)
-            .replace("(pad TMP ", "(pad K ");
+            .replacen("(size 3 1)(net 1 VCC)", "(size 3 1)", 1)
+            .replacen("(size 2 1)", "(size 2 1)(net 1 VCC)", 1);
         fs::write(board, text).unwrap();
         let p = Preview::analyze(&project, true).unwrap();
         assert_eq!(

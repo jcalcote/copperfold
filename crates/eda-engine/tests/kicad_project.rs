@@ -63,6 +63,13 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     assert_eq!(report.sheets.len(), 3);
     assert!(report.diagnostics.is_empty());
     assert_eq!(report.part_check.len(), 2);
+    let error = kicad_project::convert_schematic(&project).err().unwrap();
+    assert!(format!("{error:#}").contains("share footprint geometry"));
+    fs::write(
+        at("Dual.kicad_pcb"),
+        pcb.replace("(size 4 1)", "(size 2 1)"),
+    )
+    .unwrap();
     // PCB pads deliberately carry other nets. Connectivity comes from the
     // drawing and must survive the native round trip and physical expansion.
     let (converted, summary) = kicad_project::convert_schematic(&project).unwrap();
@@ -85,10 +92,13 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             .any(|n| n.contains("Review connectivity"))
     );
     assert_eq!(converted.schematic.components.len(), 1);
-    assert!(
-        summary
-            .nets
-            .contains(&vec![("D1".into(), "K".into()), ("D2".into(), "K".into())])
+    assert_eq!(
+        summary.nets,
+        vec![
+            vec![("D1".into(), "A".into())],
+            vec![("D1".into(), "K".into()), ("D2".into(), "K".into())],
+            vec![("D2".into(), "A".into())],
+        ]
     );
     let path = at("import/Dual.edaproj");
     eda_format::project_io::save_all(&path, &converted).unwrap();
@@ -233,7 +243,13 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             .iter()
             .any(|f| f.rule_id == "ERC_NO_CONNECT_WIRED")
     );
+    // By-reference acquisition keeps both individually edited land patterns.
+    fs::write(at("Dual.kicad_pcb"), &pcb).unwrap();
     let source = open_source("kicad", project.to_str().unwrap()).unwrap();
+    for term in ["LED", "CF-D2", "Board:Edited"] {
+        assert_eq!(source.search(term).unwrap().len(), 2);
+    }
+    assert!(source.search("D404").unwrap().is_empty());
     let matches = source.search("D2").unwrap();
     let key = p2.to_string();
     assert!(matches.iter().any(|e| e.key == key));
@@ -248,7 +264,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let first = source.resolve(&p1.to_string()).unwrap();
     assert_ne!(part.footprint.id, first.footprint.id);
     let mut engine = Engine::new(fixture::empty_project("Recovered"));
-    for def in [first, part.clone()] {
+    for def in [first.clone(), part.clone(), first.clone()] {
         engine
             .execute(
                 engine.revision(),
@@ -262,6 +278,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     eda_format::project_io::save_all(&native, engine.snapshot()).unwrap();
     let state = eda_format::project_io::load_project(&native).unwrap();
     assert!(state.footprints.footprints.contains(&part.footprint));
+    assert!(state.footprints.footprints.contains(&first.footprint));
 
     // Exercise both orientations with a routed, two-instance variant. Pad K
     // is the global supply, A is explicitly no-connect on both occurrences.

@@ -715,7 +715,8 @@ pub(crate) fn placed_part(
             continue;
         }
         let mut field = field.clone();
-        if placed.value("layer")? == "B.Cu" {
+        let bottom = placed.value("layer")? == "B.Cu";
+        if bottom {
             unflip(&mut field)?;
         }
         if tag == "pad" || tag == "fp_text" {
@@ -742,7 +743,14 @@ pub(crate) fn placed_part(
                     child.atom(3).unwrap_or("0")
                 }
                 .parse::<f64>()?;
-                let rotation = Node::Atom((absolute - angle).rem_euclid(360.).to_string());
+                // Unflipping reflects primitive coordinates. Conjugate the
+                // local rotation too, or asymmetric custom pads turn backwards.
+                let local = if bottom {
+                    angle - absolute
+                } else {
+                    absolute - angle
+                };
+                let rotation = Node::Atom(local.rem_euclid(360.).to_string());
                 let Node::List(at) = child else {
                     unreachable!()
                 };

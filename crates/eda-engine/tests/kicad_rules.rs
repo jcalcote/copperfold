@@ -1564,9 +1564,15 @@ fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
     let hidden = "(fp_text user A (at -2 3 0)(unlocked yes)(hide yes)(layer B.SilkS)(effects(font(size 1 1)(thickness 0.1))(justify right mirror)))";
     let add = |part: &str, labels: &str| part.replace("(pad A", &format!("{labels}(pad A"));
     let write = |angle, a: &str, b: &str| {
+        let mut other = add(second, b);
+        if angle == 180 {
+            other = other
+                .replace("(at 1 0 90)", "(at 1 0 180)")
+                .replace("(at -1 0)", "(at -1 0 90)");
+        }
         fs::write(
             &board,
-            format!("{}(at 60 50 {angle}){}", add(first, a), add(second, b)),
+            format!("{}(at 60 50 {angle}){other}", add(first, a)),
         )
         .unwrap()
     };
@@ -1851,4 +1857,138 @@ fn stack_import_preserves_distinct_mask_and_foil_assignments() -> anyhow::Result
         [Some(12), Some(15)]
     );
     Ok(())
+}
+
+#[test]
+fn repeated_channels_compare_local_fabrication_geometry_before_sharing() {
+    use eda_engine::kicad_project::convert_schematic;
+    use eda_model::Point;
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap();
+    let land = "(pad A smd rect(at 1 0 90)(size 2 1)(layers F.Cu F.Mask F.Paste))";
+    let custom = r#"(pad A smd custom (at 2 0 180)(size 0.3 0.3)(layers F.Cu)
+        (options(anchor rect))(primitives(gr_poly(pts(xy 0 0)(xy 1 0)(xy 1 1)(xy 0 0.5))(width 0)(fill yes))))
+        (fp_text user "AB" (at 1 2 0)(layer F.SilkS)(effects(font(size 1 1)(thickness 0.1))(justify left)))"#;
+    let artwork = ["Cu", "Mask", "Paste", "SilkS"].map(|layer| {
+        format!(
+            "(fp_poly(pts(xy 2 2)(xy 3 2)(xy 3 3)(xy 2 2.5))(width 0)(fill yes)(layer F.{layer}))"
+        )
+    });
+    let both = template.replace(land, &format!("{custom}{}", artwork.concat()));
+    fs::write(&board, &both).unwrap();
+    let (s, _) = convert_project(&pro).unwrap();
+    let out = dir.path().join("native/Dual.edaproj");
+    save_all(&out, &s).unwrap();
+    let loaded = load_project(&out).unwrap();
+    let fp = loaded
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == loaded.pcb.components[0].footprint_id)
+        .unwrap();
+    let a = fp.pads.iter().find(|p| p.number == "A").unwrap();
+    assert_eq!(fp.details.copper[0].pad, Some(a.id));
+    assert_eq!(fp.details.copper[1].pad, None);
+    assert_eq!(
+        fp.details.copper[0].outline.vertices[1],
+        Point::new(native_um(2000), native_um(1000))
+    );
+    assert_eq!(
+        (
+            fp.mask_artwork.len(),
+            fp.paste_artwork.len(),
+            fp.details.top_legend.len()
+        ),
+        (1, 1, 1)
+    );
+
+    // Mirror D2 only. Absolute pad angles 180 and 0 with a 90-degree
+    // parent must give identical local artwork on opposite board faces.
+    let (first, rest) = both.rsplit_once(" (footprint ").unwrap();
+    let (second, tail) = rest.split_once("(gr_rect").unwrap();
+    let mirrored = second
+        .replace("F.", "B.")
+        .replace("(at 2 0 180)", "(at -2 0 0)")
+        .replace("(at -1 0)", "(at 1 0 180)")
+        .replace("(xy 1 ", "(xy -1 ")
+        .replace("(xy 2 ", "(xy -2 ")
+        .replace("(xy 3 ", "(xy -3 ")
+        .replace("(at 1 2 0)", "(at -1 2 180)(unlocked yes)")
+        .replace("(justify left)", "(justify left mirror)");
+    fs::write(
+        &board,
+        format!("{first} (footprint {mirrored}(gr_rect{tail}"),
+    )
+    .unwrap();
+    convert_schematic(&pro).unwrap();
+
+    let reject = |input: String| {
+        fs::write(&board, input).unwrap();
+        for error in [
+            convert_schematic(&pro).err().unwrap(),
+            convert_project(&pro).err().unwrap(),
+        ] {
+            assert!(
+                format!("{error:#}").contains("share footprint geometry"),
+                "{error:#}"
+            );
+        }
+    };
+    for layer in artwork {
+        reject(both.replacen(&layer, &layer.replace("xy 2 2.5", "xy 2 2.6"), 1));
+    }
+    reject(both.replacen("xy 0 0.5", "xy 0 0.6", 1));
+    for changed in [
+        "(size 1.8 1)",
+        "(size 2 1)(clearance 0.3)",
+        "(size 2 1)(solder_mask_margin 0.1)",
+        "(size 2 1)(solder_paste_margin -0.1)",
+    ] {
+        reject(template.replacen("(size 2 1)", changed, 1));
+    }
+}
+
+#[test]
+fn channel_eco_distinguishes_duplicate_names_from_coordinated_renames() {
+    use eda_engine::{Command, Engine, eco};
+    let (mut state, _) = convert_project(&source()).unwrap();
+    let package = state.schematic.components[0].physical_id();
+    state.schematic.components[0].designator = "d2".into();
+    let duplicate = Engine::new(state.clone());
+    let invalid = eco::propose(duplicate.snapshot(), duplicate.revision());
+    assert!(invalid.rows.iter().any(|r| {
+        !r.valid
+            && r.reason
+                .as_deref()
+                .is_some_and(|m| m.contains("Duplicate physical designator"))
+    }));
+    state.schematic.components[0].designator = "D2".into();
+    let right = state.schematic.sheets[0]
+        .symbols
+        .iter_mut()
+        .find(|s| s.channel.is_some())
+        .unwrap();
+    right.annotations.insert(package, "D1".into());
+    let mut engine = Engine::new(state);
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    assert_eq!(proposal.rows.len(), 2);
+    assert!(proposal.rows.iter().all(|r| r.valid));
+    assert!(engine.check_eco(&proposal, &[proposal.rows[0].id]).is_err());
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    engine
+        .execute(
+            engine.revision(),
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        )
+        .unwrap();
+    assert!(
+        eco::propose(engine.snapshot(), engine.revision())
+            .rows
+            .is_empty()
+    );
 }

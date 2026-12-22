@@ -13,6 +13,8 @@ The Altium Designer clone's first slice implements Altium's common schematic-to-
 
 ## Proposal and row model
 
+2026-12-22 · [Q02 K3/K5](retro-q02-translation.md). Flag Add Component and Update Designator rows when distinct physical packages would share the same assigned designator after compilation. Compare without regard to case. Multiple units of one package retain one reference. Check coordinated renames together so that a complete swap can pass. Validate the selected subset again before execution.
+
 An ECO proposal has a persistent proposal ID for its lifetime in the owning session and an ordered set of change rows. Each row has a row ID, action (`Add`, `Remove`, or `Update`), object kind, source and target IDs where applicable, human-readable before/after summary, enabled flag, validation status, dependency row IDs, and an impact summary. The impact summary identifies placement, pad mapping, routing, constraint, and output changes that may result. Proposal generation is read-only.
 
 The visible dialog follows Altium's Modifications and Status structure: one line per proposed modification, an enable control, a validation result, an execution result, and a reason for a failed row. The same row data is available to CLI/MCP clients without screen scraping. Altium's dialog presents per-row enable, Check, Done, and Message information. [Altium ECO dialog](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
