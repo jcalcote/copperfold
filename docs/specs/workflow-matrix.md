@@ -2214,3 +2214,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. LAY-021 and IO-001. [Linux checks](../verification/retro-t10-artwork.md). Reopened two-face artwork after source removal. Compared independent source plots across six films. Resized copper and its aligned mask copy have equal plotted areas with no paste. Native reference font shapes differ.
 - Interaction. [Placement, unions and import references, 2026-12-22](retro-t10-artwork.md). Linux X11 Import Wizard, PCB and 3D inspection, P then H, pointer and Return corners, picker, preview and cancel, Unions → Resize Union, drag and double-click, Copy to layer. Fixed unions and explicit overlay/mask choices. Unlisted paths and other platforms unverified.
+
+## T11 rule inventory and recovery
+
+- Design result. RUL-004, RUL-005. [Synthetic controls and independent CAM measurements](../verification/retro-t11-coverage.md). One isolated wire, one added mask collision. Confirmed severity and owner identities across interfaces. Preview minimum on the sampled top layer was 0.302 mm. Check [inventory](rule-coverage.md) for actual coverage, mode differences and disabled checks.
+- Interaction. [Public references and acceptance](retro-t11-coverage.md), 2026-12-22 Linux X11. Project menu, Projects toolbar and context, Error Reporting, Connection Matrix inspection, Messages finding and object, Delete, stale state, rerun and Undo. Tools → Design Rule Check, Manufacturing checkboxes and batch, locate, move opening, Messages rerun and save. Other platforms and alternate paths beyond the linked checks unverified.

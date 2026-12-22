@@ -316,6 +316,10 @@ fn plane_reach_counts_bends_and_requires_actual_contact() {
     let pad = s.pcb.pads[0].clone();
     let net = pad.net_id.unwrap();
     s.pcb.board.stack[1].plane = Some(net);
+    // Isolate the measured pad from other instances of its footprint.
+    s.pcb
+        .pads
+        .retain(|p| p.id == pad.id || p.net_id != Some(net));
     let def = s
         .footprints
         .footprints
@@ -353,7 +357,7 @@ fn plane_reach_counts_bends_and_requires_actual_contact() {
         drill: u(300),
         layer_mask: 3,
     });
-    assert_eq!(bad(&s), None);
+    assert!(tagged(&s, "DRC_SMD_TO_PLANE").is_empty());
     s.pcb.board.routing.planning.max_plane_um = Some(5079);
     assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
 }

@@ -1,6 +1,6 @@
 # Electrical and PCB rule coverage
 
-Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types), [electrical rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical), [manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [schematic validation reference](https://www.altium.com/documentation/altium-designer/schematic/design-validation). The following IDs follow the index order and the named validation entries in the violation appendix. Titles describe the engineering intent. The snapshot includes constraints that drive layout rather than emit a separate violation. It excludes the separate harness-design editor. Recheck the indexes before each release. No live comparison has been performed.
+Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 using only Altium’s public [PCB rule index](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types), [electrical rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical), [manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [schematic validation reference](https://www.altium.com/documentation/altium-designer/schematic/design-validation). The following IDs follow the index order and the named validation entries in the violation appendix. Titles describe the engineering intent. The snapshot includes constraints that drive layout rather than emit a separate violation. It excludes the separate harness-design editor. Recheck the indexes before each release. No live comparison has been performed.
 
 **Covered** means a tested local predicate for the supported scope. **Partial** identifies narrower behavior, alternate enforcement or missing interactions. **Gap** applies to an existing workflow and has no equivalent check. **Deferred** requires unsupported design constructs, advanced analysis or an external service. None of these states implies identical defaults, priorities, scoping or UI. A zero count covers enabled checks with applicable constraints only.
 
@@ -31,8 +31,8 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. No internal neck analysis |
 | PCB22 | Plated rim | Partial | DRC_ANNULAR_RING includes slot endpoints. Composite pad outline not measured |
 | PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track stubs. Arcs and arbitrary near contacts remain open |
-| PCB24 | Legend spacing | Partial | DRC_SILK_CLEARANCE across owners |
-| PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK includes filled artwork. No alternative reference modes |
+| PCB24 | Legend spacing | Partial | DRC_SILK_CLEARANCE across distinct owners on one side, including non-text overlay graphics |
+| PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK compares openings including filled artwork. Exposed-copper mode pending (DC-173) |
 | PCB26 | Stencil sizing | Partial | DRC_PROCESS_OPENING and DRC_PASTE_BRIDGE check collapsed component land openings and touching stencil owners. Confirm variants separately |
 | PCB27 | Mask sizing | Partial | DRC_PROCESS_OPENING checks collapsed land apertures. Explicit closed windows remain intentional |
 | PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes |
@@ -136,7 +136,7 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 | SCH56 | Isolated input | Partial | ERC_FLOATING_INPUT or ERC_REQUIRED_PIN_UNCONNECTED |
 | SCH57 | Repeated terminal classes | Partial | ERC_OUTPUT_CONFLICT for strong drivers |
 | SCH58 | Conflicting net aliases | Partial | ERC_MULTIPLE_NET_NAMES for compiled labels |
-| SCH59 | Missing source | Partial | ERC_UNDRIVEN_NET opt-in. See policy below |
+| SCH59 | Missing source | Partial | ERC_UNDRIVEN_NET opt-in. Terminal nets excluded, so interface matching cannot prove a driver exists upstream |
 | SCH60 | Single contact | Partial | ERC_SINGLE_PIN_NET for attached pins |
 | SCH61 | Incompatible connections | Partial | ERC_PIN_CONFLICT · Pin type and Unconnected matrix with separate output and no-connect rules. Port cells pending |
 | SCH62 | Port matching | Partial | Parent-child interfaces only |
@@ -155,7 +155,9 @@ Reviewed 2026-12-18 using only Altium’s public [PCB rule index](https://www.al
 
 ## Executable evidence
 
-Run `python3 scripts/verify_rule_coverage.py --exercise` for the instrumented suite. For every registered diagnostic at least one linked test must pass and return that ID in one check and omit it in another check of the same domain. The guard fails on a missing result even when a test mentions the ID. A control may change enabled settings or exercise another object. These are observations of specific scenarios, not proof that every defect will be detected. The uninstrumented workspace and shipped binary do not enable the rule-audit feature.
+Run `python3 scripts/verify_rule_coverage.py --exercise` for the instrumented suite. Every link below must pass in the named Cargo target and test. Two consecutive raw checks in that test and domain must share project and document IDs. The rule must be available in both, with a finding in exactly one. ERC checks the report mode or availability of an explicit matrix cell. For `ERC_PIN_CONFLICT` and `ERC_OUTPUT_CONFLICT`, both observations must also retain the same complete matrix overrides, including No Report cells. DRC uses the engine’s limit and applicability checks before desktop filtering and waivers. A project with the same IDs can still be a different copy. The guard cannot infer whether the edit was relevant, prove the same objects were tested, or verify every assertion. Review the changed inputs and assertions separately. Production builds leave the rule-audit feature off.
+
+[T11 review](../verification/retro-t11-coverage.md) · 2026-12-22 · RUL-004/005. The active controls include snapping an off-grid anchor back to grid, detaching a port from a global rail, changing a pin while retaining its matrix override, adding a via to reach the plane and narrowing oversized tracks to the maximum. Other controls attach the missing unit to the same package, bind the second differential member to a distinct wired net, reconcile the hidden supply names and move the imported keepout while retaining its restrictions. A change from Warning to No Report does not count as a repair. Run `python3 scripts/test_verify_rule_coverage.py` for negative controls on matrix suppression, disabled checks and wrong attribution. The geometric pair matrix moves the second owner while retaining both IDs. The threshold sweeps change the limit on fixed geometry. The empty-frame control widens a centered stroke to touch both walls and expects one witness. At zero surface clearance a zero gap meets the limit. Copper short detection remains independent.
 
 Tests live in crates/eda-engine/tests except for the pours unit test. It injects a stale island into a thread-local test cache, detects a foreign trace and verifies the fault clears on repour. See [0.7.0 verification](../verification/0.7.0-rules.md) and the [scope limits](rules.md#r14r16-validation-controls).
 
@@ -183,49 +185,35 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `DRC_ACUTE_ANGLE` | `planning::track_angles_use_the_same_junctions_in_interactive_and_batch` |
 | `DRC_SMD_TO_PLANE` | `planning::plane_reach_counts_bends_and_requires_actual_contact` |
 | `DRC_PLACEMENT` | `placement::room_limits` |
-| `DRC_CLEARANCE` | `fabrication_rules::zero_spacing_does_not_permit_a_short` |
-| `DRC_CLEARANCE` | `net_change_eco::unnamed_identity_choice_is_reviewed_and_stale_or_skipped_rows_cannot_change_copper` |
 | `DRC_CLEARANCE` | `reference_board::board_graphics_persist_plot_on_the_selected_layer_and_check_clearance` |
 | `DRC_CLEARANCE` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
 | `DRC_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
 | `DRC_CLEARANCE` | `planning::scoped_pair_floor_is_symmetric_and_agrees_with_preview` |
 | `DRC_CLEARANCE` | `planning::region_pair_broad_phase_and_preview_use_scoped_reach` |
-| `DRC_DRILL_COPPER` | `reference_board::mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set` |
 | `DRC_DRILL_COPPER` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
 | `DRC_BOARD_KEEPOUT` | `primitives::selective_keepout_uses_layer_and_object_type` |
 | `DRC_FOOTPRINT_KEEPOUT` | `library_import::footprint_rules_and_process_artwork_follow_the_placed_component` |
 | `DRC_HOLE_CLEARANCE` | `fabrication_rules::hole_spacing_threshold_and_repair` |
 | `DRC_HOLE_CLEARANCE` | `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` |
 | `DRC_MASK_SLIVER` | `fabrication_rules::filled_artwork_checks_separation_containment_faces_and_repair` |
-| `DRC_MASK_SLIVER` | `fabrication_rules::mask_sliver_uses_each_sides_actual_openings` |
 | `DRC_MAX_HOLE_SIZE` | `fabrication_rules::drill_range_includes_nonplated_holes_and_accepts_the_limits` |
 | `DRC_MIN_HOLE_SIZE` | `fabrication_rules::drill_range_includes_nonplated_holes_and_accepts_the_limits` |
 | `DRC_OUTSIDE_BOARD` | `reference_board::drc_rejects_track_crossing_outline_with_midpoint_inside` |
 | `DRC_POLYGON_CLEARANCE` | `pours::stale_pour_catches_foreign_track_and_repour_recovers` |
-| `DRC_POLYGON_CLEARANCE` | `polygons::same_net_neighbors_share_their_edge_and_clip_at_the_board` |
 | `DRC_SILK_CLEARANCE` | `fabrication_rules::filled_artwork_checks_separation_containment_faces_and_repair` |
-| `DRC_SILK_CLEARANCE` | `fabrication_rules::silk_checks_use_plotted_strokes_and_separate_board_faces` |
 | `DRC_SILK_MASK` | `fabrication_rules::clear_center_of_a_mask_frame_remains_clear` |
 | `DRC_SILK_MASK` | `fabrication_rules::filled_artwork_checks_separation_containment_faces_and_repair` |
-| `DRC_SILK_MASK` | `fabrication_rules::silk_checks_use_plotted_strokes_and_separate_board_faces` |
-| `DRC_SILK_TEXT_WIDTH` | `fabrication_rules::manual_legend_round_trips_and_follows_component_without_changing_connectivity` |
 | `DRC_SILK_TEXT_WIDTH` | `fabrication_rules::silk_checks_use_plotted_strokes_and_separate_board_faces` |
 | `DRC_TESTPOINT_ACCESS` | `testpoints::tenting_after_assignment_locates_the_fault_and_removal_recovers` |
 | `DRC_TESTPOINT_USAGE` | `testpoints::usage_override_counts_distinct_sites_across_faces_and_detects_prohibition` |
-| `DRC_TRACK_WIDTH` | `net_change_eco::merging_cannot_retire_a_net_with_a_scoped_rule` |
-| `DRC_TRACK_WIDTH` | `reference_board::explicit_power_net_width_overrides_the_fixture_default_only_after_transfer` |
 | `DRC_TRACK_WIDTH` | `reference_board::schematic_constraint_reaches_pcb_only_through_eco` |
-| `DRC_TRACK_WIDTH` | `reference_board::track_width_rule_distinguishes_below_and_at_threshold` |
 | `DRC_TRACK_WIDTH_MAX` | `fabrication_rules::maximum_track_width_reports_wide_copper_and_preferred_width_is_advisory` |
 | `DRC_NET_ANTENNAE` | `polygons::net_antennae_follow_actual_pour_contacts_on_the_other_layer` |
 | `DRC_NET_ANTENNAE` | `routing_styles::net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via` |
 | `DRC_NET_ANTENNAE` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
 | `DRC_UNROUTED` | `rule_coverage::pad_extension_needs_continuous_copper_to_the_land` |
-| `DRC_UNROUTED` | `kicad_project::two_instances_use_their_saved_annotations_and_board_land_patterns` |
-| `DRC_UNROUTED` | `polygons::same_net_neighbors_share_their_edge_and_clip_at_the_board` |
 | `DRC_UNROUTED` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
 | `DRC_UNROUTED` | `routed_board_revision::adding_a_surface_test_point_keeps_every_original_route_and_placement` |
-| `ERC_DUPLICATE_DESIGNATOR` | `multipart::split_quad_nor_uses_one_package_across_sheets_and_reopens_offline` |
 | `ERC_DUPLICATE_DESIGNATOR` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_DUPLICATE_TERMINAL` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_FLOATING_INPUT` | `rule_coverage::pin_wire_and_mode_recovery` |
@@ -243,33 +231,54 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `ERC_OFF_GRID` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
 | `ERC_FLOATING_NET_LABEL` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_FLOATING_NET_LABEL` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
-| `ERC_FLOATING_WIRE` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
 | `ERC_FLOATING_WIRE` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_MISSING_FOOTPRINT` | `reference_board::missing_footprint_stays_editable_and_ecos_partial_valid_rows` |
-| `ERC_MULTIPLE_NET_NAMES` | `multipart::shared_pin_conflicts_and_declared_hidden_supplies_follow_the_physical_pad` |
 | `ERC_MULTIPLE_NET_NAMES` | `reference_board::explicit_junction_connects_crossing_wires` |
 | `ERC_NO_CONNECT_WIRED` | `fabrication_rules::connected_no_connect_and_mixed_drivers_are_reported` |
 | `ERC_NO_CONNECT_WIRED` | `kicad_project::two_instances_use_their_saved_annotations_and_board_land_patterns` |
-| `ERC_NO_CONNECT_WIRED` | `rule_coverage::every_pair_is_checked_in_both_orders` |
 | `ERC_OUTPUT_CONFLICT` | `fabrication_rules::connected_no_connect_and_mixed_drivers_are_reported` |
 | `ERC_OUTPUT_CONFLICT` | `rule_coverage::every_pair_is_checked_in_both_orders` |
-| `ERC_REQUIRED_PIN_UNCONNECTED` | `library_import::kicad_stacked_supply_connects_both_lands_and_preserves_process_windows` |
 | `ERC_REQUIRED_PIN_UNCONNECTED` | `rule_coverage::pin_wire_and_mode_recovery` |
-| `ERC_SHEET_INTERFACE` | `hierarchical_sheet::five_channels_share_one_editor_and_keep_independent_pcb_links` |
 | `ERC_SHEET_INTERFACE` | `hierarchical_sheet::split_routed_power_io_repair_interface_and_reopen` |
-| `ERC_SINGLE_PIN_NET` | `library_import::shared_switch_contacts_remain_distinct_and_follow_their_terminal_net` |
 | `ERC_SINGLE_PIN_NET` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_GENERIC_COMPONENT` | `generic::reviewed_order_identity_and_shared_definitions` |
 | `ERC_UNANNOTATED` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_UNDRIVEN_NET` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
-| `ERC_UNDRIVEN_NET` | `rule_coverage::every_pair_is_checked_in_both_orders` |
 | `ERC_UNDRIVEN_NET` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_UNMAPPED_PIN` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 | `ERC_UNUSED_SUBPART` | `rule_coverage::annotation_mapping_package_and_interface_defects_are_located` |
 
+### Supplemental checks
+
+These historical links exercise configuration, imports, partial predicates or related interactions. Keep them as supplementary evidence outside the paired gate. They receive no paired observation credit.
+
+| Diagnostic | Test module · case |
+| --- | --- |
+| `DRC_CLEARANCE` | `fabrication_rules · zero_spacing_does_not_permit_a_short` |
+| `DRC_CLEARANCE` | `net_change_eco · unnamed_identity_choice_is_reviewed_and_stale_or_skipped_rows_cannot_change_copper` |
+| `DRC_DRILL_COPPER` | `reference_board · mounting_hole_checks_copper_and_failed_drill_leaves_no_output_set` |
+| `DRC_MASK_SLIVER` | `fabrication_rules · mask_sliver_uses_each_sides_actual_openings` |
+| `DRC_POLYGON_CLEARANCE` | `polygons · same_net_neighbors_share_their_edge_and_clip_at_the_board` |
+| `DRC_SILK_CLEARANCE` | `fabrication_rules · silk_checks_use_plotted_strokes_and_separate_board_faces` |
+| `DRC_SILK_MASK` | `fabrication_rules · silk_checks_use_plotted_strokes_and_separate_board_faces` |
+| `DRC_SILK_TEXT_WIDTH` | `fabrication_rules · manual_legend_round_trips_and_follows_component_without_changing_connectivity` |
+| `DRC_TRACK_WIDTH` | `net_change_eco · merging_cannot_retire_a_net_with_a_scoped_rule` |
+| `DRC_TRACK_WIDTH` | `reference_board · explicit_power_net_width_overrides_the_fixture_default_only_after_transfer` |
+| `DRC_TRACK_WIDTH` | `reference_board · track_width_rule_distinguishes_below_and_at_threshold` |
+| `DRC_UNROUTED` | `kicad_project · two_instances_use_their_saved_annotations_and_board_land_patterns` |
+| `DRC_UNROUTED` | `polygons · same_net_neighbors_share_their_edge_and_clip_at_the_board` |
+| `ERC_DUPLICATE_DESIGNATOR` | `multipart · split_quad_nor_uses_one_package_across_sheets_and_reopens_offline` |
+| `ERC_FLOATING_WIRE` | `reference_board · editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
+| `ERC_MULTIPLE_NET_NAMES` | `multipart · shared_pin_conflicts_and_declared_hidden_supplies_follow_the_physical_pad` |
+| `ERC_NO_CONNECT_WIRED` | `rule_coverage · every_pair_is_checked_in_both_orders` |
+| `ERC_REQUIRED_PIN_UNCONNECTED` | `library_import · kicad_stacked_supply_connects_both_lands_and_preserves_process_windows` |
+| `ERC_SHEET_INTERFACE` | `hierarchical_sheet · five_channels_share_one_editor_and_keep_independent_pcb_links` |
+| `ERC_SINGLE_PIN_NET` | `library_import · shared_switch_contacts_remain_distinct_and_follow_their_terminal_net` |
+| `ERC_UNDRIVEN_NET` | `rule_coverage · every_pair_is_checked_in_both_orders` |
+
 ### Pin and physical object matrices
 
-- `rule_coverage::every_pair_is_checked_in_both_orders` constructs two pins and a real wire for all 12 × 12 entries, including 78 unordered cases. The independent expected rows live in that test. Output and power output are strong drivers. Two such contacts conflict. NoConnect objects wired to anything report individually. The undriven advisory treats passive, free, unspecified and input-only combinations as lacking an explicit source. Open collectors, open emitters and tri-state pins can drive but are not assumed to be driving simultaneously. Other cells are silent under current policy. Project Options can override individual pin pairs. Port and sheet entry electrical pair checks and context-sensitive pull-ups remain open. This is Copperfold policy, not an observed Altium default matrix.
+- `rule_coverage::every_pair_is_checked_in_both_orders` constructs two pins and a real wire for all 12 × 12 entries, including 78 unordered cases. The independent expected rows live in that test. Output and power output are strong drivers. Two such contacts conflict. NoConnect objects wired to anything report individually. The undriven advisory treats passive, free, unspecified and input-only combinations as lacking an explicit source. Open collectors, open emitters and tri-state pins can drive but are not assumed to be driving simultaneously. Other cells are silent under current policy. Project Options can override individual pin pairs. Named power ports can join matching supplies but do not themselves drive the net. A power flag marks the attached supply as driven without joining crossings. Port and sheet entry electrical pair checks and context-sensitive pull-ups remain open. This is Copperfold policy, not an observed Altium default matrix.
 - Required disconnected contacts are errors. Isolated optional inputs, nets attached to only one physical contact and wire networks with no pin or terminal warn. Pin-only checks avoid duplicate shared contacts, intentional NCs and unresolved hierarchy boundaries. Unused units and undriven-net messages default to No Report. Enable them under Project Options → Error Reporting. The mode round trip covers every ERC registry entry. There is no equivalent per-rule DRC severity control.
 - `rule_coverage::all_copper_and_mechanical_pairs_detect_overlap_and_repair` covers all 21 pairs of tracks, vias, unassigned pads, footprint regions, board copper graphics and nonplated holes with touching interiors and spatial separation. Same-net exemptions, opposite faces, plated slots, pours, keepouts and silk/mask use additional targeted tests. The matrix does not claim every orientation, primitive shape, topology, route preview or same-net exception.
 - Surface checks compare distinct owners on the same side, including filled geometry, wide edges, label strokes and custom openings. They use the closest witness per owner pair before perimeter clipping. They do not compute a Boolean union of every aperture or check narrow webs within one graphic. A graphic that straddles the perimeter needs plot inspection. Post-edit copper and drill checks do not imply full interactive avoidance.
@@ -277,22 +286,24 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 
 ## Change detection
 
-Linux CI compares the reference row sets, registry, engine literals, live scenario links and the following reviewed declaration members. This lightweight guard reads rustfmt-formatted declarations. It does not detect semantic changes inside an existing variant, prove the tests are sufficient or fetch vendor updates. For new primitives update the relevant pair tests and explain any exclusions before revising these entries. For new rules add a scenario and classify the corresponding public reference.
+Linux CI compares the reference row sets, registry, quoted ERC and DRC identifiers across eda-engine/src, live scenario links and the following reviewed declaration members. This lightweight guard reads rustfmt-formatted declarations. It does not detect semantic changes inside an existing variant, prove the tests are sufficient or fetch vendor updates. For new primitives update the relevant pair tests and explain any exclusions before revising these entries. For new rules add a scenario and classify the corresponding public reference.
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active` |
 | `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net` |
 | `Profile` | `name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
+| `StackDetails` | `symmetry masks foils implicit_gap` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |
 | `ViaType` | `end micro lands_um` |
 | `Pcb` | `id revision board components pads nets tracks vias applied_constraints` |
 | `BoardGraphic` | `material id bottom triangles` |
 | `GraphicMaterial` | `Overlay Copper SolderMask` |
-| `PcbPad` | `assembly_accessible testpoints mask_expansion paste_expansion id component_id footprint_pad_id number net_id` |
+| `PadFaces` | `solder tented no_paste` |
+| `PcbPad` | `faces assembly_accessible testpoints mask_expansion paste_expansion id component_id footprint_pad_id number net_id` |
 | `Track` | `locked id net_id layer width vertices` |
 | `Via` | `micro locked testpoints tented id net_id position diameter drill layer_mask` |
 | `Zone` | `Pour Cutout Keepout` |
@@ -301,7 +312,7 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 | `Polygon` | `kicad_thermals voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `legend_text mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
+| `FootprintDetails` | `view step_before_override legend_text mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
 | `FootprintPad` | `package_um clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
@@ -328,3 +339,11 @@ Linux CI compares the reference row sets, registry, engine literals, live scenar
 - Polygon `kicad_thermals` enables imported solid-pour treatment for orthogonal rectangular surface pads without an explicit relief override. Native and diagonal cases remain separate. See [polygons](../../crates/eda-engine/tests/polygons.rs) `imported_thermal_rechecks_neck_and_disconnected_neighbors`.
 - Footprint `legend_text` records local overlay text, including hidden entries. A linked `mounting_hole` can survive reopen without becoming a placed assembly part. See [KiCad checks](../../crates/eda-engine/tests/kicad_rules.rs) `repeated_overlay_text_is_compared_locally_with_multiplicity` and `mounting_pair_is_linked_after_reopen_but_never_assembled`.
 - Footprint pad `package_um` is optional pin package length. See [library import](../../crates/eda-engine/tests/library_import.rs) `library_bores_follow_source_version_and_survive_reopen` and [ECO](../../crates/eda-engine/src/eco.rs) for positive values. Import alone establishes no timing margin.
+
+
+2026-12-22 · T11 review of changed inputs since the previous inventory.
+
+- `Board.stack_details` stores symmetry, mask construction, foil and gap metadata. Stack editing validates these fields. Layer assignments and the applied stack still determine electrical layers, via spans and plane checks. Mask material and thickness do not define lateral aperture expansion.
+- `PcbPad.faces` changes mask and paste geometry. [Local face resolution](../../crates/eda-engine/src/solder_mask.rs) accounts for a flipped component, inherited margins, tenting and disabled paste. [Process controls](../../crates/eda-engine/tests/fabrication_rules.rs) verify that intentional closure clears the corresponding aperture finding while the other process is still checked.
+- `FootprintDetails.view` holds editor display settings. `step_before_override` keeps the previous 3D body for restoration. Neither field changes the placed electrical or fabrication geometry. A clean board check gives no assurance of 3D fit.
+- [Preview controls](../../crates/eda-engine/tests/preview_board.rs) compare the two Power IO copies, including designator offsets, coincident vias, drill coordinates, tenting and effective project limits. The fixtures intentionally share a project ID. The preview is a separate regression scenario outside the paired observation table.

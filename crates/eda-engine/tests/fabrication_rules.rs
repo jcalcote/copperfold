@@ -385,6 +385,14 @@ fn maximum_track_width_reports_wide_copper_and_preferred_width_is_advisory() {
     wide.sort_unstable();
     findings.sort_unstable();
     assert_eq!(findings, wide);
+    for t in &mut s.pcb.tracks {
+        t.width = t.width.min(limit);
+    }
+    assert!(
+        !checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_TRACK_WIDTH_MAX")
+    );
     assert!(check_rule(&mut s, "TRACK_WIDTH_PREFERRED", "0.27").is_empty());
     assert_eq!(
         checks::constraints(&s).preferred_track_width,
@@ -465,6 +473,19 @@ fn filled_artwork_checks_separation_containment_faces_and_repair() {
     let ids = [a.id, b.id];
     s.pcb.board.graphics = vec![a, b];
     assert!(check_rule(&mut s, "DRC_MASK_SLIVER", "0.1").is_empty());
+    for (material, rule) in [
+        (Overlay, "DRC_SILK_CLEARANCE"),
+        (SolderMask, "DRC_MASK_SLIVER"),
+    ] {
+        for g in &mut s.pcb.board.graphics {
+            g.material = material;
+        }
+        assert!(check_rule(&mut s, rule, "0.099").is_empty());
+        assert!(check_rule(&mut s, rule, "0.100").is_empty());
+        let hits = check_rule(&mut s, rule, "0.101");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].measured, Some(gap));
+    }
     let f = check_rule(&mut s, "DRC_MASK_SLIVER", "0.101");
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].measured, Some(gap));
@@ -478,6 +499,11 @@ fn filled_artwork_checks_separation_containment_faces_and_repair() {
     let f = check_rule(&mut s, "DRC_SILK_MASK", "0.1");
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].measured, Some(0));
+    assert!(check_rule(&mut s, "DRC_SILK_MASK", "0").is_empty());
+    assert_eq!(check_rule(&mut s, "DRC_SILK_MASK", "0.001").len(), 1);
+    s.pcb
+        .applied_constraints
+        .retain(|c| c.rule_id != "DRC_SILK_CLEARANCE");
     s.pcb.board.graphics[0].material = Overlay;
     assert!(checks::drc(&s).is_empty());
     assert_eq!(check_rule(&mut s, "DRC_SILK_CLEARANCE", "0.1").len(), 1);
@@ -513,6 +539,17 @@ fn clear_center_of_a_mask_frame_remains_clear() {
         vertices: vec![p(4, 5), p(8, 5)],
     });
     assert!(check_rule(&mut s, "DRC_SILK_MASK", "0.1").is_empty());
+    // The centerline stays in the frame opening. A wide stroke touches
+    // both walls, so this owner pair still gets just one closest witness.
+    s.pcb.board.legend[0].width = 400_000;
+    let hits = checks::drc(&s);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].measured, Some(0));
+    assert_eq!(
+        hits[0].object_ids,
+        [s.pcb.board.legend[0].id, s.pcb.board.graphics[0].id]
+    );
+    s.pcb.board.legend[0].width = 10_000;
     s.pcb.board.legend[0].vertices[0] = p(1, 5);
     assert_eq!(checks::drc(&s).len(), 1);
 }
@@ -560,6 +597,15 @@ fn mask_and_paste_process_faults_recover_without_changing_copper() {
     assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 2);
     s.pcb.pads[index].paste_expansion = Some(4000000);
     assert!(count(&s, "DRC_PASTE_BRIDGE") > 0);
+    s.pcb.pads[index].faces = Some(eda_model::pcb::PadFaces {
+        solder: [Some(-4_000_000), None],
+        tented: [false; 2],
+        no_paste: true,
+    });
+    assert_eq!(count(&s, "DRC_PASTE_BRIDGE"), 0);
+    assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 1);
+    s.pcb.pads[index].faces.as_mut().unwrap().tented[0] = true;
+    assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 0);
     s.pcb.pads[index] = original;
     assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 0);
     assert_eq!(count(&s, "DRC_PASTE_BRIDGE"), 0);

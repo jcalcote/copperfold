@@ -557,7 +557,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .then(a.explanation.cmp(&b.explanation))
     });
     #[cfg(feature = "rule-audit")]
-    audit_results("ERC", &findings);
+    audit_results(state, "ERC", &findings);
     findings
 }
 
@@ -1734,15 +1734,49 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .then(a.object_ids.cmp(&b.object_ids))
     });
     #[cfg(feature = "rule-audit")]
-    audit_results("DRC", &findings);
+    audit_results(state, "DRC", &findings);
     findings
 }
 
 #[cfg(feature = "rule-audit")]
-fn audit_results(domain: &str, findings: &[Finding]) {
+fn audit_results(state: &ProjectState, domain: &str, findings: &[Finding]) {
+    use crate::reporting;
+    let mut active = Vec::new();
+    let mut matrix = Vec::new();
+    let doc = if domain == "ERC" {
+        for &(key, _) in reporting::ERC_RULES {
+            if reporting::mode(&state.manifest, key).severity().is_some() {
+                active.push(key);
+            }
+        }
+        // Keep the complete override map, including No Report cells. A different
+        // enabled cell can otherwise mask suppression of the offending pair.
+        if let Some(entries) = state.manifest.extensions.get("extension.erc") {
+            for key in entries.keys().filter(|k| k.starts_with("pair_")) {
+                let mode = reporting::mode(&state.manifest, key);
+                matrix.push(format!("{key}:{mode:?}"));
+                if mode.severity().is_some() && !active.contains(&reporting::MATRIX_FINDING) {
+                    active.push(reporting::MATRIX_FINDING);
+                }
+            }
+            matrix.sort_unstable();
+        }
+        state.schematic.id
+    } else {
+        let rules = constraints(state);
+        for &key in reporting::DRC_RULES {
+            if reporting::unavailable(state, &rules, key).is_none() {
+                active.push(key);
+            }
+        }
+        state.pcb.id
+    };
     let keys: std::collections::BTreeSet<_> = findings.iter().map(|f| f.rule_id.as_str()).collect();
     eprintln!(
-        "COPPERFOLD_CHECK {domain} {}",
+        "COPPERFOLD_CHECK {domain} {} {doc} matrix={} {} | {}",
+        state.manifest.id,
+        matrix.join(","),
+        active.join(" "),
         keys.into_iter().collect::<Vec<_>>().join(" ")
     );
 }

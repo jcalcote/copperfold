@@ -1001,8 +1001,13 @@ fn footprint_rules_and_process_artwork_follow_the_placed_component() {
     assert_eq!(areas[0].layers, 2);
     let mut repaired = state.clone();
     for f in &mut repaired.footprints.footprints {
-        f.keepouts.clear();
+        for keepout in &mut f.keepouts {
+            for point in &mut keepout.polygon {
+                point.y -= mm("14");
+            }
+        }
     }
+    assert_eq!(eda_engine::keepout::placed(&repaired).len(), 1);
     assert!(
         !checks::drc(&repaired)
             .iter()

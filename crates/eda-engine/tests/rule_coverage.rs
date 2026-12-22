@@ -130,7 +130,47 @@ fn every_pair_is_checked_in_both_orders() {
 #[test]
 fn pin_wire_and_mode_recovery() {
     let mut s = contacts(&[Input]);
-    assert_eq!(checks::erc(&s)[0].rule_id, "ERC_FLOATING_INPUT");
+    let warning = |s: &ProjectState, key: &str, owner: Id, at: Point| {
+        let findings = checks::erc(s);
+        let f = findings
+            .iter()
+            .find(|f| f.rule_id == key && f.object_ids.contains(&owner))
+            .unwrap();
+        assert_eq!(f.position, Some(at));
+        assert_eq!(f.severity, Severity::Warning);
+        assert!(f.object_ids.contains(&owner));
+    };
+    let id = s.schematic.components[0].id;
+    let at = s.schematic.components[0].position;
+    for kind in [Input, PowerInput] {
+        s.symbols.symbols[0].pins[0].electrical_type = kind;
+        warning(&s, "ERC_FLOATING_INPUT", id, at);
+    }
+    let number = s.symbols.symbols[0].pins[0].number.clone();
+    s.schematic.components[0]
+        .part_options
+        .no_connect
+        .push(number);
+    assert!(checks::erc(&s).is_empty());
+    s.schematic.components[0].part_options.no_connect.clear();
+    s.schematic.labels.push(eda_model::NetLabel {
+        style: Default::default(),
+        color: None,
+        id: Id::new_v4(),
+        power: None,
+        global: false,
+        sheet_id: s.schematic.sheets[0].id,
+        position: at,
+        name: "ONE".into(),
+    });
+    warning(&s, "ERC_SINGLE_PIN_NET", id, at);
+    s.symbols.symbols[0].pins[0].hidden = true;
+    assert!(!checks::erc(&s).iter().any(|f| matches!(
+        f.rule_id.as_str(),
+        "ERC_SINGLE_PIN_NET" | "ERC_FLOATING_INPUT"
+    )));
+    s.symbols.symbols[0].pins[0].hidden = false;
+    s.schematic.labels.clear();
     s.symbols.symbols[0].pins[0].required = true;
     assert_eq!(checks::erc(&s)[0].rule_id, "ERC_REQUIRED_PIN_UNCONNECTED");
     let c = &s.schematic.components[0];
@@ -141,12 +181,34 @@ fn pin_wire_and_mode_recovery() {
         sheet_id: c.sheet_id,
         vertices: vec![c.position, Point::new(1_500_000, 1_000_000)],
     });
-    assert_eq!(checks::erc(&s)[0].rule_id, "ERC_SINGLE_PIN_NET");
+    warning(&s, "ERC_SINGLE_PIN_NET", id, at);
     s.schematic.wires[0].vertices[0].x += 1;
+    let mut second = s.schematic.wires[0].clone();
+    second.id = Id::new_v4();
+    second.vertices[0] = second.vertices[1];
+    second.vertices[1].y += 100_000;
+    s.schematic.wires.push(second);
+    for w in &s.schematic.wires {
+        warning(&s, "ERC_FLOATING_WIRE", w.id, w.vertices[0]);
+    }
+    s.schematic.sheets[0].ports.push(SheetTerminal {
+        length: None,
+        facing: Default::default(),
+        id: Id::new_v4(),
+        name: "CLK".into(),
+        position: s.schematic.wires[0].vertices[1],
+        io: Default::default(),
+    });
     assert!(
-        checks::erc(&s)
+        !checks::erc(&s)
             .iter()
-            .any(|f| f.rule_id == "ERC_FLOATING_WIRE" && f.object_ids == [s.schematic.wires[0].id])
+            .any(|f| f.rule_id == "ERC_FLOATING_WIRE")
+    );
+    s.schematic.wires[0].vertices[0] = at;
+    assert!(
+        !checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_SINGLE_PIN_NET")
     );
     let mut s = contacts(&[Input, Passive]);
     assert!(checks::erc(&s).is_empty());
@@ -158,6 +220,9 @@ fn pin_wire_and_mode_recovery() {
         mode(&mut s, "ERC_UNDRIVEN_NET", m);
         assert_eq!(checks::erc(&s)[0].severity, severity);
     }
+    s.symbols.symbols[1].pins[0].electrical_type = Output;
+    assert!(checks::erc(&s).is_empty());
+    s.symbols.symbols[1].pins[0].electrical_type = Passive;
     mode(&mut s, "ERC_UNDRIVEN_NET", ReportMode::NoReport);
     assert!(checks::erc(&s).is_empty());
     for &(rule, _) in reporting::ERC_RULES {
@@ -179,6 +244,7 @@ fn pin_wire_and_mode_recovery() {
 #[test]
 fn annotation_mapping_package_and_interface_defects_are_located() {
     let mut s = contacts(&[Input, Output]);
+    assert!(checks::erc(&s).is_empty());
     let check = |s: &ProjectState, id: &str| {
         let f = checks::erc(s);
         assert!(
@@ -190,8 +256,15 @@ fn annotation_mapping_package_and_interface_defects_are_located() {
     let comp = &mut s.schematic.components[1];
     comp.designator = "p1".into();
     check(&s, "ERC_DUPLICATE_DESIGNATOR");
-    s.schematic.components[1].designator = "P?".into();
-    check(&s, "ERC_UNANNOTATED");
+    for name in ["P?", " "] {
+        s.schematic.components[1].designator = name.into();
+        check(&s, "ERC_UNANNOTATED");
+        assert!(
+            checks::erc(&s)
+                .iter()
+                .any(|f| f.rule_id == "ERC_UNANNOTATED" && f.severity == Severity::Error)
+        );
+    }
     s.schematic.components[1].designator = "P2".into();
     let number = std::mem::replace(&mut s.symbols.symbols[0].pins[0].number, "999".into());
     check(&s, "ERC_UNMAPPED_PIN");
@@ -209,7 +282,12 @@ fn annotation_mapping_package_and_interface_defects_are_located() {
     s.schematic.components[0].package_id = Some(Id::new_v4());
     mode(&mut s, "ERC_UNUSED_SUBPART", ReportMode::Error);
     check(&s, "ERC_UNUSED_SUBPART");
+    s.schematic.components[1].package_id = s.schematic.components[0].package_id;
+    s.schematic.components[1].designator = s.schematic.components[0].designator.clone();
+    assert!(checks::erc(&s).is_empty());
     s.schematic.components[0].package_id = None;
+    s.schematic.components[1].package_id = None;
+    s.schematic.components[1].designator = "P2".into();
     for name in ["A", "a"] {
         s.schematic.sheets[0].ports.push(SheetTerminal {
             length: None,
@@ -221,8 +299,42 @@ fn annotation_mapping_package_and_interface_defects_are_located() {
         });
     }
     check(&s, "ERC_DUPLICATE_TERMINAL");
+    let entries = s.schematic.sheets[0].ports.clone();
     s.schematic.sheets[0].ports.clear();
     assert!(checks::erc(&s).is_empty());
+    let mut child = s.schematic.sheets[0].clone();
+    child.id = Id::new_v4();
+    child.name = "Child".into();
+    let symbol = eda_model::schematic::SheetSymbol {
+        id: Id::new_v4(),
+        annotations: Default::default(),
+        channel: None,
+        child: child.id,
+        position: Point::default(),
+        size: None,
+        entries,
+    };
+    s.schematic.sheets.push(child);
+    s.schematic.sheets[0].symbols.push(symbol);
+    check(&s, "ERC_DUPLICATE_TERMINAL");
+    let duplicate = |s: &ProjectState| {
+        checks::erc(s)
+            .into_iter()
+            .find(|f| f.rule_id == "ERC_DUPLICATE_TERMINAL")
+    };
+    assert_eq!(duplicate(&s).unwrap().severity, Severity::Error);
+    let mut other = s.schematic.sheets[0].symbols[0].clone();
+    other.id = Id::new_v4();
+    other.entries.remove(0);
+    s.schematic.sheets[0].symbols[0].entries.pop();
+    s.schematic.sheets[0].symbols.push(other);
+    let template = s.schematic.sheets[0].symbols[0].entries[0].clone();
+    for sheet in &mut s.schematic.sheets {
+        let mut port = template.clone();
+        port.id = Id::new_v4();
+        sheet.ports.push(port);
+    }
+    assert!(duplicate(&s).is_none());
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -361,10 +473,37 @@ fn all_copper_and_mechanical_pairs_detect_overlap_and_repair() {
                 (_, Hole) => "DRC_DRILL_COPPER",
                 _ => "DRC_CLEARANCE",
             };
+            let mut s = base.clone();
+            let x = put(&mut s, a, 4_000_000);
+            let y = put(&mut s, b, 4_000_000);
             for overlap in [true, false] {
-                let mut s = base.clone();
-                let x = put(&mut s, a, 4_000_000);
-                let y = put(&mut s, b, if overlap { 4_000_000 } else { 6_000_000 });
+                if !overlap {
+                    let board = &mut s.pcb.board;
+                    match b {
+                        Track => {
+                            for p in &mut s.pcb.tracks.last_mut().unwrap().vertices {
+                                p.x += 2_000_000;
+                            }
+                        }
+                        Via => s.pcb.vias.last_mut().unwrap().position.x += 2_000_000,
+                        Hole => board.mounting_holes.last_mut().unwrap().position.x += 2_000_000,
+                        Pad | LandRegion => {
+                            s.pcb.components.last_mut().unwrap().position.x += 2_000_000
+                        }
+                        Artwork => {
+                            for p in board
+                                .graphics
+                                .last_mut()
+                                .unwrap()
+                                .triangles
+                                .iter_mut()
+                                .flatten()
+                            {
+                                p.x += 2_000_000;
+                            }
+                        }
+                    }
+                }
                 let findings = checks::drc(&s);
                 let pair =
                     |f: &eda_model::Finding| f.object_ids.contains(&x) && f.object_ids.contains(&y);
@@ -557,6 +696,8 @@ fn connection_matrix_scopes_modes_and_reopens() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(f[0].rule_id, "ERC_PIN_CONFLICT");
     assert_eq!(f[0].severity, Severity::Fatal);
+    s.symbols.symbols[1].pins[0].electrical_type = Bidirectional;
+    assert!(checks::erc(&s).is_empty());
     mode(&mut s, &drivers, ReportMode::Inherit);
     mode(&mut s, &key, ReportMode::Inherit);
     assert_eq!(checks::erc(&s)[0].rule_id, "ERC_OUTPUT_CONFLICT");
@@ -598,9 +739,12 @@ fn source_checks_distinguish_instances_and_geometry() {
     s.schematic.components[0].position.x += 1;
     assert!(has(&s, "ERC_OUTSIDE_SHEET"));
     s.schematic.components[0].position.x = 1234;
+    s.schematic.sheets[0].snap_grid_native = 100_000;
     assert!(!has(&s, "ERC_OFF_GRID"));
     mode(&mut s, "ERC_OFF_GRID", ReportMode::Warning);
     assert!(has(&s, "ERC_OFF_GRID"));
+    s.schematic.components[0].position.x = 1_000_000;
+    assert!(!has(&s, "ERC_OFF_GRID"));
     let package = Some(Id::new_v4());
     for c in &mut s.schematic.components {
         c.package_id = package;
@@ -610,6 +754,8 @@ fn source_checks_distinguish_instances_and_geometry() {
     s.symbols.symbols[1].pins[0].hidden = true;
     s.symbols.symbols[1].pins[0].hidden_net = Some("VCC".into());
     assert!(has(&s, "ERC_HIDDEN_NET"));
+    s.symbols.symbols[0].pins[0].hidden_net = Some("VCC".into());
+    assert!(!has(&s, "ERC_HIDDEN_NET"));
 }
 
 #[test]
@@ -651,11 +797,22 @@ fn separate_port_nets_and_power_scope_are_independent() {
     let findings = checks::erc(&s);
     assert!(findings.iter().any(|f| f.rule_id == "ERC_POWER_PORT_SCOPE"));
     assert!(!findings.iter().any(|f| f.rule_id == "ERC_DUPLICATE_NET"));
+    s.schematic.sheets[0].ports.clear();
+    assert!(
+        !checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_POWER_PORT_SCOPE")
+    );
 }
 
 #[test]
 fn pair_members_require_distinct_compiled_nets() {
-    let mut s = contacts(&[Passive, Passive]);
+    let mut s = contacts(&[Passive; 4]);
+    let mut other = s.schematic.wires[0].clone();
+    other.id = Id::new_v4();
+    other.vertices = s.schematic.wires[0].vertices.split_off(2);
+    s.schematic.wires.push(other);
+    assert_eq!(eda_engine::connectivity::compile(&s).len(), 2);
     let id = s.schematic.wires[0].id;
     s.schematic.sheets[0]
         .pairs
@@ -674,7 +831,7 @@ fn pair_members_require_distinct_compiled_nets() {
     assert_eq!(count(&s), 1);
     s.schematic.sheets[0].pairs[0].negative = Id::new_v4();
     assert_eq!(count(&s), 1);
-    s.schematic.sheets[0].pairs.clear();
+    s.schematic.sheets[0].pairs[0].negative = s.schematic.wires[1].id;
     assert_eq!(count(&s), 0);
 }
 
