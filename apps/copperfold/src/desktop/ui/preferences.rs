@@ -29,8 +29,8 @@ pub(super) struct Preferences {
     pub middle_close: bool,
     pub bar: windows::Options,
     pub document_path: String,
-    pub routing_strategies:
-        std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
+    #[serde(deserialize_with = "read_profiles")]
+    pub routing_strategies: Profiles,
     pub routing: interactive::Options,
     pub route_favorites: Vec<[String; 3]>,
     pub palette: Palette,
@@ -51,6 +51,28 @@ pub(super) struct Preferences {
     pub wheel: WheelBindings,
     pub scene_steps: [String; 2],
     pub new_sheet: sheet_page::PageFormat,
+}
+type Profiles = std::collections::BTreeMap<String, eda_engine::planning::batch::Request>;
+// A normal map silently keeps just the last duplicate. A subsequent
+// preference save would then discard the user's earlier strategy.
+fn read_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Profiles, D::Error> {
+    struct Unique;
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = Profiles;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("named routing strategies")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Profiles, A::Error> {
+            let mut profiles = Profiles::new();
+            while let Some((name, request)) = map.next_entry()? {
+                if profiles.insert(name, request).is_some() {
+                    return Err(serde::de::Error::custom("Duplicate routing strategy"));
+                }
+            }
+            Ok(profiles)
+        }
+    }
+    d.deserialize_map(Unique)
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -220,7 +242,10 @@ impl Preferences {
             Ok(bytes) => {
                 let p: Self = serde_json::from_slice(&bytes)?;
                 anyhow::ensure!(
-                    p.new_sheet.valid() && p.wheel.valid() && p.scene_steps().is_some(),
+                    batch::valid_profiles(&p)
+                        && p.new_sheet.valid()
+                        && p.wheel.valid()
+                        && p.scene_steps().is_some(),
                     "Invalid preferences"
                 );
                 Ok(p)
@@ -242,6 +267,10 @@ impl Preferences {
             .open(parent.join("preferences.lock"))?;
         lock.try_lock()
             .map_err(|_| anyhow::anyhow!("Preferences busy. Try again."))?;
+        anyhow::ensure!(
+            batch::valid_profiles(self),
+            "Invalid routing strategy preferences"
+        );
         let current = Self::load_at(path)?;
         anyhow::ensure!(
             expected == &current,
@@ -1090,6 +1119,45 @@ impl RecoveryTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_profiles_preserve_malformed_preferences() -> anyhow::Result<()> {
+        use eda_engine::planning::batch::{Request, Strategy};
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("preferences.json");
+        let old = Preferences::load_at(&path)?;
+        let mut draft = old.clone();
+        let profile = Request {
+            strategy: Strategy::GloballyOptimizedMain,
+            via_miser: true,
+            strict_orthogonal: true,
+            description: "Example".into(),
+            ..Default::default()
+        };
+        draft
+            .routing_strategies
+            .insert("Example".into(), profile.clone());
+        draft.save_at(&path, &old)?;
+        assert_eq!(Preferences::load_at(&path)?, draft);
+        for key in ["Via Miser", "default", "EXAMPLE"] {
+            let mut invalid = draft.clone();
+            invalid
+                .routing_strategies
+                .insert(key.into(), profile.clone());
+            assert!(invalid.save_at(&path, &draft).is_err());
+        }
+        for text in [
+            r#"{"routing_strategies":{"A":{},"A":{}}}"#,
+            r#"{"routing_strategies":{"A":{"max_nodes":0}}}"#,
+            r#"{"routing_strategies":{"A":{"layers":["top_copper"]}}}"#,
+            "{",
+        ] {
+            std::fs::write(&path, text)?;
+            assert!(Preferences::load_at(&path).is_err());
+            assert!(draft.save_at(&path, &old).is_err());
+            assert_eq!(std::fs::read_to_string(&path)?, text);
+        }
+        Ok(())
+    }
     #[test]
     fn concurrent_settings_and_failed_writes_preserve_last_apply() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

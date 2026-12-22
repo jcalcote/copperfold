@@ -14,10 +14,11 @@ enum Target {
     Area,
     Room,
     Component,
+    Groups,
     On,
     Between,
 }
-const MODES: [(Target, &str); 9] = [
+const MODES: [(Target, &str); 10] = [
     (Target::All, "All…"),
     (Target::Net, "Net"),
     (Target::Class, "Net Class"),
@@ -25,16 +26,81 @@ const MODES: [(Target, &str); 9] = [
     (Target::Area, "Area"),
     (Target::Room, "Room"),
     (Target::Component, "Component"),
+    (Target::Groups, "Component Class"),
     (Target::On, "Connections On Selected Components"),
     (Target::Between, "Connections Between Selected Components"),
 ];
+
+fn toggle<T: PartialEq + Clone>(ui: &mut egui::Ui, selection: &mut Vec<T>, id: &T, label: &str) {
+    let mut active = selection.contains(id);
+    if ui.checkbox(&mut active, label).changed() {
+        if active {
+            selection.push(id.clone())
+        } else {
+            selection.retain(|x| x != id)
+        }
+    }
+}
+const FACTORY: [(Strategy, &str); 5] = [
+    (Strategy::Default, "Default (2 Layer)"),
+    (Strategy::Default, "Default (Multi Layer)"),
+    (Strategy::GloballyOptimizedMain, "Globally Optimized Main"),
+    (Strategy::ViaMiser, "Via Miser"),
+    (Strategy::Orthogonal, "General Orthogonal"),
+];
+fn profile(spec: &Request) -> Request {
+    Request {
+        placement: None,
+        layers: vec![],
+        power: vec![],
+        scope: Default::default(),
+        analysis_only: false,
+        ..spec.clone()
+    }
+}
+fn load_profile(spec: &mut Request, source: &Request) {
+    *spec = Request {
+        layers: spec.layers.clone(),
+        power: spec.power.clone(),
+        scope: spec.scope.clone(),
+        ..source.clone()
+    };
+}
+fn custom_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.trim() == name
+        && name.chars().count() <= 64
+        && !name.eq_ignore_ascii_case("Default")
+        && !FACTORY.iter().any(|(_, n)| n.eq_ignore_ascii_case(name))
+}
+pub(super) fn valid_profiles(prefs: &preferences::Preferences) -> bool {
+    let mut names = HashSet::new();
+    prefs.routing_strategies.iter().all(|(name, s)| {
+        custom_name(name)
+            && names.insert(name.to_lowercase())
+            && s == &profile(s)
+            && s.validate_strategy().is_ok()
+    })
+}
+enum Edit {
+    Up,
+    Down,
+    Insert,
+    Remove,
+}
 pub(super) struct Panel {
     rev: ProjectRevision,
     spec: Request,
     target: Target,
     job: Option<Job>,
     first: Option<Point>,
+    factory: Option<&'static str>,
+    setup: bool,
+    accepted: bool,
+    groups: Vec<Id>,
     name: String,
+    original: Option<String>,
+    prior: Option<(String, Request)>,
     note: String,
     preview: Option<ProjectState>,
     filter: String,
@@ -54,13 +120,55 @@ impl Panel {
             && match self.target {
                 Target::All => true,
                 Target::Net => !s.nets.is_empty(),
-                Target::Class => s.class.is_some(),
+                Target::Class => !s.classes.is_empty(),
+                Target::Groups => {
+                    !s.components.is_empty() && (!s.between || s.components.len() > 1)
+                }
                 Target::Connection => s.connection.is_some(),
                 Target::Area => s.area.len() >= 3,
                 Target::Room => s.room.is_some(),
                 Target::Component | Target::On => !s.components.is_empty(),
                 Target::Between => s.components.len() >= 2,
             }
+    }
+    fn strategy_label(&self, multilayer: bool, prefs: &preferences::Preferences) -> String {
+        let current = profile(&self.spec);
+        if let Some(name) = &self.original {
+            return if prefs.routing_strategies.get(name) == Some(&current)
+                && self.name.trim() == name
+            {
+                name.clone()
+            } else {
+                format!("{name} · modified")
+            };
+        }
+        if self.prior.is_some() || !self.name.trim().is_empty() {
+            return "Custom · unsaved".into();
+        }
+        let strategy = current.strategy;
+        if current
+            != (Request {
+                strategy,
+                ..Default::default()
+            })
+        {
+            return "Custom · modified".into();
+        }
+        if strategy == Strategy::Default
+            && let Some(title) = self.factory
+            && FACTORY[..2].iter().any(|&(_, t)| t == title)
+        {
+            return title.into();
+        }
+        if multilayer && strategy == Strategy::Default {
+            return FACTORY[1].1.into();
+        }
+        FACTORY
+            .iter()
+            .find(|(v, _)| *v == strategy)
+            .unwrap()
+            .1
+            .into()
     }
     fn strategy_editor(
         &mut self,
@@ -69,39 +177,86 @@ impl Panel {
         prefs: &mut preferences::Preferences,
     ) {
         let spec = &mut self.spec;
-        let saved = &mut prefs.routing_strategies;
+
+        let saved = &prefs.routing_strategies;
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Load", |ui| {
+                for (name, r) in saved {
+                    if ui.button(name).clicked() {
+                        self.original = Some(name.clone());
+                        self.name = name.clone();
+                        load_profile(spec, r);
+                        self.prior = None;
+                        self.note.clear();
+                        ui.close();
+                    }
+                }
+                if saved.is_empty() {
+                    ui.label("No saved strategies");
+                }
+            });
+            let add = ui.button("Add").clicked();
+            let duplicate = ui.button("Duplicate").clicked();
+            let edit = ui
+                .add_enabled(self.original.is_some(), egui::Button::new("Edit"))
+                .clicked();
+            if add || duplicate || edit {
+                self.prior = Some((self.original.clone().unwrap_or_default(), profile(spec)));
+                if add || duplicate {
+                    self.original = None;
+                    self.name.clear();
+                }
+                if add {
+                    load_profile(spec, &Request::default());
+                }
+                // An editable copy can switch Main without losing the preset's restrictions.
+                if matches!(spec.strategy, Strategy::Orthogonal | Strategy::ViaMiser) {
+                    spec.strict_orthogonal |= spec.strategy == Strategy::Orthogonal;
+                    spec.via_miser |= spec.strategy == Strategy::ViaMiser;
+                    spec.strategy = Strategy::Default;
+                }
+                self.note.clear();
+            }
+            if ui
+                .add_enabled(self.prior.is_some(), egui::Button::new("Cancel edit"))
+                .clicked()
+                && let Some((name, previous)) = self.prior.take()
+            {
+                self.original = (!name.is_empty()).then_some(name.clone());
+                self.name = name;
+                load_profile(spec, &previous);
+                self.note.clear();
+            }
+        });
         ui.horizontal(|ui| {
             ui.label("Name");
             ui.add(
                 egui::TextEdit::singleline(&mut self.name)
-                    .desired_width(130.)
+                    .desired_width(210.)
                     .char_limit(64),
             );
-            ui.menu_button("Load", |ui| {
-                if saved.is_empty() {
-                    ui.label("No saved strategies");
-                }
-                for (name, r) in saved.iter() {
-                    if ui.button(name).clicked() {
-                        self.name = name.clone();
-                        *spec = Request {
-                            layers: spec.layers.clone(),
-                            scope: spec.scope.clone(),
-                            power: spec.power.clone(),
-                            ..r.clone()
-                        };
-                        ui.close()
-                    }
-                }
-            });
         });
-        let name = self.name.trim();
-        let exists = saved.contains_key(name);
-        let mut copy = prefs.clone();
         ui.horizontal(|ui| {
+            ui.label("Description");
+            ui.add(
+                egui::TextEdit::singleline(&mut spec.description)
+                    .desired_width(210.)
+                    .char_limit(256),
+            );
+        });
+        let name = self.name.trim().to_string();
+        let valid = custom_name(&name)
+            && !saved.keys().any(|n| {
+                Some(n) != self.original.as_ref() && n.to_lowercase() == name.to_lowercase()
+            });
+        if !valid && !name.is_empty() {
+            ui.colored_label(Color32::YELLOW, "Choose a unique custom name.");
+        }
+        ui.horizontal(|ui| {
+            let exists = self.original.is_some();
             let save = ui
                 .add_enabled(
-                    !name.is_empty(),
+                    valid,
                     egui::Button::new(if exists {
                         "Update strategy"
                     } else {
@@ -109,40 +264,64 @@ impl Panel {
                     }),
                 )
                 .clicked();
-            let delete = ui
-                .add_enabled(exists, egui::Button::new("Delete"))
+            let remove = ui
+                .add_enabled(exists, egui::Button::new("Remove strategy"))
                 .clicked();
-            if save || delete {
-                if save {
-                    copy.routing_strategies.insert(
-                        name.to_string(),
-                        Request {
-                            placement: None,
-                            layers: vec![],
-                            power: vec![],
-                            scope: Default::default(),
-                            analysis_only: false,
-                            ..spec.clone()
-                        },
-                    );
-                } else {
-                    copy.routing_strategies.remove(name);
+            if save || remove {
+                let mut next = prefs.clone();
+                if let Some(key) = &self.original {
+                    next.routing_strategies.remove(key);
                 }
-                self.note = match copy.save_checked(prefs) {
+                if save {
+                    next.routing_strategies.insert(name.clone(), profile(spec));
+                }
+                match next.save_checked(prefs) {
                     Ok(()) => {
-                        *prefs = copy;
-                        "Saved".into()
+                        *prefs = next;
+                        self.original = save.then_some(name.clone());
+                        self.prior = None;
+                        self.name = self.original.clone().unwrap_or_default();
+                        self.note = if save { "Saved" } else { "Removed" }.into();
                     }
-                    Err(e) => e.to_string(),
-                };
+                    Err(e) => self.note = e.to_string(),
+                }
             }
-            ui.small(&self.note);
         });
+        ui.small(&self.note);
         ui.small("Scope, layers and ratings stay with this job.");
+        if self.prior.is_some() {
+            ui.horizontal(|ui| {
+                ui.label("Main");
+                ui.add_enabled_ui(
+                    spec.retries.is_empty() && !spec.propagate && spec.placement.is_none(),
+                    |ui| {
+                        ui.radio_value(&mut spec.strategy, Strategy::Default, "Default");
+                    },
+                )
+                .response
+                .on_disabled_hover_text("Remove Global retries, placement and reservations first.");
+                ui.radio_value(
+                    &mut spec.strategy,
+                    Strategy::GloballyOptimizedMain,
+                    "Global",
+                );
+            });
+        }
+        if spec.strategy == Strategy::ViaMiser {
+            ui.label("Via Miser · prefers fewer vias");
+        } else {
+            ui.checkbox(&mut spec.via_miser, "Prefer fewer vias");
+        }
+        if spec.strategy == Strategy::Orthogonal {
+            ui.label("General Orthogonal · strict orthogonal");
+        } else {
+            ui.checkbox(&mut spec.strict_orthogonal, "Strict orthogonal");
+        }
         ui.checkbox(&mut spec.reverse_order, "Reverse equal-priority lane order");
         if spec.strategy == Strategy::GloballyOptimizedMain {
             ui.label("Pass 1 · Main");
             let mut change = None;
+            let count = spec.retries.len();
             for (i, r) in spec.retries.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {
@@ -159,10 +338,14 @@ impl Panel {
                                 .suffix(" nodes"),
                         );
                         if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
-                            change = Some((i, true))
+                            change = Some((i, Edit::Up))
                         }
+                        if ui.add_enabled(i+1<count,egui::Button::new("Down")).clicked(){change=Some((i,Edit::Down));}
+                    });
+                    ui.horizontal(|ui|{
+                        if ui.add_enabled(count<7,egui::Button::new("Insert before")).clicked(){change=Some((i,Edit::Insert));}
                         if ui.button("Remove").clicked() {
-                            change = Some((i, false))
+                            change = Some((i, Edit::Remove))
                         }
                     });
                     ui.horizontal(|ui| {
@@ -177,11 +360,14 @@ impl Panel {
                     });
                 });
             }
-            if let Some((i, up)) = change {
-                if up {
-                    spec.retries.swap(i - 1, i)
-                } else {
-                    spec.retries.remove(i);
+            if let Some((i, action)) = change {
+                match action {
+                    Edit::Up => spec.retries.swap(i - 1, i),
+                    Edit::Down => spec.retries.swap(i, i + 1),
+                    Edit::Insert => spec.retries.insert(i, spec.retries[i].clone()),
+                    Edit::Remove => {
+                        spec.retries.remove(i);
+                    }
                 }
             }
             if ui
@@ -201,7 +387,9 @@ impl Panel {
                 ui.small("Listed retries replace automatic passes.");
             }
         }
-        ui.collapsing("Power ratings", |ui| Self::ratings(ui, s, spec));
+        if !self.setup {
+            ui.collapsing("Power ratings", |ui| Self::ratings(ui, s, spec));
+        }
     }
     fn ratings(ui: &mut egui::Ui, s: &ProjectState, spec: &mut Request) {
         ui.small("Use qualified limits for this stack and via type. Zero via rating prevents layer changes.");
@@ -277,7 +465,14 @@ impl Panel {
                 } else if let Some(n) = p.nets.iter().find(|n| Some(n.id) == id) {
                     ui.label(&n.name);
                 }
-                ui.small("Click an airwire on the board.");
+                ui.small(if self.target == Target::Net {
+                    "Click a net object or airwire, or point and press Enter."
+                } else {
+                    "Click an airwire on the board."
+                });
+                if scope.connection.is_some() {
+                    ui.label("Connection selected");
+                }
             }
             Target::Component => {
                 let mut id = scope.components.first().copied();
@@ -288,27 +483,60 @@ impl Panel {
                     p.components.iter().map(|c| (c.id, c.designator.clone())),
                 );
                 scope.components = id.into_iter().collect();
+                ui.small("Click a component or point and press Enter.");
             }
-            Target::Class => physical::pick(
-                ui,
-                "Class",
-                &mut scope.class,
-                p.board
-                    .routing
-                    .classes
-                    .iter()
-                    .map(|c| (c.name.clone(), c.name.clone())),
-            ),
-            Target::Room => physical::pick(
-                ui,
-                "Room",
-                &mut scope.room,
-                p.board
-                    .placement
-                    .rooms
-                    .iter()
-                    .map(|r| (r.name.clone(), r.name.clone())),
-            ),
+            Target::Class => {
+                ui.label("Select one or more net classes");
+                for c in &p.board.routing.classes {
+                    toggle(ui, &mut scope.classes, &c.name, &c.name);
+                }
+            }
+            Target::Groups => {
+                ui.label("Select placement groups (local class source)");
+                scope.components.clear();
+                for (id, g) in &p.board.placement.groups {
+                    if g.name.trim().is_empty() {
+                        continue;
+                    }
+                    let members: Vec<_> = g
+                        .members
+                        .iter()
+                        .copied()
+                        .filter(|id| p.components.iter().any(|c| c.id == *id))
+                        .collect();
+                    ui.push_id(id, |ui| {
+                        ui.add_enabled_ui(!members.is_empty(), |ui| {
+                            toggle(
+                                ui,
+                                &mut self.groups,
+                                id,
+                                &format!("{} · {} components", g.name, members.len()),
+                            );
+                        })
+                    });
+                    if self.groups.contains(id) {
+                        scope.components.extend(members);
+                    }
+                }
+                scope.components.sort_unstable();
+                scope.components.dedup();
+                ui.radio_value(&mut scope.between, false, "At least one end");
+                ui.radio_value(&mut scope.between, true, "Both ends");
+                ui.label(format!("{} components", scope.components.len()));
+            }
+            Target::Room => {
+                ui.small("Click a room or point and press Enter.");
+                physical::pick(
+                    ui,
+                    "Room",
+                    &mut scope.room,
+                    p.board
+                        .placement
+                        .rooms
+                        .iter()
+                        .map(|r| (r.name.clone(), r.name.clone())),
+                );
+            }
             Target::Area => {
                 ui.label("Click opposite corners on the PCB.");
                 ui.small("Both ends must lie inside. The path may leave the area.");
@@ -317,22 +545,37 @@ impl Panel {
                 ui.label(format!("{} selected components", scope.components.len()));
             }
         }
+        if !self.setup && self.target != Target::All && !self.ready() {
+            ui.colored_label(Color32::YELLOW, "Choose a scope and enable a signal layer.");
+        }
         ui.separator();
         egui::ComboBox::from_label("Strategy")
-            .selected_text(match self.spec.strategy {
-                Strategy::Default => "Default",
-                Strategy::GloballyOptimizedMain => "Globally Optimized Main",
-                Strategy::Orthogonal => "General Orthogonal",
-                Strategy::ViaMiser => "Via Miser",
-            })
+            .selected_text(self.strategy_label(p.board.layers().len() > 2, prefs))
             .show_ui(ui, |ui| {
-                for (v, title) in [
-                    (Strategy::Default, "Default"),
-                    (Strategy::GloballyOptimizedMain, "Globally Optimized Main"),
-                    (Strategy::ViaMiser, "Via Miser"),
-                    (Strategy::Orthogonal, "General Orthogonal"),
-                ] {
-                    ui.selectable_value(&mut self.spec.strategy, v, title);
+                for (strategy, title) in FACTORY {
+                    if ui.button(title).clicked() {
+                        load_profile(
+                            &mut self.spec,
+                            &Request {
+                                strategy,
+                                ..Default::default()
+                            },
+                        );
+                        self.name.clear();
+                        self.factory = Some(title);
+                        self.original = None;
+                        self.prior = None;
+                        ui.close();
+                    }
+                }
+                for (name, r) in &prefs.routing_strategies {
+                    if ui.button(name).clicked() {
+                        load_profile(&mut self.spec, r);
+                        self.original = Some(name.clone());
+                        self.name = name.clone();
+                        self.prior = None;
+                        ui.close();
+                    }
                 }
             });
         if self.spec.strategy != Strategy::GloballyOptimizedMain {
@@ -342,7 +585,7 @@ impl Panel {
         } else {
             ui.checkbox(&mut self.spec.propagate, "Reserve scarce channels")
                 .on_hover_text("Favor narrow escapes and recheck nearby pads after each route.");
-            if self.target == Target::All {
+            if self.target == Target::All && !self.setup {
                 self.placement_controls(ui, s);
             }
         }
@@ -553,6 +796,16 @@ impl Panel {
             .as_ref()
             .is_some_and(|j| !j.status.lock().unwrap().finished);
         ui.add_enabled_ui(!busy, |ui| self.settings(ui, s, prefs));
+        if self.spec.layers.is_empty() {
+            ui.colored_label(Color32::YELLOW, "Enable at least one signal layer.");
+        }
+        if self.setup {
+            self.accepted = ui
+                .add_enabled(self.ready(), egui::Button::new("OK"))
+                .clicked();
+            ui.small("Use these settings for subsequent routing. Close to cancel.");
+            return false;
+        }
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -595,8 +848,11 @@ impl Panel {
                     ui.label("Checking board and scope…");
                 } else {
                     ui.label(format!(
-                        "Pass {} · {} · {} routed",
-                        u.pass, u.net, u.completed
+                        "Pass {} · {} · {} routed · {} remaining",
+                        u.pass,
+                        u.net,
+                        u.completed,
+                        u.requested.saturating_sub(u.completed)
                     ));
                     ui.add(
                         egui::ProgressBar::new(u.done as f32 / u.total.max(1) as f32)
@@ -618,7 +874,7 @@ impl Panel {
                     job.stop()
                 }
                 if ui.button("Cancel").clicked() {
-                    job.request_cancel()
+                    job.cancel()
                 }
             });
             return false;
@@ -740,7 +996,10 @@ impl Panel {
                         }
                         if self.focus == Some(i) {
                             if !item.nearby.is_empty() {
-                                ui.small(format!("Near endpoints · {}", item.nearby.join(", ")));
+                                ui.small(format!(
+                                    "Nearby context, not confirmed blockers · {}",
+                                    item.nearby.join(", ")
+                                ));
                             }
                             ui.small(if reason.contains("budget") {
                                 "Try a different order or raise the search limit."
@@ -778,10 +1037,26 @@ impl Panel {
 }
 
 impl DesktopApp {
-    pub(super) fn batch_all(&mut self) {
-        self.start_batch(Target::All)
+    pub(super) fn batch_all(&mut self, setup: bool) {
+        self.start_batch(Target::All);
+        if let Some(p) = &mut self.batch {
+            p.setup = setup;
+        }
+    }
+    pub(super) fn batch_component(&mut self, id: Id) {
+        self.start_batch(Target::Component);
+        if let Some(p) = &mut self.batch {
+            p.spec.scope.components = vec![id];
+        }
+    }
+    pub(super) fn batch_room(&mut self, name: String) {
+        self.start_batch(Target::Room);
+        if let Some(p) = &mut self.batch {
+            p.spec.scope.room = Some(name);
+        }
     }
     fn start_batch(&mut self, target: Target) {
+        let selected = self.selection.ids.clone();
         self.reset_editor_interaction();
         let (Some(s), Some(rev)) = (&self.state, self.revision) else {
             return;
@@ -792,29 +1067,42 @@ impl DesktopApp {
                 .pcb
                 .components
                 .iter()
-                .filter(|c| self.selection.ids.contains(&c.id))
+                .filter(|c| selected.contains(&c.id))
                 .map(|c| c.id)
                 .collect();
             scope.between = target == Target::Between;
         }
-        let layers = s
+        let mut layers: Vec<_> = s
             .pcb
             .board
             .layers()
             .into_iter()
             .filter(|l| s.pcb.board.signal(*l))
             .collect();
+        if !self.batch_defaults.layers.is_empty() {
+            layers.retain(|l| self.batch_defaults.layers.contains(l));
+        }
+        let original = self
+            .batch_strategy_name
+            .clone()
+            .filter(|name| self.preferences.routing_strategies.contains_key(name));
         self.batch = Some(Panel {
+            groups: vec![],
+            factory: None,
+            setup: false,
+            accepted: false,
+            name: original.clone().unwrap_or_default(),
+            original,
+            prior: None,
             rev,
             spec: Request {
                 scope,
                 layers,
-                ..Default::default()
+                ..self.batch_defaults.clone()
             },
             job: None,
             target,
             first: None,
-            name: String::new(),
             note: String::new(),
             preview: None,
             filter: String::new(),
@@ -822,7 +1110,7 @@ impl DesktopApp {
                 .pcb
                 .components
                 .iter()
-                .filter(|c| self.selection.ids.contains(&c.id))
+                .filter(|c| selected.contains(&c.id))
                 .map(|c| c.id)
                 .collect(),
             heat: false,
@@ -883,7 +1171,14 @@ impl DesktopApp {
                         apply = e.controls(ui, s, &mut self.preferences);
                     });
             });
-        if apply {
+        if e.accepted {
+            self.batch_strategy_name = e.original;
+            self.batch_defaults = Request {
+                layers: e.spec.layers.clone(),
+                ..profile(&e.spec)
+            };
+            self.status = "Routing strategy updated".into()
+        } else if apply {
             let command = e
                 .job
                 .as_ref()
@@ -943,6 +1238,31 @@ impl DesktopApp {
         self.paint_board(&p, shown, v, &self.selection, self.grid, false);
         self.paint_rooms(&p, shown, v);
         draw_pcb_components(&p, shown, v, &self.selection, self.pcb_options());
+        if response.secondary_clicked() {
+            self.batch = None;
+            self.status = "Auto Route cancelled".into();
+            return true;
+        }
+        let picked = response.clicked()
+            || !ui.ctx().egui_wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let at = response.hover_pos().filter(|_| picked);
+        let target = self.batch.as_ref().unwrap().target;
+        let component = at
+            .filter(|_| target == Target::Component)
+            .and_then(|q| self.component_at(s, v, q));
+        let net = at.filter(|_| target == Target::Net).and_then(|q| {
+            use eda_engine::geometry::{Shape, copper, separation};
+            let point = Shape::Circle(v.native(q, 0.).into(), 0.);
+            let mask = self.pick_mask();
+            copper(s)
+                .into_iter()
+                .filter(|c| {
+                    c.net_id.is_some() && c.layers & mask != 0 && separation(point, c.shape) <= 0.
+                })
+                .min_by_key(|c| c.layers & self.layer.bit() == 0)
+                .and_then(|c| c.net_id)
+        });
         let e = self.batch.as_mut().unwrap();
         let scope = &mut e.spec.scope;
         let busy = e
@@ -951,7 +1271,10 @@ impl DesktopApp {
             .is_some_and(|j| !j.status.lock().unwrap().finished);
         if let Some(pos) = response.hover_pos()
             && !busy
-            && matches!(e.target, Target::Net | Target::Area | Target::Connection)
+            && matches!(
+                e.target,
+                Target::Net | Target::Area | Target::Connection | Target::Component | Target::Room
+            )
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             if let Some(first) = e.first {
@@ -962,8 +1285,18 @@ impl DesktopApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            if response.clicked() {
-                if e.target == Target::Area {
+            if picked {
+                e.job = None;
+                e.focus = None;
+                *scope = Scope::default();
+                if e.target == Target::Component {
+                    scope.components = component.into_iter().collect();
+                } else if e.target == Target::Room {
+                    let rooms = &s.pcb.board.placement.rooms;
+                    scope.room = room_pick::hit(rooms, v, pos).map(|(i, _)| rooms[i].name.clone());
+                } else if let Some(id) = net {
+                    scope.nets = vec![id];
+                } else if e.target == Target::Area {
                     let q = v.native(pos, self.grid);
                     if let Some(a) = e.first.take() {
                         if a.x != q.x && a.y != q.y {
@@ -999,6 +1332,54 @@ impl DesktopApp {
                     }
                     e.job = None;
                 }
+            }
+        }
+        if !scope.nets.is_empty()
+            || !scope.components.is_empty()
+            || scope.room.is_some()
+            || !scope.classes.is_empty()
+        {
+            let connection = scope.connection.and_then(|ids| {
+                let n = s.pcb.nets.iter().find(|n| scope.nets.contains(&n.id))?;
+                Graph::build(s, n)
+                    .connections
+                    .into_iter()
+                    .find(|c| [c.start.id, c.end.id] == ids)
+                    .map(|c| (c.start.position, c.end.position))
+            });
+            for &(net, a, b) in &self.ratsnest {
+                if scope.nets.contains(&net)
+                    && (scope.connection.is_none() || connection == Some((a, b)))
+                    || s.pcb
+                        .board
+                        .routing
+                        .classes
+                        .iter()
+                        .any(|c| scope.classes.contains(&c.name) && c.nets.contains(&net))
+                {
+                    p.line_segment([v.screen(a), v.screen(b)], Stroke::new(2., Color32::YELLOW));
+                }
+            }
+            for c in s
+                .pcb
+                .components
+                .iter()
+                .filter(|c| scope.components.contains(&c.id))
+            {
+                p.circle_stroke(v.screen(c.position), 12., Stroke::new(2., Color32::YELLOW));
+            }
+            if let Some(room) = s
+                .pcb
+                .board
+                .placement
+                .rooms
+                .iter()
+                .find(|r| Some(&r.name) == scope.room.as_ref())
+            {
+                p.add(egui::Shape::closed_line(
+                    room.outline.iter().map(|&q| v.screen(q)).collect(),
+                    Stroke::new(2., Color32::YELLOW),
+                ));
             }
         }
         if scope.area.len() == 4 {
@@ -1077,7 +1458,11 @@ impl DesktopApp {
                     (h.diameter as f32 * v.camera.scale / NATIVE_PER_MM / 2.).max(3.),
                     Color32::LIGHT_GRAY,
                 );
-                p.circle_filled(q, 2., Color32::BLACK);
+                p.circle_filled(
+                    q,
+                    (h.drill as f32 * v.camera.scale / NATIVE_PER_MM / 2.).max(1.),
+                    Color32::BLACK,
+                );
             }
         }
         true

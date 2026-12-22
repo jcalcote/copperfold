@@ -538,7 +538,7 @@ pub(super) fn compare(
         let wins = if req.analysis_only {
             key(&sample) < key(&out.trials[out.selected])
         } else {
-            better(&trial, &best, req.strategy)
+            better(&trial, &best, req)
         };
         out.trials.push(sample);
         if wins && trial.requested == best.requested {

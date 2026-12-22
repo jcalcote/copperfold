@@ -146,9 +146,17 @@ fn tune(s: &mut ProjectState, first: usize, live: &mut impl FnMut() -> bool) {
     }
 }
 
+fn orthogonal(tracks: &[Track]) -> bool {
+    tracks.iter().all(|t| {
+        t.vertices
+            .windows(2)
+            .all(|w| w[0].x == w[1].x || w[0].y == w[1].y)
+    })
+}
 fn matched(
     s: &ProjectState,
     group: &[&Item],
+    mut active: impl FnMut(&Item),
     req: &Request,
     live: &mut impl FnMut() -> bool,
 ) -> Result<Vec<Proposal>, String> {
@@ -158,6 +166,7 @@ fn matched(
         let Some((_, ends)) = endpoints(&stage, t)? else {
             continue;
         };
+        active(t);
         let p = maze::Map::new(&stage, t.net, &t.layers, req).search(ends, 0, req, live)?;
         let first = stage.pcb.tracks.len();
         trial::install(&mut stage, p.clone()).map_err(|e| e.to_string())?;
@@ -167,6 +176,9 @@ fn matched(
         paths.push((first, p));
     }
     tune(&mut stage, s.pcb.tracks.len(), live);
+    if req.orthogonal() && !orthogonal(&stage.pcb.tracks[s.pcb.tracks.len()..]) {
+        return Err("Tuning needs diagonals".into());
+    }
     // A temporary skew is safe only inside the private staging copy. Even
     // pre-existing mismatches must be resolved for a completed timing group.
     for (row, path) in signals::timing::reports(&stage)
@@ -192,6 +204,7 @@ fn matched(
 
 #[derive(Default)]
 pub(super) struct Prefix {
+    pub joined: HashSet<usize>,
     pub paths: Vec<Proposal>,
     pub pairs: usize,
     pub timed: usize,
@@ -201,8 +214,20 @@ pub(super) fn prepare(
     tasks: &mut [Item],
     req: &Request,
     live: &mut impl FnMut() -> bool,
+    publish: &mut impl FnMut(Update),
 ) -> Prefix {
     let mut out = Prefix::default();
+    let total = tasks.len();
+    let mut progress = |net: String, completed| {
+        publish(Update {
+            requested: total,
+            pass: 1,
+            total,
+            done: completed,
+            completed,
+            net,
+        })
+    };
     for pair in s.pcb.board.signals.pairs.clone() {
         if !live() {
             return out;
@@ -216,16 +241,26 @@ pub(super) fn prepare(
         if selected.len() != 2 || selected[0].net == selected[1].net {
             continue;
         }
+        progress(
+            format!("Pair · {} / {}", selected[0].name, selected[1].name),
+            out.joined.len(),
+        );
         let mut reason = "Pair requires a common enabled layer".to_string();
         for &layer in &selected[0].layers {
             if !selected[1].layers.contains(&layer) {
                 continue;
             }
             match coupled(s, &pair, layer, live) {
+                Ok((next, _))
+                    if req.orthogonal() && !orthogonal(&next.pcb.tracks[s.pcb.tracks.len()..]) =>
+                {
+                    reason = "Coupled route needs diagonals".into();
+                }
                 Ok((next, paths)) => {
                     *s = next;
                     out.paths.extend(paths);
                     out.pairs += 1;
+                    out.record(s, tasks);
                     reason = "Paired".into();
                     break;
                 }
@@ -258,7 +293,14 @@ pub(super) fn prepare(
             continue;
         }
         let mut next = s.clone();
-        let result = matched(s, &group, req, live).and_then(|paths| {
+        let result = matched(
+            s,
+            &group,
+            |t| progress(format!("Timing · {}", t.name), out.joined.len()),
+            req,
+            live,
+        )
+        .and_then(|paths| {
             if !live() {
                 return Err("Stopped".into());
             }
@@ -269,11 +311,19 @@ pub(super) fn prepare(
             out.timed += paths.len();
             out.paths.extend(paths);
             *s = next;
+            out.record(s, tasks);
         }
     }
     out
 }
 impl Prefix {
+    fn record(&mut self, s: &ProjectState, tasks: &[Item]) {
+        self.joined = global::connectivity(s, tasks)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, joined)| joined.then_some(i))
+            .collect();
+    }
     pub fn finish(self, original: &ProjectState, stage: &ProjectState, r: &mut Review) {
         r.pairs = self.pairs;
         r.timed = self.timed;

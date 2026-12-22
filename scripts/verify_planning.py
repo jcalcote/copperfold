@@ -88,6 +88,8 @@ def verify(root, batch=False, strategy="default", swaps=False):
                 options = dict(layers=["top_copper", "bottom_copper"], passes=1, max_nodes=50000)
                 denied = run(batch=dict(options, max_vias=0))["batch"]
                 assert denied["completed"] == 0 and len(denied["remaining"]) == 2
+                short = run(batch=dict(options, max_vias=1))["batch"]
+                assert not short["completed"] and not short["tracks"] and not short["vias"]
                 options.update(strategy=strategy, passes=2 if strategy != "default" else 1)
                 if strategy == "globally_optimized_main":
                     options.update(reverse_order=True, retries=[
@@ -116,9 +118,15 @@ def verify(root, batch=False, strategy="default", swaps=False):
                 edit = call("routing_apply_batch", **apply)
                 stale = request("tools/call", dict(name="eda.routing_apply_batch", arguments=apply))
                 assert stale["structuredContent"]["error_code"]
+                after = call("document_get", document_id=doc["id"])["result"]
+                # Replay may assign new UUIDs. Compare the full geometry and net assignments.
+                def geometry(items):
+                    return sorted(json.dumps({k: v for k, v in item.items() if k != "id"}, sort_keys=True)
+                                  for item in items)
+                for kind in ("tracks", "vias"):
+                    assert geometry(after[kind]) == geometry(board[kind] + result[kind]), kind
                 if strategy == "globally_optimized_main":
                     assert len(result["placement"]["moves"]) == 1
-                    after = call("document_get", document_id=doc["id"])["result"]
                     assert after["components"][0]["position"] != board["components"][0]["position"]
                 assert not run()["report"]["findings"]
                 dest = root / "batch"
@@ -134,6 +142,20 @@ def verify(root, batch=False, strategy="default", swaps=False):
                 return
 
             tools = {t["name"]: t["inputSchema"] for t in request("tools/list", {})["tools"]}
+            job_fields = tools["eda.routing_start"]["properties"]["spec"]["properties"]
+            batch_fields = job_fields["batch"]["properties"]
+            assert batch_fields["scope"]["properties"]["classes"]["items"]["type"] == "string"
+            assert batch_fields["layers"].get("minItems", 0) == 0
+            for flag in ("strict_orthogonal", "via_miser"):
+                assert batch_fields[flag]["type"] == "boolean"
+            assert batch_fields["description"]["type"] == "string"
+            # A malformed subset must never be interpreted as a whole-board request.
+            invalid = [[], {"scope": []}, {"scope": {"nets": []}}]
+            invalid.extend({"scope": {key: None}} for key in ("class", "layer", "connection", "room"))
+            for bad_batch in invalid:
+                response = request("tools/call", dict(name="eda.routing_start",
+                                   arguments={"spec": {"batch": bad_batch}}))
+                assert response.get("isError") or response["structuredContent"].get("error_code"), response
             props = tools["eda.routing_apply"]["properties"]["spec"]["properties"]
             assert props["legs"]["minItems"] == 1
             assert props["legs"]["items"]["properties"]["vertices"]["items"]["type"] == "object"

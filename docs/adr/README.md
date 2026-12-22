@@ -146,3 +146,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0141](0141-room-ownership.md) | Separate PCB room geometry, membership locks and routing ownership. |
 | [0142](0142-pour-policy.md) | Keep legacy pour behavior and distinguish via center measurements from shield edge gaps. |
 | [0143](0143-routing-intent.md) | Persist terminal roles and bind routing reviews to transient inputs. |
+| [0144](0144-batch-review.md) | Compare reviewed geometry and ownership with replay before committing a batch. |

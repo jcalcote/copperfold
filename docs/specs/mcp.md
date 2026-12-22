@@ -183,7 +183,7 @@ See [routing planning](routing-planning.md#mcp) for the revision-bound analysis,
 
 [Guided routing](guided-routing.md#mcp) uses the same job controls and a separate atomic application command for selected connections.
 
-[Placement comparison](batch-routing.md#placement-over-mcp) supports explicit groups, proximity limits and placement-only or joint acceptance. [Batch routing](batch-routing.md#mcp) accepts a batch request on routing_start and exposes pause, resume, stop and reviewed application by job ID. The [electrical strategy fields](batch-routing.md#mcp) support congestion-only analysis, custom retries and per-job ratings.
+[Placement comparison](batch-routing.md#placement-over-mcp) supports explicit groups, proximity limits and placement-only or joint acceptance. [Batch routing](batch-routing.md#mcp) accepts a batch request on routing_start and exposes pause, resume, stop and reviewed application by job ID. As of 2026-12-22, `batch.scope.classes` accepts multiple net classes. A batch can combine `strict_orthogonal` and `via_miser` with Global. [Replay](../adr/0144-batch-review.md) checks the reviewed geometry before committing. The [electrical strategy fields](batch-routing.md#mcp) support congestion-only analysis, custom retries and per-job ratings.
 
 ### Named jobs and output folders · 2026-12-20
 

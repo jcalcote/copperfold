@@ -624,12 +624,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a fresh [six-lane fixture](../benchmarks/batch-routing.md), the preview completed six of six connections with 390.40 mm of copper, 64 bends and no vias. After application and Save All, attached MCP reported no DRC findings. A fresh session reopened identical PCB data and returned no findings.
 - **Interaction.** Used Route → Auto Route → All…, deselected the two inner layers and Bottom, left the 500 µm grid, 25000 states and two passes unchanged, clicked Route All in Scope, inspected colored paths and counts, then used Apply reviewed routes. Other scope pickers, context entries and alternate shortcuts remain unverified. See [scope differences](batch-routing.md). No live Altium comparison.
 
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Six lanes in 390.40 mm, 64 bends and no vias. Fresh reopen identical to attached PCB, zero findings. Net classes selected four, named placement groups six.
+- **Interaction.** Route → Auto Route → All, continue after preflight, Top only, Apply and Save All. Enter on pad, airwire and room. Component and Room Actions. Between Selected Components, Net Class and Component Class. Area cancellation.
+
 ### W08-51
 
 **Stop and review partial routing** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
 
 - **Design result.** On another six-lane copy, MCP still counted six opens after stopping. Applying the two completed routes left four opens. One Ctrl+Z restored six.
 - **Interaction.** Used Route → Auto Route → All…, Pause at two of six, Resume and Stop. Inspected the retained preview and reasons for incomplete connections, clicked Apply partial result and used Undo. Stop may interrupt a search before a pass ends. Desktop Reset, Escape, Cancel and alternate entries remain unverified.
+
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Two completed routes remained speculative until Apply. D4 and D5 joined, four unrelated opens. Undo restored six.
+- **Interaction.** Pause at 33%, checked menu Resume, used menu Stop and Apply partial results. Compared active session before and after. Stdio pause, resume, stop, cancellation and stale replay.
 
 ### W08-52
 
@@ -638,12 +648,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** The surface-pad barrier blocked routing with zero vias. With two vias allowed per connection, both connections completed with four through vias and no DRC findings. Gerbonara independently located four NC drill hits meeting tracks on both copper layers. Engine tests also exercised area filtering, priority, protection, insufficient via budget and exhausted retries.
 - **Interaction.** Used MCP start, status and reviewed batch application in scripts/verify_planning.py. Replay with a stale revision was rejected. Desktop via budget controls and other platforms remain unverified.
 
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Barrier remained open with zero or one via allowed per path. Four drills met both films at budget two. KiCad VCC 1 mm bridge reopened clean with original tracks, arc and blind via.
+- **Interaction.** Stdio preview, inspect, apply, undo, redo and reopen. Independent Gerber and drill readback. Native platform differences unverified.
+
 ### W08-53
 
 **Globally Optimized Main** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs routing strategies](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
 
 - **Design result.** On a disposable six-lane board, Top alone connected six of six in one pass, previewing 345.84 mm, 60 bends, no vias and six optimized paths. DRC after Apply and Save All was clear. Ctrl+Z restored six opens, Ctrl+Y cleared them, and a fresh project owner reopened the saved board with no findings. See the [release comparison](../benchmarks/batch-routing.md#global-strategy-comparison).
 - **Interaction.** Double-clicked PCB1.edapcb, used Route → Auto Route → All… → Strategy → Globally Optimized Main, disabled both inner layers and Bottom under Signal layers, left two passes and cleanup enabled, clicked Route All in Scope and reviewed counts before Apply reviewed routes. Other scopes, context entries, alternate shortcuts, escape during optimization, other platforms and a live Altium comparison remain unverified.
+
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Global completed six in 345.84 mm with 60 bends. Strict orthogonal and via preference together completed six in 438 mm using Top alone without diagonals.
+- **Interaction.** Stdio control compared Default, Orthogonal, Via Miser, Global and combined options. See V15 for desktop observations.
 
 ### W08-54
 
@@ -652,6 +672,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Engine tests verified priority and a successful forced displacement, rollback of an impossible displacement, retention of an earlier generated route after a subsequent batch and Undo, stop before negotiation, 2–6 lane density samples and cleanup enabled versus disabled. Unit tests checked historical and layer-local costs, crowd-dependent spacing, blocked miters and removal of two unnecessary vias while retaining locked tracks.
 - **Interaction.** scripts/verify_planning.py used MCP to preview and apply the two-connection surface-pad barrier with each strategy (Default and Globally Optimized Main). It checked global analysis counters, stale replay rejection, clean DRC and four plated drill hits coinciding with traces on both layers via Gerbonara. The desktop exposes combined cleanup and a review step. Separate Altium pass editing remains open. The forced displacement and stop cases were exercised through the engine only.
 
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Seven displaced owners were recovered alongside the eighth incoming connection. Attempt with nine restored the prior eight. Matched the reviewed conductors after replay.
+- **Interaction.** Independent engine exercises and MCP job controls. Forced displacement and depth boundary exercised in tests only.
+
 ### W08-55
 
 **Electrical groups in Auto Route** · Linux, 2026-12-17. [Altium differential routing](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/interactively-routing-differential-pairs), [matching](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning) and [reference planes](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design).
@@ -659,12 +684,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** The generated pair joined and undid both lanes together. A missing or out-of-scope mate could not commit. Both timed lanes reached 42 mm within tolerance, respected profile width and failed closed with the reference missing. A rating below load failed validation. A zero via rating blocked the barrier. A sufficient rating permitted two vias. See [electrical benchmark scope](../benchmarks/batch-routing.md#electrical-and-recovery-suite).
 - **Interaction.** Tested these board results via the shared engine. The desktop All command and the Power ratings section were opened on an isolated X11 fixture. Entering ratings, paired and timed scope selection through the GUI, other entry points and other platforms remain unverified. The rating fields are Copperfold inputs. No licensed comparison.
 
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Timed lanes reached 42.001 mm each. Checked restricted pair, already-routed mate, power and drill limits, via count and clipped reference edge.
+- **Interaction.** Engine fault and control fixtures. Electrical strategy checks do not establish automatic signal integrity analysis.
+
 ### W08-56
 
 **Strategy editing and congestion analysis** · Linux X11 (Xvfb), 2026-12-17. [Altium Situs strategies](https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter).
 
 - **Design result.** On a fresh six-lane copy, Analyze showed 24 pressure cells without adding tracks. Routing connected six of six with 345.84 mm and 60 bends. Apply reviewed routes and Save All produced a clean DRC, confirmed on reopen. In a second process the saved strategy loaded with the retry intact. Updating it reordered the saved retries and retained the explicit width only on the selected pass. The preference file contained no selected nets, layers or power ratings. MCP analysis returned zero proposals. The custom retry test recovered a blocked channel after an earlier attempt without displacement.
 - **Interaction.** Used Route → Auto Route → All… → Globally Optimized Main → Strategy Editor, typed a name, added a retry, saved, chose Top alone and clicked Analyze. Clicking an open row highlighted the direct line and endpoints over the heat map. Used Route All in Scope, inspected counts and applied. Exercised Load, Unspecified width, Via Miser, Up and Update strategy after restart. Delete, context menus, shortcuts, other platforms and live Altium comparison remain unverified. [Differences and limits](batch-routing.md#strategy-editor-and-diagnosis).
+
+**V15 · Linux X11 · 2026-12-22** · [Public references](retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md) · [DC-243–244](../plans/deferred-capabilities.md)
+
+- **Design result.** Analysis estimated 24 pressure cells without materializing routes. Seven retry entries accepted and eight rejected.
+- **Interaction.** See V15 account of strategy editing, evidence and unverified paths.
 
 ### W08-57
 

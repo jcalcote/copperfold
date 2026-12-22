@@ -566,6 +566,9 @@ impl DesktopApp {
                         )
                         .clicked();
                 }
+                if !e.all {
+                    batch = ui.button("Edit routing strategy…").clicked();
+                }
                 rules = ui.button("Routing rules…").clicked();
                 close = ui.button("Close").clicked();
                 ui.small("Recheck discards the trial. Closing leaves copper untouched.");
@@ -577,7 +580,7 @@ impl DesktopApp {
                 self.status = "Reviewed route applied · Ctrl+Z to undo".into()
             }
         } else if batch {
-            self.batch_all()
+            self.batch_all(!e.all)
         } else if let Some((f, rule)) = goto {
             if !rule {
                 self.locate_finding(super::diagnostics::Check::Drc, &f, None)

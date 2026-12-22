@@ -989,6 +989,10 @@ impl DesktopApp {
                     self.align_menu(ui);
                     if let Some(id) = self.polygons.component_context {
                         ui.menu_button("Component Actions", |ui| {
+                            if ui.button("Auto Route Component").clicked() {
+                                self.batch_component(id);
+                                ui.close();
+                            }
                             if let Some(c) = s.pcb.components.iter().find(|c| c.id == id) {
                                 for (label, drag) in
                                     [("Move Component", false), ("Drag Component", true)]

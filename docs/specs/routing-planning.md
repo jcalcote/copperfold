@@ -35,7 +35,7 @@ In **Routing Topology**, select a net, select the From node and assign Source, L
 
 ## MCP
 
-- Start with `eda.routing_start` and `{"spec":{}}`. Optional `scope` uses `nets`, `class`, `layer`, `components`, `between`, `connection` (two terminal IDs), `room`, `area` (native points) and `guided`.
+- Start with `eda.routing_start` and `{"spec":{}}`. Optional `scope` uses `nets`, `class`, `classes` (union of named net classes), `layer`, `components`, `between`, `connection` (two terminal IDs), `room`, `area` (native points) and `guided`.
 - Poll `eda.routing_status` or request `eda.routing_cancel` with `job_id`. One active job per MCP connection. Inspect revision, finished, error, report, screens and trial. A new job supersedes the previous completed ID.
 - Supply up to 64 `alternatives` for individual preliminary results and one optional `proposal` for complete review. Each has `net_id`, `width`, `width_unit`, [legs](mcp.md#route-legs), optional `replace` IDs and its own `guided` flag. Guided proposals cannot insert vias. Scope and proposal are independent.
 - Pass the reviewed proposal as `spec` to `eda.routing_apply` with `expected_revision`. Apply always validates, even without a prior job. Once a trial or guided review starts in this connection, apply only the latest successful review with identical inputs and revision. After supersession or cancellation start a fresh review. Use `eda.routing_set_plan` to replace only planning intent. The full physical policy setter replaces planning too. Preserve desired fields from document_get. Generated ownership and import notes are engine-owned.

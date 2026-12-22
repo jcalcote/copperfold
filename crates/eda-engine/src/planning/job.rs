@@ -13,6 +13,7 @@ pub struct Scope {
     pub nets: Vec<Id>,
     pub layer: Option<Layer>,
     pub class: Option<String>,
+    pub classes: Vec<String>,
     pub components: Vec<Id>,
     pub between: bool,
     pub room: Option<String>,
@@ -52,6 +53,96 @@ pub struct Report {
     pub rows: Vec<Row>,
     pub findings: Vec<Finding>,
 }
+
+struct Selection<'a> {
+    region: Vec<geometry::P>,
+    classes: Vec<&'a eda_model::routing::NetClass>,
+}
+impl Scope {
+    /// Reject missing references before replacing a client's current routing job.
+    pub fn validate_references(&self, s: &ProjectState) -> Result<(), String> {
+        self.resolve(s)?;
+        if let Some([a, b]) = self.connection {
+            let shapes = graph::shapes(s);
+            let found = s
+                .pcb
+                .nets
+                .iter()
+                .filter(|n| self.nets.is_empty() || self.nets.contains(&n.id))
+                .filter(|n| {
+                    shapes
+                        .iter()
+                        .any(|shape| shape.object_id == a && shape.net_id == Some(n.id))
+                })
+                .any(|n| {
+                    Graph::from_shapes(s, n, &shapes)
+                        .connections
+                        .iter()
+                        .any(|c| [[a, b], [b, a]].contains(&[c.start.id, c.end.id]))
+                });
+            if !found {
+                return Err("Unknown or obsolete connection".into());
+            }
+        }
+        Ok(())
+    }
+    fn resolve<'a>(&self, s: &'a ProjectState) -> Result<Selection<'a>, String> {
+        let scope = self;
+        let p = &s.pcb;
+        let b = &p.board;
+        let mut area = scope.area.as_slice();
+        if let Some(name) = &scope.room {
+            if !area.is_empty() {
+                return Err("Choose room or area".into());
+            }
+            area = &b
+                .placement
+                .rooms
+                .iter()
+                .find(|r| r.name == *name)
+                .ok_or("Unknown room")?
+                .outline;
+        }
+        if !area.is_empty() && !crate::board_shape::valid_outline(area) {
+            return Err("Invalid area".into());
+        }
+        let region: Vec<_> = area.iter().copied().map(geometry::P::from).collect();
+        if scope.between && scope.components.len() < 2 {
+            return Err("Select at least two components".into());
+        }
+        let classes = scope
+            .class
+            .iter()
+            .chain(&scope.classes)
+            .map(|name| {
+                b.routing
+                    .classes
+                    .iter()
+                    .find(|c| &c.name == name)
+                    .ok_or("Unknown class")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if classes.iter().any(|c| c.nets.is_empty()) {
+            return Err("Choose a nonempty net class".into());
+        }
+        if scope
+            .nets
+            .iter()
+            .any(|id| !p.nets.iter().any(|n| n.id == *id))
+            || scope
+                .components
+                .iter()
+                .any(|id| !p.components.iter().any(|n| n.id == *id))
+        {
+            return Err("Unknown net or component".into());
+        }
+        if scope.layer.is_some_and(|l| !b.signal(l)) {
+            return Err("Select a signal layer".into());
+        }
+
+        Ok(Selection { region, classes })
+    }
+}
 pub(super) fn scan(
     s: &ProjectState,
     scope: &Scope,
@@ -60,48 +151,7 @@ pub(super) fn scan(
     let p = &s.pcb;
     let b = &p.board;
     b.routing.validate(p)?;
-    let mut area = scope.area.as_slice();
-    if let Some(name) = &scope.room {
-        if !area.is_empty() {
-            return Err("Choose room or area".into());
-        }
-        area = &b
-            .placement
-            .rooms
-            .iter()
-            .find(|r| r.name == *name)
-            .ok_or("Unknown room")?
-            .outline;
-    }
-    if !area.is_empty() && !crate::board_shape::valid_outline(area) {
-        return Err("Invalid area".into());
-    }
-    let region: Vec<_> = area.iter().copied().map(geometry::P::from).collect();
-    let class = scope
-        .class
-        .as_ref()
-        .map(|name| {
-            b.routing
-                .classes
-                .iter()
-                .find(|c| &c.name == name)
-                .ok_or("Unknown class")
-        })
-        .transpose()?;
-    if scope
-        .nets
-        .iter()
-        .any(|id| !p.nets.iter().any(|n| n.id == *id))
-        || scope
-            .components
-            .iter()
-            .any(|id| !p.components.iter().any(|n| n.id == *id))
-    {
-        return Err("Unknown net or component".into());
-    }
-    if scope.layer.is_some_and(|l| !b.signal(l)) {
-        return Err("Select a signal layer".into());
-    }
+    let Selection { region, classes } = scope.resolve(s)?;
     let base = checks::constraints(s);
     let spans: std::collections::BTreeSet<_> = std::iter::once(3)
         .chain(b.stack.iter().flat_map(|row| {
@@ -120,7 +170,7 @@ pub(super) fn scan(
             return Err("Cancelled".into());
         }
         if !scope.nets.is_empty() && !scope.nets.contains(&n.id)
-            || class.is_some_and(|c| !c.nets.contains(&n.id))
+            || !classes.is_empty() && !classes.iter().any(|c| c.nets.contains(&n.id))
         {
             continue;
         }
@@ -173,10 +223,17 @@ pub(super) fn scan(
                 b.terminals(m)
             })
             .collect();
-        let component = |id| {
-            p.pads
-                .iter()
-                .any(|a| a.id == id && scope.components.contains(&a.component_id))
+        let component = |end: super::Terminal| {
+            // A visible airwire can start at a fanout or route stub. Follow
+            // that copper to its component, but stop at a literal pad.
+            graph.terminals.iter().any(|t| {
+                t.pad
+                    && t.group == end.group
+                    && (!end.pad || t.id == end.id)
+                    && p.pads
+                        .iter()
+                        .any(|a| a.id == t.id && scope.components.contains(&a.component_id))
+            })
         };
         let mut selected = vec![];
         let mut blocked = false;
@@ -190,9 +247,9 @@ pub(super) fn scan(
             }
             if !scope.components.is_empty()
                 && if scope.between {
-                    !component(a.id) || !component(d.id)
+                    !component(a) || !component(d)
                 } else {
-                    !component(a.id) && !component(d.id)
+                    !component(a) && !component(d)
                 }
             {
                 continue;
@@ -393,12 +450,27 @@ impl Job {
                 )
             }))
             .unwrap_or_else(|_| Err("Batch routing worker failed".into()));
+            // A pause may arrive while the last path or repour is being checked.
             let mut out = shared.lock().unwrap();
+            while out.paused && !discard.load(Ordering::Relaxed) && !halt.load(Ordering::Relaxed) {
+                drop(out);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                out = shared.lock().unwrap();
+            }
             if discard.load(Ordering::Relaxed) {
                 out.error = Some("Cancelled".into())
             } else {
                 match result {
-                    Ok(b) => {
+                    Ok(mut b) => {
+                        b.stopped |= halt.load(Ordering::Relaxed);
+                        if let Some(update) = &mut out.routing {
+                            update.requested = b.requested;
+                            update.completed = b.completed;
+                            update.net.clear();
+                            if !b.stopped {
+                                update.done = update.total;
+                            }
+                        }
                         if !b.stopped {
                             out.done = b.requested;
                         }
@@ -420,7 +492,11 @@ impl Job {
     }
     pub fn pause(&self, paused: bool) {
         let mut p = self.status.lock().unwrap();
-        if p.routing.is_some() && !p.finished {
+        if p.routing.is_some()
+            && !p.finished
+            && !self.cancel.load(Ordering::Relaxed)
+            && !self.stop.load(Ordering::Relaxed)
+        {
             p.paused = paused;
         }
     }
@@ -600,6 +676,7 @@ impl Job {
     pub fn cancel(&self) {
         self.request_cancel();
         let mut state = self.status.lock().unwrap();
+        state.paused = false;
         state.error = Some("Cancelled".into());
         state.guided = None;
         state.trial = None;

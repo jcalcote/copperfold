@@ -52,6 +52,9 @@ pub struct Request {
     pub placement: Option<Intent>,
     pub propagate: bool,
     pub strategy: Strategy,
+    pub description: String,
+    pub strict_orthogonal: bool,
+    pub via_miser: bool,
     pub layers: Vec<Layer>,
     pub grid_um: u32,
     pub max_nodes: usize,
@@ -63,6 +66,43 @@ pub struct Request {
     pub analysis_only: bool,
     pub power: Vec<Power>,
 }
+impl Request {
+    pub fn validate_strategy(&self) -> Result<(), String> {
+        let req = self;
+        if self.description.chars().count() > 256
+            || (self.propagate || self.placement.is_some())
+                && self.strategy != Strategy::GloballyOptimizedMain
+        {
+            return Err("Check description and global routing settings".into());
+        }
+        if req.retries.len() > 7
+            || req.retries.iter().any(|v| {
+                v.fallback_um.is_some_and(|w| !(1..=100000).contains(&w))
+                    || !(50..=2000).contains(&v.grid_um)
+                    || !(1..=250000).contains(&v.max_nodes)
+            })
+            || (!req.retries.is_empty() || req.analysis_only)
+                && req.strategy != Strategy::GloballyOptimizedMain
+        {
+            return Err("Use up to seven valid retry passes with Globally Optimized Main".into());
+        }
+        if !(50..=2000).contains(&req.grid_um)
+            || !(1..=8).contains(&req.passes)
+            || !(1..=250000).contains(&req.max_nodes)
+            || req.max_vias > 8
+        {
+            return Err("Check batch scope, signal layers and search limits".into());
+        }
+
+        Ok(())
+    }
+    fn orthogonal(&self) -> bool {
+        self.strict_orthogonal || self.strategy == Strategy::Orthogonal
+    }
+    fn avoid_vias(&self) -> bool {
+        self.via_miser || self.strategy == Strategy::ViaMiser
+    }
+}
 impl Default for Request {
     fn default() -> Self {
         Self {
@@ -70,6 +110,9 @@ impl Default for Request {
             placement: None,
             propagate: false,
             strategy: Strategy::Default,
+            description: String::new(),
+            strict_orthogonal: false,
+            via_miser: false,
             layers: vec![],
             grid_um: 500,
             max_nodes: 25000,
@@ -99,6 +142,8 @@ pub struct Item {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Review {
+    #[serde(skip)]
+    accepted: Option<Reviewed>,
     pub placement: Option<Comparison>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub optimization: Option<Metrics>,
@@ -120,6 +165,7 @@ pub struct Review {
 }
 #[derive(Default, Debug, Serialize)]
 pub struct Update {
+    pub requested: usize,
     pub pass: usize,
     pub done: usize,
     pub total: usize,
@@ -231,8 +277,11 @@ fn check_findings(
     shapes: &[crate::geometry::Copper],
     affected: &HashSet<Id>,
 ) -> Result<(), String> {
+    // A previous finding can account for only one current occurrence.
+    let mut unmatched: Vec<_> = baseline.iter().collect();
     for f in new {
-        if baseline.contains(f) {
+        if let Some(i) = unmatched.iter().position(|&prior| prior == f) {
+            unmatched.swap_remove(i);
             continue;
         }
         if f.rule_id == "DRC_UNROUTED"
@@ -341,52 +390,172 @@ fn summarize(
         }
     }
 }
-fn better(a: &Review, b: &Review, strategy: Strategy) -> bool {
+fn better(a: &Review, b: &Review, req: &Request) -> bool {
     let key = |r: &Review| {
         (
             r.remaining.len(),
-            if strategy == Strategy::ViaMiser {
-                r.vias.len()
-            } else {
-                0
-            },
+            if req.avoid_vias() { r.vias.len() } else { 0 },
             (r.length_mm * 1000.) as u64 + r.vias.len() as u64 * 5000 + r.bends as u64 * 250,
         )
     };
     key(a) < key(b)
 }
+
+/// Snapshot of the exact copper displayed to the operator. The checksum
+/// catches inconsistent edits in trusted local transport, including trimming
+/// both proposals and rendered geometry. It does not authenticate the sender.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reviewed {
+    board: Id,
+    revision: u64,
+    moves: Vec<Move>,
+    proposals: Vec<Proposal>,
+    tracks: Vec<Track>,
+    vias: Vec<Via>,
+    checksum: [u8; 32],
+}
+impl Reviewed {
+    fn digest(&self) -> Result<[u8; 32], serde_json::Error> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                self.board,
+                self.revision,
+                &self.moves,
+                &self.proposals,
+                &self.tracks,
+                &self.vias,
+            ),
+        )?;
+        Ok(hash.finalize().into())
+    }
+}
 impl Review {
+    fn moves(&self) -> &[Move] {
+        self.placement.as_ref().map_or(&[], |c| c.moves.as_slice())
+    }
     pub fn command(&self) -> crate::Command {
-        if let Some(c) = &self.placement
-            && !c.moves.is_empty()
-        {
-            crate::Command::ApplyLayoutBatch {
-                moves: c.moves.clone(),
-                proposals: self.proposals.clone(),
-            }
+        let review = self
+            .accepted
+            .as_ref()
+            .filter(|r| {
+                r.moves == self.moves()
+                    && r.proposals == self.proposals
+                    && r.tracks == self.tracks
+                    && r.vias == self.vias
+            })
+            .cloned()
+            .map(Box::new);
+        if !self.moves().is_empty() {
+            crate::Command::ApplyLayoutBatch { review }
         } else {
-            crate::Command::ApplyRouteBatch {
-                proposals: self.proposals.clone(),
-            }
+            crate::Command::ApplyRouteBatch { review }
         }
     }
 }
-pub(crate) use layout::apply as apply_layout;
+
+pub(crate) fn commit(
+    s: &mut ProjectState,
+    reviewed: Option<Box<Reviewed>>,
+    layout: bool,
+) -> Result<Vec<Id>, EngineError> {
+    let mismatch = || EngineError::Signal("Missing, stale or altered routing review".into());
+    let r = reviewed.ok_or_else(mismatch)?;
+    if r.digest().map_err(|_| mismatch())? != r.checksum
+        || r.board != s.pcb.id
+        || r.revision != s.pcb.revision
+        || layout == r.moves.is_empty()
+    {
+        return Err(mismatch());
+    }
+    let tracks = s.pcb.tracks.len();
+    let vias = s.pcb.vias.len();
+    let ids = if layout {
+        layout::apply(s, r.moves, r.proposals)?
+    } else {
+        apply(s, r.proposals)?
+    };
+    // The engine allocates new object IDs on replay. All other fields,
+    // including actual drill, span and owner net, must match the preview.
+    if s.pcb.tracks.len() != tracks + r.tracks.len()
+        || s.pcb.vias.len() != vias + r.vias.len()
+        || s.pcb.tracks[tracks..]
+            .iter()
+            .zip(r.tracks)
+            .any(|(actual, mut expected)| {
+                expected.id = actual.id;
+                *actual != expected
+            })
+        || s.pcb.vias[vias..]
+            .iter()
+            .zip(r.vias)
+            .any(|(actual, mut expected)| {
+                expected.id = actual.id;
+                *actual != expected
+            })
+    {
+        return Err(mismatch());
+    }
+    Ok(ids)
+}
+
+/// Replay a diagnostic log on a detached copy for the batch probe example.
+pub fn diagnostic_snapshot(
+    s: &ProjectState,
+    moves: Vec<Move>,
+    proposals: Vec<Proposal>,
+) -> Result<ProjectState, EngineError> {
+    let mut next = s.clone();
+    if !moves.is_empty() {
+        layout::apply(&mut next, moves, proposals)?;
+    } else if !proposals.is_empty() {
+        apply(&mut next, proposals)?;
+    }
+    Ok(next)
+}
 pub fn review(
     s: &ProjectState,
     req: &Request,
     mut live: impl FnMut() -> bool,
     mut publish: impl FnMut(Update),
 ) -> Result<Review, String> {
-    if (req.propagate || req.placement.is_some()) && req.strategy != Strategy::GloballyOptimizedMain
-    {
-        return Err("Choose Globally Optimized Main for placement or propagation".into());
-    }
-    if let Some(intent) = &req.placement {
+    req.validate_strategy()?;
+    let mut result = if let Some(intent) = &req.placement {
         layout::compare(s, req, intent, &mut live, &mut publish)
     } else {
         run(s, req, &mut live, &mut publish)
+    }?;
+    if !result.moves().is_empty() || (!req.analysis_only && !result.proposals.is_empty()) {
+        for power in &req.power {
+            use eda_model::stack::native_um;
+            if result
+                .tracks
+                .iter()
+                .any(|t| t.net_id == power.net && t.width < native_um(power.width_um))
+                || result.vias.iter().any(|v| {
+                    v.net_id == power.net
+                        && (v.drill < native_um(power.min_drill_um) || power.via_ma < power.load_ma)
+                })
+            {
+                return Err("Installed route conflicts with power rating".into());
+            }
+        }
+        let mut accepted = Reviewed {
+            board: s.pcb.id,
+            revision: s.pcb.revision,
+            moves: result.moves().to_vec(),
+            proposals: result.proposals.clone(),
+            tracks: result.tracks.clone(),
+            vias: result.vias.clone(),
+            checksum: [0; 32],
+        };
+        accepted.checksum = accepted.digest().map_err(|e| e.to_string())?;
+        result.accepted = Some(accepted);
     }
+    Ok(result)
 }
 fn run(
     s: &ProjectState,
@@ -396,25 +565,8 @@ fn run(
 ) -> Result<Review, String> {
     let now = Instant::now();
     let b = &s.pcb.board;
-    if req.retries.len() > 7
-        || req.retries.iter().any(|v| {
-            v.fallback_um.is_some_and(|w| !(1..=100000).contains(&w))
-                || !(50..=2000).contains(&v.grid_um)
-                || !(1..=250000).contains(&v.max_nodes)
-        })
-        || (!req.retries.is_empty() || req.analysis_only)
-            && req.strategy != Strategy::GloballyOptimizedMain
-    {
-        return Err("Use up to seven valid retry passes with Globally Optimized Main".into());
-    }
-    if req.scope.guided
-        || !(50..=2000).contains(&req.grid_um)
-        || !(1..=8).contains(&req.passes)
-        || !(1..=250000).contains(&req.max_nodes)
-        || req.max_vias > 8
-        || req.layers.iter().any(|&l| !b.signal(l))
-    {
-        return Err("Check batch scope, signal layers and search limits".into());
+    if req.scope.guided || req.layers.iter().any(|&l| !b.signal(l)) {
+        return Err("Check batch scope and signal layers".into());
     }
     let mut power_ids = HashSet::new();
     for v in &req.power {
@@ -455,20 +607,36 @@ fn run(
             });
         }
     }
+    if tasks.is_empty() && req.scope != Scope::default() {
+        return Err("No open connections in the selected scope".into());
+    }
     let original = s;
     let mut stage = s.clone();
     let baseline = report.findings.len();
     let prefix = if req.analysis_only {
         Default::default()
     } else {
-        electrical::prepare(&mut stage, &mut tasks, req, &mut live)
+        electrical::prepare(&mut stage, &mut tasks, req, &mut live, &mut publish)
     };
     let s = &stage;
     if !prefix.paths.is_empty() {
         report.findings = crate::checks::drc(s)
     }
     let mut best = None;
-    let mut order: Vec<_> = (0..tasks.len()).collect();
+    let mut order: Vec<_> = (0..tasks.len())
+        .filter(|i| !prefix.joined.contains(i))
+        .collect();
+    let staged = tasks.len() - order.len();
+    if staged > 0 {
+        publish(Update {
+            pass: 1,
+            total: tasks.len(),
+            requested: tasks.len(),
+            done: staged,
+            completed: staged,
+            net: "Electrical groups validated".into(),
+        });
+    }
     order.sort_by_key(|&i| {
         let t = &tasks[i];
         let a = t.start.position;
@@ -521,12 +689,13 @@ fn run(
             ..Default::default()
         };
         let mut reasons = vec![None; tasks.len()];
-        let mut done = 0;
+        let mut done = staged;
         for (k, &i) in order.iter().enumerate() {
             let item = &tasks[i];
             publish(Update {
+                requested: tasks.len(),
                 pass: passes,
-                done: k,
+                done: staged + k,
                 total: tasks.len(),
                 completed: done,
                 net: item.name.clone(),
@@ -564,10 +733,7 @@ fn run(
             }
         }
         summarize(s, &state, &tasks, &reasons, &mut result);
-        if best
-            .as_ref()
-            .is_none_or(|r| better(&result, r, req.strategy))
-        {
+        if best.as_ref().is_none_or(|r| better(&result, r, req)) {
             best = Some(result)
         }
         if stopped || blocked.is_empty() || tasks.len() < 2 {
@@ -577,7 +743,7 @@ fn run(
     let mut r = best.unwrap();
     r.elapsed_ms = now.elapsed().as_millis();
     r.passes = passes;
-    r.stopped = stopped;
+    r.stopped = stopped || !live();
     r.import_notes = report.import_notes;
     r.baseline_findings = baseline;
     prefix.finish(original, s, &mut r);

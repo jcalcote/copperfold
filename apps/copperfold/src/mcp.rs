@@ -144,7 +144,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let uint = json!({"type":"integer","minimum":0});
         let layers = json!({"type":"array","items":layer});
         let pair = json!({"type":"array","items":id,"minItems":2,"maxItems":2});
-        let scope = json!({"type":"object","additionalProperties":false,"properties":{"layer":layer,"nets":ids,"components":ids,"between":flag,"connection":pair,"class":{"type":"string"},"room":{"type":"string"},"guided":flag,"area":{"type":"array","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}}});
+        let scope = json!({"type":"object","additionalProperties":false,"properties":{"layer":layer,"nets":ids,"components":ids,"between":flag,"connection":pair,"class":{"type":"string"},"classes":{"type":"array","items":{"type":"string"}},"room":{"type":"string"},"guided":flag,"area":{"type":"array","items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}}}});
         let intent = json!({"type":"object","additionalProperties":false,"properties":{"max_stub_um":{"type":["integer","null"],"minimum":0,"maximum":u32::MAX},"roles":{"type":"object","additionalProperties":{"enum":["source","load","terminator"]}},"order":ids,"branches":uint,"from_to":{"type":"array","items":pair},"priority":{"type":"integer","minimum":0,"maximum":100},"protect":flag,"allowed":layers,"topology":{"enum":["shortest","horizontal","vertical","star","daisy","mid_driven","balanced"]}}});
         let kind = json!({"enum":["any","track","via","pad"]});
         let plan = json!({"type":"object","additionalProperties":false,"properties":{"check_thermals":flag,"check_apertures":flag,"check_unassigned":flag,"min_angle_deg":{"type":["integer","null"],"minimum":1,"maximum":180},"max_plane_um":{"type":["integer","null"],"minimum":1},"nets":{"type":"object","additionalProperties":intent},"matrix":{"type":"array","items":{"type":"object","required":["gap_um"],"properties":{"first":kind,"second":kind,"room":{"type":["string","null"]},"layer":{"type":["string","null"]},"net":{"type":["string","null"]},"same_net":flag,"gap_um":uint}}},"directions":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"description":"[layer, undirected angle in degrees]","items":{"type":["integer","string"]}}},"costs":{"type":"object","properties":{"length":uint,"bend":uint,"via":uint,"wrong_way":uint,"congestion":uint,"timing":uint}},"escape":{"type":"object","properties":{"axial":flag,"first_bend_um":uint,"via_distance_um":uint,"no_via_under_smd":flag,"neck_below_um":uint,"max_neck_um":uint}}}});
@@ -159,7 +159,11 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         "guide":{"type":"array","maxItems":64,"items":point},"width_um":{"type":"integer","minimum":0,"maximum":100000}}});
         let retry = json!({"type":"object","additionalProperties":false,"required":["grid_um","max_nodes","reverse","displace","via_miser"],"properties":{"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"reverse":flag,"displace":flag,"via_miser":flag,"fallback_um":{"type":["integer","null"],"minimum":1,"maximum":100000}}});
         let power = json!({"type":"object","additionalProperties":false,"required":["net","load_ma","width_um","rated_ma","via_ma","min_drill_um"],"properties":{"net":{"type":"string","format":"uuid"},"load_ma":{"type":"integer","minimum":1},"width_um":{"type":"integer","minimum":1,"maximum":100000},"rated_ma":{"type":"integer","minimum":1},"via_ma":{"type":"integer","minimum":0},"min_drill_um":{"type":"integer","minimum":0,"maximum":100000}}});
-        let batch = json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"layers":layers,"strategy":{"enum":["default","via_miser","orthogonal","globally_optimized_main"]},"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"max_vias":{"type":"integer","minimum":0,"maximum":8},"passes":{"type":"integer","minimum":1,"maximum":8},"cleanup":flag,"retries":{"type":"array","maxItems":7,"items":retry},"reverse_order":flag,"analysis_only":flag,"power":{"type":"array","items":power}}});
+        let mut scope = scope;
+        for key in ["nets", "classes", "components", "area"] {
+            scope["properties"][key]["minItems"] = json!(if key == "area" { 3 } else { 1 });
+        }
+        let batch = json!({"type":"object","additionalProperties":false,"properties":{"scope":scope,"layers":{"type":"array","items":layer,"description":"Omit or pass [] for all signal layers"},"strict_orthogonal":flag,"via_miser":flag,"description":{"type":"string","maxLength":256},"strategy":{"enum":["default","via_miser","orthogonal","globally_optimized_main"]},"grid_um":{"type":"integer","minimum":50,"maximum":2000},"max_nodes":{"type":"integer","minimum":1,"maximum":250000},"max_vias":{"type":"integer","minimum":0,"maximum":8},"passes":{"type":"integer","minimum":1,"maximum":8},"cleanup":flag,"retries":{"type":"array","maxItems":7,"items":retry},"reverse_order":flag,"analysis_only":flag,"power":{"type":"array","items":power}}});
         let value = match tool {
             "eda.routing_apply_guided" => guided,
             "eda.routing_set_plan" => plan,
@@ -1065,6 +1069,73 @@ fn response_result(response: Response) -> CallToolResult {
     }
 }
 
+// Serde can decode positional arrays as structs and null as an omitted
+// Option. Neither is a valid way to request a routing scope over MCP.
+fn routing_input(raw: &Value) -> Result<(), String> {
+    for path in [
+        "",
+        "/batch",
+        "/scope",
+        "/batch/scope",
+        "/guided",
+        "/proposal",
+    ] {
+        if raw.pointer(path).is_some_and(|v| !v.is_object()) {
+            return Err(format!("Expected an object at spec{path}"));
+        }
+    }
+    for path in ["/scope", "/batch/scope"] {
+        if let Some(fields) = raw.pointer(path).and_then(Value::as_object) {
+            for (key, value) in fields {
+                if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+                    return Err(format!("Select a nonempty {key} scope or omit the filter"));
+                }
+            }
+            if let Some(points) = fields.get("area").and_then(Value::as_array)
+                && (points.len() < 3
+                    || points.iter().any(|p| {
+                        !p.is_object()
+                            || p.get("x").is_none()
+                            || p.get("y").is_none()
+                            || p.as_object().is_some_and(|o| o.len() != 2)
+                    }))
+            {
+                return Err("Select an area with at least three x/y points".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn batch_routing_input_rejects_malformed_filters() {
+    for raw in [
+        json!([]),
+        json!({"batch":[]}),
+        json!({"batch":null}),
+        json!({"scope":[]}),
+        json!({"batch":{"scope":[]}}),
+    ] {
+        assert!(routing_input(&raw).is_err());
+    }
+    for key in [
+        "class",
+        "room",
+        "connection",
+        "layer",
+        "nets",
+        "classes",
+        "components",
+        "area",
+    ] {
+        for value in [Value::Null, json!([])] {
+            let scope = json!({(key):value});
+            assert!(routing_input(&json!({"batch":{"scope":scope}})).is_err());
+            assert!(routing_input(&json!({"scope":scope})).is_err());
+        }
+    }
+    assert!(routing_input(&json!({"batch":{"scope":{},"layers":[]}})).is_ok());
+}
 impl EdaMcp {
     fn routing_job(
         &self,
@@ -1084,9 +1155,9 @@ impl EdaMcp {
                     #[serde(default)]
                     alternatives: Vec<eda_engine::planning::Proposal>,
                 }
-                let spec: Start =
-                    serde_json::from_value(args.remove("spec").ok_or("Missing spec")?)
-                        .map_err(|e| e.to_string())?;
+                let raw = args.remove("spec").ok_or("Missing spec")?;
+                routing_input(&raw)?;
+                let spec: Start = serde_json::from_value(raw).map_err(|e| e.to_string())?;
                 let mut slot = self
                     .routing
                     .lock()
@@ -1121,6 +1192,10 @@ impl EdaMcp {
                     {
                         return Err("Use batch separately from preflight".into());
                     }
+                    b.scope.validate_references(&s)?;
+                    if b.layers.iter().any(|&l| !s.pcb.board.signal(l)) {
+                        return Err("Select signal layers".into());
+                    }
                     eda_engine::planning::Job::batch(s, rev, b)
                 } else if let Some(g) = spec.guided {
                     if spec.scope != Default::default()
@@ -1131,6 +1206,7 @@ impl EdaMcp {
                     }
                     eda_engine::planning::Job::guided(s, rev, g)
                 } else {
+                    spec.scope.validate_references(&s)?;
                     eda_engine::planning::Job::compare(
                         s,
                         rev,
@@ -1191,7 +1267,7 @@ impl EdaMcp {
                     }
                     let command = state.batch.as_ref().ok_or("No finished batch")?.command();
                     drop(state);
-                    drop(slot);
+                    // Keep ownership of the routing slot through the revision-checked commit.
                     return self
                         .client
                         .execute(rev, command)

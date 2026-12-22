@@ -484,11 +484,10 @@ pub enum Command {
         spec: crate::placement::Action,
     },
     ApplyLayoutBatch {
-        moves: Vec<crate::planning::batch::Move>,
-        proposals: Vec<crate::planning::Proposal>,
+        review: Option<Box<crate::planning::batch::Reviewed>>,
     },
     ApplyRouteBatch {
-        proposals: Vec<crate::planning::Proposal>,
+        review: Option<Box<crate::planning::batch::Reviewed>>,
     },
     ApplyGuidedRoutes {
         spec: crate::planning::guided::Request,
@@ -4196,13 +4195,13 @@ fn apply_reporting(
             let ids = crate::placement::apply(state, &spec)?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
-        Command::ApplyLayoutBatch { moves, proposals } => Ok((
-            crate::planning::batch::apply_layout(state, moves, proposals)?,
+        Command::ApplyLayoutBatch { review } => Ok((
+            crate::planning::batch::commit(state, review, true)?,
             vec![state.pcb.id],
             vec![],
         )),
-        Command::ApplyRouteBatch { proposals } => Ok((
-            crate::planning::batch::apply(state, proposals)?,
+        Command::ApplyRouteBatch { review } => Ok((
+            crate::planning::batch::commit(state, review, false)?,
             vec![state.pcb.id],
             vec![],
         )),

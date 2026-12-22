@@ -20,7 +20,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V12 | ff5a365, c532b6c. Pair ECO, coupled and parallel routes, xSignals, path measurement and tuning. DC-086, DC-088. | Accepted |
 | V13 | f1bbd99. Plane management, thermals, islands, stitching and shielding. DC-126. | Accepted |
 | V14 | 7b57ecc, 4ddb680, 50c4e36. Planning, trial routes, guided routing and protected review. DC-087. | Accepted |
-| V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Queued |
+| V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Accepted |
 | V16 | 2ca8c4d, f37bf0c. Constrained placement, escapes and reviewed pin, gate and pair swaps. DC-048. | Queued |
 | V17 | 60c0c8c, e97c850, ebbe7fb, f96f5bd, 723829f. Portable KiCad dependencies, component metadata, notes, rules, groups, relocation and CAM comparison. | Queued |
 | V18 | 8ebb487, b9bfcbc, 92d36bb, 0c71367. Generic component artwork follow-up and physical requirements handoff. | Queued |
@@ -81,3 +81,7 @@ Baseline f9c0ad9. [Contract](../specs/retro-v13-planes.md) · [Evidence](../veri
 ## V14 · Planning, trial and guided routing
 
 Baseline 44e1933. [Contract](../specs/retro-v14-guided.md) · [Evidence](../verification/retro-v14-guided.md). Design returned 0e39d61f. Binding decisions approved 6e2a5627. DC-240–242. Returned e1ede2a0. Independent retest approved 32b31a42. v14A passed. DC-087 continues in V15.
+
+## V15 · Automatic routing
+
+Baseline 72722b1. [Contract](../specs/retro-v15-batch.md) · [Evidence](../verification/retro-v15-batch.md). Independent design review returned 5696addf. G1–6 approved a7ccb3ce after binding decisions. DC-087, DC-243–244. Returned ef1be9b5 and approved df76dfbc with script 8bebeb6e. v15A passed. Next V16.

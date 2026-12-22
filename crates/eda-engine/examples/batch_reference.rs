@@ -31,31 +31,17 @@ fn main() -> anyhow::Result<()> {
                 .expect("missing diagnostic data")
         };
         let remaining: Vec<batch::Item> = serde_json::from_str(field("Remaining connections "))?;
-        let mut engine = eda_engine::Engine::new(s.clone());
+        let mut placed = s.clone();
         if let Some(layout) = data.lines().find_map(|l| l.strip_prefix("Placement ")) {
             #[derive(serde::Deserialize)]
             struct Selected {
                 moves: Vec<batch::Move>,
             }
             let moves = serde_json::from_str::<Selected>(layout)?.moves;
-            if !moves.is_empty() {
-                engine.execute(
-                    engine.revision(),
-                    eda_engine::Command::ApplyLayoutBatch {
-                        moves,
-                        proposals: vec![],
-                    },
-                )?;
-            }
+            placed = batch::diagnostic_snapshot(&s, moves, vec![])?;
         }
-        let placed = engine.snapshot().clone();
         let proposals: Vec<Proposal> = serde_json::from_str(field("Proposals "))?;
-        if !proposals.is_empty() {
-            engine.execute(
-                engine.revision(),
-                eda_engine::Command::ApplyRouteBatch { proposals },
-            )?;
-        }
+        let routed = batch::diagnostic_snapshot(&placed, vec![], proposals)?;
         for mut item in remaining {
             for term in [item.start, item.end] {
                 if let Some(pad) = s.pcb.pads.iter().find(|p| p.id == term.id)
@@ -66,8 +52,8 @@ fn main() -> anyhow::Result<()> {
             }
             let mut outcomes = vec![];
             for (state, grid_um, max_nodes) in [
-                (engine.snapshot(), 500, 25000),
-                (engine.snapshot(), 250, 50000),
+                (&routed, 500, 25000),
+                (&routed, 250, 50000),
                 (&placed, 500, 25000),
             ] {
                 let req = batch::Request {

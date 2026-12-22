@@ -31,7 +31,7 @@ pub(super) enum Handle {
     Vertex(usize),
     Edge(usize),
 }
-fn hit(rooms: &[Room], v: &View, at: Pos2) -> Option<(usize, Handle)> {
+pub(super) fn hit(rooms: &[Room], v: &View, at: Pos2) -> Option<(usize, Handle)> {
     for (i, r) in rooms.iter().enumerate() {
         if let Some(j) = r
             .outline
@@ -84,6 +84,10 @@ impl DesktopApp {
             return;
         };
         ui.menu_button("Room Actions", |ui| {
+            if ui.button("Auto Route Room").clicked() {
+                self.batch_room(s.pcb.board.placement.rooms[index].name.clone());
+                ui.close();
+            }
             if ui.button("Move Room").clicked() {
                 self.start_pick(Stage::Carry {
                     index,

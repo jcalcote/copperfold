@@ -1,6 +1,6 @@
 //! Bounded, octilinear A* with real stack transitions. Candidate generation
 //! is deliberately conservative. The trial engine remains the final authority.
-use super::{Request, Strategy};
+use super::Request;
 use crate::{
     Coordinate, RouteLeg, checks,
     geometry::{self, Copper, P, Shape},
@@ -184,12 +184,17 @@ impl<'a> Map<'a> {
                 if i == j || !p.valid || !q.valid || timed.iter().any(|p| p.max_vias == Some(0)) {
                     continue;
                 }
-                let mask = b.expand(b.transition(p.layer, q.layer));
-                if let Ok((diameter, drill)) = checks::via::size(
-                    &checks::physical::settings(s, net, mask),
-                    p.width,
-                    checks::via::SizeMode::Preferred,
-                ) {
+                let span = b.transition(p.layer, q.layer);
+                let mask = b.expand(span);
+                let rules = checks::physical::via_settings(s, net, span);
+                if checks::physical::construction_allowed(
+                    &s.pcb,
+                    span,
+                    b.via_type(span).is_some_and(|v| v.micro),
+                ) && let Ok((diameter, drill)) =
+                    checks::via::size(&rules, p.width, checks::via::SizeMode::Preferred)
+                    && checks::via::validate_span(s, span, &rules, diameter, drill).is_ok()
+                {
                     if power.is_some_and(|v| v.via_ma < v.load_ma || drill < u(v.min_drill_um)) {
                         continue;
                     }
@@ -440,7 +445,7 @@ fn finish(map: &Map<'_>, mut paths: Vec<(usize, Vec<Point>)>, req: &Request) -> 
                 for j in (a + 2..v.len()).rev() {
                     let left = v[a];
                     let right = v[j];
-                    let best = tails(left, right, req.strategy == Strategy::Orthogonal)
+                    let best = tails(left, right, req.orthogonal())
                         .into_iter()
                         .find(|path| {
                             path.len() < j - a + 1
@@ -454,7 +459,7 @@ fn finish(map: &Map<'_>, mut paths: Vec<(usize, Vec<Point>)>, req: &Request) -> 
                 a += 1
             }
             compact(v);
-            if map.bias.polish {
+            if map.bias.polish && !req.orthogonal() {
                 recorner(v, u(req.grid_um), |a, b| map.clear(*i, a, b, None));
             }
         }
@@ -504,11 +509,14 @@ impl Map<'_> {
             .iter()
             .filter(|t| super::electrical::includes(s, t, map.net))
             .filter_map(|p| p.max_vias)
+            .map(|limit| {
+                limit.saturating_sub(s.pcb.vias.iter().filter(|v| v.net_id==map.net).count() as u32)
+            })
             .fold(u32::from(req.max_vias), u32::min) as u8;
         let step = u(req.grid_um);
         let at = |n: Node| Point::new(a.x + i64::from(n.x) * step, a.y + i64::from(n.y) * step);
         let cost = &s.pcb.board.routing.planning.costs;
-        let ortho = req.strategy == Strategy::Orthogonal;
+        let ortho = req.orthogonal();
         let length = |d: i64| d as f64 * 0.00254 * f64::from(cost.length.max(1));
         let estimate = |q: Point| {
             let x = (b.x - q.x).abs();
@@ -631,11 +639,7 @@ impl Map<'_> {
                     if j != i
                         && let Some(extra) = map.edge(i, pos, pos, Some(j), |_| {})
                     {
-                        let penalty = if req.strategy == Strategy::ViaMiser {
-                            5.
-                        } else {
-                            1.
-                        };
+                        let penalty = if req.avoid_vias() { 5. } else { 1. };
                         push(
                             Node {
                                 plane: j,

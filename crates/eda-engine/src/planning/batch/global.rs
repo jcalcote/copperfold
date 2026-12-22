@@ -226,7 +226,7 @@ impl Layout {
         Ok(())
     }
 }
-fn connectivity(s: &ProjectState, tasks: &[Item]) -> Vec<bool> {
+pub(super) fn connectivity(s: &ProjectState, tasks: &[Item]) -> Vec<bool> {
     let shapes = graph::shapes(s);
     let mut graphs = HashMap::new();
     tasks
@@ -441,6 +441,7 @@ pub(super) fn solve(
         order.clear();
         result.passes = 0;
     }
+    let staged = tasks.len() - order.len();
     for k in 0..order.len() {
         let i = order[k];
         if let Some(keys) = solver.pressure.reservations.remove(&i) {
@@ -450,10 +451,11 @@ pub(super) fn solve(
         }
         let t = &tasks[i];
         publish(Update {
+            requested: tasks.len(),
             pass: 1,
-            done: k,
+            done: staged + k,
             total: tasks.len(),
-            completed: current.paths.len(),
+            completed: staged + current.paths.len(),
             net: t.name.clone(),
         });
         if !live() {
@@ -568,6 +570,7 @@ pub(super) fn solve(
                 continue;
             }
             publish(Update {
+                requested: tasks.len(),
                 pass: pass + 1,
                 done: k,
                 total: pending.len(),
@@ -605,6 +608,7 @@ pub(super) fn solve(
         let completed = joined.iter().filter(|v| **v).count();
         solver.polish(&mut current, live, |k, i| {
             publish(Update {
+                requested: tasks.len(),
                 pass: result.passes,
                 done: k,
                 total,
