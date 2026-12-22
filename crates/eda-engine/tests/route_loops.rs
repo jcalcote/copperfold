@@ -597,3 +597,56 @@ fn never_bypass_wider_existing_sections_even_by_one_native_unit() {
         );
     }
 }
+
+#[test]
+fn interactive_antenna_cleanup_waits_for_rejoin_and_undo_restores_waypoint() {
+    let s = board();
+    let mut e = Engine::new(s.clone());
+    let run = |points: &[Point], prior| {
+        let mut cmd = click(&s, points, prior, "0.30");
+        let Command::RouteStep { step } = &mut cmd else {
+            unreachable!()
+        };
+        step.trim = true;
+        cmd
+    };
+    let first = run(&[point(8, 10), point(10, 12)], vec![]);
+    let tx1 = e
+        .execute(e.revision(), first)
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let interim = e.snapshot().pcb.tracks.clone();
+    assert_eq!(interim[0], s.pcb.tracks[0]);
+    let second = run(
+        &[point(10, 12), point(20, 12), point(22, 10)],
+        vec![interim[1].id],
+    );
+    let (preview, _) = preview_route_copper(e.snapshot(), second.clone()).unwrap();
+    let mut trial = e.snapshot().clone();
+    preview.install(&mut trial);
+    assert_eq!(trial.pcb.tracks, interim[1..]);
+    let tx2 = e
+        .execute(e.revision(), second)
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks.len(), 2);
+    assert_eq!(e.snapshot().pcb.tracks[0], interim[1]);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: tx2,
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, interim);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: tx1,
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+}

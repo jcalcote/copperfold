@@ -32,22 +32,50 @@ fn distance(p: Point, edge: [Point; 2]) -> f64 {
     )
 }
 
+/// Use the same chords as the copper contact solver for topology. Keep
+/// routed arcs atomic for edits and use circular lengths for measurements.
+pub(crate) fn routed_arcs(pcb: &eda_model::Pcb) -> impl Iterator<Item = eda_model::Track> + '_ {
+    pcb.board
+        .primitives
+        .iter()
+        .filter(|p| p.routed)
+        .filter_map(|p| {
+            Some(eda_model::Track {
+                id: p.id,
+                net_id: p.net_id?,
+                width: p.width,
+                locked: p.locked,
+                layer: pcb
+                    .board
+                    .layers()
+                    .into_iter()
+                    .find(|l| l.bit() == p.layers())?,
+                vertices: p.path(),
+            })
+        })
+}
+
 pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> Option<Connection> {
     if !state.pcb.board.signal(layer) {
         return None;
     }
     let lands = lands(state);
-    let land = lands.iter().find(|p| p.object_id == seed);
+    let arcs: Vec<_> = routed_arcs(&state.pcb).collect();
+    let routes = || state.pcb.tracks.iter().chain(&arcs);
+    let land = lands
+        .iter()
+        .filter(|p| p.object_id == seed)
+        .max_by_key(|p| p.layers.count_ones());
     // On a branch the picked layer must identify a unique arm. Never
     // follow a foreign trace left on a pad by a connectivity change.
     let track = if let Some(land) = land {
         let net = land.net_id?;
         let mut chosen = None;
         for side in std::iter::once(layer).chain(state.pcb.board.layers()) {
-            if land.layers & side.bit() == 0 {
+            if !state.pcb.board.signal(side) || land.layers & side.bit() == 0 {
                 continue;
             }
-            let mut hits = state.pcb.tracks.iter().filter(|t| {
+            let mut hits = routes().filter(|t| {
                 t.layer == side
                     && t.vertices.windows(2).any(|v| {
                         separation(
@@ -57,11 +85,7 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
                     })
             });
             if let Some(t) = hits.next() {
-                if t.net_id != net
-                    || hits.any(|other| {
-                        other.net_id != net || state.pcb.vias.iter().any(|v| v.id == seed)
-                    })
-                {
+                if t.net_id != net || hits.next().is_some() {
                     return None;
                 }
                 chosen = Some(t);
@@ -70,7 +94,7 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
         }
         chosen?
     } else {
-        state.pcb.tracks.iter().find(|t| t.id == seed)?
+        routes().find(|t| t.id == seed)?
     };
     let pick = land.map_or(pick, |p| p.shape.center());
     trace(state, track, pick, None, false)
@@ -233,7 +257,7 @@ impl Network {
             self.via_sites
                 .get(&p)
                 .copied()
-                .filter(|&m| m == 3 || m & layer.bit() != 0)
+                .filter(|&m| m & layer.bit() != 0)
                 .unwrap_or(layer.bit()),
         )
     }
@@ -313,16 +337,22 @@ fn trace(
         .iter()
         .filter(|v| v.net_id == track.net_id)
         .collect();
+    let arcs: Vec<_> = routed_arcs(&state.pcb)
+        .filter(|a| a.net_id == track.net_id)
+        .collect();
     let tracks: Vec<_> = state
         .pcb
         .tracks
         .iter()
+        .chain(&arcs)
         .filter(|t| t.net_id == track.net_id)
         .collect();
     let graph = Network::build(
         &tracks,
         lands.iter(),
-        vias.iter().map(|v| (v.position, v.layer_mask)).collect(),
+        vias.iter()
+            .map(|v| (v.position, state.pcb.board.expand(v.layer_mask)))
+            .collect(),
         terminals,
     );
     if terminals.is_none()
@@ -330,7 +360,10 @@ fn trace(
             .neighbors
             .get(&graph.site(pick, track.layer))
             .is_some_and(|arms| {
-                arms.len() > 2
+                (arms.len() > 2
+                    || pads
+                        .iter()
+                        .any(|p| p.shape.center() == pick && p.layers & track.layer.bit() != 0))
                     && arms
                         .iter()
                         .filter(|&&i| graph.pieces[i].track == track.id)
@@ -379,7 +412,13 @@ fn trace(
                         land.layers & key.1 != 0 && separation(land.shape, point_shape(key.0)) == 0.
                     })
                 },
-                |e| fixed.contains(&e.track) || layer_bit(e.layer) & poured != 0,
+                |e| {
+                    fixed.contains(&e.track)
+                        || layer_bit(e.layer) & poured != 0
+                        || state.pcb.board.fixed_copper.iter().any(|f| {
+                            f.net_id == Some(track.net_id) && f.bit() & layer_bit(e.layer) != 0
+                        })
+                },
             ));
         }
         if remove.is_empty() {
@@ -431,14 +470,20 @@ fn trace(
     // Some legacy drawings have overlapping copper with no centerline node.
     // Do not delete through such a contact: its branch boundary is ambiguous.
     let copper = crate::geometry::copper(state);
-    let widths: HashMap<_, _> = state
-        .pcb
-        .tracks
-        .iter()
-        .filter(|t| t.net_id == track.net_id)
-        .map(|t| (t.id, t.width))
-        .collect();
+    let widths: HashMap<_, _> = tracks.iter().map(|t| (t.id, t.width)).collect();
     let land_ids: HashSet<_> = lands.iter().map(|p| p.object_id).collect();
+    // Several short chords can contact the same track cap at a tangent.
+    // Limit the exception to the neighborhood of a shared arc endpoint.
+    let mut joints = HashMap::<(Id, Id), Vec<Point>>::new();
+    for arc in &arcs {
+        for &p in [arc.vertices.first()?, arc.vertices.last()?] {
+            for &i in neighbors.get(&node(p, arc.layer))? {
+                let other = pieces[i].track;
+                joints.entry((other, arc.id)).or_default().push(p);
+                joints.entry((arc.id, other)).or_default().push(p);
+            }
+        }
+    }
     for e in &intervals {
         let width = widths[&e.track];
         let shape = Shape::Capsule(e.ends[0].into(), e.ends[1].into(), width as f64 / 2.);
@@ -454,6 +499,20 @@ fn trace(
             }
             match other.shape {
                 Shape::Capsule(a, b, _) if other.net_id == Some(track.net_id) => {
+                    if joints
+                        .get(&(e.track, other.object_id))
+                        .is_some_and(|points| {
+                            points.iter().any(|&p| {
+                                let cap = Shape::Circle(
+                                    p.into(),
+                                    width.max(widths[&other.object_id]) as f64 / 2.,
+                                );
+                                separation(shape, cap) == 0. && separation(other.shape, cap) == 0.
+                            })
+                        })
+                    {
+                        return false;
+                    }
                     let line = Shape::Capsule(a, b, 0.);
                     separation(shape, other.shape) == 0.
                         && !e
@@ -485,12 +544,19 @@ fn trace(
         return None;
     }
     let remaining = surviving_runs(pieces, &removed, touched);
+    if arcs.iter().any(|a| {
+        remaining
+            .get(&a.id)
+            .is_some_and(|runs| terminals.is_some() || !runs.is_empty())
+    }) {
+        return None;
+    }
     let vias: Vec<_> = vias
         .iter()
         .filter(|v| !terminals.is_some_and(|ends| ends.iter().any(|e| e.0 == v.position)))
         .filter(|v| {
             neighbors
-                .get(&(v.position, v.layer_mask))
+                .get(&(v.position, state.pcb.board.expand(v.layer_mask)))
                 .is_some_and(|arms| arms.iter().all(|i| removed.contains(i)))
         })
         .map(|v| v.id)
@@ -597,6 +663,12 @@ impl Connection {
             .filter(|t| t.locked && self.remaining.contains_key(&t.id))
             .count()
             + board
+                .board
+                .primitives
+                .iter()
+                .filter(|o| o.locked && self.remaining.contains_key(&o.id))
+                .count()
+            + board
                 .vias
                 .iter()
                 .filter(|v| v.locked && self.vias.contains(&v.id))
@@ -606,6 +678,9 @@ impl Connection {
     pub(crate) fn keep_locked(&mut self, board: &eda_model::Pcb) {
         for t in board.tracks.iter().filter(|t| t.locked) {
             self.remaining.remove(&t.id);
+        }
+        for o in board.board.primitives.iter().filter(|o| o.locked) {
+            self.remaining.remove(&o.id);
         }
         self.intervals
             .retain(|e| self.remaining.contains_key(&e.track));
@@ -623,6 +698,14 @@ impl Connection {
     }
     pub(crate) fn apply(mut self, state: &mut ProjectState) -> Vec<Id> {
         let mut changed = self.vias.clone();
+        state.pcb.board.primitives.retain(|o| {
+            if o.routed && self.remaining.contains_key(&o.id) {
+                changed.push(o.id);
+                false
+            } else {
+                true
+            }
+        });
         state.pcb.vias.retain(|v| !self.vias.contains(&v.id));
         let mut tracks = Vec::new();
         for t in std::mem::take(&mut state.pcb.tracks) {
@@ -759,13 +842,24 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
         vias: vec![],
         remaining: HashMap::new(),
     };
+    let arcs: Vec<_> = routed_arcs(pcb).collect();
     for net in nets {
-        let tracks: Vec<_> = pcb.tracks.iter().filter(|t| t.net_id == net).collect();
+        let tracks: Vec<_> = pcb
+            .tracks
+            .iter()
+            .chain(&arcs)
+            .filter(|t| t.net_id == net)
+            .collect();
         if tracks.is_empty() {
             continue;
         }
         let radii: HashMap<_, _> = tracks.iter().map(|t| (t.id, t.width as f64 / 2.)).collect();
-        let lands: Vec<_> = all.iter().filter(|p| p.net_id == Some(net)).collect();
+        // A changed-net or unassigned pad still bounds the arm. Only
+        // a source on the routing net may start traversal.
+        let lands: Vec<_> = all
+            .iter()
+            .filter(|p| !via_ids.contains(&p.object_id) || p.net_id == Some(net))
+            .collect();
         let pads: Vec<_> = lands
             .iter()
             .copied()
@@ -775,7 +869,9 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
         let graph = Network::build(
             &tracks,
             lands.into_iter(),
-            vias.iter().map(|v| (v.position, v.layer_mask)).collect(),
+            vias.iter()
+                .map(|v| (v.position, state.pcb.board.expand(v.layer_mask)))
+                .collect(),
             None,
         );
         let mut stack = Vec::new();
@@ -799,7 +895,7 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
                 // Prefer the next centerline contact over a grazing elbow
                 // so a short final approach does not remain on the pad.
                 if arms.len() == 2
-                    && site.1 != 3
+                    && site.1.is_power_of_two()
                     && separation(point_shape(site.0), pad.shape) > 0.
                     && arms.iter().any(|&index| {
                         graph.pieces[index]
@@ -811,7 +907,7 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
                     continue;
                 }
                 stops.insert(site);
-                if sources.contains(&pad.object_id) {
+                if pad.net_id == Some(net) && sources.contains(&pad.object_id) {
                     stack.extend_from_slice(arms);
                 }
             }
@@ -858,7 +954,7 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
         plan.vias.extend(
             vias.iter()
                 .filter(|v| {
-                    let site = (v.position, v.layer_mask);
+                    let site = (v.position, state.pcb.board.expand(v.layer_mask));
                     !stops.contains(&site)
                         && graph
                             .neighbors
@@ -867,6 +963,13 @@ pub fn component(state: &ProjectState, id: Id) -> Result<Connection, crate::Engi
                 })
                 .map(|v| v.id),
         );
+    }
+    if arcs.iter().any(|a| {
+        plan.remaining
+            .get(&a.id)
+            .is_some_and(|runs| !runs.is_empty())
+    }) {
+        return Err(crate::EngineError::InvalidCopperSelection);
     }
     Ok(plan)
 }

@@ -19,11 +19,9 @@ fn key(f: &Finding) -> &str {
 }
 fn category(id: &str) -> &'static str {
     match id {
-        "DRC_CLEARANCE"
-        | "DRC_POLYGON_CLEARANCE"
-        | "DRC_UNROUTED"
-        | "DRC_NET_ANTENNAE"
-        | "DRC_UNCONNECTED_PIN" => "Electrical",
+        "DRC_CLEARANCE" | "DRC_POLYGON_CLEARANCE" | "DRC_UNROUTED" | "DRC_UNCONNECTED_PIN" => {
+            "Electrical"
+        }
         "DRC_TRACK_WIDTH"
         | "DRC_TRACK_WIDTH_MAX"
         | "DRC_ROUTING_VIA_STYLE"
@@ -40,6 +38,7 @@ fn category(id: &str) -> &'static str {
 }
 fn name(r: &str) -> String {
     match r {
+        "DRC_NET_ANTENNAE" => "Net Antennae".into(),
         "TESTPOINT_FAB_STYLE" => "Fabrication Testpoint Style".into(),
         "TESTPOINT_FAB_USAGE" => "Fabrication Testpoint Usage".into(),
         "TESTPOINT_ASSY_STYLE" => "Assembly Testpoint Style".into(),
@@ -1233,6 +1232,93 @@ mod tests {
                 .find(|f| key(f) == stage.usage_key())
                 .unwrap();
             assert_eq!(usage_net(&s, stage, &hit), scope);
+        }
+        Ok(())
+    }
+    #[test]
+    fn locate_antenna_guards_longer_records_and_leaves_manual_pick_available() -> anyhow::Result<()>
+    {
+        assert_eq!(category("DRC_NET_ANTENNAE"), "Manufacturing");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.edaproj");
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        let t = &mut s.pcb.tracks[0];
+        let original = t.clone();
+        let pad = t.vertices[0];
+        let tip = Point::new(pad.x, pad.y - 787402);
+        t.vertices.insert(0, tip);
+        let f = eda_engine::checks::drc(&s)
+            .into_iter()
+            .find(|f| f.rule_id == "DRC_NET_ANTENNAE")
+            .unwrap();
+        eda_format::project_io::save_all(&path, &s)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+        app.locate_finding(Check::Drc, &f, None);
+        assert_eq!(app.selection.single(), Some(original.id));
+        assert!(!app.delete_routing_selection());
+        assert!(app.status.contains("Un-Route"));
+        assert_eq!(app.state.as_ref().unwrap().pcb.tracks, s.pcb.tracks);
+        app.selection.replace(Some(original.id));
+        assert!(app.selection.antenna.is_none());
+        assert!(app.execute_result(Command::UnrouteConnection {
+            object_id: original.id,
+            position: coordinate(tip),
+            layer: original.layer,
+            include_locked: Some(false)
+        }));
+        assert_eq!(app.state.as_ref().unwrap().pcb.tracks[0], original);
+        Ok(())
+    }
+    #[test]
+    fn locate_antenna_delete_protects_off_center_contact_but_removes_separate_branch()
+    -> anyhow::Result<()> {
+        for shared in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("test.edaproj");
+            let mut s = eda_format::project_io::load_project(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/power_io_routed/power_io.edaproj"),
+            )?;
+            let original = s.pcb.tracks.clone();
+            let mut t = original[0].clone();
+            if shared {
+                let pad = t.vertices[1];
+                t.vertices[1] = Point::new(pad.x + 800_000, pad.y + 100_000);
+                s.pcb.tracks[0] = t.clone();
+            } else {
+                t.id = Id::new_v4();
+                let p = t.vertices[0];
+                t.vertices[1] = Point::new(p.x, p.y - 800_000);
+                s.pcb.tracks.push(t.clone());
+            }
+            let mut f = eda_engine::checks::drc(&s)
+                .into_iter()
+                .find(|f| f.rule_id == "DRC_NET_ANTENNAE")
+                .unwrap();
+            // Exercise the independent connectivity guard even if the
+            // diagnostic were to report the entire track as the stub.
+            let [a, b] = [t.vertices[0], t.vertices[1]];
+            f.measured = Some(
+                (a.x.abs_diff(b.x) as f64)
+                    .hypot(a.y.abs_diff(b.y) as f64)
+                    .round() as i64,
+            );
+            eda_format::project_io::save_all(&path, &s)?;
+            let host = Host::start(&path, SessionMode::Visible)?;
+            let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+            app.locate_finding(Check::Drc, &f, None);
+            assert_eq!(app.delete_routing_selection(), !shared);
+            if shared {
+                assert!(app.status.contains("reroute pad to pad"));
+                assert_eq!(app.state.as_ref().unwrap().pcb.tracks, s.pcb.tracks);
+            } else {
+                assert_eq!(app.state.as_ref().unwrap().pcb.tracks, original);
+                assert!(eda_engine::checks::drc(app.state.as_ref().unwrap()).is_empty());
+            }
         }
         Ok(())
     }

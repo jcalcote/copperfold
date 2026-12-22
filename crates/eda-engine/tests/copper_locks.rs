@@ -288,3 +288,50 @@ fn duplicate_via_review_keeps_locked_copies_even_if_they_were_added_last() {
         existing
     );
 }
+
+#[test]
+fn clean_vin12_preserves_each_locked_copy_and_exact_undo() {
+    for locks in [[true, false], [false, true], [true, true]] {
+        let mut s = board();
+        let mut reverse = s.pcb.tracks[0].clone();
+        let net_id = Some(reverse.net_id);
+        s.pcb.tracks[0].locked = locks[0];
+        reverse.id = Id::new_v4();
+        reverse.locked = locks[1];
+        reverse.vertices.reverse();
+        s.pcb.tracks.push(reverse);
+        let mut engine = Engine::new(s.clone());
+        let rev = engine.revision();
+        let result = engine.execute(rev, Command::CleanNets { net_id }).unwrap();
+        let pcb = &engine.snapshot().pcb;
+        assert_eq!(
+            pcb.tracks,
+            s.pcb
+                .tracks
+                .iter()
+                .filter(|t| Some(t.net_id) != net_id || t.locked)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(pcb.vias, s.pcb.vias);
+        if locks == [true, true] {
+            assert_eq!(result.transaction_id, None);
+            assert_eq!(engine.revision(), rev);
+        } else {
+            assert!(
+                engine
+                    .execute(rev, Command::CleanNets { net_id: None })
+                    .is_err()
+            );
+            engine
+                .execute(
+                    engine.revision(),
+                    Command::Undo {
+                        transaction_id: result.transaction_id.unwrap(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(engine.snapshot().pcb.tracks, s.pcb.tracks);
+        }
+    }
+}

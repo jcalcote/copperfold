@@ -120,7 +120,9 @@ Project constraints `VIA_DIAMETER_MIN`, `VIA_DIAMETER_PREFERRED`, `VIA_DIAMETER_
 
 Trace from an exposed end to the next pad, via, branch or connected end using native centerline length through bends and width changes. Round once to native units. Check actual same-net endpoint contacts and filled polygons on the relevant layers. Report an isolated chain once. The diagnostic includes the free tip, participating tracks, terminal via if present, measured length and limit. Probe it in Messages using Locate violation. Batch filtering only affects the interactive report. MCP and the fabrication check still use all applied rules.
 
-The check covers straight segments. It does not infer an exact interior junction for every grazing overlap, measure through a filled face to a pad, or handle arc primitives. Online rule checking while routing and per-net overrides remain open. See [W09-01](workflow-matrix.md#w09-01).
+[V04](retro-v04-cleanup.md), 2026-12-22. Use Tools → Design Rule Check → Manufacturing → Net Antennae. Routed arcs use the same contact chords as the PCB connectivity test, with circular length for measurement. Exact junctions in arbitrary grazing overlaps and distances through a filled face remain open. Online checking for this rule and per-net overrides remain open (DC-207, DC-209).
+
+Double-click a violation in Messages or choose Locate violation. A stub may share a track record with valid routing. Delete from that diagnostic selection refuses to erase a larger run. Use Route → Un-Route → Connection only if the preview isolates the free arm. Otherwise reroute between pads first. On a straight section passing through a land off center, measure to the projection of its center. Recheck after editing. See [W09-01](workflow-matrix.md#w09-01).
 
 ## 0.7.0 schematic validation
 

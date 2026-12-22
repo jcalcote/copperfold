@@ -840,6 +840,7 @@ pub fn route_preview_warning(
 }
 
 mod antennas;
+pub use antennas::antenna_delete_preserves_connections;
 mod board_rules;
 mod surface;
 

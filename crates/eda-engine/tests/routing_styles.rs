@@ -252,6 +252,13 @@ fn net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via() {
     assert_eq!(terminated.len(), 1);
     assert_eq!(terminated[0].object_ids, [via.id, end.id, stub.id]);
     assert!(terminated[0].explanation.contains("via-ended"));
+    let mut copy = via.clone();
+    copy.id = Id::new_v4();
+    s.pcb.vias.push(copy.clone());
+    let stacked = findings(&s);
+    assert_eq!(stacked.len(), 1);
+    assert_eq!(stacked[0].object_ids, [via.id, copy.id, end.id, stub.id]);
+    s.pcb.vias.pop();
     rule(&mut s, rule_id, "2.49");
     assert_eq!(findings(&s)[0].required, Some(mm("2.49")));
     s.pcb.applied_constraints.pop();
@@ -571,4 +578,87 @@ fn via_push_is_explicit_for_every_routing_and_drag_request() {
         value["args"]["push_vias"] = true.into();
         assert_ne!(decode(value), command);
     }
+}
+
+#[test]
+fn antenna_tolerance_compares_the_complete_split_chain_once() {
+    let mut s = board();
+    let mut t = s.pcb.tracks[0].clone();
+    let tip = t.vertices[0];
+    let mut pos = tip;
+    for _ in 0..2 {
+        t.id = Id::new_v4();
+        let next = eda_model::Point::new(pos.x, pos.y - mm("1"));
+        t.vertices = vec![pos, next];
+        s.pcb.tracks.push(t.clone());
+        pos = next;
+    }
+    s.pcb
+        .nets
+        .iter_mut()
+        .find(|n| n.id == t.net_id)
+        .unwrap()
+        .preserve_loops = true;
+    let rule_id = "DRC_NET_ANTENNAE";
+    for (value, violations) in [("1.999999", 1), ("2", 0), ("2.000003", 0)] {
+        rule(&mut s, rule_id, value);
+        let hits: Vec<_> = checks::drc(&s)
+            .into_iter()
+            .filter(|f| f.rule_id == rule_id)
+            .collect();
+        assert_eq!(hits.len(), violations, "{value} {hits:?}");
+        if let Some(hit) = hits.first() {
+            assert_eq!(hit.measured, Some(mm("2")));
+            assert_eq!(hit.required, Some(mm("2") - 1));
+        }
+        s.pcb.applied_constraints.pop();
+    }
+}
+
+#[test]
+fn short_final_records_do_not_terminate_their_own_antenna() {
+    use eda_model::Point;
+    for last in [20_000, 100_000, 200_000, 400_000] {
+        let mut s = board();
+        let mut arm = s.pcb.tracks[0].clone();
+        let start = arm.vertices[0];
+        let tip = Point::new(start.x, start.y - 800_000);
+        let joint = Point::new(tip.x, tip.y + last);
+        for vertices in [vec![start, joint], vec![joint, tip]] {
+            arm.id = Id::new_v4();
+            arm.vertices = vertices;
+            s.pcb.tracks.push(arm.clone());
+        }
+        for via in [false, true] {
+            if via {
+                let mut v = s.pcb.vias[0].clone();
+                v.id = Id::new_v4();
+                v.net_id = arm.net_id;
+                v.position = tip;
+                s.pcb.vias.push(v);
+            }
+            let hits: Vec<_> = checks::drc(&s)
+                .into_iter()
+                .filter(|f| f.rule_id == "DRC_NET_ANTENNAE")
+                .collect();
+            assert_eq!(hits.len(), 1, "{last} {via}");
+            assert_eq!(hits[0].measured, Some(800_000));
+            assert_eq!(hits[0].object_ids.len(), 2 + usize::from(via));
+        }
+    }
+}
+
+#[test]
+fn off_center_pad_terminates_the_stub_before_the_connected_span() {
+    let mut s = board();
+    let t = &mut s.pcb.tracks[0];
+    let pad = t.vertices[1];
+    t.vertices[1] = eda_model::Point::new(pad.x + 800_000, pad.y + 100_000);
+    let hits = checks::drc(&s);
+    assert!(!hits.iter().any(|f| f.rule_id == "DRC_UNROUTED"));
+    let f = hits
+        .iter()
+        .find(|f| f.rule_id == "DRC_NET_ANTENNAE")
+        .unwrap();
+    assert!((800_000..810_000).contains(&f.measured.unwrap()));
 }

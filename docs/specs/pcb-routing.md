@@ -44,6 +44,8 @@ For 45° desktop drafts, grid conversion can leave a microscopic jog between two
 
 [Altium Interactive Routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) reviewed 2026-12-16 describes a loop-removal option for dangling routing and explicitly protects via-ended stubs. In Properties during routing, enable **Automatically Remove Loops** and **Remove Net Antennas**. Copperfold starts with antenna removal off to preserve partial routing while a board is being laid out. Shift+D suspends both. Per-net Preserve Loops overrides both.
 
+During interactive placement an intermediate waypoint in free space preserves the departure stub. Trim at rejoin. Explicit whole-route requests can trim at a single contacted end. See [V04](retro-v04-cleanup.md), 2026-12-22.
+
 At each route end, follow existing copper out along each arm. Trim only an uninterrupted, unlocked arm ending in free space. Keep via and pad endings, branches, ambiguous contacts, distant stubs and traces on layers with a live pour on this net. The preview shows the same removals as commit. Cancel drops only live work. Undo of the rejoin restores the old path and trimmed tails. The scope is the two picked contacts. Cleanup of branches at interior crossings and identifying actual attachment to a filled polygon remain open. See [W08-13](workflow-matrix.md#w08-13).
 
 ## Lock routed copper
@@ -69,6 +71,8 @@ See [W08-14](workflow-matrix.md#w08-14).
 [Altium Interactive Routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) reviewed 2026-12-16 describes removing the connections of a package up to the next pad. Choose **Route → Un-Route → Component**. Hover a component body or pad to preview affected track intervals and vias in yellow. Click or press Enter to apply. Pick more components or exit with Esc or right-click. Click empty space for the Designator dialog, type an exact name or filter the list. The `?` query lists the available packages. Alternatively, right-click the footprint and choose **Component Actions → Unroute Component**.
 
 Start on each connected land of the picked package. Follow the physical track network across branches and through vias until the next pad on each arm. Stop at intermediate pads within a stored polyline and preserve the remaining runs. A rounded elbow grazing the destination land immediately before entry follows the short final approach to the pad. Remove only vias internal to the removal, preserving shared transitions. For an individual Connection, continue to stop at the first branch. Lock handling is identical to All and Net. Counts refer to affected objects, including a track when only a section is removed.
+
+Routed arcs participate in Connection and Component as indivisible spans. Refuse a cut requiring part of an arc. A pad or via with several eligible arms on the chosen layer requires a direct pick of the intended route. Independent artwork remains separate.
 
 This is an interval graph of the routed copper. It does not traverse a pour to reach distant routes. Exact centerline junctions are supported. A midspan pad overlap without a usable split point can block an edit, and incidental copper contact without a centerline junction can leave a branch outside the preview. See [W08-15](workflow-matrix.md#w08-15).
 

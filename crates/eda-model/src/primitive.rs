@@ -292,6 +292,30 @@ impl Primitive {
         let c = self.points[0];
         self.points[1..].iter().all(|p| *p != c) && self.path().len() >= 2
     }
+    /// Center, radius, start angle and signed sweep in radians, before tessellation.
+    pub fn arc_geometry(&self) -> Option<(Point, f64, f64, f64)> {
+        use std::f64::consts::TAU;
+        if !self.arc() || self.points.len() < 2 {
+            return None;
+        }
+        let c = self.points[0];
+        let offset = |q: Point| (q.x as f64 - c.x as f64, q.y as f64 - c.y as f64);
+        let (x, y) = offset(self.points[1]);
+        let radius = x.hypot(y);
+        if radius < 1. {
+            return None;
+        }
+        let angle = |q| {
+            let (x, y) = offset(q);
+            y.atan2(x)
+        };
+        let start = angle(*self.points.get(2).unwrap_or(&self.points[1]));
+        let end = self.points.get(3).copied().map(angle).unwrap_or(start);
+        let sign = if self.clockwise { -1. } else { 1. };
+        let sweep = ((end - start) * sign).rem_euclid(TAU);
+        let sweep = sign * if sweep < 1e-12 { TAU } else { sweep };
+        Some((c, radius, start, sweep))
+    }
     /// Center, radius handle, start ray, end ray. Coincident rays describe a circle.
     pub fn path(&self) -> Vec<Point> {
         use std::f64::consts::TAU;
@@ -320,22 +344,9 @@ impl Primitive {
         if !self.arc() || self.points.len() < 2 {
             return self.points.clone();
         }
-        let c = self.points[0];
-        let offset = |q: Point| (q.x as f64 - c.x as f64, q.y as f64 - c.y as f64);
-        let (x, y) = offset(self.points[1]);
-        let radius = x.hypot(y);
-        if radius < 1. {
+        let Some((c, radius, start, sweep)) = self.arc_geometry() else {
             return vec![];
-        }
-        let angle = |q| {
-            let (x, y) = offset(q);
-            y.atan2(x)
         };
-        let start = angle(*self.points.get(2).unwrap_or(&self.points[1]));
-        let end = self.points.get(3).copied().map(angle).unwrap_or(start);
-        let sign = if self.clockwise { -1. } else { 1. };
-        let sweep = ((end - start) * sign).rem_euclid(TAU);
-        let sweep = sign * if sweep < 1e-12 { TAU } else { sweep };
         // Chord sagitta <= 0.001 mm for ordinary board radii.
         let step = (2. * (1. - 393. / radius).clamp(-1., 1.).acos()).min(TAU / 48.);
         let n = (sweep.abs() / step).ceil().clamp(1., 4096.) as usize;

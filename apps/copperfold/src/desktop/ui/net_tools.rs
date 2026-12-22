@@ -8,6 +8,14 @@ fn name(state: &ProjectState, net: Option<Id>) -> &str {
         .map_or("all nets", |n| &n.name)
 }
 
+fn removal_color(locked: bool) -> Color32 {
+    if locked {
+        Color32::ORANGE
+    } else {
+        Color32::YELLOW
+    }
+}
+
 pub(super) struct Pending {
     revision: ProjectRevision,
     command: Command,
@@ -49,12 +57,11 @@ impl DesktopApp {
                 let pos = if land {
                     shape.shape.center()
                 } else if s.pcb.tracks.iter().any(|t| t.id == id)
-                    || self.tool == Tool::Unroute
-                        && s.pcb
-                            .board
-                            .primitives
-                            .iter()
-                            .any(|o| o.id == id && o.routed)
+                    || s.pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .any(|o| o.id == id && o.routed)
                 {
                     pointer
                 } else {
@@ -320,20 +327,39 @@ impl DesktopApp {
             )
         };
         let Some(plan) = plan else {
-            connection_hint(p, r.rect, at, "No unambiguous routed connection here");
+            connection_hint(p, r.rect, at, "No unique connection · pick a single arm");
             return;
         };
+        let locked: HashSet<_> = s
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| t.locked)
+            .map(|t| t.id)
+            .chain(
+                s.pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|o| o.routed && o.locked)
+                    .map(|o| o.id),
+            )
+            .collect();
         for piece in &plan.intervals {
             p.line_segment(
                 piece.ends.map(|pt| v.screen(pt)),
-                Stroke::new(3., Color32::YELLOW),
+                Stroke::new(3., removal_color(locked.contains(&piece.track))),
             );
         }
         for via in s.pcb.vias.iter().filter(|v| plan.vias.contains(&v.id)) {
-            p.circle_stroke(v.screen(via.position), 6., Stroke::new(2., Color32::YELLOW));
+            p.circle_stroke(
+                v.screen(via.position),
+                6.,
+                Stroke::new(2., removal_color(via.locked)),
+            );
         }
         let message = format!(
-            "Un-route {name} · {} tracks · {} vias · {} locked",
+            "Un-route {name} · {} tracks · {} vias · {} locked (orange)",
             plan.track_count(),
             plan.vias.len(),
             plan.locked_count(&s.pcb)
@@ -399,7 +425,7 @@ impl DesktopApp {
             for track in s.pcb.tracks.iter().filter(|t| Some(t.net_id) == net) {
                 p.add(egui::Shape::line(
                     track.vertices.iter().map(|&q| v.screen(q)).collect(),
-                    Stroke::new(3., Color32::YELLOW),
+                    Stroke::new(3., removal_color(track.locked)),
                 ));
             }
             for arc in s
@@ -411,17 +437,21 @@ impl DesktopApp {
             {
                 p.add(egui::Shape::line(
                     arc.path().into_iter().map(|q| v.screen(q)).collect(),
-                    Stroke::new(3., Color32::YELLOW),
+                    Stroke::new(3., removal_color(arc.locked)),
                 ));
             }
             for via in s.pcb.vias.iter().filter(|q| Some(q.net_id) == net) {
-                p.circle_stroke(v.screen(via.position), 6., Stroke::new(2., Color32::YELLOW));
+                p.circle_stroke(
+                    v.screen(via.position),
+                    6.,
+                    Stroke::new(2., removal_color(via.locked)),
+                );
             }
             if accept {
                 self.request_unroute(net);
             }
             format!(
-                "Un-route {label} · {} tracks · {} vias · {} locked",
+                "Un-route {label} · {} tracks · {} vias · {} locked (orange)",
                 result.tracks,
                 result.ids.len() - result.tracks,
                 result.locked

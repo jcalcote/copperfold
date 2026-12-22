@@ -300,14 +300,30 @@ impl DesktopApp {
             };
             choices.retain(|(_, name)| q == "?" || name.to_lowercase().contains(&q));
             choices.sort_by_key(|(_, name)| *name);
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let exact = choices
+                .iter()
+                .filter(|(_, name)| name.to_lowercase() == q)
+                .count();
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !q.is_empty() && q != "?" {
+                if exact == 1 {
+                    pick = choices
+                        .iter()
+                        .find(|(_, name)| name.to_lowercase() == q)
+                        .map(|v| v.0);
+                } else if let [(id, _)] = choices.as_slice() {
+                    pick = Some(*id);
+                }
+            }
+            if choices.is_empty() {
+                ui.label("No matching names");
+            } else if choices.len() > 1 && exact != 1 {
+                ui.label("Choose a row or narrow the search");
+            }
             egui::ScrollArea::vertical()
                 .max_height(240.)
                 .show(ui, |ui| {
                     for &(id, name) in &choices {
-                        if ui.button(name).clicked()
-                            || (enter && (choices.len() == 1 || name.eq_ignore_ascii_case(&q)))
-                        {
+                        if ui.button(name).clicked() {
                             pick = Some(id);
                         }
                     }

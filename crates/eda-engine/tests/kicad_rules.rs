@@ -1992,3 +1992,84 @@ fn channel_eco_distinguishes_duplicate_names_from_coordinated_renames() {
             .is_empty()
     );
 }
+
+#[test]
+fn open_routed_arc_measures_full_chain_after_native_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let edited = fs::read_to_string(&board)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("(segment (start 57") && !l.contains("(via blind"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(board, edited).unwrap();
+    let (s, _) = convert_project(&pro).unwrap();
+    let file = dir.path().join("Dual.edaproj");
+    save_all(&file, &s).unwrap();
+    let s = load_project(&file).unwrap();
+    let findings = checks::drc(&s);
+    assert!(findings.iter().any(|f| f.rule_id == "DRC_UNROUTED"));
+    let hits: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule_id == "DRC_NET_ANTENNAE")
+        .collect();
+    assert_eq!(hits.len(), 1, "{findings:?}");
+    let arc = s.pcb.board.primitives.iter().find(|o| o.routed).unwrap();
+    let t = &s.pcb.tracks[0];
+    assert_eq!(hits[0].object_ids, [arc.id, t.id]);
+    let radius = arc.points[1].x.abs_diff(arc.points[0].x) as f64;
+    let length = t.vertices[1].x.abs_diff(t.vertices[0].x) as f64 + radius * std::f64::consts::PI;
+    assert_eq!(hits[0].measured, Some(length.round() as i64));
+}
+
+#[test]
+fn unroute_dual_connection_honors_arc_lock_and_blind_via() {
+    use eda_engine::{Command, Coordinate, Engine, unroute};
+    let (s, _) = convert_project(&source()).unwrap();
+    let arc = s.pcb.board.primitives.iter().find(|o| o.routed).unwrap();
+    let d1 = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "D1")
+        .unwrap();
+    let package = unroute::component(&s, d1.id).unwrap();
+    assert_eq!(
+        (package.track_count(), package.locked_count(&s.pcb)),
+        (3, 1)
+    );
+    let at = arc.path()[3];
+    let plan = unroute::connection(&s, arc.id, at, Layer::TopCopper).unwrap();
+    assert_eq!((plan.track_count(), plan.locked_count(&s.pcb)), (3, 1));
+    assert_eq!(plan.vias, [s.pcb.vias[0].id]);
+    let command = |include_locked| Command::UnrouteConnection {
+        object_id: arc.id,
+        position: Coordinate {
+            x: at.x.to_string(),
+            y: at.y.to_string(),
+            unit: eda_model::Unit::Native,
+        },
+        layer: Layer::TopCopper,
+        include_locked,
+    };
+    let mut e = Engine::new(s.clone());
+    assert!(e.execute(e.revision(), command(None)).is_err());
+    for include in [false, true] {
+        let tx = e
+            .execute(e.revision(), command(Some(include)))
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let pcb = &e.snapshot().pcb;
+        assert!(pcb.tracks.is_empty() && pcb.vias.is_empty());
+        assert_eq!(pcb.board.primitives.contains(arc), !include);
+        assert_eq!(pcb.board.fixed_copper, s.pcb.board.fixed_copper);
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })
+            .unwrap();
+        assert_eq!(e.snapshot().pcb.board.primitives, s.pcb.board.primitives);
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+        assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    }
+}

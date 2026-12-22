@@ -2318,3 +2318,11 @@ LAY-004, W08-08–12 · [Design and public sources](retro-v03-routing.md) · [Ev
 **Design result.** Power IO copies. Preserved 0.75 mm VIN12 under narrower bypass and replaced equal-width copper. Checked widths through mixed legs, locks, push and via controls, stale revision, Undo, native reopen and DRC. Verified 0.50/0.25 Top to 0.30 Bottom with one 0.80/0.40 via. Independent CAM readback within 0.001 mm. Four-layer KiCad import retained segment, arc and blind via locks.
 
 **Interaction.** Linux X11. Ctrl+W, connection-line pickup, 9, 7, Ctrl+click, Shift+Space four times for Any Angle, Shift+W/V, keypad *, Shift+D, Backspace, Esc, PCB → Nets double-click, Preferences and lock drag cancellation, unlock, retry. See W08 for earlier menu, alternate target and via push checks. Full alternate combinations unverified this pass. DC-204 and DC-205 track adjacent work.
+
+## 2026-12-22 · V04 cleanup and antenna checks
+
+RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sources](retro-v04-cleanup.md) · [Evidence](../verification/retro-v04-cleanup.md).
+
+**Design result.** Routed Power IO and four-layer Dual copies. Open arc plus track measured across both after import and reopen. Batch exclusions retained raw findings. Faulty output contained the error in drc.json and release preparation refused. Verified trimmed rejoin, duplicate net and via scopes, selective unroute, lock handling, Undo and native readback.
+
+**Interaction.** Linux X11. Tools → Design Rule Check → Manufacturing → Net Antennae, Messages double-click, Delete and Connection. Ctrl+W, Tab, Remove Net Antennas, Shift+D twice and rejoin, two undos. Design → Netlist → Clean Single Nets and Enter, blank-click chooser, Escape, ambiguous text, ? and exact net. Route → Review Duplicate Vias and Un-Route All with both lock choices. See evidence for earlier and repeated entries. Room actions, online antenna checking, report navigation, broader trimming and per-net tolerances remain separate (DC-090, DC-098, DC-207–209).

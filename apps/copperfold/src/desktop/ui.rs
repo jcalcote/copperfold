@@ -7691,9 +7691,7 @@ impl DesktopApp {
             && self.tool == Tool::Select
             && !self.selection.ids.is_empty()
             && ui.input(|i| i.key_pressed(egui::Key::Delete))
-            && self.execute_result(Command::DeleteRoutedCopper {
-                object_ids: self.selection.ids.clone(),
-            })
+            && self.delete_routing_selection()
         {
             self.selection.replace(None);
         }

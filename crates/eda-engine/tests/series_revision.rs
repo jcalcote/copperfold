@@ -291,6 +291,15 @@ fn unroute_from_plated_pad_prefers_active_layer() {
     s.pcb.tracks.push(bottom.clone());
     let plan = unroute::connection(&s, pad.id, p, Layer::BottomCopper).unwrap();
     assert!(plan.intervals.iter().all(|e| e.track == bottom.id));
+    // J3.3 has two top arms. Picking the pad cannot choose between them.
+    assert!(unroute::connection(&s, pad.id, p, Layer::TopCopper).is_none());
+    let arm = s
+        .pcb
+        .tracks
+        .iter()
+        .position(|t| t.layer == Layer::TopCopper && t.vertices.first() == Some(&p))
+        .unwrap();
+    s.pcb.tracks.remove(arm);
     let plan = unroute::connection(&s, pad.id, p, Layer::TopCopper).unwrap();
     assert_eq!(plan.track_count(), 1);
     assert!(plan.intervals.iter().all(|e| e.layer == Layer::TopCopper));
@@ -590,4 +599,56 @@ fn unroute_includes_diagonal_approach_and_rejects_foreign_pad_seed() {
         .unwrap();
     s.pcb.tracks[0].net_id = Id::new_v4();
     assert!(unroute::connection(&s, pad.object_id, p, Layer::TopCopper).is_none());
+}
+
+#[test]
+fn component_unroute_stops_at_changed_net_pad() {
+    let mut s = routed();
+    let component = |name: &str| {
+        s.pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap()
+            .id
+    };
+    let j = component("J1");
+    let f = component("F1");
+    let other = s.pcb.tracks[1].net_id;
+    let t = &mut s.pcb.tracks[0];
+    let pad = t.vertices[1];
+    let tip = Point::new(pad.x + 800000, pad.y);
+    t.vertices.push(tip);
+    let id = t.id;
+    let p = s
+        .pcb
+        .pads
+        .iter_mut()
+        .find(|p| p.component_id == f && p.net_id == Some(t.net_id))
+        .unwrap();
+    p.net_id = Some(other);
+    for n in &mut s.pcb.nets {
+        n.member_pad_ids.retain(|x| *x != p.id);
+        if n.id == other {
+            n.member_pad_ids.push(p.id);
+        }
+    }
+    assert!(
+        !unroute::component(&s, f)
+            .unwrap()
+            .intervals
+            .iter()
+            .any(|r| r.track == id)
+    );
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::UnrouteComponent {
+            component_id: j,
+            include_locked: false,
+        },
+    )
+    .unwrap();
+    let tail = e.snapshot().pcb.tracks.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(tail.vertices, [pad, tip]);
 }

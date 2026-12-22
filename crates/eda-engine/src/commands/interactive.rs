@@ -165,6 +165,11 @@ impl Step {
             let walked: HashSet<_> = path.iter().map(|(id, _)| *id).collect();
             old.to_mut().pcb.tracks.retain(|t| !walked.contains(&t.id));
             old.to_mut().pcb.vias.retain(|v| !walked.contains(&v.id));
+            old.to_mut()
+                .pcb
+                .board
+                .primitives
+                .retain(|o| !walked.contains(&o.id));
             let lands = crate::geometry::lands(&old);
             for (id, site) in path {
                 active.push(id);
@@ -174,6 +179,11 @@ impl Step {
                 }
             }
         } else if origin != (start, self.layer) {
+            return None;
+        }
+        // A click in free space commits a waypoint. Only a subsequent
+        // rejoin may cut off a tail at the original contact.
+        if self.trim && !contact(&old, &crate::geometry::lands(&old), net, end, self.layer) {
             return None;
         }
         let plan = crate::unroute::replacement(

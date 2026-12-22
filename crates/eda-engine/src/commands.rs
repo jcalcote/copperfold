@@ -4254,6 +4254,9 @@ fn apply_with_binding(
         } => {
             let plan = crate::unroute::connection(state, object_id, position.to_native()?, layer)
                 .ok_or(EngineError::InvalidCopperSelection)?;
+            if include_locked.is_none() && plan.locked_count(&state.pcb) != 0 {
+                return Err(crate::copper_lock::LOCKED);
+            }
             apply_unroute(state, plan, include_locked == Some(false))
         }
         Command::UnrouteComponent {

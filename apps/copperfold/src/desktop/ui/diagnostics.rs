@@ -490,6 +490,30 @@ impl DesktopApp {
         }
     }
 
+    pub(super) fn delete_routing_selection(&mut self) -> bool {
+        if let Some((rev, whole)) = self.selection.antenna {
+            if Some(rev) != self.revision {
+                self.status = "Board changed · run Design Rule Check again before repair".into();
+                return false;
+            }
+            let Some(state) = &self.state else {
+                return false;
+            };
+            if !whole
+                || !eda_engine::checks::antenna_delete_preserves_connections(
+                    state,
+                    &self.selection.ids,
+                )
+            {
+                self.status = "Shared copper · Un-Route → Connection only if preview isolates the stub. Otherwise reroute pad to pad first and recheck DRC.".into();
+                return false;
+            }
+        }
+        self.execute_result(Command::DeleteRoutedCopper {
+            object_ids: self.selection.ids.clone(),
+        })
+    }
+
     fn locate_finding(&mut self, check: Check, finding: &Finding, target: Option<Id>) {
         if check == Check::Erc {
             let Some(t) = finding.targets.first() else {
@@ -554,6 +578,43 @@ impl DesktopApp {
                     .iter()
                     .find(|t| t.id == id)
                     .map(|t| t.layer)
+                    .or_else(|| {
+                        let arc = state
+                            .pcb
+                            .board
+                            .primitives
+                            .iter()
+                            .find(|o| o.id == id && o.routed)?;
+                        state
+                            .pcb
+                            .board
+                            .layers()
+                            .into_iter()
+                            .find(|l| l.bit() == arc.layers())
+                    })
+            });
+        // Delete operates on entire records. Do not let locating a short
+        // antenna implicitly authorize deleting a longer, shared record.
+        let antenna = self
+            .revision
+            .filter(|_| finding.rule_id == "DRC_NET_ANTENNAE")
+            .map(|rev| {
+                let length: f64 = state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .filter(|t| ids.contains(&t.id))
+                    .flat_map(|t| t.vertices.windows(2))
+                    .map(|w| (w[0].x.abs_diff(w[1].x) as f64).hypot(w[0].y.abs_diff(w[1].y) as f64))
+                    .sum();
+                let whole = finding.measured == Some(length.round() as i64)
+                    && !state
+                        .pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .any(|o| ids.contains(&o.id));
+                (rev, whole)
             });
         self.select_tab(tab);
         self.reset_editor_interaction();
@@ -562,6 +623,7 @@ impl DesktopApp {
         } else {
             self.selection.ids = ids;
         }
+        self.selection.antenna = antenna;
         if let Some(layer) = layer {
             self.activate_layer(layer);
             if layer.bit() > 2 {

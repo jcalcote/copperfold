@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: Vec<Id>,
+    pub antenna: Option<(ProjectRevision, bool)>,
     pub segments: Vec<eda_engine::wire_edit::Span>,
     pub wire_context: Option<Pos2>,
     pub held_vertex: Option<(Id, usize)>,
@@ -132,6 +133,7 @@ impl Selection {
         self.segments.clear();
         self.held_vertex = None;
         self.ids.clear();
+        self.antenna = None;
         self.draft = None;
         self.narrowed = None;
     }

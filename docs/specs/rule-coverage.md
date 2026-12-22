@@ -30,7 +30,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB20 | Allowed drill spans | Partial | Via definitions, DRC_VIA_LAMINATION and DRC_FABRICATION_SPAN. No arbitrary layer-pair predicates |
 | PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. No internal neck analysis |
 | PCB22 | Plated rim | Partial | DRC_ANNULAR_RING includes slot endpoints. Composite pad outline not measured |
-| PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track stubs. Arcs and arbitrary near contacts remain open |
+| PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track and routed arc stubs. Arbitrary near contacts remain open |
 | PCB24 | Legend spacing | Partial | DRC_SILK_CLEARANCE across distinct owners on one side, including non-text overlay graphics |
 | PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK compares openings including filled artwork. Exposed-copper mode pending (DC-173) |
 | PCB26 | Stencil sizing | Partial | DRC_PROCESS_OPENING and DRC_PASTE_BRIDGE check collapsed component land openings and touching stencil owners. Confirm variants separately |
