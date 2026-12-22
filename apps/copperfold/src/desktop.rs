@@ -100,6 +100,10 @@ pub fn run(path: &Path) -> Result<()> {
     run_window(Box::new(ui::startup::Startup::opening(path.to_owned())))
 }
 
+pub fn run_bound(client: Client, host: Option<Host>) -> Result<()> {
+    run_window(Box::new(ui::startup::Startup::bound(client, host)))
+}
+
 fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
     ui::manage_missing();
     let options = eframe::NativeOptions {

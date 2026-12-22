@@ -8,7 +8,7 @@
 
 - Copperfold specifications — [version control](../specs/version-control.md) · [session](../specs/session.md) · [mcp](../specs/mcp.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W12, W13 for Copperfold agent integration
-- Track MCP as a Copperfold extension. Agent actions alone do not demonstrate coverage of human collaboration features.
+- Compare [open-design MCP tasks](../specs/retro-14-session.md) against public AD documentation checked 2026-12-21. Track local background ownership and transaction guards separately. Agent actions alone do not demonstrate coverage of human collaboration features.
 
 [M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
 

@@ -53,8 +53,15 @@ fn save_import(
     Ok(path)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // A cancelled stdio read can remain blocked on stdin until process exit.
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run());
+    runtime.shutdown_background();
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
     let arguments = std::env::args_os()
         .skip(1)
         .map(|arg| {
@@ -241,12 +248,32 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", path.display());
         }
         [mode, project] if matches!(mode.as_str(), "--background" | "background") => {
-            let _host = eda_session::host::Host::start(
-                std::path::Path::new(project),
-                eda_session::owner::SessionMode::Background,
-            )?;
-            eprintln!("background project session running; press Ctrl+C to close");
-            tokio::signal::ctrl_c().await?;
+            let path = std::path::Path::new(project);
+            match eda_session::host::Host::start(path, eda_session::owner::SessionMode::Background)
+            {
+                Ok(host) => {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "background project session running; press Ctrl+C to close"
+                    );
+                    tokio::signal::ctrl_c().await?;
+                    mcp::close_background(&host).await;
+                }
+                Err(eda_session::host::HostError::Owner(
+                    eda_session::owner::OwnerError::AlreadyOwned,
+                )) => {
+                    let client = eda_session::ipc::Client::wait_for_owner(
+                        path,
+                        eda_engine::undo::Origin::Cli,
+                    )?;
+                    eprintln!(
+                        "Already open in {:?} session {}",
+                        client.record.mode, client.record.session_id
+                    );
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
         [mode, project, visibility] if mode == "mcp" => {
             mcp::run(std::path::Path::new(project), visibility).await?

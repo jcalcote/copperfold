@@ -1,6 +1,6 @@
 # Project session and local attachment: first slice
 
-**Status:** Proposed contract
+**Status:** Proposed contract with [R14 implementation notes](retro-14-session.md), 2026-12-21
 
 One process owns one open native project. It may show the desktop or run without a window. Desktop, CLI, and MCP clients use the same engine in that owner. This is a project-specific addition to the Altium Designer clone; Altium's local document save behavior remains the visible reference. [Altium saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
 
@@ -12,7 +12,7 @@ One process owns one open native project. It may show the desktop or run without
 4. If the OS lock is free but a stale record remains, acquire the lock, replace the record, and load with recovery checks. Do not assume that an old PID alone authorizes takeover.
 5. On normal close, finish or cancel in-flight commands at a transaction boundary, handle dirty documents according to visible/background mode, close the IPC endpoint, release the lock, and remove the owner record. A crash releases the OS lock; the next open runs native-file recovery.
 
-The endpoint is local-only: a Unix-domain socket under a user-private runtime directory on macOS/Linux and a named pipe restricted to the current user's security identifier on Windows. No TCP listener is started. The handshake checks protocol version, same-user credentials or pipe ACL, project ID, and session ID; a mismatch closes the connection without a command. Endpoint names include a digest of canonical project path and project ID to avoid collisions. The OS-specific adapter must verify these properties in integration tests; a path or PID string alone is not authentication.
+The target endpoint is local-only, a Unix-domain socket under a user-private runtime directory on macOS/Linux and a named pipe restricted to the current user's security identifier on Windows. No TCP listener is started. The handshake checks protocol version, same-user credentials or pipe ACL, project ID, and session ID; a mismatch closes the connection without a command. Endpoint names include a digest of canonical project path and project ID to avoid collisions. The OS-specific adapter must verify these properties in integration tests; a path or PID string alone is not authentication.
 
 ## Visible and background sessions
 
@@ -53,9 +53,19 @@ Toolbar Save, Ctrl+S and File → Save target the active tab. The Projects Save 
 
 ## Concurrent work and close
 
-The owner orders commits, checks expected revisions, and broadcasts new revisions to attached clients. Humans remain free to edit while an agent works; a stale agent command fails and returns the current revision. The UI shows committed changes, including agent changes, through the same model snapshot. Presentation of in-flight agent activity is a later UI refinement, but the engine must show a concise origin label in undo and Messages for committed work. [Command contract](commands.md)
+The owner orders commits and checks expected revisions. The desktop polls for revisions. Attached clients query the current state. Humans remain free to edit while an agent works; a stale agent command fails and returns the current revision. The UI shows committed changes, including agent changes, through the same model snapshot. Presentation of in-flight agent activity is a later UI refinement, but the engine must show a concise origin label in undo and Messages for committed work. [Command contract](commands.md)
 
-Long operations run against a pinned snapshot. A client can cancel before commit; after commit begins, cancellation means “stop waiting,” not rollback. A project-close request waits for the current commit boundary, then prompts in visible mode for each dirty document, following Altium's per-document save distinction. Background mode applies an explicit close policy (`save`, `discard`, or `fail_if_dirty`) supplied by its caller; no silent default discards edits. [Altium saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+Consult [progress and cancellation limits](mcp.md#progress-and-safety-of-results) before interrupting a request. A visible close waits for the current commit boundary and reviews dirty documents. [Altium saving](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+
+### Background shutdown and discovery
+
+[ADR 0127](../adr/0127-background-session-close.md), 2026-12-21. For `background` or `--background`, an existing owner is verified and reported, then the launcher exits. To close a new background owner press Ctrl+C. For background MCP, EOF also closes the owner. An unsaved project is preserved under the original project's `.eda/unsaved-<UUID>/`. Open the reported manifest to recover it. If preservation fails the owner remains available. Resolve the cause and press Ctrl+C to retry, or explicitly run `copperfold cli <original.edaproj> save` if you intend to publish all pending changes. A forced kill loses unsaved state.
+
+A standalone CLI invocation does not advertise an attachable project. Successful standalone library import and apply-eco save before exit. The same operations against an existing owner remain pending. For library-refresh, library-search and library-preview the historical project argument is a positional placeholder. Provider operations do not open or inspect it.
+
+On attachment and every MCP project_open the client verifies a live response against the canonical manifest, recorded session and project IDs, credentials, endpoint, mode, PID and protocol version. Discovery waits up to two seconds for a missing record. Each identity exchange has a two-second deadline. A desktop may authenticate before activation to load its initial snapshot. CLI and MCP wait for activation by polling readiness for up to five seconds on that same session. Only the readiness query is repeated. Every project_open checks activation again. Project and status reads allow five seconds and other commands allow 120 seconds. A timeout stops waiting and leaves the outcome unknown. Reconnect and read the current state. No command is automatically resubmitted after sending it.
+
+Linux uses a namespaced local socket with Unix peer credential checks and a token in a private runtime directory. macOS uses a filesystem socket and Windows uses a named pipe. The platform targets above require separate verification. The record does not include a start time.
 
 ## Failure cases
 
@@ -70,7 +80,7 @@ Long operations run against a pinned snapshot. A client can cancel before commit
 | Agent sends stale mutation after human edit | `StaleRevision`, no mutation, current revision returned. |
 | Crash during per-document save | Release OS lock through process death; next owner runs [recovery](native-files.md). |
 
-Tests run these cases on Windows, macOS, and Linux with real processes and the platform's actual IPC primitive. The exact retry deadline is an implementation parameter recorded in the test harness; it must be bounded and not change the one-owner guarantee.
+The test target covers Windows, macOS, and Linux with real processes and the platform's actual IPC primitive. The exact retry deadline is an implementation parameter recorded in the test harness; it must be bounded and not change the one-owner guarantee.
 
 The owner returns modified document IDs from `DocumentStatus`. A tab close review submits `ResolveDocuments` with its observed project revision and disjoint arrays of dirty IDs to save and discard. The owner holds the project lock across validation, the selected save, and restoration. Cancel sends no operation. A disk error leaves pending discard choices unapplied. [Save-state decision](../adr/0010-document-save-state.md)
 

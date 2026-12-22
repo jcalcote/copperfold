@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use eda_engine::Command;
 use eda_session::host::Host;
 use eda_session::ipc::{Client, Operation};
-use eda_session::owner::{OwnerError, SessionMode};
+use eda_session::owner::OwnerError;
 use std::path::Path;
 
 pub fn run(arguments: &[String]) -> Result<()> {
@@ -42,13 +42,22 @@ pub fn run(arguments: &[String]) -> Result<()> {
         return Ok(());
     }
     let path = Path::new(path);
-    let host = match Host::start(path, SessionMode::Background) {
-        Ok(host) => Some(host),
-        Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => None,
+    if matches!(
+        action.as_str(),
+        "project" | "erc" | "drc" | "eco" | "apply-eco" | "save"
+    ) && !rest.is_empty()
+    {
+        bail!("{action} takes no arguments")
+    }
+    let (host, client) = match Host::standalone_cli(path) {
+        Ok((host, client)) => (Some(host), client),
+        Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => (
+            None,
+            Client::wait_for_owner(path, eda_engine::undo::Origin::Cli)
+                .context("attach to project owner")?,
+        ),
         Err(error) => return Err(error.into()),
     };
-    let client = Client::attach_as(path, eda_engine::undo::Origin::Cli)
-        .context("attach to project owner")?;
     if matches!(action.as_str(), "sim-parts" | "simulate" | "sim-verify") {
         use eda_engine::simulation;
         let state = client.snapshot()?;
@@ -332,7 +341,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
             };
             let checked_revision = client.request(Operation::ProjectGet)?.project_revision;
             client.request(Operation::OutputsGenerate {
-                destination: destination.into(),
+                destination: std::path::absolute(destination)?,
                 checked_revision,
             })?
         }

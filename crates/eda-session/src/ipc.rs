@@ -31,6 +31,8 @@ const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Operation {
+    Identity,
+    Ready,
     SaveMembership {
         expected_revision: ProjectRevision,
         change: eda_engine::commands::attachments::Change,
@@ -263,8 +265,12 @@ pub enum ClientError {
     Io(#[from] io::Error),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("response request ID mismatch")]
+    #[error("WrongOwner: session identity mismatch. Reopen the intended project and reconnect.")]
     WrongResponse,
+    #[error(
+        "SessionUnavailable: project is opening or closing. Reconnect to the intended project."
+    )]
+    SessionUnavailable,
     #[error("{0}")]
     Rejected(String),
 }
@@ -326,14 +332,108 @@ impl Client {
         manifest_path: &Path,
         origin: eda_engine::undo::Origin,
     ) -> Result<Self, ClientError> {
+        let client = Self::bind(manifest_path, origin)?;
+        // Startup needs an authenticated client for the initial snapshot
+        // before the window can activate the owner.
+        client.check_identity(Operation::Identity)?;
+        Ok(client)
+    }
+
+    fn bind(manifest_path: &Path, origin: eda_engine::undo::Origin) -> Result<Self, ClientError> {
         let record = read_record(manifest_path)?;
-        if record.manifest_path != manifest_path.canonicalize()? {
+        if record.manifest_path != manifest_path.canonicalize()? || record.protocol_version != 1 {
             return Err(ClientError::WrongResponse);
         }
         Ok(Self { record, origin })
     }
 
+    pub fn wait_for_owner(
+        path: &Path,
+        origin: eda_engine::undo::Origin,
+    ) -> Result<Self, ClientError> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match Self::bind(path, origin) {
+                Err(ClientError::Owner(OwnerError::RecordUnavailable))
+                    if std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(40))
+                }
+                result => {
+                    let client = result?;
+                    client.wait_ready()?;
+                    return Ok(client);
+                }
+            }
+        }
+    }
+
+    /// Only poll identity on the pinned session. Never resubmit a command.
+    pub fn wait_ready(&self) -> Result<(), ClientError> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.verify() {
+                Err(ClientError::SessionUnavailable) if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(40))
+                }
+                result => return result.map(|_| ()),
+            }
+        }
+    }
+
+    pub(crate) fn private(record: OwnerRecord) -> Self {
+        Self {
+            record,
+            origin: eda_engine::undo::Origin::Cli,
+        }
+    }
+
+    pub fn verify(&self) -> Result<Response, ClientError> {
+        self.check_identity(Operation::Ready)
+    }
+
+    fn check_identity(&self, operation: Operation) -> Result<Response, ClientError> {
+        if read_record(&self.record.manifest_path)? != self.record {
+            return Err(ClientError::WrongResponse);
+        }
+        let response = self.request(operation)?;
+        if response.error_code.as_deref() == Some("SessionUnavailable") {
+            return Err(ClientError::SessionUnavailable);
+        }
+        if response.result.as_ref() != Some(&serde_json::to_value(&self.record)?) {
+            return Err(ClientError::WrongResponse);
+        }
+        Ok(response)
+    }
+
     pub fn request(&self, operation: Operation) -> Result<Response, ClientError> {
+        // Named pipes lack portable send/receive timeouts. Bound the whole
+        // exchange, including connect and partial frames. Never replay a write.
+        let deadline = match operation {
+            Operation::Identity | Operation::Ready => 2,
+            Operation::ProjectGet | Operation::DocumentStatus => 5,
+            _ => 120,
+        };
+        let client = self.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = tx.send(client.exchange(operation));
+        });
+        let response = rx
+            .recv_timeout(Duration::from_secs(deadline))
+            .map_err(|_| {
+                ClientError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "OwnerUnavailable. Reconnect and inspect current state before retrying.",
+                ))
+            })??;
+        for w in &response.warnings {
+            eda_format::recovery::warn(w.clone());
+        }
+        Ok(response)
+    }
+
+    fn exchange(&self, operation: Operation) -> Result<Response, ClientError> {
         let request_id = Id::new_v4();
         let request = Request {
             origin: self.origin,
@@ -347,6 +447,18 @@ impl Client {
         for _ in 0..10 {
             match connect(&self.record.endpoint) {
                 Ok(mut stream) => {
+                    #[cfg(unix)]
+                    {
+                        use interprocess::local_socket::traits::StreamCommon;
+                        use std::os::unix::fs::MetadataExt;
+                        let user = std::fs::metadata(crate::owner::runtime_dir()?)?.uid();
+                        if stream.peer_creds()?.euid() != Some(user) {
+                            return Err(ClientError::WrongResponse);
+                        }
+                        let timeout = Some(Duration::from_secs(120));
+                        stream.set_send_timeout(timeout)?;
+                        stream.set_recv_timeout(timeout)?;
+                    }
                     let mut bytes = serde_json::to_vec(&request)?;
                     bytes.push(b'\n');
                     stream.write_all(&bytes)?;
@@ -357,9 +469,7 @@ impl Client {
                     {
                         return Err(ClientError::WrongResponse);
                     }
-                    for w in &response.warnings {
-                        eda_format::recovery::warn(w.clone());
-                    }
+
                     return Ok(response);
                 }
                 Err(error) => {

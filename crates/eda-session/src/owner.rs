@@ -15,7 +15,7 @@ pub enum SessionMode {
     Background,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerRecord {
     pub protocol_version: u16,
     pub project_id: Id,
@@ -90,6 +90,7 @@ pub struct ProjectOwner {
     pub engine: Arc<Mutex<Engine>>,
     manifest_path: PathBuf,
     record_path: PathBuf,
+    advertised: bool,
     _lock: ProjectLock,
     pub(crate) members: Arc<Mutex<Vec<crate::lease::Lease>>>,
 }
@@ -141,12 +142,13 @@ pub(crate) fn reserve_members(
 
 impl ProjectOwner {
     pub fn acquire(manifest_path: &Path, mode: SessionMode) -> Result<Self, OwnerError> {
-        Self::open(manifest_path, mode, false)
+        Self::open(manifest_path, mode, false, true)
     }
     pub(crate) fn open(
         manifest_path: &Path,
         mode: SessionMode,
         manage: bool,
+        advertise: bool,
     ) -> Result<Self, OwnerError> {
         let manifest_path = manifest_path.canonicalize()?;
         let lock = lock_project(&manifest_path)?;
@@ -174,7 +176,11 @@ impl ProjectOwner {
         }
         let engine = Engine::new(state);
         let ProjectRevision { session_id, .. } = engine.revision();
-        let record_path = record_path(&manifest_path)?;
+        let mut record_path = record_path(&manifest_path)?;
+        // A one-shot writer cannot share its automatic Save All or lifetime.
+        if !advertise {
+            record_path = record_path.with_file_name(format!("{}.private", Id::new_v4().simple()));
+        }
         #[cfg(not(target_os = "macos"))]
         let stem = record_path
             .file_stem()
@@ -212,19 +218,22 @@ impl ProjectOwner {
             token: Id::new_v4(),
             mode,
         };
-        let temp = record_path.with_extension("tmp");
-        fs::write(&temp, serde_json::to_vec(&record)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+        if advertise {
+            let temp = record_path.with_extension("tmp");
+            fs::write(&temp, serde_json::to_vec(&record)?)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+            }
+            fs::rename(temp, &record_path)?;
         }
-        fs::rename(temp, &record_path)?;
         Ok(Self {
             record,
             engine: Arc::new(Mutex::new(engine)),
             manifest_path,
             record_path,
+            advertised: advertise,
             _lock: lock,
             members: Arc::new(Mutex::new(members)),
         })
@@ -237,7 +246,9 @@ impl ProjectOwner {
 
 impl Drop for ProjectOwner {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.record_path);
+        if self.advertised {
+            let _ = fs::remove_file(&self.record_path);
+        }
     }
 }
 

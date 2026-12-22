@@ -395,6 +395,34 @@ struct ComponentDraft {
     conflicted: bool,
 }
 
+impl ComponentDraft {
+    // The warning changes widget order while editing. Keep text focus and
+    // local undo tied to the field, component and project session.
+    fn fields(&mut self, ui: &mut egui::Ui, session: Id) -> (egui::Response, egui::Response) {
+        if self.conflicted {
+            ui.colored_label(
+                Color32::YELLOW,
+                "This part changed in another client. Review before applying.",
+            );
+        }
+        ui.label("Ctrl+Arrow nudges one grid; Ctrl+Shift+Arrow nudges ten");
+        ui.label("Designator");
+        let name = ui.add(egui::TextEdit::singleline(&mut self.designator).id_salt((
+            "component designator",
+            session,
+            self.id,
+        )));
+        ui.label("Value");
+        let value_edit = ui.add(egui::TextEdit::singleline(&mut self.value).id_salt((
+            "component value",
+            session,
+            self.id,
+        )));
+
+        (name, value_edit)
+    }
+}
+
 fn sync_component_draft(
     draft: Option<&mut ComponentDraft>,
     previous: Option<&ProjectState>,
@@ -1728,6 +1756,41 @@ impl DesktopApp {
         }
     }
 
+    fn history_controls(&mut self, ui: &mut egui::Ui, quick: bool) {
+        for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
+            if self.tab == Tab::Stackup {
+                self.stack_ui.history_button(ui, index == 1);
+                continue;
+            }
+            let action = self.history_actions[index].as_ref();
+            let label = action.map_or_else(
+                || verb.to_string(),
+                |a| format!("{verb} {} ({})", a.label, a.origin.name()),
+            );
+            if ui
+                .add_enabled(
+                    action.is_some(),
+                    if quick {
+                        egui::Button::new(label).small()
+                    } else {
+                        egui::Button::new(label).shortcut_text(if index == 0 {
+                            "Ctrl+Z"
+                        } else {
+                            "Ctrl+Y"
+                        })
+                    },
+                )
+                .on_hover_text(action.map_or_else(String::new, |a| a.transaction_id.to_string()))
+                .clicked()
+            {
+                if !quick {
+                    ui.close();
+                }
+                self.change_history(index == 1);
+            }
+        }
+    }
+
     fn change_history(&mut self, redo: bool) {
         if !self.flush_drawing() {
             return;
@@ -1917,6 +1980,8 @@ impl DesktopApp {
             if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
             if active && self.tab.is_design() {
                 ui.menu_button("Edit", |ui| {
+                    self.history_controls(ui,false);
+                    ui.separator();
                     if self.tab==Tab::Pcb{
                         ui.menu_button("Origin",|ui|{
                             if ui.button("Set").clicked(){self.reset_editor_interaction();self.pcb_ui.setting_origin=true;self.status="Click to set relative origin".into();ui.close();}
@@ -3382,17 +3447,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         });
                     }
                     let draft = self.component_draft.as_mut().expect("component draft");
-                    if draft.conflicted {
-                        ui.colored_label(
-                            Color32::YELLOW,
-                            "This part changed in another client. Review before applying.",
-                        );
-                    }
-                    ui.label("Ctrl+Arrow nudges one grid; Ctrl+Shift+Arrow nudges ten");
-                    ui.label("Designator");
-                    let name = ui.text_edit_singleline(&mut draft.designator);
-                    ui.label("Value");
-                    let value_edit = ui.text_edit_singleline(&mut draft.value);
+                    let (name, value_edit) = draft.fields(ui, self.client.record.session_id);
                     ui.label("Footprint");
                     egui::ComboBox::from_id_salt("component_footprint")
                         .selected_text(
@@ -7329,7 +7384,16 @@ impl eframe::App for DesktopApp {
         if self.mechanical.gpu.is_none() {
             self.mechanical.gpu = frame.wgpu_render_state().cloned();
         }
-        if self.refreshed.elapsed() > Duration::from_millis(500) {
+        // Keep the displayed transaction pinned through a press/release
+        // or shortcut. An intervening change must fail the revision guard.
+        if self.refreshed.elapsed() > Duration::from_millis(500)
+            && !ui.input(|i| {
+                i.pointer.any_down()
+                    || i.pointer.any_released()
+                    || i.key_pressed(egui::Key::Z)
+                    || i.key_pressed(egui::Key::Y)
+            })
+        {
             self.refresh();
         }
         let stack_decision = self.stack_decision(ui, self.free.windows.destination());
@@ -7463,23 +7527,7 @@ impl eframe::App for DesktopApp {
                     if ui.small_button("Save All").clicked() {
                         self.request(Operation::SaveAll);
                     }
-                    for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
-                        if self.tab == Tab::Stackup {
-                            self.stack_ui.history_button(ui, index == 1);
-                            continue;
-                        }
-                        let action = self.history_actions[index].as_ref();
-                        let label = action.map_or_else(
-                            || verb.to_string(),
-                            |a| format!("{verb} {} ({})", a.label, a.origin.name()),
-                        );
-                        if ui
-                            .add_enabled(action.is_some(), egui::Button::new(label).small())
-                            .clicked()
-                        {
-                            self.change_history(index == 1);
-                        }
-                    }
+                    self.history_controls(ui, true);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if preferences::preferences_button(ui).clicked() {
                             self.open_preferences();
@@ -10591,6 +10639,50 @@ mod workspace_tests {
         assert!(!before.is_empty());
         preview.pcb.components[0].position.x += 2_000_000;
         assert_ne!(ratsnest(&preview), before);
+    }
+
+    #[test]
+    fn r14_conflict_keeps_text_focus() {
+        use eda_model::Id;
+        use eframe::egui;
+        for value in [false, true] {
+            let mut draft = ComponentDraft {
+                id: Id::new_v4(),
+                designator: "J1".into(),
+                value: "Part".into(),
+                footprint_id: None,
+                conflicted: false,
+            };
+            let ctx = egui::Context::default();
+            let session = Id::new_v4();
+            for frame in 0..3 {
+                draft.conflicted = frame > 0;
+                let events = if frame == 2 {
+                    vec![egui::Event::Text("x".into())]
+                } else {
+                    vec![]
+                };
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let (name, field) = draft.fields(ui, session);
+                        let editing = if value { field } else { name };
+                        if frame == 0 {
+                            editing.request_focus()
+                        } else {
+                            assert!(editing.has_focus())
+                        }
+                    },
+                )
+                .textures_delta
+                .clear();
+            }
+            assert_eq!(draft.designator.contains('x'), !value);
+            assert_eq!(draft.value.contains('x'), value);
+        }
     }
 
     #[test]

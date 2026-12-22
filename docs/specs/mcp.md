@@ -24,7 +24,7 @@ The server advertises a stable `eda.*` tool namespace. Use `tools/list` for the 
 | `eda.erc_run`, `eda.drc_run` | Read-only checks. |
 | `eda.history_get`, `eda.history_undo`, `eda.history_redo_tip`, `eda.history_redo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_set`, `eda.outputs_generate` | Undo, redo, persistence, output-job settings, and output. |
 
-Tool arguments map directly to the named command arguments. Every mutation requires `expected_revision`; no tool implicitly uses the latest state. IDs are UUID text, geometry uses explicit unit fields, and errors retain stable machine codes. A tool response includes the request ID and revision envelope. Large object lists use cursor pagination; a cursor is bound to its source revision and returns `StaleCursor` after a commit.
+Tool arguments map directly to the named command arguments. Design edits require `expected_revision`. Both save tools accept an optional guard for [legacy callers](session.md#saving-reviewed-changes). Omission saves current changes within the launched session. IDs are UUID text, geometry uses explicit unit fields, and errors retain stable machine codes. Owner command replies include a request ID and current project revision. Some adapter-local queries return only their payload. Large object lists use cursor pagination; a cursor is bound to its source revision and returns `StaleCursor` after a commit.
 
 `eda.schematic_move_wire_segment` takes `expected_revision`, `wire_id`, a zero-based `segment_index` and a required `target` coordinate. For example, `"target": {"x":"167.46","y":"125.54","unit":"millimeter"}`. Both axes are decimal strings. The unit is `millimeter`, `mil` or `native`. A horizontal span follows Y and a vertical span follows X. The connectivity guard still applies. The stdio regression in `scripts/smoke_mcp.py` checks both `tools/list` and `tools/call` on a Power IO copy.
 
@@ -37,6 +37,10 @@ Start with `copperfold mcp <project.edaproj> [attach|background|visible]`. Set t
 - `visible` opens a window for a closed project. If a background session already owns it, save and close that session first.
 
 See [session ownership](session.md) for the local IPC rules.
+
+[W12 and W13](retro-14-session.md), 2026-12-21. `eda.project_open` takes no path, mode, variant or revision. It rechecks the live owner. A rename or restart requires reconnecting. A visible launch hands a newly prepared owner to the desktop for its normal review and shutdown. If the owner is already visible, stdio attaches without opening another window. See [background shutdown](session.md#background-shutdown-and-discovery) before disconnecting.
+
+The original tools reject unknown top-level fields. Pass UUID strings and use the nested objects returned by the corresponding reads for library units, clipboard blocks and ECO proposals. Use `object_find` limits from 1 through 500. Pass the returned cursor unchanged with the same document and kind until `next_cursor` is null. A changed filter, document or revision requires starting again. Malformed inputs report InvalidArguments. WrongOwner or OwnerUnavailable requires a fresh connection and inspection before any retry. A successful ERC or DRC reply can contain design findings.
 
 ## Progress and safety of results
 

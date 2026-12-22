@@ -32,27 +32,18 @@ pub struct Host {
     thread: Option<JoinHandle<()>>,
 }
 
-fn cursor_index(cursor: Option<&str>, revision: ProjectRevision) -> Result<usize, &'static str> {
+fn cursor_index(
+    cursor: Option<&str>,
+    revision: ProjectRevision,
+    document: eda_model::Id,
+    kind: Option<&str>,
+) -> Result<usize, &'static str> {
     let Some(cursor) = cursor else {
         return Ok(0);
     };
-    let mut parts = cursor.split(':');
-    let session = parts
-        .next()
-        .and_then(|part| part.parse::<eda_model::Id>().ok())
-        .ok_or("InvalidCursor")?;
-    let sequence = parts
-        .next()
-        .and_then(|part| part.parse::<u64>().ok())
-        .ok_or("InvalidCursor")?;
-    let index = parts
-        .next()
-        .and_then(|part| part.parse::<usize>().ok())
-        .ok_or("InvalidCursor")?;
-    if parts.next().is_some() {
-        return Err("InvalidCursor");
-    }
-    if session != revision.session_id || sequence != revision.sequence {
+    let (source, doc, filter, index): (ProjectRevision, eda_model::Id, Option<String>, usize) =
+        serde_json::from_str(cursor).map_err(|_| "InvalidCursor")?;
+    if source != revision || doc != document || filter.as_deref() != kind {
         return Err("StaleCursor");
     }
     Ok(index)
@@ -60,16 +51,59 @@ fn cursor_index(cursor: Option<&str>, revision: ProjectRevision) -> Result<usize
 
 impl Host {
     pub fn start(manifest_path: &Path, mode: SessionMode) -> Result<Self, HostError> {
-        Self::launch(manifest_path, mode, true, false)
+        Self::launch(manifest_path, mode, true, false, true)
+    }
+
+    pub fn standalone_cli(path: &Path) -> Result<(Self, crate::ipc::Client), HostError> {
+        let host = Self::launch(path, SessionMode::Background, true, false, false)?;
+        let client = crate::ipc::Client::private(host.record.clone());
+        Ok((host, client))
+    }
+
+    /// Freeze admission at the same boundary as dispatch. A failed recovery
+    /// leaves the owner live so another participant can still explicitly save.
+    pub fn close_background(&self) -> anyhow::Result<Option<std::path::PathBuf>> {
+        use anyhow::Context;
+        let engine = self.engine.lock().unwrap();
+        let record = self.owner.lock().unwrap().record.clone();
+        anyhow::ensure!(
+            record.mode == SessionMode::Background,
+            "Review changes in the desktop"
+        );
+        let mut recovery = None;
+        if !engine.dirty_documents().is_empty() {
+            let root = record
+                .manifest_path
+                .with_file_name(format!(".eda/unsaved-{}", eda_model::Id::new_v4()));
+            let path = root.join(record.manifest_path.file_name().unwrap());
+            let directory = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let directory = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut directory = directory;
+                directory.mode(0o700);
+                directory
+            };
+            directory
+                .create(&root)
+                .with_context(|| format!("Cannot create {}", root.display()))?;
+            eda_format::project_io::save_all(&path, engine.snapshot())
+                .with_context(|| format!("Cannot preserve changes in {}", path.display()))?;
+            eda_format::project_io::load_project(&path)
+                .with_context(|| format!("Cannot reopen {}", path.display()))?;
+            recovery = Some(path);
+        }
+        self.accepting.store(false, Ordering::Release);
+        Ok(recovery)
     }
 
     /// Load a candidate for the desktop. Until activation only the editor's
     /// initial reads may proceed. A cancelled candidate never accepts edits.
     pub fn prepare_visible(path: &Path) -> Result<Self, HostError> {
-        Self::launch(path, SessionMode::Visible, false, false)
+        Self::launch(path, SessionMode::Visible, false, false, true)
     }
     pub fn prepare_repairable(path: &Path) -> Result<Self, HostError> {
-        Self::launch(path, SessionMode::Visible, false, true)
+        Self::launch(path, SessionMode::Visible, false, true, true)
     }
 
     pub fn activate(&self) {
@@ -108,10 +142,11 @@ impl Host {
         mode: SessionMode,
         active: bool,
         manage: bool,
+        advertise: bool,
     ) -> Result<Self, HostError> {
         let accepting = Arc::new(AtomicBool::new(active));
         let gate = accepting.clone();
-        let owner = ProjectOwner::open(manifest_path, mode, manage)?;
+        let owner = ProjectOwner::open(manifest_path, mode, manage, advertise)?;
         let baseline = missing::Baseline::read(
             owner.manifest_path(),
             owner.engine.lock().unwrap().saved_snapshot(),
@@ -320,19 +355,23 @@ fn serve(
             continue;
         };
         let gate = accepting.clone();
-        let disk = disk.clone();
+        let disk = Arc::downgrade(&disk);
         let release = release.clone();
-        let owner_engine = owner.lock().unwrap().engine.clone();
-        let owner_record = owner.clone();
+        let owner_record = Arc::downgrade(&owner);
         thread::spawn(move || {
             #[cfg(unix)]
             {
                 use interprocess::local_socket::traits::StreamCommon;
                 use std::os::unix::fs::MetadataExt;
-                let current_uid =
-                    std::fs::metadata(crate::owner::runtime_dir().expect("runtime dir"))
-                        .map(|metadata| metadata.uid());
-                if connection.peer_creds().ok().and_then(|creds| creds.euid()) != current_uid.ok() {
+                let Some(current_uid) = crate::owner::runtime_dir()
+                    .ok()
+                    .and_then(|dir| std::fs::metadata(dir).ok())
+                    .map(|metadata| metadata.uid())
+                else {
+                    return;
+                };
+                if connection.peer_creds().ok().and_then(|creds| creds.euid()) != Some(current_uid)
+                {
                     return;
                 }
             }
@@ -342,6 +381,10 @@ fn serve(
             let Ok(request) = serde_json::from_slice::<Request>(&bytes) else {
                 return;
             };
+            let (Some(owner_record), Some(disk)) = (owner_record.upgrade(), disk.upgrade()) else {
+                return;
+            };
+            let owner_engine = owner_record.lock().unwrap().engine.clone();
             let mut response = dispatch(
                 &owner_record,
                 &owner_engine,
@@ -350,6 +393,8 @@ fn serve(
                 &release,
                 request,
             );
+            drop(disk);
+            drop(owner_record);
             response.warnings = eda_format::recovery::warnings();
             if let Ok(mut bytes) = serde_json::to_vec(&response) {
                 bytes.push(b'\n');
@@ -384,6 +429,9 @@ fn dispatch(
             "Owner changed. Reopen the renamed project and reconnect.",
         );
     }
+    if matches!(request.operation, Operation::Identity) {
+        return Response::ok(request.request_id, revision, record);
+    }
     if !accepting.load(Ordering::Acquire)
         && !matches!(
             request.operation,
@@ -396,6 +444,9 @@ fn dispatch(
             "SessionUnavailable",
             "Project is opening or closing. Reopen the intended project and reconnect.",
         );
+    }
+    if matches!(request.operation, Operation::Ready) {
+        return Response::ok(request.request_id, revision, record);
     }
     if let Err(e) = eda_engine::commands::rename::check_intent(manifest_path)
         && !matches!(
@@ -1369,6 +1420,7 @@ fn dispatch_editor(
                 serde_json::json!({"project_id":s.manifest.id,"manifest_revision":s.manifest.revision,"schematic_revision":s.schematic.revision,"pcb_revision":s.pcb.revision,"mode":s.manifest.workflow(),"rows":s.manifest.constraints,"nets":eda_engine::requirements::nets(s)}),
             )
         }
+        Operation::Identity | Operation::Ready => unreachable!(),
         Operation::ProjectGet => {
             let mut result = serde_json::to_value(&engine.snapshot().manifest).unwrap();
             result["workflow"] = engine.snapshot().manifest.workflow().into();
@@ -1515,7 +1567,7 @@ fn dispatch_editor(
             kind,
             cursor,
             limit,
-        } => match cursor_index(cursor.as_deref(), revision) {
+        } => match cursor_index(cursor.as_deref(), revision, document_id, kind.as_deref()) {
             Ok(index) => match queries::object_find(
                 engine.snapshot(),
                 document_id,
@@ -1528,7 +1580,7 @@ fn dispatch_editor(
                     revision,
                     serde_json::json!({
                         "items": value.items,
-                        "next_cursor": value.next_cursor.map(|next| format!("{}:{}:{next}", revision.session_id, revision.sequence)),
+                        "next_cursor": value.next_cursor.map(|next| serde_json::to_string(&(revision,document_id,kind,next)).unwrap()),
                     }),
                 ),
                 None => Response::error(

@@ -653,6 +653,23 @@ impl Opening {
 }
 
 impl Startup {
+    pub(crate) fn bound(client: super::Client, host: Option<super::Host>) -> Self {
+        let path = client.record.manifest_path.clone();
+        let (_, recovery) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || Ok(Some((client, host))));
+        Self {
+            opening: Some(Opening {
+                template: false,
+                path,
+                recovery,
+                offer: None,
+                publishing: None,
+                worker,
+            }),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn opening(path: PathBuf) -> Self {
         if group_path(&path) {
             return Self {

@@ -1,3 +1,5 @@
+mod contract;
+mod strict;
 use anyhow::Result;
 use eda_engine::{Command, eco::EcoProposal};
 use eda_model::{Id, ProjectRevision, Unit};
@@ -804,7 +806,8 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             properties.insert(name.into(), json!({"type":["string","null"]}));
         }
     }
-    json!({"type":"object","properties":properties,"required":required,"additionalProperties":true})
+    let closed = contract::complete(tool, &mut properties);
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":!closed})
         .as_object()
         .expect("schema object")
         .clone()
@@ -1015,6 +1018,15 @@ fn arg_revision(args: &mut Map<String, Value>) -> Result<ProjectRevision, String
     .map_err(|error| error.to_string())
 }
 
+fn transport_error(error: eda_session::ipc::ClientError) -> CallToolResult {
+    let code = if matches!(error, eda_session::ipc::ClientError::WrongResponse) {
+        "WrongOwner"
+    } else {
+        "OwnerUnavailable"
+    };
+    CallToolResult::structured_error(json!({"error_code":code,"error_message":error.to_string()}))
+}
+
 fn response_result(response: Response) -> CallToolResult {
     let value = serde_json::to_value(response).expect("response serializable");
     if value
@@ -1154,6 +1166,7 @@ impl EdaMcp {
         }
     }
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
+        contract::validate(name, &args)?;
         if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
             return Err("Missing item (explicit null required for deletion)".into());
         }
@@ -1243,13 +1256,18 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  return Ok(CallToolResult::structured(json!({"parts":parts})))},
             "eda.schematic_copy_selection" => {
                 let ids:Vec<Id>=serde_json::from_value(args.remove("object_ids").ok_or("missing object_ids")?).map_err(|e|e.to_string())?;
-                let state=self.client.snapshot().map_err(|e|e.to_string())?;
+                let state=match self.client.snapshot(){Ok(s)=>s,Err(e)=>return Ok(transport_error(e))};
  state.manifest.require(&[eda_model::DocumentKind::Schematic])?;
                 let portable:bool=serde_json::from_value(args.remove("portable").unwrap_or(Value::Bool(false))).map_err(|e|e.to_string())?;
                 let block=if portable{eda_engine::schematic_selection::Block::snippet(&state,&ids)}else{eda_engine::schematic_selection::Block::capture(&state,&ids)}.map_err(|e|e.to_string())?;
                 return Ok(CallToolResult::structured(json!({"block":block})));
             }
-            "eda.project_open" => return Ok(CallToolResult::structured(json!({"project_id":self.client.record.project_id,"session_id":self.client.record.session_id,"manifest_path":self.client.record.manifest_path,"mode":self.client.record.mode}))),
+            "eda.project_open" => {
+                let verified=match self.client.verify(){
+                    Ok(r)=>r,
+                    Err(e)=>return Ok(transport_error(e)),
+                };
+                return Ok(CallToolResult::structured(json!({"project_revision":verified.project_revision,"request_id":verified.request_id,"project_id":self.client.record.project_id,"session_id":self.client.record.session_id,"manifest_path":self.client.record.manifest_path,"mode":self.client.record.mode})))},
             "eda.library_search" | "eda.library_preview" | "eda.library_import" => {
                 let field = |name: &str| args.get(name).and_then(Value::as_str).ok_or_else(||format!("missing {name}"));
                 let source = eda_engine::library::open_source(field("provider")?, field("source")?).map_err(|e|format!("{e:#}"))?;
@@ -1328,7 +1346,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  }
  "eda.document_add"=>self.client.request(Operation::AddDocument{expected_revision:arg_revision(&mut args)?,kind:serde_json::from_value(args.remove("kind").ok_or("Required kind")?).map_err(|e|e.to_string())?,name:Some(args.get("name").and_then(Value::as_str).ok_or("Required relative name")?.into()),page:None}),
  "eda.constraints_get"=>self.client.request(Operation::Requirements), "eda.project_get" => {
-     let mut reply = self.client.request(Operation::ProjectGet).map_err(|e|e.to_string())?;
+     let mut reply = match self.client.request(Operation::ProjectGet){Ok(r)=>r,Err(e)=>return Ok(transport_error(e))};
      if let Some(result) = &mut reply.result {
          let manifest: eda_model::Manifest = serde_json::from_value(result.clone()).map_err(|e|e.to_string())?;
          result["parameters"] = json!(manifest.parameters()?);
@@ -1358,7 +1376,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
             }),
             "eda.eco_propose" => self.client.request(Operation::EcoPropose),
             "eda.eco_validate" => {
-                let proposal: EcoProposal = serde_json::from_value(args.remove("proposal").ok_or("missing proposal")?).map_err(|error| error.to_string())?;
+                let proposal: EcoProposal = strict::decode(args.get("proposal").ok_or("missing proposal")?)?;
                 let enabled_row_ids: Vec<Id> = serde_json::from_value(args.remove("enabled_row_ids").ok_or("missing enabled_row_ids")?).map_err(|error| error.to_string())?;
                 self.client.request(Operation::EcoValidate { proposal, enabled_row_ids })
             }
@@ -1446,11 +1464,11 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;
                 let path = args.get("destination").and_then(Value::as_str).ok_or("missing destination")?;
-                self.client.request(Operation::OutputsGenerate { destination: path.into(), checked_revision })
+                self.client.request(Operation::OutputsGenerate { destination: std::path::absolute(path).map_err(|e|e.to_string())?, checked_revision })
             }
             "eda.eco_execute" => {
                 let expected_revision = arg_revision(&mut args)?;
-                let proposal = serde_json::from_value(args.remove("proposal").ok_or("missing proposal")?).map_err(|error| error.to_string())?;
+                let proposal = strict::decode(args.get("proposal").ok_or("missing proposal")?)?;
                 let enabled_row_ids = serde_json::from_value(args.remove("enabled_row_ids").ok_or("missing enabled_row_ids")?).map_err(|error| error.to_string())?;
                 self.client.execute(expected_revision, Command::ApplyEco { proposal, enabled_row_ids })
             }
@@ -1575,7 +1593,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     // Older clients only send package locks and PartId. Keep the
                     // rest of the occurrence properties at the guarded revision.
                     let id = arg_id(&args, "component_id")?;
-                    let state = self.client.snapshot().map_err(|e| e.to_string())?;
+                    let state = match self.client.snapshot(){Ok(s)=>s,Err(e)=>return Ok(transport_error(e))};
                     if let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
                         && let Some(patch) = args.get_mut("options").and_then(Value::as_object_mut)
                         && let Value::Object(existing) = json!(c.part_options)
@@ -1585,11 +1603,16 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                         }
                     }
                 }
-                let command: Command = serde_json::from_value(json!({"operation":command_name,"args":args})).map_err(|error| error.to_string())?;
+                let payload = json!({"operation":command_name,"args":args});
+                let command: Command = if matches!(name,"eda.schematic_paste_selection"|"eda.library_update_units"){
+                    strict::decode(&payload)?
+                }else{
+                    serde_json::from_value(payload).map_err(|error|error.to_string())?
+                };
                 self.client.execute(expected_revision, command)
             }
-        }.map_err(|error| error.to_string())?;
-        Ok(response_result(response))
+        }.map_or_else(transport_error,response_result);
+        Ok(response)
     }
 }
 
@@ -1597,7 +1620,7 @@ impl ServerHandler for EdaMcp {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title("Copperfold"))
-            .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every mutation requires expected_revision. The project owner serializes desktop and agent edits.")
+            .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every edit requires expected_revision. Save calls accept an optional guard. The project owner serializes desktop and agent edits.")
     }
 
     async fn list_tools(
@@ -1631,7 +1654,7 @@ impl ServerHandler for EdaMcp {
 }
 
 pub async fn run(path: &Path, mode: &str) -> Result<()> {
-    let _host = match mode {
+    let host = match mode {
         "attach" => None,
         "background" | "visible" => {
             let requested = if mode == "visible" {
@@ -1639,7 +1662,11 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
             } else {
                 SessionMode::Background
             };
-            match Host::start(path, requested) {
+            match if mode == "visible" {
+                Host::prepare_visible(path)
+            } else {
+                Host::start(path, requested)
+            } {
                 Ok(host) => Some(host),
                 Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => None,
                 Err(error) => return Err(error.into()),
@@ -1647,27 +1674,101 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
         }
         _ => anyhow::bail!("MCP mode must be attach, background, or visible"),
     };
-    let client = Client::attach_as(path, eda_engine::undo::Origin::Mcp)?;
+    let preparing = mode == "visible" && host.is_some();
+    let client = if preparing {
+        Client::attach_as(path, eda_engine::undo::Origin::Mcp)?
+    } else {
+        Client::wait_for_owner(path, eda_engine::undo::Origin::Mcp)?
+    };
+    if let Some(host) = &host {
+        anyhow::ensure!(
+            host.record == client.record,
+            "Owner changed during startup. Reconnect."
+        )
+    }
     if mode == "visible" && client.record.mode != SessionMode::Visible {
         anyhow::bail!("background owner active; save and close it before opening visibly");
     }
     let server = EdaMcp {
-        client,
+        client: client.clone(),
         routing: Default::default(),
     };
-    if mode == "visible" {
+    if preparing {
+        let desktop = Client::attach_as(path, eda_engine::undo::Origin::Desktop)?;
+        anyhow::ensure!(
+            desktop.record == client.record,
+            "Owner changed during startup. Reconnect."
+        );
         let task = tokio::spawn(async move {
+            // A newly prepared window starts accepting only after its
+            // initial model and reservations have loaded.
+            if let Err(e) = server.client.wait_ready() {
+                report_close(std::io::stderr(), format_args!("Cannot start MCP: {e}"));
+                return;
+            }
             if let Ok(service) = server.serve(rmcp::transport::stdio()).await {
                 let _ = service.waiting().await;
             }
         });
-        let result = crate::desktop::run(path);
+        let result = crate::desktop::run_bound(desktop, host);
         task.abort();
         return result;
     }
-    let service = server.serve(rmcp::transport::stdio()).await?;
-    service.waiting().await?;
-    Ok(())
+    let run = async {
+        let service = server.serve(rmcp::transport::stdio()).await?;
+        service.waiting().await?;
+        Ok(())
+    };
+    let result = tokio::select! {
+        result=run=>result,
+        signal=tokio::signal::ctrl_c()=>signal.map_err(Into::into),
+    };
+    if let Some(host) = host {
+        close_background(&host).await;
+    }
+    result
+}
+
+// Launcher shutdown may close the diagnostic pipe before stdin. Logging
+// must never abort a recovery retry or prematurely drop the dirty owner.
+fn report_close(mut output: impl std::io::Write, message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(output, "{message}");
+}
+
+pub async fn close_background(host: &Host) {
+    loop {
+        match host.close_background() {
+            Ok(path) => {
+                if let Some(path) = path {
+                    report_close(
+                        std::io::stderr(),
+                        format_args!(
+                            "Original files unchanged on close. Open the unsaved recovery project at {}",
+                            path.display()
+                        ),
+                    );
+                }
+                return;
+            }
+            Err(e) => {
+                report_close(
+                    std::io::stderr(),
+                    format_args!(
+                        "Cannot close safely: {e:#}. Owner still running. Save with copperfold cli {:?} save or fix the recovery location and press Ctrl+C to retry.",
+                        host.record.manifest_path
+                    ),
+                );
+                loop {
+                    tokio::select! {
+                        _=tokio::signal::ctrl_c()=>break,
+                        _=tokio::time::sleep(std::time::Duration::from_millis(500))=>{
+                            if host.engine.lock().unwrap().dirty_documents().is_empty(){break}
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1884,4 +1985,18 @@ mod save_tests {
         assert_eq!(load_project(&path)?, original);
         Ok(())
     }
+}
+
+#[test]
+fn r14_closed_diagnostics_do_not_abort_shutdown() {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    report_close(Closed, format_args!("Cannot close safely"));
 }

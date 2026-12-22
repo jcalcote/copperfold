@@ -3,7 +3,7 @@
 **Status:** Proposed contract  
 **Scope:** One open project owned by one session; desktop, CLI, and MCP are adapters to this contract.
 
-Altium defines the visible editing workflow, validation, and ECO review. The concurrency envelope below is project-specific because Altium has no agent-attached session. [Altium validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) · [Altium ECO](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
+Altium defines the visible editing workflow, validation, and ECO review. The concurrency envelope below is project-specific. See the [open-design MCP comparison and shortcut sources](retro-14-session.md), 2026-12-21. [Altium validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) · [Altium ECO](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized)
 
 ## Identity, revisions, and snapshots
 
@@ -104,7 +104,7 @@ A `DeformRouteCorner` command addresses an interior square vertex by track ID an
 
 ### Undo and redo attribution
 
-Each live history entry keeps its transaction ID, action and originating adapter. Desktop Undo and Redo show the action and origin and send the displayed ID with the displayed revision. An intervening edit can make that request stale. Moving an entry between the stacks preserves its original attribution. The editor receives both tips alongside its drawing snapshot under the same engine lock. MCP exposes the descriptions with `eda.history_actions`; the existing tip queries keep their ID-only response. A client that omits the origin is displayed as Client. Attribution identifies the adapter and is not an authenticated user identity.
+On schematic and PCB canvases use Edit → Undo and Redo, Ctrl+Z and Ctrl+Y, or the Quick Access Bar. The controls disable when the corresponding stack is empty. Hover for the transaction ID. A focused text editor keeps its own editing shortcuts. Each live history entry keeps its transaction ID, action and originating adapter. Desktop Undo and Redo show the action and origin and send the displayed ID with the displayed revision. An intervening edit can make that request stale. Moving an entry between the stacks preserves its original attribution. The editor receives both tips alongside its drawing snapshot under the same engine lock. MCP exposes the descriptions with `eda.history_actions`; the existing tip queries keep their ID-only response. A client that omits the origin is displayed as Client. Attribution identifies the adapter and is not an authenticated user identity.
 
 For a split or merge, the ECO operation is `review_nets`. Its change contains the old and proposed nets, member pad IDs, copper island pad/track/via IDs and optional routed arc IDs, scoped net IDs and the optional `retain` pair. The pair contains an existing PCB net ID followed by a proposed destination ID from this comparison. MCP clients can change that pair and send the proposal to `eda.eco_validate` and `eda.eco_execute` with the enabled row IDs. Validation resolves identity choices and row dependencies at the checked revision. The whole reviewed change executes in one transaction. [ECO contract](eco.md#review-a-net-split-or-merge)
 

@@ -509,3 +509,119 @@ fn desktop_switch_keeps_discarded_board_until_revision_checked_retirement() {
     drop(reopened);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn standalone_cli_is_exclusive_and_dirty_background_close_is_recoverable() -> anyhow::Result<()> {
+    let folder = std::env::temp_dir().join(format!("session-{}", Id::new_v4()));
+    let path = folder.join("Power.edaproj");
+    let state = fixture::power_io();
+    save_all(&path, &state)?;
+    let (cli, client) = Host::standalone_cli(&path)?;
+    assert!(Client::attach(&path).is_err());
+    assert!(Host::start(&path, SessionMode::Visible).is_err());
+    assert_eq!(client.snapshot()?, state);
+    drop(cli);
+    let host = Host::start(&path, SessionMode::Background)?;
+    let other = Client::attach_as(&path, eda_engine::undo::Origin::Mcp)?;
+    let rev = other.verify()?.project_revision;
+    let edit = other.execute(
+        rev,
+        Command::SetNetLabel {
+            label_id: state.schematic.labels[0].id,
+            name: Some("UNSAVED".into()),
+            position: None,
+        },
+    )?;
+    assert_eq!(edit.error_code, None);
+    let changed = other.snapshot()?;
+    let recovery = host.close_background()?.unwrap();
+    assert_eq!(eda_format::project_io::load_project(&recovery)?, changed);
+    assert_eq!(eda_format::project_io::load_project(&path)?, state);
+    assert_eq!(
+        other.request(Operation::SaveAll)?.error_code.as_deref(),
+        Some("SessionUnavailable")
+    );
+    drop(host);
+    let next = Host::start(&path, SessionMode::Background)?;
+    assert!(other.verify().is_err());
+    assert_eq!(next.close_background()?, None);
+    drop(next);
+    std::fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+#[test]
+fn cursor_scoped_to_document_filter_and_session() -> anyhow::Result<()> {
+    let folder = std::env::temp_dir().join(format!("cursor-{}", Id::new_v4()));
+    let path = folder.join("Power.edaproj");
+    let state = fixture::power_io();
+    save_all(&path, &state)?;
+    let host = Host::start(&path, SessionMode::Background)?;
+    let client = Client::attach(&path)?;
+    let page = |document_id, kind: Option<&str>, cursor: Option<String>| Operation::ObjectFind {
+        document_id,
+        kind: kind.map(String::from),
+        cursor,
+        limit: 1,
+    };
+    let sheet = state.schematic.id;
+    let result = client.request(page(sheet, None, None))?.result.unwrap();
+    let cursor = result["next_cursor"].as_str().unwrap().to_string();
+    let next = client
+        .request(page(sheet, None, Some(cursor.clone())))?
+        .result
+        .unwrap();
+    assert_ne!(next["items"], result["items"]);
+    for (id, kind) in [(state.pcb.id, None), (sheet, Some("component"))] {
+        assert_eq!(
+            client
+                .request(page(id, kind, Some(cursor.clone())))?
+                .error_code
+                .as_deref(),
+            Some("StaleCursor")
+        );
+    }
+    drop(host);
+    let next = Host::start(&path, SessionMode::Background)?;
+    assert_eq!(
+        Client::attach(&path)?
+            .request(page(sheet, None, Some(cursor)))?
+            .error_code
+            .as_deref(),
+        Some("StaleCursor")
+    );
+    drop(next);
+    std::fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+#[test]
+fn visible_identity_precedes_external_readiness() -> anyhow::Result<()> {
+    use eda_engine::undo::Origin;
+    use eda_session::ipc::ClientError;
+    let folder = std::env::temp_dir().join(format!("ready-{}", Id::new_v4()));
+    let path = folder.join("Power.edaproj");
+    save_all(&path, &fixture::power_io())?;
+    let host = Host::prepare_visible(&path)?;
+    let initial = Client::attach_as(&path, Origin::Desktop)?.request(Operation::EditorDocuments)?;
+    assert!(initial.result.is_some());
+    let mcp = Client::attach_as(&path, Origin::Mcp)?;
+    assert!(matches!(mcp.verify(), Err(ClientError::SessionUnavailable)));
+    let waiter = std::thread::spawn({
+        let path = path.clone();
+        move || Client::wait_for_owner(&path, Origin::Cli)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!waiter.is_finished());
+    host.activate();
+    let cli = waiter.join().unwrap()?;
+    assert_eq!(mcp.verify()?.project_revision, initial.project_revision);
+    let checked = cli.request(Operation::DrcRun)?;
+    assert_eq!(checked.error_code, None);
+    assert_eq!(checked.project_revision, initial.project_revision);
+    assert!(host.retire(initial.project_revision));
+    assert!(matches!(mcp.verify(), Err(ClientError::SessionUnavailable)));
+    drop(host);
+    std::fs::remove_dir_all(folder)?;
+    Ok(())
+}
