@@ -25,6 +25,49 @@ fn choose(range: [Option<i64>; 3], mode: SizeMode, fallback: i64) -> Result<i64,
     })
 }
 
+// Match the annulus check on physical lands. Each radial edge tolerates
+// one native tick when whole micrometre dimensions are converted separately.
+fn allowance(rules: &RuleSettings) -> i64 {
+    rules
+        .annular_ring
+        .unwrap_or(0)
+        .saturating_sub(1)
+        .saturating_mul(2)
+        .max(1)
+}
+
+pub(super) fn fit_limits(r: &mut RuleSettings) -> Result<(), &'static str> {
+    let annulus = allowance(r);
+    let max_land = r.via_diameter[2].unwrap_or(i64::MAX);
+    let max_hole = r.via_drill[2].unwrap_or(i64::MAX).min(max_land - annulus);
+    let min_hole = r.via_drill[0].unwrap_or(1);
+    if min_hole > max_hole {
+        return Err("Conflicting drill, diameter or annular ring limits");
+    }
+    if let Some(h) = r.via_drill[1] {
+        r.via_drill[1] = Some(h.clamp(min_hole, max_hole));
+    }
+    if let Some(d) = r.via_diameter[1] {
+        let h = r.via_drill[1]
+            .unwrap_or_else(|| eda_model::stack::native_um(300).clamp(min_hole, max_hole));
+        r.via_diameter[1] = Some(fit_land(d, h, r, max_land));
+    }
+    Ok(())
+}
+fn fit_land(d: i64, h: i64, r: &RuleSettings, max: i64) -> i64 {
+    if d - h >= allowance(r) {
+        return d;
+    }
+    // Prefer a nominal full ring when possible.
+    let outer = h.saturating_add(r.annular_ring.unwrap_or(0).saturating_mul(2).max(1));
+    let nominal = eda_model::stack::native_um((outer as f64 * 0.00254).round() as u32);
+    if nominal.abs_diff(outer) <= 2 && nominal - h >= allowance(r) {
+        nominal.min(max)
+    } else {
+        outer.min(max)
+    }
+}
+
 pub fn size(rules: &RuleSettings, width: i64, mode: SizeMode) -> Result<(i64, i64), EngineError> {
     let mm = |v| parse_length(v, Unit::Millimeter).unwrap();
     let drill = choose(rules.via_drill, mode, mm("0.30"))?;
@@ -33,6 +76,9 @@ pub fn size(rules: &RuleSettings, width: i64, mode: SizeMode) -> Result<(i64, i6
         .ok_or(EngineError::InvalidGeometry)?
         .max(mm("0.60"));
     let diameter = choose(rules.via_diameter, mode, fallback)?;
+    let max = rules.via_diameter[2].unwrap_or(i64::MAX);
+    let drill = drill.min(max - allowance(rules));
+    let diameter = fit_land(diameter, drill, rules, max);
     validate(rules, diameter, drill)?;
     Ok((diameter, drill))
 }
@@ -74,7 +120,7 @@ pub fn validate(rules: &RuleSettings, diameter: i64, drill: i64) -> Result<(), E
     }
     if rules
         .annular_ring
-        .is_some_and(|ring| (diameter - drill) / 2 < ring)
+        .is_some_and(|ring| (diameter - drill) / 2 + 1 < ring)
     {
         return Err(EngineError::SlideBlocked("Via annular ring is too small"));
     }
@@ -112,52 +158,63 @@ pub(crate) fn placed_settings(state: &ProjectState, v: &eda_model::Via) -> RuleS
 }
 
 pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut Vec<Finding>) {
-    for item in state
-        .pcb
-        .board
+    let board = &state.pcb.board;
+    let free = board
         .primitives
         .iter()
         .filter(|o| o.kind == eda_model::primitive::Kind::Via)
-    {
-        if let Some((actual, required, why)) = violation(rules, item.width, item.drill) {
-            let mut hit = measured_finding(
-                "DRC_ROUTING_VIA_STYLE",
-                state.pcb.id,
-                vec![item.id],
-                actual as f64,
-                required,
-                why,
-            );
-            hit.position = Some(item.points[0]);
-            findings.push(hit)
-        }
-    }
-    for via in &state.pcb.vias {
-        let effective = super::physical::resolve_process(
-            state,
-            via.net_id,
-            state.pcb.board.expand(via.layer_mask),
-            rules,
-            state.pcb.board.laser(via),
+        .map(|o| {
+            (
+                o.id,
+                o.points[0],
+                Id::nil(),
+                o.width,
+                o.drill,
+                3,
+                false,
+                None,
+            )
+        });
+    let routed = state.pcb.vias.iter().map(|v| {
+        (
+            v.id,
+            v.position,
+            v.net_id,
+            v.diameter,
+            v.drill,
+            v.layer_mask,
+            board.laser(v),
+            board.via_type(v.layer_mask),
+        )
+    });
+    for (id, position, net, diameter, drill, span, laser, ty) in free.chain(routed) {
+        let effective = physical::resolve_process(state, net, board.expand(span), rules, laser);
+        let mut lands = std::iter::once(diameter).chain(
+            ty.into_iter()
+                .flat_map(|t| &t.lands_um)
+                .map(|(_, d)| eda_model::stack::native_um(*d)),
         );
         if let Some((actual, required, why)) =
-            violation(&effective.settings, via.diameter, via.drill)
+            lands.find_map(|d| violation(&effective.settings, d, drill))
         {
             let mut hit = measured_finding(
                 "DRC_ROUTING_VIA_STYLE",
                 state.pcb.id,
-                vec![via.id],
+                vec![id],
                 actual as f64,
                 required,
                 why,
             );
-            super::physical::explain(
-                &mut hit,
-                &state.pcb,
-                effective.sources[if why.contains("drill") { 2 } else { 1 }]
-                    [if actual < required { 0 } else { 2 }],
-            );
-            hit.position = Some(via.position);
+            let mut source = effective.sources[if why.contains("drill") { 2 } else { 1 }]
+                [if actual < required { 0 } else { 2 }];
+            if why.contains("drill")
+                && actual < required
+                && effective.settings.minimum_hole == Some(required)
+            {
+                source = None;
+            }
+            super::physical::explain(&mut hit, &state.pcb, source);
+            hit.position = Some(position);
             findings.push(hit);
         }
     }
@@ -204,7 +261,7 @@ pub(crate) fn guard_resize(
             high(v.drill, r.via_drill[2]),
             low(v.drill, r.minimum_hole),
             high(v.drill, r.maximum_hole),
-            low((small - v.drill) / 2, r.annular_ring),
+            low((small - v.drill) / 2 + 1, r.annular_ring),
         ]
     };
     for v in after.pcb.vias.iter().filter(|v| ids.contains(&v.id)) {

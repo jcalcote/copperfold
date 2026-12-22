@@ -5677,6 +5677,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && self.pcb_ui.pickup.command.is_none()
                 && self.pcb_ui.pickup.connection.is_none()
                 && !self.pcb_ui.setting_origin
+                && self.physical_ui.picking.is_none()
                 && self.polygon_canvas(ui, &response, &painter, &view, &state)
             {
                 return;
@@ -5958,6 +5959,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let labels =
                 draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
             self.paint_readings(&painter, &view);
+            if self.rule_probe(ui, &response, &state, &view) {
+                return;
+            }
             if self.pcb_ui.setting_origin {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                 if response.clicked()
@@ -7473,6 +7477,10 @@ impl DesktopApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if self.physical_ui.picking.take().is_some() {
+                self.status = "Rule inspection canceled".into();
+                return;
+            }
             self.release_trace(false);
             if self.simulation.is_placing() {
                 self.simulation.cancel_probe();

@@ -494,6 +494,7 @@ pub(super) fn read(
             _ => Build::Review,
         };
         p.profiles.push(Profile {
+            mechanical_drill_only: true,
             name,
             width,
             clearance,
@@ -501,7 +502,7 @@ pub(super) fn read(
             ring,
             build,
         });
-        notes.insert("KiCad board limits active. Check drill and annular limits on microvias, pads and mounting holes. Confirm lamination separately.".into());
+        notes.insert("KiCad board limits active. Through drill floor excludes laser vias. Check annular limits, pads and mounting holes. Confirm lamination separately.".into());
     } else if drill.is_some() || ring.is_some() {
         notes.insert("Incomplete fabrication minima. Review drill and annular limits in Fabrication before manufacture.".into());
     }

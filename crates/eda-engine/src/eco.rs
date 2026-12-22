@@ -1188,6 +1188,8 @@ pub fn preview(
     if trial.manifest.managed().is_some()
         || trial.pcb.applied_constraints != state.pcb.applied_constraints
         || trial.pcb.nets != state.pcb.nets
+        || trial.pcb.pads != state.pcb.pads
+        || trial.pcb.board.routing != state.pcb.board.routing
     {
         crate::requirements::board(&trial)?;
     }

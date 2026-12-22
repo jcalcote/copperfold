@@ -14,7 +14,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V06 | 8b9d592, ecaba43, 43a9c3e, e4d81ae. Free pads, vias, lines, arcs, keepouts and route pickup. DC-079. | Accepted |
 | V07 | 4e539d8, e2166ed. Cutouts, slots, perimeter, text, dimensions and process apertures. | Accepted |
 | V08 | 60641cc, 331f4de. Via spans and lamination with multilayer foundation. DC-010–014, DC-089. | Accepted |
-| V09 | ac96f3c, 4f748e9, 8b02409, 96a8e6c. Scoped routing policy, net classes, KiCad copper and drill technology, CAM. | Queued |
+| V09 | ac96f3c, 4f748e9, 8b02409, 96a8e6c. Scoped routing policy, net classes, KiCad copper and drill technology, CAM. | Accepted |
 | V10 | 11c32a2, 01ebdfa. Route refit, neck-down, segment editing, tangent arcs and teardrops. DC-091. | Queued |
 | V11 | ae1b43d. Placement rooms, repeated channels, package escape. DC-083, DC-085, DC-122. | Queued |
 | V12 | ff5a365, c532b6c. Pair ECO, coupled and parallel routes, xSignals, path measurement and tuning. DC-086, DC-088. | Queued |
@@ -57,3 +57,7 @@ Baseline fc55b97. [Contract](../specs/retro-v07-profiles.md) c80d1ef9 · [Eviden
 ## V08 · Stack and via spans
 
 Baseline f968576. [Contract](../specs/retro-v08-stack.md) 7e042b8a · [Evidence](../verification/retro-v08-stack.md). Design returned 59f93bab and approved the L1–5 amendments. Returned the initial implementation and successive job rollback corrections. Independent retest approved 7afc82b8. v08B passed. Next V09.
+
+## V09 · Physical rules and fabrication constraints
+
+Baseline 9432309. [Contract](../specs/retro-v09-rules.md) · [Evidence](../verification/retro-v09-rules.md). Design returned 386e2543. Approved amendments a8c9ef15. Returned 393b7ce1. Independent retest approved cc0741b7. v09A passed after updating the profile inventory. Next V10.

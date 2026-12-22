@@ -93,7 +93,7 @@ fn validate_groups(s: &ProjectState, board: bool) -> Result<(), String> {
 
 // Keep ordinary decimal entries readable, adding digits until the displayed
 // millimetres resolve to the exact native width (one step is 0.00000254 mm).
-fn width_mm(width: i64) -> String {
+pub(crate) fn width_mm(width: i64) -> String {
     let exact = i128::from(width).abs() * 254;
     for digits in 2..=6 {
         let factor = 10_i128.pow(8 - digits);
@@ -156,63 +156,69 @@ fn width_ranges(
     Ok(())
 }
 pub fn board(s: &ProjectState) -> Result<(), String> {
-    validate_groups(s, true)?;
+    board_conflict(s).map_err(|(_, msg)| msg)
+}
+pub(crate) fn board_conflict(s: &ProjectState) -> Result<(), (&'static str, String)> {
+    validate_groups(s, true).map_err(|msg| ("DRC_TRACK_WIDTH", msg))?;
     let base = checks::constraints(s);
-    for n in &s.pcb.nets {
-        let mask = s.pcb.board.mask();
-        for bit in s
-            .pcb
-            .board
-            .layers()
-            .into_iter()
-            .map(|layer| layer.bit())
-            .chain([mask])
-        {
-            let effective = checks::physical::resolve(s, n.id, bit, &base);
-            let r = effective.settings;
-            if (r.via_diameter.iter().any(Option::is_some)
-                || r.via_drill[1].is_some()
-                || r.via_drill[2].is_some())
-                && let Err(reason) = checks::via::size(
-                    &r,
-                    crate::planning::route_width(&r),
-                    checks::via::SizeMode::Preferred,
-                )
-            {
-                return Err(format!(
-                    "{}: {reason} · diameter {:?} · drill {:?} · PCB rules {:?}",
-                    n.name,
-                    r.via_diameter,
-                    r.via_drill,
-                    effective.sources[1..]
-                        .iter()
-                        .flatten()
-                        .flatten()
-                        .map(|&j| &s.pcb.board.routing.rules[j].name)
-                        .collect::<Vec<_>>()
-                ));
+    let b = &s.pcb.board;
+    let mut scopes = std::collections::BTreeSet::from([(b.mask(), false)]);
+    scopes.extend(b.layers().into_iter().map(|l| (l.bit(), false)));
+    for row in &b.stack {
+        for ty in &row.via_types {
+            if let Some(mask) = b.span(row.layer, ty.end) {
+                scopes.insert((b.expand(mask), ty.micro));
             }
-
-            for (i, cells) in [
-                [
-                    Some(r.default_track_width),
-                    r.preferred_track_width,
-                    r.maximum_track_width,
-                ],
-                r.via_diameter,
-                r.via_drill,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if !cells.into_iter().flatten().is_sorted() {
-                    return Err(format!(
-                        "{}: conflicting {} limits {cells:?} · PCB rules {:?}",
-                        n.name,
-                        ["width", "via", "hole"][i],
-                        effective.sources[i].map(|j| j.map(|j| &s.pcb.board.routing.rules[j].name))
-                    ));
+        }
+    }
+    scopes.extend(
+        s.pcb
+            .vias
+            .iter()
+            .map(|v| (b.expand(v.layer_mask), b.laser(v))),
+    );
+    // A free stroke has no inherited net identity. Validate only the
+    // foils used by actual strokes, and the span of actual free vias.
+    let free: std::collections::BTreeSet<_> = b
+        .primitives
+        .iter()
+        .filter(|o| o.net_id.is_none())
+        .filter_map(|o| {
+            if o.stroke() && o.layers() != 0 {
+                Some((o.layers(), false))
+            } else if o.kind == eda_model::primitive::Kind::Via {
+                Some((b.mask(), false))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, name, contexts) in s
+        .pcb
+        .nets
+        .iter()
+        .map(|n| (n.id, n.name.as_str(), &scopes))
+        .chain([(Id::nil(), "No Net", &free)])
+    {
+        for &(mask, laser) in contexts {
+            let effective = checks::physical::resolve_process(s, id, mask, &base, laser);
+            if let Some((rule, reason)) = effective.conflict {
+                if id.is_nil() && mask.count_ones() == 1 && rule != "DRC_TRACK_WIDTH" {
+                    continue;
                 }
+                let layers = b
+                    .layers()
+                    .into_iter()
+                    .filter(|l| l.bit() & mask != 0)
+                    .map(|l| b.title(l))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let profile = b
+                    .routing
+                    .active
+                    .as_ref()
+                    .map_or(String::new(), |n| format!(" · Profile {n}"));
+                return Err((rule, format!("{name} · {layers} · {reason}{profile}")));
             }
         }
     }

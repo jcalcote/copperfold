@@ -806,6 +806,9 @@ impl DesktopApp {
                 self.drc_cursor(ui, r, v);
                 r.context_menu(|ui| {
                     self.fixed_context(ui,s,v);
+                    if self.physical_ui.picking.is_none(){
+                        self.rule_context(ui,s,v);
+                    }
                     self.drc_context(ui, v);
                     self.selection_context(ui, s, v);
                     self.union_menu(ui, s, v);

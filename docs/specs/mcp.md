@@ -161,6 +161,8 @@ Use [eda.pcb_edit_primitive](pcb-primitives.md#shared-commands-and-storage) to c
 
 See the [physical rules contract](physical-rules.md#shared-interface-and-limits) for eda.pcb_set_routing_policy and eda.pcb_resolve_rules. Policy dimensions are whole µm. Resolved RuleSettings use native units.
 
+2026-12-22 · Preserve `mechanical_drill_only` on profile replacement. Omission applies that profile drill minimum to both mechanical and laser vias. Size triples use null for inheritance. Read the effective result again after changing class membership, order or fabrication profile.
+
 ### Local routing options · 2026-12-17
 
 Both route commit tools accept optional boolean `auto_neck`. A leg can produce multiple tracks without adding vias. For slide, supply `hug_at` at pickup with `push_obstacles` and `push_first` true to match desktop Push fallback. Both new switches default to false. Explicit commands never substitute an earlier pointer position. See [routing](pcb-routing.md#local-routing-assistance--2026-12-17).

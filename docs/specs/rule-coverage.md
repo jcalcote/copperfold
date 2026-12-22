@@ -25,7 +25,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB15 | Via beneath surface pad | Partial | DRC_ROUTING_PLAN optional overlap prohibition |
 | PCB16 | Sharp internal corner | Partial | DRC_ACUTE_ANGLE at straight track junctions including T branches |
 | PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. No arbitrary object class scopes |
-| PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter |
+| PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter with [process-specific imported floors](../verification/retro-v09-rules.md) |
 | PCB19 | Spacing between bores | Covered | DRC_HOLE_CLEARANCE covers plated, nonplated and slotted bores |
 | PCB20 | Allowed drill spans | Partial | Via definitions, DRC_VIA_LAMINATION and DRC_FABRICATION_SPAN. No arbitrary layer-pair predicates |
 | PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. No internal neck analysis |
@@ -198,6 +198,8 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `DRC_MASK_SLIVER` | `fabrication_rules::filled_artwork_checks_separation_containment_faces_and_repair` |
 | `DRC_MAX_HOLE_SIZE` | `fabrication_rules::drill_range_includes_nonplated_holes_and_accepts_the_limits` |
 | `DRC_MIN_HOLE_SIZE` | `fabrication_rules::drill_range_includes_nonplated_holes_and_accepts_the_limits` |
+| `DRC_MIN_HOLE_SIZE` | `physical::imported_profile_separates_mechanical_and_laser_minima_on_the_same_span` |
+| `DRC_ROUTING_VIA_STYLE` | `physical::imported_profile_separates_mechanical_and_laser_minima_on_the_same_span` |
 | `DRC_OUTSIDE_BOARD` | `reference_board::drc_rejects_track_crossing_outline_with_midpoint_inside` |
 | `DRC_POLYGON_CLEARANCE` | `pours::stale_pour_catches_foreign_track_and_repour_recovers` |
 | `DRC_SILK_CLEARANCE` | `fabrication_rules::filled_artwork_checks_separation_containment_faces_and_repair` |
@@ -294,7 +296,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active` |
 | `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net` |
-| `Profile` | `name width clearance drill ring build` |
+| `Profile` | `mechanical_drill_only name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
 | `StackDetails` | `symmetry masks foils implicit_gap` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |

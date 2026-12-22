@@ -646,6 +646,21 @@ impl DesktopApp {
             .filter(|_| b.coverage.markers)
     }
     fn edit_check(&mut self, id: &str, finding: Option<&Finding>) {
+        if let Some(f) = finding {
+            if f.explanation.contains(" · Profile · ") {
+                self.edit_report_owner(2, 0);
+                return;
+            }
+            if let Some((_, tail)) = f.explanation.split_once(" · Rule #")
+                && let Some(index) = tail
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+            {
+                self.edit_report_owner(0, index.saturating_sub(1));
+                return;
+            }
+        }
         if id.starts_with("TESTPOINT_")
             && let Some(s) = &self.state
         {

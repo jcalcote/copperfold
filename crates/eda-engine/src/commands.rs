@@ -1731,6 +1731,10 @@ impl Engine {
         }
         command.require_documents(&self.state.manifest)?;
         let mut next = self.state.clone();
+        let direct_copper = matches!(
+            &command,
+            Command::DrawStroke { .. } | Command::EditPrimitive { item: Some(_), .. }
+        );
         let automatic_plots = matches!(
             command,
             Command::SetStack { .. } | Command::PublishStack { .. }
@@ -1850,12 +1854,18 @@ impl Engine {
         }
         if next.pcb.applied_constraints != self.state.pcb.applied_constraints
             || next.pcb.nets != self.state.pcb.nets
-            || next.manifest.managed().is_some()
-                && (next.pcb.board.routing != self.state.pcb.board.routing
-                    || next.pcb.tracks != self.state.pcb.tracks
-                    || next.pcb.vias != self.state.pcb.vias)
+            || next.pcb.board.routing != self.state.pcb.board.routing
+            || (next.manifest.managed().is_some() || !next.pcb.board.routing.empty())
+                && (next.pcb.tracks != self.state.pcb.tracks
+                    || next.pcb.vias != self.state.pcb.vias
+                    || next.pcb.board.stack != self.state.pcb.board.stack
+                    || next.pcb.board.primitives != self.state.pcb.board.primitives
+                    || next.pcb.pads != self.state.pcb.pads)
         {
             crate::requirements::board(&next).map_err(EngineError::Signal)?;
+        }
+        if next.pcb.board.routing.active.is_some() || !next.pcb.board.routing.rules.is_empty() {
+            crate::checks::physical::guard_sizes(&self.state, &next, direct_copper)?;
         }
         if documents.contains(&Id::nil()) {
             return Err(EngineError::Hierarchy(

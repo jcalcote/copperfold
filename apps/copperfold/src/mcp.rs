@@ -294,7 +294,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[dim,{"type":"null"}]}
         }});
         let profile = json!({"type":"object","additionalProperties":false,"required":["name","width","clearance","drill","ring","build"],"properties":{
-            "name":text,"width":dim,"clearance":dim,"drill":dim,"ring":dim,"build":{"enum":["review","standard","reversed","through_only"]}
+            "mechanical_drill_only":{"type":"boolean"},"name":text,"width":dim,"clearance":dim,"drill":dim,"ring":dim,"build":{"enum":["review","standard","reversed","through_only"]}
         }});
         let planning = schema("eda.routing_set_plan", &["spec"])["properties"]["spec"].clone();
         properties.insert("policy".into(),json!({"type":"object","additionalProperties":false,"properties":{

@@ -15,8 +15,31 @@ pub(super) struct Editor {
     copied: Option<u32>,
     net: Option<Id>,
     layer: Option<Layer>,
+    selected_nets: Vec<Id>,
+    pub(super) picking: Option<(ProjectRevision, Id)>,
+    result: Option<(ProjectRevision, Id, Option<Id>)>,
 }
 impl DesktopApp {
+    /// Report row numbers belong to the committed policy, never a reordered draft.
+    pub(super) fn edit_report_owner(&mut self, tab: usize, row: usize) {
+        let Some(s) = self.state.as_ref() else {
+            return;
+        };
+        if self.flow.dirty(1)
+            || self
+                .physical_ui
+                .draft
+                .as_ref()
+                .is_some_and(|p| *p != s.pcb.board.routing)
+        {
+            self.status =
+                "Finish or discard pending PCB rule edits before opening the reported rule.".into();
+            return;
+        }
+        self.physical_ui.tab = tab;
+        self.physical_ui.row = row;
+        self.open_requirement(1);
+    }
     pub(super) fn physical_manager(&mut self, ctx: &egui::Context, mut state: ProjectState) {
         let mut open = true;
         let mut ed = std::mem::take(&mut self.physical_ui);
@@ -81,13 +104,17 @@ impl DesktopApp {
                 ed.revision = self.revision;
             }
             let stale = ed.revision != self.revision;
-            let valid = p.validate(&state.pcb);
+            state.pcb.board.routing = p.clone();
+            let valid = p
+                .validate(&state.pcb)
+                .map_err(str::to_owned)
+                .and_then(|_| eda_engine::requirements::board(&state));
             if stale {
                 ui.colored_label(
                     Color32::ORANGE,
                     "Project changed. Reload before applying PCB rules.",
                 );
-            } else if let Err(msg) = valid {
+            } else if let Err(msg) = &valid {
                 ui.colored_label(Color32::ORANGE, msg);
             }
             ui.horizontal(|ui| {
@@ -133,19 +160,31 @@ fn field(ui: &mut egui::Ui, v: &mut u32, mm: Option<bool>, native: Option<i64>) 
         .range(1..=100000)
         .update_while_editing(false);
     if let Some(metric) = mm {
-        drag = drag
-            .custom_formatter(move |x, _| {
-                native
-                    .filter(|n| (*n as f64 * 0.00254).round() == x)
-                    .map_or_else(
-                        || display(x as u32, mm),
-                        |n| super::requirements::length(n, metric),
-                    )
-            })
-            .custom_parser(move |text| {
-                Some(text.trim().parse::<f64>().ok()? * if metric { 1000. } else { 25.4 })
-            });
+        drag = drag.custom_formatter(move |x, _| {
+            native
+                .filter(|n| (*n as f64 * 0.00254).round() == x)
+                .map_or_else(
+                    || display(x as u32, mm),
+                    |n| super::requirements::length(n, metric),
+                )
+        });
     }
+    drag = drag.custom_parser(move |text| {
+        let t = text.trim().to_ascii_lowercase();
+        let (number, factor) = [("mm", 1000.), ("mil", 25.4), ("µm", 1.), ("um", 1.)]
+            .into_iter()
+            .find_map(|(suffix, scale)| t.strip_suffix(suffix).map(|n| (n, scale)))
+            .unwrap_or((
+                &t,
+                match mm {
+                    Some(true) => 1000.,
+                    Some(false) => 25.4,
+                    None => 1.,
+                },
+            ));
+        let value = (number.trim().parse::<f64>().ok()? * factor).round();
+        (1.0..=100000.).contains(&value).then_some(value)
+    });
     ui.add(drag)
 }
 pub(super) fn pick<T: PartialEq + Clone>(
@@ -452,6 +491,13 @@ impl Editor {
             }
             ui.end_row();
         });
+        if [&r.width, &r.diameter, &r.drill]
+            .into_iter()
+            .flatten()
+            .any(|cells| cells.iter().all(Option::is_none))
+        {
+            ui.label("Uncheck the empty constraint or remove this rule to inherit all cells.");
+        }
         ui.small("Clearance can only increase the project minimum. Check the result under Applicable Rules.");
     }
     fn inspect(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
@@ -503,6 +549,20 @@ impl Editor {
             "Draft including manufacturing limits · {}",
             p.active.as_deref().unwrap_or("No active profile")
         ));
+        if let Some(f) = p.profile() {
+            ui.label(format!(
+                "Profile floors (µm) · width {} · clearance {} · drill {}{} · ring {}",
+                f.width,
+                f.clearance,
+                f.drill,
+                if f.mechanical_drill_only {
+                    " mechanical"
+                } else {
+                    ""
+                },
+                f.ring
+            ));
+        }
         egui::Grid::new("winners").striped(true).show(ui, |ui| {
             for h in [
                 "Property",
@@ -586,6 +646,7 @@ fn profiles(ui: &mut egui::Ui, p: &mut Policy, mm: Option<bool>) {
     ui.horizontal(|ui| {
         if ui.button("Add Profile").clicked() {
             p.profiles.push(Profile {
+                mechanical_drill_only: false,
                 name: unique("Profile", p.profiles.iter().map(|f| f.name.clone())),
                 width: 150,
                 clearance: 150,
@@ -613,7 +674,15 @@ fn profiles(ui: &mut egui::Ui, p: &mut Policy, mm: Option<bool>) {
         }
         ui.end_row();
         for (i, f) in p.profiles.iter_mut().enumerate() {
-            ui.radio_value(&mut p.active, Some(f.name.clone()), "");
+            ui.radio_value(
+                &mut p.active,
+                Some(f.name.clone()),
+                if f.mechanical_drill_only {
+                    "Mechanical drill"
+                } else {
+                    ""
+                },
+            );
             let active = p.active.as_ref() == Some(&f.name);
             ui.add_sized([145., 21.], egui::TextEdit::singleline(&mut f.name));
             if active {
@@ -750,13 +819,48 @@ impl Editor {
                 for n in nets {
                     let e = eda_engine::checks::physical::resolve(s, n.id, layer.bit(), &base);
                     let v = &e.settings;
-                    if ui
-                        .selectable_label(self.net == Some(n.id), &n.name)
-                        .clicked()
-                    {
-                        self.net = Some(n.id);
-                        self.tab = 3;
+                    let selected = self.selected_nets.contains(&n.id);
+                    let response = ui.selectable_label(selected, &n.name).on_hover_text(
+                        "Ctrl-click multiple nets, then right-click to create a class",
+                    );
+                    if response.clicked() {
+                        if ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
+                            if selected {
+                                self.selected_nets.retain(|id| *id != n.id)
+                            } else {
+                                self.selected_nets.push(n.id)
+                            }
+                        } else {
+                            self.selected_nets = vec![n.id];
+                            self.net = Some(n.id);
+                            self.tab = 3;
+                        }
                     }
+                    response.context_menu(|ui| {
+                        ui.menu_button("Classes", |ui| {
+                            ui.menu_button("Add Selected to Class", |ui| {
+                                if ui.button("New Class").clicked() {
+                                    let mut nets = if selected {
+                                        self.selected_nets.clone()
+                                    } else {
+                                        vec![n.id]
+                                    };
+                                    nets.retain(|id| s.pcb.nets.iter().any(|n| n.id == *id));
+                                    self.class = p.classes.len();
+                                    p.classes.push(NetClass {
+                                        name: unique(
+                                            "Class",
+                                            p.classes.iter().map(|c| c.name.clone()),
+                                        ),
+                                        nets,
+                                    });
+                                    self.filter.clear();
+                                    self.tab = 1;
+                                    ui.close();
+                                }
+                            });
+                        });
+                    });
                     let values = [
                         Some(v.default_track_width),
                         v.preferred_track_width,
@@ -814,7 +918,7 @@ impl Editor {
                             }
                         });
                     }
-                    if !values[..3].iter().flatten().is_sorted() {
+                    if e.conflict.is_some() || !values[..3].iter().flatten().is_sorted() {
                         ui.colored_label(Color32::ORANGE, "Conflict");
                     } else {
                         ui.label(
@@ -902,6 +1006,231 @@ impl Editor {
         action
     }
 }
+impl DesktopApp {
+    fn rule_targets(&self, s: &ProjectState, v: &View, pos: Pos2) -> Vec<(Id, String)> {
+        let shapes = eda_engine::geometry::copper(s);
+        let mut hits = self.pick_candidates(s, v, pos);
+        hits.retain(|(id, _)| shapes.iter().any(|c| c.object_id == *id));
+        let point = eda_engine::geometry::Shape::Circle(v.native(pos, 0.).into(), 0.);
+        for c in shapes {
+            if c.layers & self.pick_mask() != 0
+                && self.allows(c.object_id)
+                && eda_engine::geometry::separation(c.shape, point) == 0.
+                && !hits.iter().any(|(id, _)| *id == c.object_id)
+            {
+                hits.push((c.object_id, diagnostics::object_name(s, c.object_id)));
+            }
+        }
+        hits
+    }
+    pub(super) fn rule_context(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
+        let (Some(pos), Some(rev)) = (self.selection.wire_context, self.revision) else {
+            return;
+        };
+        let hits = self.rule_targets(s, v, pos);
+        if hits.is_empty() {
+            return;
+        }
+        for binary in [false, true] {
+            let label = if binary {
+                "Applicable Binary Rules"
+            } else {
+                "Applicable Unary Rules"
+            };
+            let mut choose = |ui: &mut egui::Ui, id| {
+                if binary {
+                    self.physical_ui.result = None;
+                    self.physical_ui.picking = Some((rev, id));
+                    self.status = format!(
+                        "First · {} · Pick second copper object · Esc or right-click cancels",
+                        diagnostics::object_name(s, id)
+                    );
+                } else {
+                    self.physical_ui.result = Some((rev, id, None));
+                }
+                ui.close();
+            };
+            if hits.len() == 1 {
+                if ui.button(label).clicked() {
+                    choose(ui, hits[0].0);
+                }
+            } else {
+                ui.menu_button(label, |ui| {
+                    for (id, name) in &hits {
+                        if ui.button(name).clicked() {
+                            choose(ui, *id);
+                        }
+                    }
+                });
+            }
+        }
+    }
+    pub(super) fn rule_probe(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        s: &ProjectState,
+        v: &View,
+    ) -> bool {
+        if let Some((rev, id)) = self.physical_ui.picking {
+            if self.revision != Some(rev)
+                || self.tool != Tool::Select
+                || r.secondary_clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.physical_ui.picking = None;
+                self.status = "Rule inspection canceled".into();
+            } else if r.clicked()
+                && let Some(pos) = r.interact_pointer_pos()
+            {
+                if let Some((other, _)) = self
+                    .rule_targets(s, v, pos)
+                    .into_iter()
+                    .find(|(other, _)| *other != id)
+                {
+                    self.physical_ui.result = Some((rev, id, Some(other)));
+                    self.physical_ui.picking = None;
+                    self.status = "Applicable Binary Rules".into();
+                } else {
+                    self.status = "Pick another copper object or press Esc".into();
+                }
+            } else {
+                r.clone().on_hover_cursor(egui::CursorIcon::Crosshair);
+            }
+            return true;
+        }
+        if let Some((rev, id, other)) = self.physical_ui.result {
+            let mut open = true;
+            let title = if other.is_some() {
+                "Applicable Binary Rules"
+            } else {
+                "Applicable Unary Rules"
+            };
+            surface::tool(title).open(&mut open).show(ui.ctx(), |ui| {
+                if self.revision != Some(rev) {
+                    ui.label("Board changed. Pick again.");
+                    return;
+                }
+                if let Err(msg) = eda_engine::requirements::board(s) {
+                    ui.colored_label(Color32::ORANGE, msg);
+                    return;
+                }
+                ui.strong(diagnostics::object_name(s, id));
+                if let Some(other) = other {
+                    ui.strong(diagnostics::object_name(s, other));
+                    let pairs = eda_engine::checks::physical::pair_limits(s, id, other);
+                    if pairs.is_empty() {
+                        ui.label("No shared copper layers · clearance inapplicable");
+                    }
+                    for pair in pairs {
+                        ui.label(format!(
+                            "{} · Gap {} mm · Required {} mm",
+                            s.pcb.board.title(pair.layer),
+                            selection::width_mm(pair.gap),
+                            selection::width_mm(pair.required)
+                        ));
+                        ui.label(pair.owner);
+                    }
+                } else {
+                    unary(ui, s, id, self.layer);
+                }
+            });
+            if !open {
+                self.physical_ui.result = None;
+            }
+        }
+        false
+    }
+}
+fn unary(ui: &mut egui::Ui, s: &ProjectState, id: Id, active: Layer) {
+    let b = &s.pcb.board;
+    let copper = eda_engine::geometry::copper(s);
+    let Some(obj) = copper.iter().find(|o| o.object_id == id) else {
+        return;
+    };
+    let mask = copper
+        .iter()
+        .filter(|o| o.object_id == id)
+        .fold(0, |m, o| m | o.layers);
+    let net = obj.net_id.unwrap_or_default();
+    let via = s.pcb.vias.iter().any(|v| v.id == id);
+    let layer = if mask & active.bit() != 0 {
+        active
+    } else {
+        b.layers()
+            .into_iter()
+            .find(|l| mask & l.bit() != 0)
+            .unwrap_or(active)
+    };
+    let rule = eda_engine::checks::physical::object_rules(
+        s,
+        id,
+        net,
+        if via { mask } else { layer.bit() },
+    );
+    let v = &rule.settings;
+    if let Some(f) = b.routing.profile() {
+        ui.label(format!(
+            "Profile · {} · width {} · gap {} · drill {}{} · ring {} µm",
+            f.name,
+            f.width,
+            f.clearance,
+            f.drill,
+            if f.mechanical_drill_only {
+                " mechanical"
+            } else {
+                ""
+            },
+            f.ring
+        ));
+    }
+    let source = |i: Option<usize>| i.map_or("Inherited", |j| b.routing.rules[j].name.as_str());
+    ui.label(if via {
+        "Via span".to_owned()
+    } else {
+        b.title(layer)
+    });
+    ui.label("Minimum / Preferred / Maximum · mm");
+    for (name, cells, sources) in [
+        (
+            "Width",
+            [
+                Some(v.default_track_width),
+                v.preferred_track_width,
+                v.maximum_track_width,
+            ],
+            rule.sources[0],
+        ),
+        ("Via diameter", v.via_diameter, rule.sources[1]),
+        ("Drill", v.via_drill, rule.sources[2]),
+    ] {
+        if via && name == "Width" {
+            continue;
+        }
+        ui.label(format!(
+            "{name} · {}",
+            cells
+                .map(|n| n.map_or("—".to_owned(), selection::width_mm))
+                .join(" / ")
+        ));
+        ui.small(sources.map(source).join(" / "));
+    }
+    for l in b.layers().into_iter().filter(|l| mask & l.bit() != 0) {
+        let r = eda_engine::checks::physical::resolve(
+            s,
+            net,
+            l.bit(),
+            &eda_engine::checks::constraints(s),
+        );
+        ui.label(format!(
+            "{} clearance · {} mm · {}",
+            b.title(l),
+            selection::width_mm(r.settings.copper_clearance),
+            source(r.clearance)
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

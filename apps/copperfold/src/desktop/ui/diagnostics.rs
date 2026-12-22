@@ -481,9 +481,7 @@ impl DesktopApp {
             self.apply_waiver(key, String::new(), false);
         }
         if let Some((tab, row)) = edit {
-            self.physical_ui.tab = tab;
-            self.physical_ui.row = row;
-            self.open_requirement(1);
+            self.edit_report_owner(tab, row);
         }
         if let Some((finding, target)) = jump {
             self.locate_finding(check, &finding, target);

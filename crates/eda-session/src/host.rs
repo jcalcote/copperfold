@@ -1501,6 +1501,8 @@ fn dispatch_editor(
                     "UnknownId",
                     "unknown PCB net or layer",
                 )
+            } else if let Err(reason) = eda_engine::requirements::board(s) {
+                Response::error(request.request_id, revision, "ConflictingRules", reason)
             } else {
                 let policy = &s.pcb.board.routing;
                 let r = eda_engine::checks::physical::resolve(

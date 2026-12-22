@@ -1190,13 +1190,18 @@ impl DesktopApp {
         let stale = self.stale_requirement(i, &s);
         if stale && !self.flow.dirty(i) {
             self.load_requirement(i);
-        } else if stale {
+        }
+        let warn = |ui: &mut egui::Ui| {
             ui.colored_label(
                 Color32::ORANGE,
                 "Owner or membership changed. Refresh before saving.",
             );
-        }
+        };
+        let warn_stale = stale && self.flow.dirty(i);
         if i == 0 {
+            if warn_stale {
+                warn(ui);
+            }
             ui.heading(if s.manifest.managed() == Some(true) {
                 "Constraint Manager · Project"
             } else {
@@ -1211,6 +1216,9 @@ impl DesktopApp {
         } else {
             let dialog = self.flow.dialog;
             let mut show = |ui: &mut egui::Ui| {
+                if warn_stale {
+                    warn(ui);
+                }
                 let d = &mut self.flow.board;
                 let before = d.value.clone();
                 let (apply, ok, cancel, switch) =
@@ -1257,6 +1265,71 @@ impl Drop for DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rules_dialog_renders_without_a_tab_and_shares_the_document_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.edaproj");
+        let mut s = eda_engine::fixture::power_io();
+        s.manifest.set_workflow(false);
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.refresh();
+        app.select_tab(Tab::Pcb);
+        app.draft_board_rule();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400., 950.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.design_space(ui));
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for dialog in [true, false, true] {
+            if dialog != app.flow.dialog {
+                app.flow.dialog = dialog;
+                app.sync_navigation();
+            }
+            frame(&mut app);
+            let labels = frame(&mut app);
+            assert_eq!(
+                labels.iter().any(|l| l == "Switch to Document View"),
+                dialog,
+                "{labels:?}"
+            );
+            assert!(labels.iter().any(|l| l == "All Rules"), "{labels:?}");
+            assert_eq!(
+                app.documents.nav.order.contains(&EditorView::Constraint(1)),
+                !dialog
+            );
+            assert!(app.flow.dirty(1));
+        }
+        app.end_requirement(1, true);
+        assert_eq!(app.active_view(), Some(EditorView::Document(Tab::Pcb)));
+        assert!(
+            app.state
+                .as_ref()
+                .unwrap()
+                .pcb
+                .board
+                .routing
+                .rules
+                .is_empty()
+        );
+    }
     #[test]
     fn compact_display_round_trips_exactly() {
         for v in [
@@ -1413,6 +1486,12 @@ mod tests {
         assert!(app.flow.dirty(0));
         app.draft_history(1, true);
         assert!(app.flow.dirty(1));
+        app.physical_ui.tab = 8;
+        for tab in [0, 2] {
+            app.edit_report_owner(tab, 0);
+            assert_eq!(app.physical_ui.tab, 8);
+            assert!(app.status.contains("pending PCB rule edits"));
+        }
         assert!(app.save_requirement(0), "{}", app.status);
         assert_eq!(
             eda_format::project_io::load_project(&path)

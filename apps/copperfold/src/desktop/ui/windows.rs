@@ -847,7 +847,12 @@ impl Session<'_> {
 impl DesktopApp {
     pub(super) fn design_space(&mut self, ui: &mut egui::Ui) {
         self.sync_navigation();
-        Session::Project(self).show(ui)
+        Session::Project(self).show(ui);
+        // Rules dialog mode intentionally has no document tab. Render the
+        // floating editor independently of the window tree's tab dispatch.
+        if self.flow.dialog && self.flow.open[1] && self.flow.active == Some(1) {
+            self.requirements_view(ui, 1);
+        }
     }
     pub(super) fn full_button(&mut self, ui: &mut egui::Ui) {
         let w = &mut self.free.windows;

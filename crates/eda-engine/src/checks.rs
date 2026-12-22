@@ -584,6 +584,11 @@ fn measured_finding(
 }
 
 pub fn constraints(state: &ProjectState) -> RuleSettings {
+    let mut settings = project_constraints(state);
+    physical::apply_profile(&state.pcb, &mut settings);
+    settings
+}
+fn project_constraints(state: &ProjectState) -> RuleSettings {
     let mut settings = RuleSettings::default();
     if let Some(r) = &state.pcb.board.pours.imported_rules {
         settings.copper_clearance = r.clearance;
@@ -631,7 +636,6 @@ pub fn constraints(state: &ProjectState) -> RuleSettings {
             _ => {}
         }
     }
-    physical::apply_profile(&state.pcb, &mut settings);
     settings
 }
 
@@ -884,6 +888,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let largest_override = physical::max_gap(&state.pcb);
     let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);
+    if let Err((rule, reason)) = crate::requirements::board_conflict(state) {
+        findings.push(finding(
+            rule,
+            document_id,
+            vec![state.pcb.board.id],
+            format!("Repair PCB rules before routing · {reason}"),
+        ));
+    }
     if !state.pcb.board.valid_profiles() {
         findings.push(finding(
             "DRC_BOARD_EDGE",
@@ -1331,7 +1343,12 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 Shape::Capsule(_, _, r) => r,
             };
             let ring = land_radius - radius;
-            if ring < required as f64 {
+            let tolerance = if via_ids.contains(&shape.object_id) {
+                1.
+            } else {
+                0.
+            };
+            if ring + tolerance < required as f64 {
                 findings.push(located(
                     measured_finding(
                         "DRC_ANNULAR_RING",
@@ -1393,9 +1410,31 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         let mechanical = crate::geometry::nonplated_holes(state)
             .into_iter()
             .map(|h| (h.id, h.position, h.diameter));
+        let laser_ids: HashSet<_> = state
+            .pcb
+            .vias
+            .iter()
+            .filter(|v| state.pcb.board.laser(v))
+            .map(|v| v.id)
+            .collect();
+        let laser_min = if state
+            .pcb
+            .board
+            .routing
+            .profile()
+            .is_some_and(|f| f.mechanical_drill_only)
+        {
+            project_constraints(state).minimum_hole
+        } else {
+            rules.minimum_hole
+        };
         for (id, at, diameter) in plated.chain(mechanical) {
-            let limit = rules
-                .minimum_hole
+            let minimum = if laser_ids.contains(&id) {
+                laser_min
+            } else {
+                rules.minimum_hole
+            };
+            let limit = minimum
                 .filter(|&min| diameter < min)
                 .map(|v| {
                     (

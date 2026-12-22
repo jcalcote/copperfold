@@ -354,12 +354,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a disposable routed Power IO copy, grouped VIN12 and +5V. The first rule supplied width 150/292/500, clearance 250, via diameter 500/650/900 and drill 200/300/400 µm. Added a width-only VIN12 + J1 + Top Layer rule and moved it above the class. Applicable Rules and attached MCP resolved 250 µm preferred width on top with clearance and both via sizes inherited from the class. Bottom retained the class width in MCP. Undo restored the complete reopened PCB except for the document revision. Engine tests cover invalid members, dangling scopes, stale edits, priority and native persistence.
 - **Interaction.** Opened the PCB from Projects, Design → Constraint Manager → Net Classes, checked both nets and selected the class in Physical Rules. Enabled size fields and dragged preferred width. Second pass used the Net, Component and Layer selectors, Move Up, Apply PCB Rules and Applicable Rules. Undo with a third row pending disabled Apply and showed the reload warning. Reload discarded that draft. Alternate keys, context entry and parity with Altium spreadsheet editing are unverified. Arbitrary queries and object-pair matrices remain open.
 
+**V09 · Linux X11 · 2026-12-22** · [References and scope](retro-v09-rules.md) · [Evidence](../verification/retro-v09-rules.md) · [Adjacent tasks DC-221–222](../plans/deferred-capabilities.md)
+
+- Design check. Priority and inherited widths gave 250/292 µm on VIN12 Top/Bottom. Undo, Redo, disable, membership, source conflicts, stale replacement and repair of an older incompatible override exercised.
+- Interaction check. PCB Constraint Manager → Physical, Ctrl-click two nets, context class creation, save, concurrent edit, refresh cancel and discard. Rules dialog → document → dialog, Apply then Cancel retained 260.
+
 ### W08-29
 
 **Route and diagnose scoped copper** · Linux X11 (Xvfb), 2026-12-17. [Interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) and [rule evaluation](https://www.altium.com/documentation/altium-designer/pcb/defining-scoping-managing-design-rules).
 
 - **Design result.** The VIN12 route on the disposable board added track 36 at 114961 native units (0.292 mm rounded). Save All, process restart and document_get reproduced the complete PCB exactly. DRC identified U2 pad 1 against a +5V track at 0.236398 mm versus 0.25 mm with the class rule name. The intentionally unfinished route also produced the expected antenna finding. Tests in hug_routing compare LED_A shove with increased spacing and atomic rollback at 5 mm. routing_styles exercises a rejected width and both layer transitions with the bottom rule determining via sizes.
 - **Interaction.** Used Route menu interactive routing from the lower J1 pad, observed Rule Preferred 0.292 mm and via 0.65/0.3 mm. Clicked waypoints, Enter, Escape and Save All. Tools → Design Rule Check → Run Design Rule Check, selected the clearance finding in Messages and clicked Edit Rule. The correct row opened. Alternate entry, scoped push and multilayer transitions via desktop gestures remain unverified.
+
+**V09 · Linux X11 · 2026-12-22** · [References and scope](retro-v09-rules.md) · [Evidence](../verification/retro-v09-rules.md) · [Adjacent tasks DC-221–222](../plans/deferred-capabilities.md)
+
+- Design check. Class-only route added track 36 at 114961 native. With Connector it used 98425. Binary inspection identified Power Class at 0.236398 vs 0.25 mm in both orders. Rerun after spacing change removed the gap finding.
+- Interaction check. Ctrl+W, J1, 3/4, Shift+W/V, Tab, Shift+R, click and Enter. Right-click Applicable Unary and Binary Rules including overlaps and cancellation. Edit Rule reached Power Class in all modes.
 
 ### W08-30
 
@@ -368,6 +378,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Enabled a review profile on the W08-28 copy. The drill minimum increased from 200 to 300 µm in Applicable Rules, while the saved class retained 200 µm. Profile and activation persisted. Engine tests exercise L1–L2 on a four-layer stack with review, through only, standard and reversed builds. A through-only profile rejects a routed blind/buried proposal without leaving holes. The default unprofiled case still emits span-specific drill programs.
 - **Interaction.** Used Design → Constraint Manager → Fabrication → Add Profile, selected its radio button, applied and inspected VIN12. Reopened and checked active profile. Construction menu alternatives, Edit Profile from Messages, context entry and shortcut behavior are unverified on desktop. No manufacturing approval is implied.
 
+**V09 · Linux X11 · 2026-12-22** · [References and scope](retro-v09-rules.md) · [Evidence](../verification/retro-v09-rules.md) · [Adjacent tasks DC-221–222](../plans/deferred-capabilities.md)
+
+- Design check. Active profile raised class drill floor from 200 to 300 µm. Restoring the base rule retained 200. Impossible combinations refused. Free drill and inner land controls caught.
+- Interaction check. Messages → Edit Profile opened Gap floor in Rules and managed projects. Cleared profile and confirmed restored limits. Legacy Edit Profile and physical blind transition gestures remain unverified.
+
 ### W08-31
 
 **Bring KiCad copper and constraints into a native project** · Linux X11 (Xvfb), 2026-12-17. [Altium Import Wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and [KiCad PCB Editor](https://docs.kicad.org/9.0/en/pcbnew/pcbnew.html). See [translation limits](kicad-project-import.md).
@@ -375,6 +390,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Imported a disposable copy of fixtures/kicad_rules/Dual.kicad_pro. The four-layer board matched VCC across both sheets, passed DRC and returned identical PCB data after reopening. Source files stayed unchanged. Independent Gerber and drill parsing checked the 0.2 mm curved connection, 1 mm hatch pitch on two layers, selective keepout and 0.3 mm L1–L2 drill. KiCad CLI 10.0.6 confirmed VCC and the class order, zero opens and two missing library warnings for embedded test footprints. Removing the arc in an engine test breaks connectivity.
 - **Interaction.** File → Import Wizard, typed the project path, Next, inspected the named unsupported pair rule warning, Back, Next, Finish. Double-clicked PCB1.edapcb to inspect the arc, via and hatching. Design → Constraint Manager → Applicable Rules showed VCC top width 0.15/0.4/0.65 mm from Route envelope, Local and Route envelope respectively, and 0.305 mm clearance. Browse, keyboard and context alternatives, other platforms and live Altium comparison remain unverified.
 - **Open gaps.** Disposable KiCad demo imports stopped at P102 pad teardrops (complex_hierarchy), missing U1 footprint (both ecc83-pp versions), buses (interf_u) and off-board or multi-unit IC1 (multichannel_mixer). No complete import claimed for those designs.
+
+**V09 · Linux X11 · 2026-12-22** · [References and scope](retro-v09-rules.md) · [Evidence](../verification/retro-v09-rules.md) · [Adjacent tasks DC-221–222](../plans/deferred-capabilities.md)
+
+- Design check. Reopened Dual after moving the source. Matched VCC, measured pitch on both hatch layers, confirmed keepout on Top, clean DRC and an open after removing the arc. Compared separate laser and mechanical lands, bores and Excellon hits.
+- Interaction check. File → Import Wizard, Browse with KDE tags warning, Back, Cancel, typed path, Next and Finish. Unsupported pair stayed in the report. No new claim for unrelated demo imports.
 
 ### W08-32
 

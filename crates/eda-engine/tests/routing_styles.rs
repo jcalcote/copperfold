@@ -347,6 +347,7 @@ fn blind_and_buried_route_is_drilled_by_physical_span() {
         .routing
         .profiles
         .push(eda_model::routing::Profile {
+            mechanical_drill_only: false,
             name: "Mechanical".into(),
             width: 100,
             clearance: 100,

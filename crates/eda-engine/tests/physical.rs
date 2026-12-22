@@ -126,6 +126,7 @@ fn profile_rejects_blind() {
     let mut p = Policy {
         active: Some("Basic".into()),
         profiles: vec![Profile {
+            mechanical_drill_only: false,
             name: "Basic".into(),
             width: 820,
             clearance: 150,
@@ -444,4 +445,419 @@ fn project_and_net_limits_validate_together_on_edit_removal_and_partial_transfer
             .unwrap();
         assert!(e.execute(e.revision(), set(project, 2, "0.55")).is_err());
     }
+}
+
+fn scoped_power() -> Policy {
+    Policy {
+        rules: vec![
+            Rule {
+                name: "Connector".into(),
+                layer: Some(Layer::TopCopper),
+                width: Some([None, Some(250), None]),
+                ..Default::default()
+            },
+            Rule {
+                name: "Power Class".into(),
+                width: Some([150, 292, 500].map(Some)),
+                diameter: Some([500, 650, 900].map(Some)),
+                drill: Some([200, 300, 400].map(Some)),
+                clearance: Some(250),
+                ..Default::default()
+            },
+        ],
+        profiles: vec![Profile {
+            name: "Fab".into(),
+            width: 300,
+            drill: 350,
+            ring: 100,
+            clearance: 150,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn legacy_admission_checks_composition_before_floors_and_keeps_repairable_preferences() {
+    let mut e = board();
+    let set = |policy: &Policy| Command::SetRoutingPolicy {
+        policy: policy.clone(),
+    };
+    let net = e.snapshot().pcb.nets[0].id;
+    let rev = e.revision();
+    let mut p = scoped_power();
+    p.active = Some("Fab".into());
+    for pref in [75, 750] {
+        p.rules[0].width = Some([None, Some(pref), None]);
+        let reason = e.execute(rev, set(&p)).unwrap_err().to_string();
+        assert!(
+            reason.contains("Connector") && reason.contains("Power Class"),
+            "{reason}"
+        );
+        assert_eq!(e.revision(), rev);
+    }
+    p.rules[0].disabled = true;
+    e.execute(rev, set(&p)).unwrap();
+    p.rules[0].disabled = false;
+    p.rules[0].width = Some([None, Some(250), None]);
+    let rev = e.revision();
+    for (width, drill, ring) in [(550, 350, 100), (300, 450, 100), (300, 300, 350)] {
+        let mut bad = p.clone();
+        let f = &mut bad.profiles[0];
+        (f.width, f.drill, f.ring) = (width, drill, ring);
+        assert!(e.execute(rev, set(&bad)).is_err());
+        assert_eq!(e.revision(), rev);
+    }
+    for (drill, ring, land) in [(350, 100, 650), (400, 250, 900)] {
+        p.profiles[0].drill = drill;
+        p.profiles[0].ring = ring;
+        e.execute(e.revision(), set(&p)).unwrap();
+        let r = settings(e.snapshot(), net, 1);
+        assert_eq!(r.preferred_track_width, Some(native_um(300)));
+        assert_eq!(r.via_drill[1], Some(native_um(drill)));
+        assert_eq!(r.via_diameter[1], Some(native_um(land)));
+        assert_eq!(
+            checks::via::size(&r, native_um(300), checks::via::SizeMode::Preferred).unwrap(),
+            (native_um(land), native_um(drill))
+        );
+        assert_eq!(e.snapshot().pcb.board.routing, p);
+    }
+    p.active = None;
+    e.execute(e.revision(), set(&p)).unwrap();
+    assert_eq!(
+        settings(e.snapshot(), net, 1).preferred_track_width,
+        Some(native_um(250))
+    );
+    assert_eq!(
+        settings(e.snapshot(), net, 2).preferred_track_width,
+        Some(114961)
+    );
+    let mut old = e.snapshot().clone();
+    old.pcb.board.routing.rules[0].width = Some([None, Some(75), None]);
+    assert!(
+        checks::drc(&old)
+            .iter()
+            .any(|f| f.explanation.contains("Repair PCB rules"))
+    );
+    let mut repair = Engine::new(old);
+    repair.execute(repair.revision(), set(&p)).unwrap();
+}
+
+#[test]
+fn through_span_composes_opposite_foils_but_track_width_is_per_foil() {
+    let mut e = board();
+    let mut p = scoped_power();
+    p.rules[1].layer = Some(Layer::BottomCopper);
+    p.rules[0].width = Some([100, 200, 300].map(Some));
+    p.rules[0].drill = Some([None, Some(450), None]);
+    let rev = e.revision();
+    let set = |policy: &Policy| Command::SetRoutingPolicy {
+        policy: policy.clone(),
+    };
+    assert!(e.execute(rev, set(&p)).is_err());
+    p.rules[0].drill = None;
+    e.execute(rev, set(&p)).unwrap();
+    let s = e.snapshot();
+    let b = &s.pcb.board;
+    for (a, z) in [
+        (Layer::TopCopper, Layer::BottomCopper),
+        (Layer::BottomCopper, Layer::TopCopper),
+    ] {
+        let r = checks::physical::via_settings(s, s.pcb.nets[0].id, b.transition(a, z));
+        assert_eq!(r.via_diameter[1], Some(native_um(650)));
+    }
+}
+
+#[test]
+fn scoped_gap_reverses_sides_and_ignores_disjoint_foils() {
+    let mut s = board().snapshot().clone();
+    let net = s.pcb.nets.iter().find(|n| n.name == "+5V").unwrap().id;
+    s.pcb.board.routing.rules.push(Rule {
+        name: "Power Class".into(),
+        net: Some(net),
+        clearance: Some(250),
+        ..Default::default()
+    });
+    let f = checks::drc(&s)
+        .into_iter()
+        .find(|f| f.rule_id == "DRC_CLEARANCE" && f.explanation.contains("Power Class"))
+        .unwrap();
+    let (a, b) = (f.object_ids[0], f.object_ids[1]);
+    let ab = checks::physical::pair_limits(&s, a, b);
+    let ba = checks::physical::pair_limits(&s, b, a);
+    assert_eq!(Some(ab[0].gap), f.measured);
+    assert_eq!(ab[0].required, native_um(250));
+    assert_eq!(ab[0].gap, ba[0].gap);
+    assert_ne!(ab[0].owner, ba[0].owner);
+    let tracks = &s.pcb.tracks;
+    let other = tracks.iter().find(|t| t.layer != tracks[0].layer).unwrap();
+    assert!(checks::physical::pair_limits(&s, tracks[0].id, other.id).is_empty());
+}
+
+#[test]
+fn imported_profile_separates_mechanical_and_laser_minima_on_the_same_span() {
+    let old: Profile = serde_json::from_str(
+        r#"{"name":"Legacy","width":100,"clearance":100,"drill":200,"ring":100,"build":"review"}"#,
+    )
+    .unwrap();
+    assert!(!old.mechanical_drill_only);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules");
+    let temp = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let f = entry.unwrap();
+        std::fs::copy(f.path(), temp.path().join(f.file_name())).unwrap();
+    }
+    let project = temp.path().join("Dual.kicad_pro");
+    let pcb = project.with_extension("kicad_pcb");
+    let input = std::fs::read_to_string(&pcb).unwrap().replace(
+        "(via blind",
+        "(via micro (at 59 51)(size 0.4)(drill 0.15)(layers F.Cu In1.Cu)(net 1))\n(via blind",
+    );
+    std::fs::write(pcb, input).unwrap();
+    let source = std::fs::read_to_string(&project).unwrap().replace(
+        "\"min_track_width\"",
+        "\"min_microvia_diameter\":0.35,\"min_microvia_drill\":0.1,\"min_track_width\"",
+    );
+    std::fs::write(&project, source).unwrap();
+    let (s, _) = eda_engine::kicad_project::convert_project(&project).unwrap();
+    let path = temp.path().join("native/Dual.edaproj");
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let mut s = eda_format::project_io::load_project(&path).unwrap();
+    assert!(s.pcb.board.routing.profile().unwrap().mechanical_drill_only);
+    let violations = |s: &eda_model::ProjectState| {
+        checks::drc(s)
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.rule_id.as_str(),
+                    "DRC_MIN_HOLE_SIZE" | "DRC_ROUTING_VIA_STYLE"
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(violations(&s).is_empty(), "{:?}", violations(&s));
+    for (i, d, h) in [(0, 340, 150), (0, 400, 90), (1, 490, 300), (1, 700, 190)] {
+        s.pcb.vias.clone_from(
+            &eda_format::project_io::load_project(&path)
+                .unwrap()
+                .pcb
+                .vias,
+        );
+        s.pcb.vias[i].diameter = native_um(d);
+        s.pcb.vias[i].drill = native_um(h);
+        assert!(
+            violations(&s)
+                .iter()
+                .any(|f| f.object_ids.contains(&s.pcb.vias[i].id))
+        );
+    }
+}
+
+#[test]
+fn profile_floor_blocks_free_copper_and_inner_arcs_without_partial_edits() {
+    use eda_model::{
+        Point,
+        primitive::{Face, Kind, Primitive},
+    };
+    let mut e = board();
+    e.execute(e.revision(), Command::SetStack { stack: preset(4) })
+        .unwrap();
+    let mut policy = scoped_power();
+    policy.active = Some("Fab".into());
+    e.execute(e.revision(), Command::SetRoutingPolicy { policy })
+        .unwrap();
+    let before = e.snapshot().clone();
+    let rev = e.revision();
+    let c = Point::new(500000, 500000);
+    let a = Point::new(1500000, 500000);
+    let b = Point::new(500000, 1500000);
+    for (face, kind, points) in [
+        (Face::Top, Kind::Line, vec![c, a]),
+        (Face::Inner(1), Kind::Arc, vec![c, a, a, b]),
+    ] {
+        let item = Primitive {
+            face,
+            kind,
+            points,
+            width: native_um(250),
+            ..Default::default()
+        };
+        let err = e
+            .execute(
+                rev,
+                Command::EditPrimitive {
+                    object_id: None,
+                    item: Some(item),
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("width"), "{err}");
+        assert_eq!(e.snapshot(), &before);
+    }
+}
+
+#[test]
+fn no_net_composition_and_joined_lines_obey_the_same_policy() {
+    use eda_model::{
+        Point,
+        primitive::{Kind, Primitive},
+    };
+    let mut e = board();
+    let mut p = scoped_power();
+    p.rules[0].exclude_nets = e.snapshot().pcb.nets.iter().map(|n| n.id).collect();
+    p.rules[0].width = Some([None, Some(75), None]);
+    let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
+    e.execute(e.revision(), set(&p)).unwrap();
+    let line = |a, b| Primitive {
+        kind: Kind::Line,
+        points: vec![a, b],
+        width: native_um(300),
+        ..Default::default()
+    };
+    let (a, b, c) = (
+        Point::new(500000, 500000),
+        Point::new(1500000, 500000),
+        Point::new(1500000, 1500000),
+    );
+    let draw = || Command::DrawStroke {
+        items: vec![line(a, b), line(b, c)],
+        previous: None,
+    };
+    let rev = e.revision();
+    let err = e.execute(rev, draw()).unwrap_err().to_string();
+    for term in ["No Net", "Connector", "Power Class", "0.075 mm"] {
+        assert!(err.contains(term), "{err}");
+    }
+    assert!(!err.contains("Some("));
+    assert_eq!(e.revision(), rev);
+    p.rules[0].disabled = true;
+    p.active = Some("Fab".into());
+    e.execute(e.revision(), set(&p)).unwrap();
+    e.execute(e.revision(), draw()).unwrap();
+    p.rules[0].disabled = false;
+    assert!(
+        e.execute(e.revision(), set(&p))
+            .unwrap_err()
+            .to_string()
+            .contains("No Net")
+    );
+    let s = e.snapshot();
+    let lines = &s.pcb.board.primitives;
+    let pair = checks::physical::pair_limits(s, lines[0].id, lines[1].id);
+    assert_eq!(pair[0].required, 0);
+    assert!(pair[0].owner.contains("Joined"));
+    assert!(!checks::drc(s).iter().any(|f| f.rule_id == "DRC_CLEARANCE"
+        && f.object_ids.contains(&lines[0].id)
+        && f.object_ids.contains(&lines[1].id)));
+}
+
+#[test]
+fn free_copper_checks_profile_spacing_and_holes_and_reports_later_via_floor() {
+    use eda_model::{
+        Point,
+        primitive::{Face, Kind, Primitive},
+    };
+    let mut e = board();
+    let mut p = scoped_power();
+    p.rules.clear();
+    p.active = Some("Fab".into());
+    p.profiles[0].drill = 200;
+    let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
+    let add = |item| Command::EditPrimitive {
+        object_id: None,
+        item: Some(item),
+    };
+    e.execute(e.revision(), set(&p)).unwrap();
+    let before = e.snapshot().clone();
+    let t = &before.pcb.tracks[0];
+    let at = Point::new(500000, 500000);
+    let pad = Primitive {
+        kind: Kind::Pad,
+        face: Face::Multi,
+        width: native_um(600),
+        height: native_um(600),
+        drill: native_um(100),
+        points: vec![at],
+        ..Default::default()
+    };
+    let line = Primitive {
+        kind: Kind::Line,
+        points: t.vertices[..2].to_vec(),
+        width: native_um(300),
+        face: if t.layer.bit() == 1 {
+            Face::Top
+        } else {
+            Face::Bottom
+        },
+        ..Default::default()
+    };
+    for item in [
+        line,
+        pad.clone(),
+        Primitive {
+            drill: native_um(450),
+            ..pad.clone()
+        },
+    ] {
+        assert!(e.execute(e.revision(), add(item)).is_err());
+        assert_eq!(e.snapshot(), &before);
+    }
+    let via = Primitive {
+        kind: Kind::Via,
+        drill: native_um(250),
+        height: 0,
+        ..pad
+    };
+    e.execute(e.revision(), add(via)).unwrap();
+    let id = e.snapshot().pcb.board.primitives.last().unwrap().id;
+    p.rules.push(Rule {
+        name: "All".into(),
+        drill: Some([Some(300), None, None]),
+        ..Default::default()
+    });
+    e.execute(e.revision(), set(&p)).unwrap();
+    assert!(
+        checks::drc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "DRC_ROUTING_VIA_STYLE"
+                && f.object_ids.contains(&id)
+                && f.required == Some(native_um(300))
+                && f.explanation.ends_with("Rule #1 · All"))
+    );
+}
+
+#[test]
+fn drc_checks_inner_via_lands_and_identifies_a_via_only_policy_conflict() {
+    let mut e = board();
+    let mut stack = preset(4);
+    stack[0].via_types.push(eda_model::stack::ViaType {
+        end: Layer::BottomCopper,
+        micro: false,
+        lands_um: vec![(Layer::Inner(1), 550)],
+    });
+    e.execute(e.revision(), Command::SetStack { stack })
+        .unwrap();
+    let mut p = scoped_power();
+    p.rules[1].diameter = Some([600, 650, 900].map(Some));
+    e.execute(e.revision(), Command::SetRoutingPolicy { policy: p })
+        .unwrap();
+    let mut s = e.snapshot().clone();
+    let id = s.pcb.vias[0].id;
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_ROUTING_VIA_STYLE"
+                && f.object_ids.contains(&id)
+                && f.measured == Some(native_um(550))
+                && f.required == Some(native_um(600)))
+    );
+    s.pcb.board.routing.active = Some("Fab".into());
+    s.pcb.board.routing.profiles[0].drill = 450;
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_ROUTING_VIA_STYLE"
+                && f.explanation.contains("Repair PCB rules")
+                && f.explanation.contains("0.45 mm"))
+    );
 }

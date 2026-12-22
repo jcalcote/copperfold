@@ -292,6 +292,8 @@ Under [ADR 0137](../adr/0137-pcb-dimension-references.md), record 40 instead use
 
 Board/Data record 40 field 11 (wire 5) stores the [routing policy](physical-rules.md) as UTF-8 JSON when nonempty. An absent field gives empty lists and no active profile. Validate references, names and dimensions on encode and decode. Rule order is significant. Store board UUIDs and stable layer keys, never display row numbers.
 
+2026-12-22 · In routing field 11 each profile may store `mechanical_drill_only`. Absent or false applies the profile drill floor to both processes. True excludes laser vias from that floor. Older strict readers can reject the new member. [Decision](../adr/0139-effective-routing-limits.md).
+
 2026-12-17 · Optional field 11 JSON members `planning`, `generated` (object UUID to generation batch UUID) and `import_notes` default to empty. Omit empty members. Older strict readers may reject populated policies. Derived groups, spatial indexes, trials and scores remain transient. See [ADR 0054](../adr/0054-routing-planning.md).
 
 2026-12-17 · Each size triple in PCB routing field 11 can contain null cells for inherited bounds or preferences. Existing all-integer triples still decode. A pre-change development build cannot read a triple containing null. See [ADR 0048](../adr/0048-kicad-physical-import.md).

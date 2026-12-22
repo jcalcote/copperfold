@@ -4,6 +4,8 @@ Implemented subset for 0.5.0, 2026-12-17. [Decision](../adr/0047-routing-policy.
 
 ## Working with the board
 
+Use the following labels on legacy mixed projects. For a managed PCB, choose **Design → Constraint Manager** and work on the PCB document tab. Save to PCB before routing. Rules projects use **Design → Rules** and Apply or OK. Cancel preserves changes already applied. Keep source document edits separate from PCB-local overrides. See [V09](retro-v09-rules.md) for the mode and inheritance checks.
+
 1. Choose **Design → Constraint Manager → Net Classes**. Add and name a class. Filter and check existing PCB nets. The same net can belong to several classes. Renaming a class updates its rule references. Release those references before removing the class.
 2. Under **Physical Rules**, use **Add Rule**. Select a row by priority or name, then set its conditions and limits. All selected conditions must match. Component means any net on that component’s pads, across its entire route. Use the layer selector to narrow that scope. Empty selectors match all. Dimensions are whole micrometres. Check only the properties to override.
 3. Use **Move Up**, **Move Down** and the enabled column. Row 1 has highest priority. The first matching enabled row wins independently for each populated size cell and clearance. Uncheck a cell to inherit it. Each enabled triple must contain at least one value. Each size triple is minimum, preferred and maximum. Example starting values are editable. A width rule can override an applied project or net width. Clearance can only tighten the underlying floor.
@@ -11,6 +13,12 @@ Implemented subset for 0.5.0, 2026-12-17. [Decision](../adr/0047-routing-policy.
 5. Check **Applicable Rules** by net and layer before committing. It previews the draft in mm with the matching rows for individual cells and the selected profile. A row may match while a stronger minimum controls the effective value. A via uses the first matching size row per cell over the actual drilled span, including a through drill used in place of an undefined pair. For clearance, take the larger of the two nets' requirements on every common layer. Separate layers do not interact.
 6. **Apply PCB Rules** changes the session in one undoable transaction. Save the PCB to persist. Closing discards unapplied board edits. Reload after a revision change. Invalid ranges, duplicate names or members and dangling references cannot be applied. If an ECO deletes a referenced ID, edit the class or rule before retrying. **Source Rules** retains the separate save and Update PCB workflow for inherited settings.
 7. Route with minimum, preferred, maximum or user dimensions. Existing copper is never resized on Apply. Changes to a routed path can be blocked by width, via, spacing or construction limits. The clearance overlay, walkaround, push, slide, connected component drag and pour clipping use scoped spacing. Run **Tools → Design Rule Check** for existing copper. Select a violation in Messages to see its measurements where available. **Edit Rule** or **Edit Profile** opens the attributed override or profile page on a fresh report. Rerun checks after edits.
+
+### Resolving sizes · 2026-12-22
+
+Read each size column separately. A 150/292/500 µm class and a higher priority preferred width of 250 µm give 150/250/500. Clearing that preferred cell restores 292. A 75 µm preference conflicts with the inherited minimum. Correct the preference, scope or limits before applying.
+
+A fabrication floor is an additional restriction. With 200/300/400 µm drill and 500/650/900 µm diameter, a 350 µm drill floor and 100 µm ring permit 650/350. A 300 µm floor with a 350 µm ring requires at least 1000 µm diameter, outside the permitted range. Releasing a profile restores the stored values. Check both sides of a clearance and every traversed foil on a layer transition. Existing copper still needs DRC. See [ADR 0139](../adr/0139-effective-routing-limits.md).
 
 ## Shared interface and limits
 

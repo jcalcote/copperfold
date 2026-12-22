@@ -67,6 +67,9 @@ pub enum Build {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    /// KiCad's minimum through-hole drill excludes laser vias.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mechanical_drill_only: bool,
     pub name: String,
     pub width: u32,
     pub clearance: u32,
