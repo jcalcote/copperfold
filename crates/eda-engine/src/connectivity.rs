@@ -83,6 +83,17 @@ pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
             *count = count.saturating_add(1)
         }
     }
+    for sheet in &state.schematic.sheets {
+        for terminal in sheet
+            .ports
+            .iter()
+            .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
+            .filter(|t| !crate::bus::indexed(&t.name))
+        {
+            let count = pins.entry((sheet.id, terminal.position)).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
     junctions_with_pins(&state.schematic.wires, &pins, local_labels(state))
 }
 
@@ -186,7 +197,7 @@ pub fn local_labels(state: &ProjectState) -> bool {
 
 // Only a turn or end contributes a node. An inline handle must not
 // transform an unconnected crossing into two T junctions.
-fn contacts(w: &eda_model::Wire, local: bool) -> impl Iterator<Item = Point> + '_ {
+pub(crate) fn contacts(w: &eda_model::Wire, local: bool) -> impl Iterator<Item = Point> + '_ {
     w.vertices
         .iter()
         .copied()

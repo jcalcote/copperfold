@@ -627,7 +627,7 @@ fn split_package_and_mechanical_hardware_roundtrip() {
        (symbol Gate_1_1 (pin input line(at -2.54 0 0)(length 1)(name A)(number 1)))
        (symbol Gate_2_2 (pin output line(at -2.54 0 180)(length 1)(name Y)(number 2)))
        (symbol Gate_2_1 (pin output line(at 2.54 0 180)(length 1)(name Y)(number 2)))))
-    (hierarchical_label BUS(shape input)(at 30 30 0))
+    (hierarchical_label BUS(shape input)(at 30 30 {angle}))
     (label BUS(at {x} {y} 0))
     (symbol(lib_id Gate)(at 12.7 12.7 {angle})(unit {unit})(uuid {id})(on_board yes)(in_bom yes)(dnp yes)
        (property Reference U1)(property Value Pair)(property Footprint Lib:Gate)(property Color Red)
@@ -645,7 +645,20 @@ fn split_package_and_mechanical_hardware_roundtrip() {
     let (state, report) = kicad_project::convert_schematic(&project).unwrap();
     assert_eq!((report.matching_groups, report.components), (1, 2));
     assert_eq!(state.schematic.sheets[0].graphics.len(), 1);
-    assert_eq!(state.schematic.sheets[2].name, "Z, (one)");
+    let first_sheet = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.name == "Z, (one)")
+        .unwrap()
+        .id;
+    let second_sheet = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.name == "First")
+        .unwrap()
+        .id;
     assert!(
         report
             .notices
@@ -693,6 +706,14 @@ fn split_package_and_mechanical_hardware_roundtrip() {
     let path = at("out/Split.edaproj");
     eda_format::project_io::save_all(&path, engine.snapshot()).unwrap();
     let state = eda_format::project_io::load_project(&path).unwrap();
+    use eda_model::schematic::PortFacing;
+    for (id, expected) in [
+        (first_sheet, PortFacing::Left),
+        (second_sheet, PortFacing::Down),
+    ] {
+        let page = state.schematic.sheets.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(page.ports[0].facing, expected);
+    }
     let hardware = &state.schematic.components[0];
     assert_eq!(
         hardware.part_options.mechanical.as_ref().unwrap()["Finish"],

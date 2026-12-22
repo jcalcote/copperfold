@@ -3957,7 +3957,7 @@ fn apply_with_binding(
                 half_gap_native,
             )
             .ok_or(EngineError::InvalidGeometry)?;
-            crate::wire_edit::check_ends(state, w.sheet_id, [left, right])?;
+            crate::wire_edit::check_ends(state, w, [left, right])?;
             let w = &mut state.schematic.wires[index];
             let mut tail = w.vertices.split_off(segment_index + 1);
             w.vertices.push(left);

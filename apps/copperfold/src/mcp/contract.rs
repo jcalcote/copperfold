@@ -46,6 +46,7 @@ const CLOSED: &[&str] = &[
     "eda.schematic_place_wire",
     "eda.schematic_set_wire_vertices",
     "eda.schematic_move_wire_segment",
+    "eda.schematic_delete_wire_segments",
     "eda.schematic_delete_wire",
     "eda.schematic_place_junction",
     "eda.schematic_set_net_label",
@@ -355,7 +356,7 @@ fn first_release_inputs_are_closed_and_guarded() {
             .iter()
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        105
+        106
     );
     for name in CLOSED {
         let tool = tools.iter().find(|t| t.name == *name).unwrap();
@@ -373,6 +374,22 @@ fn first_release_inputs_are_closed_and_guarded() {
     }
     let id = Id::new_v4();
     let rev = json!({"session_id":id,"sequence":1});
+    let span = json!({"wire":id,"edge":0,"a":{"x":0,"y":0},"b":{"x":1,"y":2}});
+    let batch = |other: Value| {
+        validate(
+            "eda.schematic_delete_wire_segments",
+            json!({"expected_revision":rev,"segments":[span,other]})
+                .as_object()
+                .unwrap(),
+        )
+    };
+    assert!(batch(span.clone()).is_ok());
+    let mut bad = span.clone();
+    bad["a"]["unit"] = json!("mil");
+    assert!(batch(bad).is_err());
+    let mut bad = span.clone();
+    bad["b"] = json!([1, 2]);
+    assert!(batch(bad).is_err());
     for (name, arg) in [
         ("eda.project_open", json!({"path":"other.edaproj"})),
         ("eda.project_save_all", json!({"revision":rev})),

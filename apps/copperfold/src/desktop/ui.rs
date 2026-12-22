@@ -4555,6 +4555,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && response.hovered()
             && !ui.ctx().text_edit_focused()
             && !self.selection.ids.is_empty()
+            && !self.documents.hierarchy.gesture()
+            && (self.selection.ids.len() > 1
+                || state
+                    .schematic
+                    .components
+                    .iter()
+                    .any(|c| Some(c.id) == self.selection.single()))
             && let Some(turn) = ui.input_mut(|i| {
                 if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Space) {
                     Some(90)
@@ -4564,12 +4571,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     None
                 }
             })
-            && (self.selection.ids.len() > 1
-                || state
-                    .schematic
-                    .components
-                    .iter()
-                    .any(|c| Some(c.id) == self.selection.single()))
         {
             self.rotate_selection(turn);
         }
@@ -8661,23 +8662,6 @@ fn segment_snap_radius(
     Some((distance, at))
 }
 
-fn schematic_hotspot_at(
-    state: &ProjectState,
-    view: &View,
-    pointer: Pos2,
-    grid: f32,
-) -> Option<Point> {
-    schematic_hotspot_except(state, view, pointer, grid, None)
-}
-fn schematic_hotspot_except(
-    state: &ProjectState,
-    view: &View,
-    pointer: Pos2,
-    grid: f32,
-    exclude: Option<Id>,
-) -> Option<Point> {
-    schematic_hotspot_radius(state, view, pointer, grid, exclude, 12.)
-}
 fn schematic_hotspot_radius(
     state: &ProjectState,
     view: &View,
@@ -10221,9 +10205,8 @@ mod workspace_tests {
     use super::{
         Camera, ComponentDraft, CornerStyle, Tab, View, bounds, corner_path, grid_display_stride,
         grid_native_step, label_ink_penalty, next_designator, object_position, ratsnest,
-        schematic_component_at, schematic_hotspot_at, schematic_hotspot_except,
-        symbol_body_corners, symbol_world, sync_component_draft, visible_canvas, wire_segment_at,
-        wire_vertex_at,
+        schematic_component_at, schematic_hotspot_radius, symbol_body_corners, symbol_world,
+        sync_component_draft, visible_canvas, wire_segment_at, wire_vertex_at,
     };
     use eda_model::Point;
     use eframe::egui::{Pos2, Rect, Vec2};
@@ -10995,11 +10978,11 @@ mod workspace_tests {
             }];
             let pointer = view.screen(position) + Vec2::new(3., -2.);
             assert_eq!(
-                schematic_hotspot_at(&state, &view, pointer, 0.5),
+                schematic_hotspot_radius(&state, &view, pointer, 0.5, None, 12.),
                 Some(position)
             );
             assert_eq!(
-                schematic_hotspot_except(&state, &view, pointer, 0.5, Some(id)),
+                schematic_hotspot_radius(&state, &view, pointer, 0.5, Some(id), 12.),
                 None
             );
         }
@@ -11034,7 +11017,7 @@ mod workspace_tests {
         };
         let pointer = view.screen(hotspot) + Vec2::new(3.0, -2.0);
         assert_eq!(
-            schematic_hotspot_at(&state, &view, pointer, 0.5),
+            schematic_hotspot_radius(&state, &view, pointer, 0.5, None, 12.),
             Some(hotspot)
         );
         assert_ne!(view.native(pointer, 0.5), hotspot);

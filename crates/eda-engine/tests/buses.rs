@@ -614,3 +614,88 @@ fn typed_harness_links_only_declared_members_across_pages() {
     );
     assert!(connectivity::compile(&s).iter().all(|n| n.pins.len() <= 1));
 }
+
+#[test]
+fn scalar_slide_preserves_entry_on_wire_interior() {
+    let mut s = build();
+    let wire = &mut s.schematic.wires[0];
+    wire.vertices[1].x += 500_000;
+    let end = wire.vertices[1];
+    let cmd = Command::MoveSchematicWireSegment {
+        wire_id: wire.id,
+        segment_index: 0,
+        target: eda_engine::Coordinate {
+            x: end.x.to_string(),
+            y: (end.y + 200_000).to_string(),
+            unit: Unit::Native,
+        },
+    };
+    let mut e = Engine::new(s.clone());
+    let revision = e.revision();
+    assert!(e.execute(revision, cmd).is_err());
+    assert_eq!(e.revision(), revision);
+    assert_eq!(e.snapshot(), &s);
+}
+
+#[test]
+fn scalar_cuts_cannot_expose_new_direct_bus_taps() {
+    let mut s = build();
+    let x = s.schematic.sheets[0].buses[0].vertices[1].x;
+    s.schematic.sheets[0].buses.remove(1);
+    let w = &mut s.schematic.wires[0];
+    let wire_id = w.id;
+    let y = w.vertices[0].y;
+    w.vertices[1].x = x + 500_000;
+    let center = Point::new(x + 100_000, y);
+    let span = eda_engine::wire_edit::segments(&s, &s.schematic.wires[0])[0];
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    for cmd in [
+        Command::CutWire {
+            span,
+            center,
+            length: Some(200_000),
+        },
+        Command::BreakWire {
+            wire_id,
+            segment_index: 0,
+            position: eda_engine::Coordinate {
+                x: center.x.to_string(),
+                y: y.to_string(),
+                unit: Unit::Native,
+            },
+            half_gap_native: 100_000,
+        },
+    ] {
+        assert!(e.execute(rev, cmd).is_err());
+        assert_eq!(e.revision(), rev);
+        assert_eq!(e.snapshot(), &s);
+    }
+    e.execute(
+        rev,
+        Command::CutWire {
+            span,
+            center,
+            length: Some(100_000),
+        },
+    )
+    .unwrap();
+    s.schematic.wires[0].vertices.insert(1, Point::new(x, y));
+    let spans = eda_engine::wire_edit::segments(&s, &s.schematic.wires[0]);
+    let mut e = Engine::new(s.clone());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::DeleteWireSegments {
+                segments: vec![spans[1]]
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.snapshot(), &s);
+    e.execute(
+        e.revision(),
+        Command::DeleteWireSegments { segments: spans },
+    )
+    .unwrap();
+}

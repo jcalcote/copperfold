@@ -833,55 +833,36 @@ fn face_key(ui: &egui::Ui, dir: PortFacing) -> Option<PortFacing> {
 }
 
 fn resolve(state: &ProjectState, t: &SheetTerminal) -> PortFacing {
-    use PortFacing::*;
-    if t.facing != Auto {
-        return t.facing;
-    }
-    let sheet = state.schematic.sheets.first().map(|s| s.id);
-    let at = t.position;
-    for w in state
-        .schematic
-        .wires
-        .iter()
-        .filter(|w| Some(w.sheet_id) == sheet)
-    {
-        for pair in w.vertices.windows(2) {
-            let p = if pair[0] == at {
-                pair[1]
-            } else if pair[1] == at {
-                pair[0]
-            } else {
-                continue;
-            };
-            if p.x == at.x {
-                return if p.y < at.y { Up } else { Down };
-            }
-            if p.y == at.y {
-                return if p.x < at.x { Left } else { Right };
-            }
-        }
-    }
-    if state.schematic.components.iter().any(|c| {
-        Some(c.sheet_id) == sheet
-            && c.position.x < at.x
-            && state
-                .symbols
-                .symbols
-                .iter()
-                .find(|s| s.id == c.symbol_id)
-                .is_some_and(|s| {
-                    s.pins.iter().any(|pin| {
-                        !pin.hidden && eda_engine::connectivity::pin_position(c, pin.position) == at
-                    })
-                })
-    }) {
-        Left
-    } else {
-        Right
-    }
+    eda_engine::hierarchy::port_facing(state, state.schematic.sheets[0].id, t)
 }
 
-fn layout(at: Pos2, dir: PortFacing, size: Vec2, scale: f32) -> (Rect, Vec<Pos2>) {
+fn port_text(
+    p: &egui::Painter,
+    state: &ProjectState,
+    t: &SheetTerminal,
+    scale: f32,
+    ink: Color32,
+) -> SheetText {
+    let percent = state.schematic.sheets[0]
+        .page
+        .appearance
+        .font_percent
+        .unwrap_or(100);
+    sheet_text(
+        p,
+        &placement::caption(t),
+        scale * 1.9 * f32::from(percent) / 100.,
+        ink,
+    )
+}
+
+struct PortLayout {
+    caption: Rect,
+    bounds: Rect,
+    handle: Pos2,
+    points: Vec<Pos2>,
+}
+fn layout(at: Pos2, dir: PortFacing, size: Vec2, scale: f32, length: Option<i64>) -> PortLayout {
     use PortFacing::*;
     let along = match dir {
         Left => Vec2::X,
@@ -890,11 +871,40 @@ fn layout(at: Pos2, dir: PortFacing, size: Vec2, scale: f32) -> (Rect, Vec<Pos2>
         _ => -Vec2::X,
     };
     let side = along.rot90() * (size.y * 0.5 + 0.32 * scale);
-    let a = at + along * 1.25 * scale;
-    let b = a + along * (size.x + 1.25 * scale);
-    (
-        Rect::from_two_pos(a - side, b + side),
-        vec![at, a - side, b - side, b + side, a + side],
+    let width = length.map_or(size.x + 2.5 * scale, |n| n as f32 * 0.00000254 * scale);
+    let a = at + along * (1.25 * scale).min(width * 0.5);
+    let b = at + along * width;
+    let caption = Rect::from_two_pos(a - side, b + side);
+    // A fixed-length port can have a caption wider than its body.
+    let visible = if matches!(dir, PortFacing::Up | PortFacing::Down) {
+        Vec2::new(size.y, size.x)
+    } else {
+        size
+    };
+    let bounds = caption
+        .union(Rect::from_center_size(caption.center(), visible))
+        .union(Rect::from_two_pos(at, b));
+    PortLayout {
+        caption,
+        bounds,
+        handle: b,
+        points: vec![at, a - side, b - side, b + side, a + side],
+    }
+}
+fn port_layout(
+    p: &egui::Painter,
+    view: &View,
+    state: &ProjectState,
+    t: &SheetTerminal,
+) -> PortLayout {
+    let scale = view.camera.scale;
+    let size = port_text(p, state, t, scale, Color32::BLACK).size;
+    layout(
+        view.screen(t.position),
+        resolve(state, t),
+        size,
+        scale,
+        t.length,
     )
 }
 pub(super) fn port_rect(
@@ -903,29 +913,7 @@ pub(super) fn port_rect(
     state: &ProjectState,
     t: &SheetTerminal,
 ) -> Rect {
-    let scale = view.camera.scale;
-    let size = sheet_text(p, &placement::caption(t), scale * 1.9, Color32::BLACK).size;
-    let dir = resolve(state, t);
-    let body = layout(
-        view.screen(t.position),
-        dir,
-        port_size(t, size, scale),
-        scale,
-    )
-    .0;
-    // A fixed-length port can have a caption wider than its body.
-    let visible = if matches!(dir, PortFacing::Up | PortFacing::Down) {
-        Vec2::new(size.y, size.x)
-    } else {
-        size
-    };
-    body.union(Rect::from_center_size(body.center(), visible))
-}
-fn port_size(t: &SheetTerminal, mut size: Vec2, scale: f32) -> Vec2 {
-    if let Some(length) = t.length {
-        size.x = (length as f32 * 0.00000254 - 2.5).max(0.1) * scale;
-    }
-    size
+    port_layout(p, view, state, t).bounds
 }
 fn paint_port(
     p: &egui::Painter,
@@ -936,10 +924,15 @@ fn paint_port(
 ) {
     let scale = view.camera.scale;
     let ink = Color32::from_rgb(45, 74, 39);
-    let text = sheet_text(p, &placement::caption(t), scale * 1.9, ink);
+    let text = port_text(p, state, t, scale, ink);
     let dir = resolve(state, t);
     let at = view.screen(t.position);
-    let (r, points) = layout(at, dir, port_size(t, text.size, scale), scale);
+    let PortLayout {
+        caption: r,
+        points,
+        handle,
+        ..
+    } = layout(at, dir, text.size, scale, t.length);
     p.add(egui::Shape::convex_polygon(
         points,
         Color32::from_rgb(255, 223, 148),
@@ -954,7 +947,7 @@ fn paint_port(
         );
         p.circle_filled(at, 3., Color32::DARK_BLUE);
         p.rect_filled(
-            Rect::from_center_size(r.center() + (r.center() - at), Vec2::splat(6.)),
+            Rect::from_center_size(handle, Vec2::splat(6.)),
             0.,
             Color32::DARK_BLUE,
         );
@@ -1123,4 +1116,113 @@ fn wire_entry_adjacent_top_captions_after_left_expansion() {
     })
     .textures_delta
     .clear();
+}
+
+#[test]
+fn port_handle_is_on_back_edge_at_any_scale_even_with_overflow() {
+    use PortFacing::*;
+    let tip = Pos2::new(20., 40.);
+    for scale in [2., 64.] {
+        for (dir, axis) in [
+            (Left, Vec2::X),
+            (Right, -Vec2::X),
+            (Up, Vec2::Y),
+            (Down, -Vec2::Y),
+        ] {
+            for length in [500_000, 5_000_000] {
+                let port = layout(tip, dir, Vec2::new(40., 2.) * scale, scale, Some(length));
+                assert!(port.bounds.contains(tip));
+                assert!(port.bounds.contains(port.handle));
+                assert!(
+                    port.handle
+                        .distance(tip + axis * (length as f32 * 0.00000254 * scale))
+                        < 0.001
+                );
+                assert!(
+                    port.bounds
+                        .contains(port.caption.center() + axis * (19.99 * scale))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn port_drag_keeps_both_space_directions_until_drop() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("port.edaproj");
+    let mut s = eda_engine::fixture::empty_project("port");
+    let id = Id::new_v4();
+    let position = Point::new(20_000_000, 20_000_000);
+    s.schematic.sheets[0].ports.push(SheetTerminal {
+        id,
+        position,
+        name: "IO_OUT".into(),
+        length: None,
+        io: PortDirection::Output,
+        facing: PortFacing::Auto,
+    });
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.select_tab(Tab::Schematic);
+    app.selection.replace(Some(id));
+    app.schematic_camera = Some(Camera {
+        vertical: 1.,
+        center: Vec2::splat(position.x as f32 / NATIVE_PER_MM),
+        scale: 10.,
+    });
+    let ctx = egui::Context::default();
+    let frame = |app: &mut DesktopApp, modifiers, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                events: std::iter::once(Event::ModifiersChanged(modifiers))
+                    .chain(events)
+                    .collect(),
+                ..Default::default()
+            },
+            |ui| {
+                app.editor_keys(ui);
+                app.editor(ui);
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let press = Pos2::new(460., 400.);
+    let dest = press + Vec2::new(60., 50.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut app, Modifiers::NONE, vec![Event::PointerMoved(press)]);
+    frame(&mut app, Modifiers::NONE, vec![button(press, true)]);
+    frame(&mut app, Modifiers::NONE, vec![Event::PointerMoved(dest)]);
+    for (modifiers, facing) in [
+        (Modifiers::NONE, PortFacing::Up),
+        (Modifiers::SHIFT, PortFacing::Right),
+    ] {
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                modifiers,
+                vec![Event::Key {
+                    key: Key::Space,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+            assert_eq!(app.documents.hierarchy.drag.unwrap().facing, Some(facing));
+        }
+    }
+    frame(&mut app, Modifiers::NONE, vec![button(dest, false)]);
+    let t = &app.state.as_ref().unwrap().schematic.sheets[0].ports[0];
+    assert_eq!(t.facing, PortFacing::Right);
+    assert_ne!(t.position, position);
 }

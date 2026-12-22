@@ -2252,3 +2252,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Two Power IO nets transferred with unchanged board geometry, ERC, DRC, BOM, Gerbers and drill files. KiCad background recovery and inferred frame normalization touched separate graphics. Reopened without additional proposed fills.
 - Interaction. View → Set Net Colors, repeated pickup, Escape, F5, hidden prompt, Project Options comparison and generation combinations, Design → Update PCB Document, Validate, Execute, Save All and reopen. Tools recovery with ZIP and directory paths. Normalization preview and filtered selection warning, apply, Undo and Redo. Per-net visibility and reverse transfer remain open.
+
+## 2026-12-22 · U05 wire intervals and hierarchical ports
+
+W03, SCH-002, SCH-012, SCH-018 and hierarchy. [Contract and dated public references](retro-u05-wires.md) · [Linux checks](../verification/retro-u05-wires.md).
+
+- Design result. Tutorial R1.2 to Q1.1 and R3.2 to Q1.3, selected wire returned from U to straight, T interval deletion stopped at the junction. Undo restored reopened wire IDs and geometry. MCP exercised both segment commands and all five port choices.
+- Interaction. Ctrl+W, Space, click and Enter for successive connections, mode cycling, Tab, Resume, blocked Auto Wire recovery, Esc, right-click vertex, segment sub-selection, Shift extension, Delete, Undo, IO_OUT resize and rotation during drag. See R06 for earlier placement entries. Other menu paths, held Insert/Delete and every transform combination were not independently exercised on this build. SCH-012 remains limited to physical run selection. DC-052–054, 057, 182 and 187–189 remain open.

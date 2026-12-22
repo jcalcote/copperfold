@@ -34,7 +34,7 @@ Clicking a snapped destination finishes the whole path. Backspace or Delete retr
 
 Preferences → Schematic → Graphical Editing chooses the [generic symbol mode](generic-library.md#display-modes), including ANSI zigzags or unfilled IEC rectangles for generated two-pin resistors and the fixed resistor template. Authored imported graphics retain their library style. The default is a Copperfold choice. No cleanup action or retroactive library edit is required.
 
-Child ports scale with sheet text. Dragging one [reroutes its lead to the first fixed node](connected-drag.md#first-fixed-node). Select a port or float one during placement. X reverses a horizontal tip and Y reverses a vertical one. Space rotates counterclockwise, Shift+Space clockwise. **Properties → Point toward** sets an explicit direction or Auto. The anchor stays fixed. A port's I/O type remains independent. Altium's separate flat off-sheet connector semantics are outside this change.
+Child ports scale with sheet text. Dragging one [reroutes its lead to the first fixed node](connected-drag.md#first-fixed-node). Select a port or float one during placement. X reverses a horizontal tip and Y reverses a vertical one. Space rotates counterclockwise, Shift+Space clockwise. **Properties → Point toward** sets an explicit direction or Auto. An orientation change keeps the anchor fixed. Auto points toward the attached lead or pin body and falls back to Right. Drag the opposite handle to change length. The printed port follows the same direction as the editor. See [U05](retro-u05-wires.md). A port's I/O type remains independent. Altium's separate flat off-sheet connector semantics are outside this change.
 
 ## Wiring and repair · 2026-12-21
 

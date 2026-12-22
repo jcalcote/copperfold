@@ -1178,3 +1178,111 @@ fn exact_inverse_requires_every_surviving_member_after_wire_cleanup() {
         }
     }
 }
+
+#[test]
+fn slide_keeps_distant_handles_and_rejects_ambiguous_passive_flags() {
+    use eda_engine::commands::move_schematic_wire_segment as slide;
+    use eda_model::schematic::{PowerPort, PowerStyle};
+    let mut s = sheet();
+    let rail = wire(&mut s, p(0, 0), p(10, 0));
+    s.schematic.wires[0]
+        .vertices
+        .extend([p(10, 5), p(13, 5), p(15, 5)]);
+    wire(&mut s, p(5, 2), p(5, 8));
+    label(&mut s, p(5, 0));
+    s.schematic.labels[0].name = "PWR_FLAG".into();
+    s.schematic.labels[0].power = Some(PowerPort {
+        mirrored: false,
+        hide_name: false,
+        style: PowerStyle::Flag,
+        caption_rotation: None,
+        caption_offset: None,
+        rotation: 0,
+    });
+    let before = s.clone();
+    assert_eq!(
+        slide(&mut s, rail, 0, p(5, 3)),
+        Err(EngineError::ConnectivityChanged)
+    );
+    assert_eq!(s, before);
+    slide(&mut s, rail, 0, p(5, -2)).unwrap();
+    assert_eq!(s.schematic.labels[0].position, p(5, -2));
+    assert!(
+        s.schematic.wires[0]
+            .vertices
+            .ends_with(&[p(10, 5), p(13, 5), p(15, 5)])
+    );
+    slide(&mut s, rail, 1, p(5, 0)).unwrap();
+    assert_eq!(s, before);
+}
+
+#[test]
+fn port_limits_deletion_and_print_follows_auto_tip() {
+    use eda_model::schematic::PortFacing::*;
+    let mut s = sheet();
+    wire(&mut s, p(0, 0), p(10, 0));
+    port(&mut s, p(4, 0), Auto);
+    let spans = eda_engine::wire_edit::segments(&s, &s.schematic.wires[0]);
+    assert_eq!(spans.len(), 2);
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::DeleteWireSegments {
+            segments: vec![spans[0]],
+        },
+    )
+    .unwrap();
+    let s = e.snapshot();
+    assert_eq!(s.schematic.wires[0].vertices, [p(4, 0), p(10, 0)]);
+    let page = &s.schematic.sheets[0];
+    assert_eq!(
+        eda_engine::hierarchy::port_facing(s, page.id, &page.ports[0]),
+        Right
+    );
+    let mut s = s.clone();
+    s.schematic.sheets[0].page.appearance.font_percent = Some(150);
+    s.schematic.sheets[0].ports[0].length = Some(10_000_000);
+    for (dir, rotation) in [(Auto, 180), (Left, 0), (Up, 90), (Right, 180), (Down, 270)] {
+        s.schematic.sheets[0].ports[0].facing = dir;
+        let svg = &eda_engine::publishing::schematics(&s, &Default::default()).unwrap()[0].svg;
+        assert!(
+            svg.contains(&format!(
+                "translate({} 0) rotate({rotation})",
+                p(4, 0).x as f64 * 0.00000254
+            )),
+            "{dir:?}"
+        );
+        assert!(svg.contains("font-size=\"3\" fill=\"#") && svg.contains("25.4"));
+    }
+}
+
+#[test]
+fn placing_inline_vertex_at_bare_crossing_does_not_clean_unrelated_run() {
+    let mut s = sheet();
+    wire(&mut s, p(5, -2), p(5, 2));
+    s.schematic.wires[0].vertices.insert(1, p(5, 0));
+    let untouched = s.schematic.wires[0].clone();
+    let sheet_id = s.schematic.sheets[0].id;
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::PlaceWire {
+            sheet_id,
+            vertices: [0, 5, 10]
+                .into_iter()
+                .map(|x| eda_engine::Coordinate {
+                    x: p(x, 0).x.to_string(),
+                    y: "0".into(),
+                    unit: eda_model::Unit::Native,
+                })
+                .collect(),
+        },
+    )
+    .unwrap();
+    assert_eq!(e.snapshot().schematic.wires[0], untouched);
+    assert_eq!(
+        e.snapshot().schematic.wires[1].vertices,
+        [p(0, 0), p(10, 0)]
+    );
+    assert_eq!(connectivity::compile(e.snapshot()).len(), 2);
+}

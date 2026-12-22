@@ -289,6 +289,60 @@ fn terminal_groups(s: &mut ProjectState) -> impl Iterator<Item = &mut Vec<SheetT
     })
 }
 
+/// Resolve the tip, independent of the port's logical I/O direction.
+/// The body extends away from the connected lead or component.
+pub fn port_facing(
+    state: &ProjectState,
+    sheet: Id,
+    t: &SheetTerminal,
+) -> eda_model::schematic::PortFacing {
+    use eda_model::schematic::PortFacing::*;
+    if t.facing != Auto {
+        return t.facing;
+    }
+    let at = t.position;
+    let toward = |p: Point| {
+        if at.x.abs_diff(p.x) >= at.y.abs_diff(p.y) {
+            if p.x < at.x { Left } else { Right }
+        } else if p.y < at.y {
+            Up
+        } else {
+            Down
+        }
+    };
+    for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
+        for pair in w.vertices.windows(2) {
+            if pair[0] == at {
+                return toward(pair[1]);
+            }
+            if pair[1] == at {
+                return toward(pair[0]);
+            }
+        }
+    }
+    for c in state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.sheet_id == sheet)
+    {
+        if state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .is_some_and(|s| {
+                s.pins.iter().any(|pin| {
+                    !pin.hidden && crate::connectivity::pin_position(c, pin.position) == at
+                })
+            })
+        {
+            return toward(c.position);
+        }
+    }
+    Right
+}
+
 pub(crate) fn face_port(
     state: &mut ProjectState,
     id: Id,

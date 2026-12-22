@@ -237,45 +237,53 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         }
         for port in &sheet.ports {
             let [x, y] = xy(port.position);
-            let w = port.name.chars().count() as f64 * 1.45 + 4.;
-            let a = match port.facing {
-                PortFacing::Left => 180,
-                PortFacing::Down => 90,
-                PortFacing::Up => 270,
-                _ => 0,
+            let font = f64::from(sheet.page.appearance.font_percent.unwrap_or(100)) / 100.;
+            let w = port.length.map_or_else(
+                || port.name.chars().count() as f64 * 1.45 * font + 4.,
+                |length| length as f64 * MM,
+            );
+            let h = 1.38 * font + 0.32;
+            let shoulder = (w * 0.5).min(1.25);
+            // The local polygon extends along +X from its left-pointing tip.
+            let a = match crate::hierarchy::port_facing(s, sheet.id, port) {
+                PortFacing::Left => 0,
+                PortFacing::Up => 90,
+                PortFacing::Down => 270,
+                _ => 180,
             };
             let _ = write!(p.svg, r#"<g transform="translate({x} {y}) rotate({a})">"#);
             p.path(
                 &[
                     [0., 0.],
-                    [1.6, -1.7],
-                    [w, -1.7],
-                    [w, 1.7],
-                    [1.6, 1.7],
+                    [shoulder, -h],
+                    [w, -h],
+                    [w, h],
+                    [shoulder, h],
                     [0., 0.],
                 ],
                 INK,
                 0.18,
                 "#faf1ad",
             );
-            if a == 180 {
-                let _ = write!(p.svg, r#"<g transform="translate({w} 0) rotate(180)">"#);
-            }
-            p.text([1.8, 0.72], &port.name, 2., INK);
-            if a == 180 {
-                p.end();
-            }
+            p.manual_caption(
+                [(shoulder + w) * 0.5, 0.],
+                if matches!(a, 90 | 180) { 180 } else { 0 },
+                &port.name,
+                2. * font,
+                INK,
+            );
             p.end();
             if let Some(parent) = sch.sheets.iter().find(|pg| {
                 pg.symbols.iter().any(|sym| {
                     sym.child == sheet.id && sym.entries.iter().any(|e| e.name == port.name)
                 })
             }) {
+                let h = h.max(2.);
                 let (u, v, dx, dy) = match a {
-                    180 => (x - w, y - 2., w, 4.),
-                    90 => (x - 2., y, 4., w),
-                    270 => (x - 2., y - w, 4., w),
-                    _ => (x, y - 2., w, 4.),
+                    180 => (x - w, y - h, w, 2. * h),
+                    90 => (x - h, y, 2. * h, w),
+                    270 => (x - h, y - w, 2. * h, w),
+                    _ => (x, y - h, w, 2. * h),
                 };
                 p.links.push((
                     parent.id,

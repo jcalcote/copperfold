@@ -152,7 +152,15 @@ impl DesktopApp {
         } else {
             p.constraint = None;
             if !p.symbol && self.preferences.wiring.electrical {
-                point = schematic_hotspot_at(state, view, cursor, self.grid).unwrap_or(point);
+                point = schematic_hotspot_radius(
+                    state,
+                    view,
+                    cursor,
+                    grid,
+                    None,
+                    f32::from(self.preferences.wiring.radius.clamp(1, 64)),
+                )
+                .unwrap_or(point);
             }
         }
         p.last = Some(point);

@@ -78,6 +78,7 @@ fn join(a: &Wire, b: &Wire, fixed: &HashSet<(Id, Point)>) -> Option<Vec<Point>> 
 pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &mut Vec<Id>) {
     let mut active: HashSet<_> = changed.iter().copied().collect();
     let mut sites = Vec::new();
+    let local = crate::connectivity::local_labels(state);
     for sch in [&old.schematic, &state.schematic] {
         for c in sch.components.iter().filter(|c| active.contains(&c.id)) {
             if let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id) {
@@ -91,7 +92,9 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
             }
         }
         for w in sch.wires.iter().filter(|w| active.contains(&w.id)) {
-            sites.extend(w.vertices.iter().map(|p| (w.sheet_id, *p)));
+            // A redundant inline point at a bare crossing never activates
+            // cleanup of the unrelated wire passing through that point.
+            sites.extend(crate::connectivity::contacts(w, local).map(|p| (w.sheet_id, p)));
         }
         sites.extend(
             sch.junctions
@@ -181,7 +184,7 @@ pub(crate) fn normalize(old: &ProjectState, state: &mut ProjectState, changed: &
             continue;
         };
         next[i].vertices = path;
-        if !prior.contains(&id) && prior.contains(&next[j].id) {
+        if !protected.contains(&id) && !prior.contains(&id) && prior.contains(&next[j].id) {
             next[i].id = next[j].id;
             next[j].id = id;
         }

@@ -64,8 +64,10 @@ impl DesktopApp {
             let mut hit = None;
             let length = sheet.ports.iter().find(|p| {
                 Some(p.id) == self.selection.single() && {
-                    let r = port_rect(&painter, view, state, p);
-                    (r.center() + (r.center() - view.screen(p.position))).distance(origin) < 6.
+                    port_layout(&painter, view, state, p)
+                        .handle
+                        .distance(origin)
+                        < 6.
                 }
             });
             if let Some(t) = length {

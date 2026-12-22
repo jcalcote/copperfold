@@ -259,7 +259,23 @@ fn drawing(
         }
     }
     for node in doc.children("hierarchical_label") {
-        page.ports.push(terminal(node, node.value("shape")?)?);
+        use eda_model::schematic::PortFacing;
+        let mut port = terminal(node, node.value("shape")?)?;
+        // KiCad describes the text extending from the anchor, CCW.
+        // Native facing describes the opposite vector (the tip), clockwise.
+        let at = node.one("at")?;
+        if at.items().len() > 3 {
+            let angle = at.atom(3)?.parse::<f64>()?.rem_euclid(360.);
+            if angle % 90. == 0. {
+                port.facing = PortFacing::Left.rotated(360 - angle as u16);
+            } else {
+                notices.insert(format!(
+                    "{}: port {} uses Auto facing for unsupported angle {angle}",
+                    page.name, port.name
+                ));
+            }
+        }
+        page.ports.push(port);
     }
     for w in doc.children("wire") {
         let vertices = w

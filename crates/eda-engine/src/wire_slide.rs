@@ -140,7 +140,12 @@ pub(crate) fn apply(
         index..index + 2,
         [a, segment.project(a), segment.project(b), b],
     );
-    let mut path = simplify_collinear_wire(&path);
+    // Collapse only the new elbows against their immediate neighbours.
+    // Other inline handles must survive when optimization is disabled.
+    let start = index.saturating_sub(1);
+    let end = (index + 5).min(path.len());
+    let local = simplify_collinear_wire(&path[start..end]);
+    path.splice(start..end, local);
     path.dedup();
     if !valid_wire(&path) {
         return Err(EngineError::InvalidGeometry);
@@ -208,11 +213,34 @@ pub(crate) fn apply(
     }
     candidate.wires[rail_index].vertices = path;
     let original_islands = physical_islands(state);
+    // Passive ERC flags are deliberately absent from the compiled nets.
+    // Even a crossing within one island can make a flag ambiguous.
+    let flags = state
+        .schematic
+        .labels
+        .iter()
+        .any(|l| l.is_power_flag())
+        .then(|| crate::schematic_selection::islands(state, &Default::default()));
+    // Physical islands omit indirect bus joins. Guard both lost and
+    // acquired taps, including invalid entries becoming valid by accident.
+    let bus = crate::bus::analyze(state);
     let original = std::mem::replace(&mut state.schematic, candidate);
-    if blocked_branch || physical_islands(state) != original_islands {
+    if blocked_branch
+        || physical_islands(state) != original_islands
+        || flags.is_some_and(|before| {
+            before != crate::schematic_selection::islands(state, &Default::default())
+        })
+    {
         let error = pin_conflict(state, &original_islands, wire_id, &changed_wires);
         state.schematic = original;
         return Err(error);
+    }
+    let after = crate::bus::analyze(state);
+    if bus.taps != after.taps || bus.errors != after.errors {
+        state.schematic = original;
+        return Err(EngineError::WireEdit(
+            "Slide would change a bus attachment.",
+        ));
     }
     Ok(ids)
 }

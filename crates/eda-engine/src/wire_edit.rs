@@ -67,6 +67,7 @@ pub(crate) fn remove(
             continue;
         }
         changed.push(w.id);
+        let first_fragment = result.len();
         let mut path = vec![];
         let mut id = w.id;
         let mut flush = |path: &mut Vec<Point>| {
@@ -95,17 +96,16 @@ pub(crate) fn remove(
             }
         }
         flush(&mut path);
+        for part in &result[first_fragment..] {
+            check_ends(
+                s,
+                w,
+                [part.vertices[0], part.vertices[part.vertices.len() - 1]],
+            )?;
+        }
     }
     if !pending.is_empty() {
         return Err(EngineError::InvalidGeometry);
-    }
-    let changed_ids: HashSet<_> = changed.iter().copied().collect();
-    for w in result.iter().filter(|w| changed_ids.contains(&w.id)) {
-        check_ends(
-            s,
-            w.sheet_id,
-            [w.vertices[0], w.vertices[w.vertices.len() - 1]],
-        )?;
     }
     s.schematic.wires = result;
     Ok((changed, vec![s.schematic.id], vec![]))
@@ -159,10 +159,26 @@ pub fn gap(span: Span, center: Point, length: Option<i64>) -> Option<(Point, Poi
 // turn a previously unjoined crossing into a T.
 pub(crate) fn check_ends(
     state: &ProjectState,
-    sheet: Id,
+    wire: &Wire,
     points: [Point; 2],
 ) -> Result<(), EngineError> {
+    let sheet = wire.sheet_id;
     for p in points {
+        if wire.vertices.first() == Some(&p) || wire.vertices.last() == Some(&p) {
+            continue;
+        }
+        if state
+            .schematic
+            .sheets
+            .iter()
+            .filter(|s| s.id == sheet)
+            .flat_map(|s| &s.buses)
+            .any(|b| !b.entry && crate::bus::hit(b, p))
+        {
+            return Err(EngineError::WireEdit(
+                "Cut would create a bus tap. Move the cut away from the bus.",
+            ));
+        }
         if crate::connectivity::ambiguous_crossing(state, sheet, p) {
             return Err(EngineError::WireEdit(
                 "Cut would connect crossing wires. Move the cut away from the crossing.",
@@ -187,7 +203,7 @@ pub fn preview_gap(
     let (left, right) = gap(span, center, length).ok_or(EngineError::WireEdit(
         "Cannot represent this gap on the wire. Choose a larger length or Segment.",
     ))?;
-    check_ends(state, wire.sheet_id, [left, right])?;
+    check_ends(state, wire, [left, right])?;
     Ok((left, right))
 }
 
