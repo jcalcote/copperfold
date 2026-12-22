@@ -32,6 +32,8 @@ Link each tutorial and list expected steps before exercise. Label derived scenar
 
 ## Visual conformance
 
+Prepare a neutral discovery assignment separately. Keep this specification and the annotated reference index out of the first reviewer handoff. Give the implementation reviewer matched states with reproducible capture steps.
+
 | State and reference frame, date and platform | Expected layout, controls and feedback | Copperfold capture, scale and fixture | Difference, disposition and regression check |
 | --- | --- | --- | --- |
 

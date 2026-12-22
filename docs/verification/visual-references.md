@@ -1,0 +1,19 @@
+# Desktop reference index
+
+For architects, second-pass design review and implementation review. This annotated index contains expectations. Withhold it during independent discovery. [Source boundary](../specs/reference-provenance.md). Recheck the linked page and applicable version before reuse. Keep reference images and private paths outside the repository.
+
+## Project setup and schematic editing
+
+Checked 2026-12-22. [TechEdKirsch desktop tutorial](https://www.youtube.com/watch?v=mbP7m_QsJWI), published 2026-04-15. Chapter times identify starting states, not exact clicks. Reference captures were supplied by the author. Installed build unknown. Use [Power IO](../../fixtures/power_io_hierarchical/README.md) on a disposable copy for equivalent states.
+
+| ID | Public evidence and state | What to compare and what remains uncertain |
+| --- | --- | --- |
+| REF-01 | [2:13](https://www.youtube.com/watch?v=mbP7m_QsJWI&t=133s), [2:39](https://www.youtube.com/watch?v=mbP7m_QsJWI&t=159s), [3:13](https://www.youtube.com/watch?v=mbP7m_QsJWI&t=193s) | Desktop Projects before creation, empty and populated. Check group, file hierarchy, icons, dirty and open columns. The first frame still shows Extensions. |
+| REF-02 | [Local PCB dialog](https://files.doc.altium.com/sites/default/files/wiki_attachments/322143/Dlg_CreateProject_LocalPCBTemplate_AD23_7.webp), [Workspace tutorial](https://www.altium.com/documentation/altium-designer/tutorial/creating-project-schematic-document) | Compare Locations, Project Type and fields. Distinguish local storage and hosted project options. Ignore explanatory outlines. |
+| REF-03 | [Projects and status](https://www.altium.com/documentation/altium-designer/managing-project-documents), [creation commands](https://www.altium.com/documentation/altium-designer/creating-projects-documents) | Compare nested sheet rows, open and VCS indicators, icons across tree, tabs and File → New. Additional enlarged user references show a Workspace tree and menu. Exact version and original links unknown. |
+| REF-04 | [4:32](https://www.youtube.com/watch?v=mbP7m_QsJWI&t=272s) | Manufacturer Part Search, filter chips and result columns. Distinguish provider-specific capabilities. |
+| REF-05 | [10:38](https://www.youtube.com/watch?v=mbP7m_QsJWI&t=638s), [18:19](https://www.youtube.com/watch?v=mbP7m_QsJWI&t=1099s), [sheet setup](https://www.altium.com/documentation/altium-designer/schematic/setting-up-document) | Compare editing grid, active toolbar, Properties and page options. Apparent pitch cannot establish snap distance. |
+| REF-06 | [Preferences](https://www.altium.com/documentation/altium-designer/preferences), [System](https://www.altium.com/documentation/altium-designer/preferences/system) | Global category tree, selection, edited markers and reset scopes. Compare separately with document Properties. |
+| REF-07 | [Panels](https://www.altium.com/documentation/altium-designer/working-with-panels), [document regions](https://www.altium.com/documentation/altium-designer/opening-projects-documents) | Group and tool drag, dock, split, cancel and recover. Static frames do not establish motion. [Santos and Aguiar](https://plopcon.org/proceedings/plop/2006/Connection_to_the_Earth/a25-santos.pdf) and [Visual Studio](https://learn.microsoft.com/en-us/visualstudio/ide/customizing-window-layouts-in-visual-studio) describe independent design alternatives only. |
+
+For additional workflows append stable IDs, access dates, URLs and timestamps, applicable product surface, observed state and limits. Link matching Copperfold exercises from each milestone review. Avoid copying the same reference table into every specification.

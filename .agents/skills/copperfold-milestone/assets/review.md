@@ -2,7 +2,19 @@
 
 Release · date · architect · plan · spec · base commit · current stage · next action
 
+## Independent inventory before disclosure
+
+Record the neutral assignment, reviewer, date, first return and disclosure order. Preserve the original numbered inventory here or link the unchanged record. Identify excluded and uncertain states.
+
+| Observation ID and public frame | Starting state, action, visible context and result | Alternate path, recovery and evidence limits |
+| --- | --- | --- |
+
 ## Design review
+
+| Original observation or later discovery | Requirement and acceptance check | Supporting source or local choice | Gap, linked DC ID and grouped examples |
+| --- | --- | --- | --- |
+
+Account for observations without requirements and requirements without observations.
 
 Reviewer · draft revision · sources independently examined with dates · uncovered areas · verdict
 
