@@ -26,6 +26,13 @@ pub enum CaptionField {
     Power,
 }
 
+/// Baseline directions reflect with the owner, while glyphs stay legible.
+pub fn caption_rotation(local: Option<u16>, rotation: u16, mirrored: bool) -> u16 {
+    local.map_or(0, |a| {
+        (rotation % 360 + if mirrored { 540 - a % 360 } else { a % 360 }) % 360
+    })
+}
+
 /// Store the text center in its owner's axes so moves and orientation changes
 /// carry the caption without moving electrical hotspots.
 pub fn set_text_position(
@@ -34,8 +41,21 @@ pub fn set_text_position(
     field: CaptionField,
     position: Option<Point>,
 ) -> Result<bool, EngineError> {
+    set_caption(state, id, field, position, None)
+}
+
+pub fn set_caption(
+    state: &mut ProjectState,
+    id: Id,
+    field: CaptionField,
+    position: Option<Point>,
+    angle: Option<u16>,
+) -> Result<bool, EngineError> {
     use crate::geometry::rotate;
-    let (origin, inverse, mirrored, slot) = match field {
+    if angle.is_some_and(|a| !matches!(a, 0 | 90 | 180 | 270)) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let (origin, inverse, mirrored, slot, baseline) = match field {
         CaptionField::Power => {
             let l = state
                 .schematic
@@ -49,6 +69,7 @@ pub fn set_text_position(
                 port.rotation,
                 port.mirrored,
                 &mut port.caption_offset,
+                &mut port.caption_rotation,
             )
         }
         CaptionField::Designator | CaptionField::Value => {
@@ -63,12 +84,19 @@ pub fn set_text_position(
                     "Unlock component before editing captions".into(),
                 ));
             }
-            let slot = if field == CaptionField::Designator {
-                &mut c.part_options.designator_offset
+            let opts = &mut c.part_options;
+            let (slot, baseline) = if field == CaptionField::Designator {
+                (&mut opts.designator_offset, &mut opts.designator_rotation)
             } else {
-                &mut c.part_options.value_offset
+                (&mut opts.value_offset, &mut opts.value_rotation)
             };
-            (c.position, (360 - c.rotation % 360) % 360, c.mirrored, slot)
+            (
+                c.position,
+                (360 - c.rotation % 360) % 360,
+                c.mirrored,
+                slot,
+                baseline,
+            )
         }
     };
     let offset = if let Some(p) = position {
@@ -82,7 +110,12 @@ pub fn set_text_position(
     } else {
         None
     };
-    let changed = *slot != offset;
+    let local = position.map(|_| match (angle, *baseline) {
+        (None, Some(a)) => a,
+        _ => caption_rotation(Some((angle.unwrap_or(0) + inverse) % 360), 0, mirrored),
+    });
+    let changed = *slot != offset || *baseline != local;
+    *baseline = local;
     *slot = offset;
     Ok(changed)
 }
@@ -585,6 +618,9 @@ pub enum Command {
     },
     SetSchematicAppearance {
         edits: Vec<crate::appearance::Edit>,
+    },
+    SetSchematicCaptions {
+        placements: Vec<(Id, CaptionField, Coordinate, u16)>,
     },
     SetSchematicTextPositions {
         positions: Vec<(Id, CaptionField, Coordinate)>,
@@ -4731,6 +4767,8 @@ fn apply_with_binding(
             part_options.hide_value = false;
             part_options.designator_offset = None;
             part_options.value_offset = None;
+            part_options.designator_rotation = None;
+            part_options.value_rotation = None;
             part_options.lock_part = locked_by_default;
             part_options.catalog_part = catalog_part;
             if is_generic && catalog_part.is_none() {
@@ -4757,6 +4795,22 @@ fn apply_with_binding(
             vec![],
         )),
         Command::SetSchematicAppearance { edits } => crate::appearance::apply(state, edits),
+        Command::SetSchematicCaptions { placements } => {
+            let mut changed = Vec::new();
+            for (id, field, position, angle) in placements {
+                if set_caption(state, id, field, Some(position.to_native()?), Some(angle))? {
+                    changed.push(id);
+                }
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.schematic.id]
+            };
+            Ok((changed, docs, vec![]))
+        }
         Command::SetSchematicTextPositions { positions } => {
             let mut changed = Vec::new();
             for (id, field, position) in positions {
@@ -5041,6 +5095,15 @@ fn apply_with_binding(
                 if component.part_options.locked {
                     return Err(EngineError::LibraryImport(
                         "Unlock component before editing".into(),
+                    ));
+                }
+                if component.part_options.lock_designator
+                    && designator
+                        .as_ref()
+                        .is_some_and(|name| name != &component.designator)
+                {
+                    return Err(EngineError::LibraryImport(
+                        "Unlock designator before renaming".into(),
                     ));
                 }
                 if component.part_options.mechanical.is_some() && footprint_id.flatten().is_some() {
@@ -5548,6 +5611,7 @@ fn apply_with_binding(
                 power: Some(eda_model::schematic::PowerPort {
                     mirrored,
                     hide_name,
+                    caption_rotation: None,
                     caption_offset: None,
                     style,
                     rotation,
@@ -5591,6 +5655,7 @@ fn apply_with_binding(
                 next.power = Some(eda_model::schematic::PowerPort {
                     mirrored: false,
                     hide_name: false,
+                    caption_rotation: None,
                     caption_offset: None,
                     style,
                     rotation: 0,

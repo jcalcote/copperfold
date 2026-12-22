@@ -1295,3 +1295,45 @@ fn reviewed_pack_preserves_excluded_siblings_and_part_locks() {
         "U5"
     );
 }
+
+#[test]
+fn a_locked_sibling_protects_shared_identity_but_not_value_or_caption_placement() {
+    use eda_engine::commands::CaptionField;
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let unit = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    put(&mut e, unit.id, a.package_id, "U1");
+    let mut state = e.snapshot().clone();
+    state.schematic.components[1].part_options.lock_designator = true;
+    let mut e = Engine::new(state.clone());
+    let edit = |name: &str| Command::SetComponent {
+        component_id: a.id,
+        designator: Some(name.into()),
+        value: Some("Revised".into()),
+        footprint_id: None,
+    };
+    let rev = e.revision();
+    assert!(e.execute(rev, edit("U42")).is_err());
+    assert_eq!(e.snapshot().schematic, state.schematic);
+    apply(&mut e, edit("U1"));
+    apply(
+        &mut e,
+        Command::SetSchematicTextPosition {
+            object_id: a.id,
+            field: CaptionField::Designator,
+            position: Some(at(500000, 550000)),
+        },
+    );
+    let parts = &e.snapshot().schematic.components;
+    assert!(
+        parts
+            .iter()
+            .all(|c| c.designator == "U1" && c.value == "Revised")
+    );
+    assert!(parts[0].part_options.designator_offset.is_some());
+    assert!(parts[1].part_options.designator_offset.is_none());
+}

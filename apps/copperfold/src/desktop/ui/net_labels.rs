@@ -405,6 +405,7 @@ impl DesktopApp {
         self.power_port = Some(PowerPort {
             style,
             rotation: 0,
+            caption_rotation: None,
             caption_offset: None,
             mirrored: false,
             hide_name: false,
@@ -608,7 +609,13 @@ pub(super) fn power_glyph(
     };
     let text = sheet_text(painter, name, scale * 1.8, color);
     let rect = align.anchor_size(center, text.size);
-    text.paint(painter, rect.min, 0.);
+    let rotation = (360 - port.rotation % 360) % 360;
+    let rect = captions::paint(
+        painter,
+        text,
+        rect,
+        eda_engine::commands::caption_rotation(port.caption_rotation, rotation, port.mirrored),
+    );
     (bounds.expand(2.), rect)
 }
 
@@ -716,7 +723,9 @@ impl DesktopApp {
         if !self.preferences.wiring.in_place
             || self.tool != Tool::Select
             || !self.tab.is_schematic()
-            || !self.sch_filter.labels
+            || !self.sch_filter.admits(captions::CaptionField::Power)
+            || self.caption_drag.is_some()
+            || self.documents.hierarchy.compiled.is_some()
         {
             self.inline_label = None;
             self.last_label_click = None;
@@ -729,12 +738,22 @@ impl DesktopApp {
                 .map(|h| (h.id, h.rect))
                 .chain(hits.labels.iter().copied())
         };
+        let selected = self
+            .selection
+            .single_caption()
+            .filter(|k| k.1 == captions::CaptionField::Power)
+            .map(|k| k.0)
+            .or_else(|| {
+                (!self.sch_filter.text.active())
+                    .then(|| self.selection.single())
+                    .flatten()
+            });
         let now = ui.input(|i| i.time);
         let mut start = false;
         if self.inline_label.is_none()
             && !ui.ctx().egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
-            && let Some(id) = self.selection.single()
+            && let Some(id) = selected
             && let Some(l) =
                 state.schematic.labels.iter().find(|l| {
                     l.id == id && l.power.is_some() && !l.is_power_flag() && self.allows(id)
@@ -749,11 +768,25 @@ impl DesktopApp {
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let previous = self.last_label_click.take();
-            if let Some((id, _)) = bounds()
-                .rev()
-                .find(|(id, r)| self.allows(*id) && r.contains(pointer))
+            if let Some(id) = self
+                .caption_hit(&hits.captions, pointer)
+                .filter(|h| h.field == captions::CaptionField::Power)
+                .map(|h| h.id)
+                .or_else(|| {
+                    hits.labels
+                        .iter()
+                        .rev()
+                        .find(|(id, r)| {
+                            !self.sch_filter.text.active()
+                                && self.allows(*id)
+                                && r.contains(pointer)
+                        })
+                        .map(|x| x.0)
+                })
             {
-                if self.selection.single() == Some(id)
+                if selected == Some(id)
+                    && !response.double_clicked()
+                    && ui.input(|i| i.modifiers.is_none())
                     && previous.is_some_and(|(last, t)| last == id && now - t > 0.45)
                     && let Some(l) = state
                         .schematic
@@ -774,7 +807,7 @@ impl DesktopApp {
         let Some((_, r)) = bounds().find(|(id, _)| *id == label.id) else {
             return false;
         };
-        if !state.schematic.labels.contains(&label) {
+        if selected != Some(label.id) || !state.schematic.labels.contains(&label) {
             self.status = "Label changed · edit canceled".into();
             return true;
         }
@@ -832,6 +865,7 @@ mod tests {
                         hide_name: false,
                         style,
                         rotation: 0,
+                        caption_rotation: None,
                         caption_offset: None,
                     };
                     let draw = |port| {
@@ -927,6 +961,24 @@ mod tests {
         key(&mut app, egui::Key::Escape);
         assert!(app.inline_label.is_none());
         assert_eq!(&app.client.snapshot().unwrap().schematic.labels[0], l);
+        app.selection.replace(None);
+        app.sch_filter.text = captions::Filter::Only(captions::CaptionField::Power);
+        app.sch_filter.labels = false;
+        app.selection
+            .captions
+            .insert((l.id, captions::CaptionField::Power));
+        key(&mut app, egui::Key::Enter);
+        assert_eq!(app.inline_label.as_ref().unwrap().0.id, l.id);
+        assert!(app.selection.ids.is_empty());
+        app.inline_label.as_mut().unwrap().1 = "VDD".into();
+        key(&mut app, egui::Key::Enter);
+        assert_eq!(
+            app.client.snapshot().unwrap().schematic.labels[0].name,
+            "VDD"
+        );
+        key(&mut app, egui::Key::Escape);
+        app.sch_filter.labels = true;
+        app.selection.replace(Some(l.id));
         app.preferences.wiring.in_place = false;
         key(&mut app, egui::Key::Enter);
         assert!(app.inline_label.is_none());

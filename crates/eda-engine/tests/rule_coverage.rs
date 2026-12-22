@@ -597,6 +597,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
         power: Some(PowerPort {
             mirrored: false,
             hide_name: false,
+            caption_rotation: None,
             caption_offset: None,
             style: PowerStyle::Flag,
             rotation: 0,
@@ -653,6 +654,7 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
             power: Some(PowerPort {
                 mirrored: false,
                 hide_name: false,
+                caption_rotation: None,
                 caption_offset: None,
                 style: PowerStyle::Positive,
                 rotation: 0,
@@ -800,6 +802,7 @@ fn separate_port_nets_and_power_scope_are_independent() {
         power: Some(PowerPort {
             mirrored: false,
             hide_name: false,
+            caption_rotation: None,
             caption_offset: None,
             style: PowerStyle::Positive,
             rotation: 0,

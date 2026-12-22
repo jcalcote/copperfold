@@ -62,7 +62,9 @@ Simple concave foreground contours retain their editable perimeter. The desktop 
 
 Reviewed [Altium schematic parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) on 2026-12-15 for direct parameter dragging and automatic placement. Copperfold maps the visible component comment to the value.
 
-In Select mode, grab the designator or value anywhere on its visible text. The pointer changes to a hand. The text center snaps to the schematic grid during the drag. Release over the canvas to commit one undoable change. Escape cancels. Double-click the text for its owner's Properties and choose **Auto-position designator** or **Auto-position value** to restore the corresponding default. Each override follows the owner's movement, rotation and reflection while the text stays upright. Pin annotations remain fixed. Independent text rotation and arbitrary component parameters are open.
+In Select mode, grab the designator or value anywhere on its visible text. The pointer changes to a hand. The text center snaps to the schematic grid during the drag. Release over the canvas to commit one undoable change. Escape cancels. Double-click the text for field Properties. Set the sheet-space center in mm or mil, choose a quarter turn and use **Apply Position**. **Auto-position** restores the default for that field. During pickup Space rotates counterclockwise and Shift+Space rotates clockwise. A manual field follows its owner's position and orientation without mirroring glyphs. Automatic text and older saved offsets with no authored angle stay upright. Enable **Mark Manual Parameters** to see manual placements in the editor. Pin annotations remain fixed. Arbitrary component parameters remain open.
+
+[U02 contract and public sources](retro-u02-captions.md) reviewed 2026-12-22. [Orientation policy](../adr/0130-manual-caption-rotation.md).
 
 The same gesture moves a [power caption](power-ports.md). Ordinary net labels retain their electrical drag behavior.
 

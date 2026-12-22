@@ -123,9 +123,9 @@ impl Command {
             Self::PlaceLibrarySnapshot { .. } | Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
             Self::SetSchematicAppearance { .. } => "Change schematic colors",
-            Self::SetSchematicTextPositions { .. } | Self::SetSchematicTextPosition { .. } => {
-                "Position schematic text"
-            }
+            Self::SetSchematicCaptions { .. }
+            | Self::SetSchematicTextPositions { .. }
+            | Self::SetSchematicTextPosition { .. } => "Position schematic text",
             Self::SetSymbolMode { .. } => "Change symbol mode",
             Self::SetPartOptions { .. } => "Edit package annotation options",
             Self::PackComponents { .. } => "Pack schematic components",

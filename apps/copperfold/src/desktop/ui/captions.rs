@@ -5,13 +5,59 @@ pub(super) struct SheetHits {
     pub labels: Vec<(Id, Rect)>,
     pub captions: Vec<Hit>,
 }
+pub(super) fn paint(painter: &egui::Painter, text: SheetText, rect: Rect, angle: u16) -> Rect {
+    if angle == 0 {
+        text.paint(painter, rect.min, 0.);
+        return rect;
+    }
+    let radians = (angle as f32).to_radians();
+    let size = text.size;
+    text.paint(
+        painter,
+        rect.center() - egui::emath::Rot2::from_angle(radians) * (size * 0.5),
+        radians,
+    );
+    Rect::from_center_size(
+        rect.center(),
+        if matches!(angle, 90 | 270) {
+            Vec2::new(size.y, size.x)
+        } else {
+            size
+        },
+    )
+}
+#[derive(Clone, Copy)]
 pub(super) struct Hit {
+    pub center: Point,
+    pub manual: bool,
+    pub angle: u16,
     pub id: Id,
     pub field: CaptionField,
     pub rect: Rect,
 }
 pub(super) type Key = (Id, CaptionField);
 impl Hit {
+    pub(super) fn new(
+        view: &View,
+        key: Key,
+        rect: Rect,
+        origin: Point,
+        orientation: (u16, bool),
+        offset: Option<Point>,
+        angle: Option<u16>,
+    ) -> Self {
+        Self {
+            id: key.0,
+            field: key.1,
+            rect,
+            manual: offset.is_some(),
+            center: offset.map_or_else(
+                || view.native_at_step(rect.center(), 1),
+                |d| symbol_world(origin, d, orientation),
+            ),
+            angle: eda_engine::commands::caption_rotation(angle, orientation.0, orientation.1),
+        }
+    }
     fn key(&self) -> Key {
         (self.id, self.field)
     }
@@ -29,7 +75,7 @@ impl Filter {
     }
 }
 impl SchematicFilter {
-    fn admits(self, field: CaptionField) -> bool {
+    pub(super) fn admits(self, field: CaptionField) -> bool {
         match self.text {
             Filter::Normal => {
                 if field == CaptionField::Power {
@@ -65,29 +111,49 @@ impl Selection {
     }
 }
 pub(super) struct Drag {
-    members: Vec<(Key, Point)>,
+    members: Vec<(Key, Point, u16)>,
+    turn: u16,
     anchor: Point,
     grab: Vec2,
     revision: Option<ProjectRevision>,
 }
 
 impl Drag {
+    pub(super) fn rotate(&mut self, ui: &egui::Ui) {
+        if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            self.turn = (self.turn
+                + if ui.input(|i| i.modifiers.shift) {
+                    90
+                } else {
+                    270
+                })
+                % 360;
+        }
+    }
     pub(super) fn positions(
         &self,
         ui: &egui::Ui,
         view: &View,
         pointer: Pos2,
         grid: f32,
-    ) -> impl Iterator<Item = (Id, CaptionField, Point)> + '_ {
+    ) -> impl Iterator<Item = (Id, CaptionField, Point, u16)> + '_ {
         let step = ui.input(|input| caption_step(&input.events, input.modifiers, grid));
         self.translated(view.native_at_step(pointer + self.grab, step))
     }
-    fn translated(&self, target: Point) -> impl Iterator<Item = (Id, CaptionField, Point)> + '_ {
+    fn translated(
+        &self,
+        target: Point,
+    ) -> impl Iterator<Item = (Id, CaptionField, Point, u16)> + '_ {
         let dx = target.x - self.anchor.x;
         let dy = target.y - self.anchor.y;
-        self.members
-            .iter()
-            .map(move |&((id, field), p)| (id, field, Point::new(p.x + dx, p.y + dy)))
+        self.members.iter().map(move |&((id, field), p, a)| {
+            (
+                id,
+                field,
+                Point::new(p.x + dx, p.y + dy),
+                (a + self.turn) % 360,
+            )
+        })
     }
 }
 
@@ -162,10 +228,30 @@ impl DesktopApp {
         }
     }
     pub(super) fn paint_caption_selection(&mut self, painter: &egui::Painter, hits: &[Hit]) {
+        if self
+            .caption_edit
+            .draft
+            .as_ref()
+            .is_some_and(|d| Some(d.key) != self.selection.single_caption())
+        {
+            self.caption_edit.draft = None;
+        }
+        if self.caption_drag.is_none() {
+            self.caption_edit.hits = hits.to_vec();
+        }
+        if self.preferences.wiring.mark_manual {
+            for h in hits.iter().filter(|h| h.manual) {
+                painter.circle_filled(h.rect.left_bottom(), 2., Color32::from_rgb(80, 50, 130));
+            }
+        }
         if std::mem::take(&mut self.selection.all_captions) {
             self.selection
                 .add_captions(hits, Rect::EVERYTHING, false, self.sch_filter);
         }
+        let mask = self.documents.filters.get(&self.tab);
+        self.selection
+            .captions
+            .retain(|(id, f)| self.sch_filter.admits(*f) && mask.is_none_or(|m| m.allows(*id)));
         if self.sch_filter.text.active() && self.tool == Tool::Select {
             painter.text(
                 painter.clip_rect().left_bottom() + Vec2::new(8., -8.),
@@ -209,40 +295,31 @@ impl DesktopApp {
             return false;
         }
         let primary = egui::PointerButton::Primary;
-        let filter = self.sch_filter;
-        let hit = |p| {
-            hits.iter().rev().find(|h| {
-                self.documents
-                    .filters
-                    .get(&self.tab)
-                    .is_none_or(|f| f.allows(h.id))
-                    && h.rect.contains(p)
-                    && filter.admits(h.field)
-            })
-        };
+        let hit = |p| self.caption_hit(hits, p);
         if self.caption_drag.is_none() {
             if response.drag_started_by(primary)
                 && let Some(here) = ui.input(|i| i.pointer.press_origin())
                 && let Some(h) = hit(here)
             {
                 if !self.selection.captions.contains(&h.key()) {
-                    if filter.text.active() {
-                        self.selection.replace(None);
-                        self.selection.captions.insert(h.key());
-                    } else {
-                        self.selection.replace(Some(h.id));
-                    }
+                    self.selection.replace(None);
+                    self.selection.captions.insert(h.key());
                 }
                 let members = hits
                     .iter()
                     .filter(|item| {
                         item.key() == h.key() || self.selection.captions.contains(&item.key())
                     })
-                    .map(|item| (item.key(), view.native_at_step(item.rect.center(), 1)))
-                    .collect();
+                    .map(|item| (item.key(), item.center, item.angle))
+                    .collect::<Vec<_>>();
+                if members.len() != self.selection.captions.len() {
+                    self.selection.replace(None);
+                    return true;
+                }
                 self.caption_drag = Some(Drag {
                     members,
-                    anchor: view.native_at_step(h.rect.center(), 1),
+                    anchor: h.center,
+                    turn: 0,
                     grab: h.rect.center() - here,
                     revision: self.revision,
                 });
@@ -250,20 +327,13 @@ impl DesktopApp {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 if response.clicked_by(primary) {
                     let shift = ui.input(|i| i.modifiers.shift);
-                    if filter.text.active() || !self.selection.captions.is_empty() {
-                        if !shift {
-                            self.selection.replace(None);
-                        }
-                        if !self.selection.captions.remove(&h.key()) {
-                            self.selection.captions.insert(h.key());
-                        }
-                    } else {
-                        if response.double_clicked() {
-                            self.selection.replace(Some(h.id));
-                        } else {
-                            self.selection.canvas_pick(Some(h.id), shift);
-                        }
+                    if !shift || !self.selection.ids.is_empty() || response.double_clicked() {
+                        self.selection.replace(None);
                     }
+                    if !self.selection.captions.remove(&h.key()) {
+                        self.selection.captions.insert(h.key());
+                    }
+                    self.status = self.caption_title(h.key()).unwrap_or_default();
                     if response.double_clicked() {
                         self.reveal(PanelTab::Properties);
                     }
@@ -275,18 +345,32 @@ impl DesktopApp {
             return false;
         };
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        if drag.revision != self.revision || ui.input(|i| i.pointer.secondary_pressed()) {
+        if drag.revision != self.revision
+            || ui.input(|i| {
+                !i.focused || i.pointer.secondary_pressed() || i.key_pressed(egui::Key::Escape)
+            })
+        {
             self.caption_drag = None;
         } else if response.drag_stopped_by(primary) {
-            if let Some(pos) = response
-                .interact_pointer_pos()
+            if let Some(pos) = ui
+                .input(|i| {
+                    i.events.iter().rev().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    })
+                })
                 .filter(|p| response.rect.contains(*p))
             {
-                let positions = drag
+                let placements = drag
                     .positions(ui, view, pos, self.grid)
-                    .map(|(id, field, p)| (id, field, coordinate(p)))
+                    .map(|(id, field, p, a)| (id, field, coordinate(p), a))
                     .collect();
-                self.execute(Command::SetSchematicTextPositions { positions });
+                self.place_captions(placements);
             }
             self.caption_drag = None;
         } else if !ui.input(|i| i.pointer.primary_down()) {
@@ -296,15 +380,511 @@ impl DesktopApp {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Editor {
+    hits: Vec<Hit>,
+    draft: Option<Draft>,
+    last_click: Option<(Key, f64)>,
+    inline: Option<(Key, String)>,
+}
+struct Draft {
+    key: Key,
+    x: String,
+    y: String,
+    degrees: u16,
+}
+
+fn length(s: &str) -> Option<i64> {
+    let t = s.trim().to_ascii_lowercase();
+    let (number, unit) = if let Some(n) = t.strip_suffix("mil") {
+        (n, Unit::Mil)
+    } else {
+        (t.strip_suffix("mm").unwrap_or(&t), Unit::Millimeter)
+    };
+    eda_model::units::parse_length(number, unit)
+        .ok()
+        .filter(|v| v.unsigned_abs() <= i64::MAX as u64 / 4)
+}
+
+impl Selection {
+    pub(super) fn single_caption(&self) -> Option<Key> {
+        (self.ids.is_empty() && self.captions.len() == 1)
+            .then(|| *self.captions.iter().next().unwrap())
+    }
+}
+
+impl DesktopApp {
+    pub(super) fn clear_caption_edit(&mut self) {
+        self.caption_edit = Editor::default();
+        self.caption_drag = None;
+        self.inline_label = None;
+        self.last_label_click = None;
+        self.selection.all_captions = false;
+        self.selection.captions.clear();
+    }
+    fn caption_title(&self, (id, field): Key) -> Option<String> {
+        let state = self.state.as_ref()?;
+        let s = &state.schematic;
+        if field == CaptionField::Power {
+            let l = s.labels.iter().find(|l| l.id == id)?;
+            Some(format!(
+                "{} · {} caption · {}, {} mm",
+                l.name,
+                if l.is_power_flag() { "Flag" } else { "Power" },
+                selection::width_mm(l.position.x),
+                selection::width_mm(l.position.y)
+            ))
+        } else {
+            let c = s.components.iter().find(|c| c.id == id)?;
+            let symbol = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)?;
+            let reference = state.symbols.displayed_reference(
+                symbol,
+                &c.designator,
+                self.preferences.numeric_unit_suffix,
+            );
+            Some(if field == CaptionField::Value {
+                format!("{reference} · Comment (Value) · {}", c.value)
+            } else {
+                format!("{reference} · Designator")
+            })
+        }
+    }
+    fn place_captions(&mut self, placements: Vec<(Id, CaptionField, Coordinate, u16)>) {
+        if placements.is_empty()
+            || placements.len() != self.selection.captions.len()
+            || !placements.iter().all(|(id, f, _, _)| {
+                self.selection.captions.contains(&(*id, *f))
+                    && self.allows(*id)
+                    && self.sch_filter.admits(*f)
+            })
+        {
+            return;
+        }
+        let selected = self.selection.captions.clone();
+        if self.execute_result(Command::SetSchematicCaptions { placements }) {
+            self.selection.captions = selected;
+        }
+    }
+    pub(super) fn nudge_captions(&mut self, dx: i64, dy: i64) {
+        let placements = self
+            .caption_edit
+            .hits
+            .iter()
+            .filter(|h| self.selection.captions.contains(&h.key()))
+            .map(|h| {
+                (
+                    h.id,
+                    h.field,
+                    coordinate(Point::new(h.center.x + dx, h.center.y + dy)),
+                    h.angle,
+                )
+            })
+            .collect();
+        self.place_captions(placements);
+    }
+    pub(super) fn caption_properties(&mut self, ui: &mut egui::Ui) {
+        let Some((id, field)) = self.selection.single_caption() else {
+            self.type_controls(ui);
+            for hit in &self.caption_edit.hits {
+                if self.selection.captions.contains(&hit.key())
+                    && let Some(title) = self.caption_title(hit.key())
+                {
+                    ui.label(title);
+                }
+            }
+            return;
+        };
+        let key = (id, field);
+        if let Some(title) = self.caption_title(key) {
+            ui.strong(title);
+        }
+        let Some(h) = self
+            .caption_edit
+            .hits
+            .iter()
+            .find(|h| h.key() == key)
+            .copied()
+        else {
+            return;
+        };
+        if self.state.as_ref().is_some_and(|s| {
+            s.schematic
+                .components
+                .iter()
+                .any(|c| c.id == id && c.part_options.locked)
+        }) {
+            ui.label("Unlock component before editing.");
+        } else {
+            let mut auto = !h.manual;
+            if ui.checkbox(&mut auto, "Auto-position").changed() {
+                if auto {
+                    self.execute(Command::SetSchematicTextPosition {
+                        object_id: id,
+                        field,
+                        position: None,
+                    });
+                } else {
+                    self.place_captions(vec![(id, field, coordinate(h.center), h.angle)]);
+                }
+                return;
+            }
+            if self
+                .caption_edit
+                .draft
+                .as_ref()
+                .is_none_or(|d| d.key != key)
+            {
+                self.caption_edit.draft = Some(Draft {
+                    key,
+                    x: selection::width_mm(h.center.x),
+                    y: selection::width_mm(h.center.y),
+                    degrees: (360 - h.angle) % 360,
+                });
+            }
+            let d = self.caption_edit.draft.as_mut().unwrap();
+            ui.label("Center from sheet origin (mm or mil)");
+            for (label, v) in [("X", &mut d.x), ("Y", &mut d.y)] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(
+                        egui::TextEdit::singleline(v)
+                            .id_salt((key, label))
+                            .desired_width(100.),
+                    );
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Rotation");
+                for a in [0, 90, 180, 270] {
+                    ui.selectable_value(&mut d.degrees, a, format!("{a}°"));
+                }
+            });
+            if ui.button("Apply Position").clicked() {
+                if let (Some(x), Some(y)) = (length(&d.x), length(&d.y)) {
+                    let angle = (360 - d.degrees) % 360;
+                    self.place_captions(vec![(id, field, coordinate(Point::new(x, y)), angle)]);
+                } else {
+                    self.status = "Enter valid X and Y lengths in mm or mil".into();
+                }
+                return;
+            }
+        }
+        ui.separator();
+        self.type_controls(ui);
+    }
+
+    pub(super) fn caption_inline(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: &egui::Response,
+        state: &ProjectState,
+        hits: &[Hit],
+    ) -> bool {
+        if !self.preferences.wiring.in_place
+            || self.tool != Tool::Select
+            || !self.tab.is_schematic()
+            || self.caption_drag.is_some()
+            || self.dragging
+            || self.documents.hierarchy.compiled.is_some()
+        {
+            self.caption_edit.inline = None;
+            self.caption_edit.last_click = None;
+            return false;
+        }
+        let single = self.selection.single_caption();
+        let clicked = r.clicked() && !r.double_clicked() && ui.input(|i| i.modifiers.is_none());
+        let mut delayed = false;
+        if r.clicked() {
+            let now = ui.input(|i| i.time);
+            let picked = r
+                .interact_pointer_pos()
+                .and_then(|p| self.caption_hit(hits, p))
+                .map(Hit::key);
+            delayed = clicked
+                && picked == single
+                && self
+                    .caption_edit
+                    .last_click
+                    .is_some_and(|(k, t)| Some(k) == single && now - t > 0.45);
+            self.caption_edit.last_click = picked.map(|k| (k, now));
+        }
+        let Some(key @ (id, field)) = single.filter(|k| k.1 != CaptionField::Power) else {
+            self.caption_edit.inline = None;
+            return false;
+        };
+        let Some(h) = hits.iter().find(|h| h.key() == key) else {
+            return false;
+        };
+        let Some(c) = state.schematic.components.iter().find(|c| c.id == id) else {
+            return false;
+        };
+        let designator = field == CaptionField::Designator;
+        let original = if designator { &c.designator } else { &c.value };
+        let start = self.caption_edit.inline.is_none()
+            && (delayed
+                || !ui.ctx().egui_wants_keyboard_input()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::F2)
+                    }));
+        if start {
+            if c.part_options.locked
+                || designator
+                    && state.schematic.components.iter().any(|v| {
+                        v.physical_id() == c.physical_id() && v.part_options.lock_designator
+                    })
+            {
+                self.status = "Component or designator locked".into();
+                return true;
+            }
+            self.caption_edit.inline = Some((key, original.clone()));
+        }
+        let Some((_, mut value)) = self.caption_edit.inline.take().filter(|(k, _)| *k == key)
+        else {
+            return false;
+        };
+        let edit = ui.put(
+            Rect::from_min_size(h.rect.min, Vec2::new(h.rect.width().max(150.), 24.)),
+            egui::TextEdit::singleline(&mut value).id(egui::Id::unique(("inline caption", key))),
+        );
+        if start {
+            edit.request_focus();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            edit.surrender_focus();
+            return true;
+        }
+        if !start
+            && (edit.lost_focus()
+                || edit.clicked_elsewhere()
+                || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        {
+            if value.trim().is_empty() || value.contains(char::is_control) || value.trim() != value
+            {
+                self.status = "Enter valid caption text".into();
+            } else if &value != original {
+                self.execute(Command::SetComponent {
+                    component_id: id,
+                    designator: designator.then(|| value.clone()),
+                    value: (!designator).then_some(value),
+                    footprint_id: None,
+                });
+            }
+        } else {
+            self.caption_edit.inline = Some((key, value));
+        }
+        true
+    }
+    pub(super) fn caption_hit<'a>(&self, hits: &'a [Hit], p: Pos2) -> Option<&'a Hit> {
+        hits.iter()
+            .rev()
+            .find(|h| h.rect.contains(p) && self.sch_filter.admits(h.field) && self.allows(h.id))
+            .filter(|_| self.sch_filter.text.active() || !self.selection.circuit_hit(p))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::Modifiers;
     #[test]
+    fn caption_properties_parse_lengths_and_reject_bad_units() {
+        assert_eq!(length("25.4 mm"), Some(10_000_000));
+        assert_eq!(length("-1000mil"), Some(-10_000_000));
+        for s in ["", "--10", "NaN", "3m", "1 mm mil"] {
+            assert!(length(s).is_none());
+        }
+    }
+
+    #[test]
+    fn caption_only_keyboard_and_mouse_do_not_target_owner() {
+        use egui::{Event, Key};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        let mut engine = eda_engine::Engine::new(eda_engine::fixture::power_io());
+        let parent = engine.snapshot().schematic.sheets[0].id;
+        let child = engine
+            .execute(
+                engine.revision(),
+                Command::AddChildSheet {
+                    parent,
+                    name: "Driver".into(),
+                    position: coordinate(Point::new(55_000_000, 37_000_000)),
+                },
+            )
+            .unwrap()
+            .changed_object_ids[0];
+        let fixture = engine.snapshot();
+        let child = fixture.schematic.file_id(
+            fixture
+                .schematic
+                .sheets
+                .iter()
+                .find(|s| s.id == child)
+                .unwrap(),
+        );
+        eda_format::project_io::save_all(&path, fixture).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.preferences.wiring.in_place = true;
+        app.sch_filter.text = Filter::Only(CaptionField::Value);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.editor_keys(ui);
+                    app.editor(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let key = |app: &mut DesktopApp, key| {
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut app, vec![]);
+        let c = fixture
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "U1")
+            .unwrap();
+        app.sch_filter.text = Filter::Normal;
+        app.selection.replace(Some(c.id));
+        app.select_tab(Tab::Child(child));
+        assert_eq!(app.tab, Tab::Child(child));
+        app.sch_filter.text = Filter::Only(CaptionField::Value);
+        app.select_tab(Tab::Schematic);
+        assert!(app.selection.ids.is_empty());
+        let rev = app.revision;
+        app.selection.ids.push(c.id);
+        assert!(
+            !app.edit_targets_allowed(&Command::DeleteSchematicSelection {
+                object_ids: vec![c.id]
+            })
+        );
+        key(&mut app, Key::Delete);
+        assert!(app.selection.ids.is_empty());
+        assert_eq!(app.revision, rev);
+        app.sch_filter.components = false;
+        frame(&mut app, vec![]);
+        let target = (c.id, CaptionField::Value);
+        let hit = app
+            .caption_edit
+            .hits
+            .iter()
+            .find(|h| h.key() == target)
+            .unwrap();
+        let p = hit.rect.center();
+        frame(&mut app, vec![Event::PointerMoved(p), pointer(p, true)]);
+        frame(&mut app, vec![pointer(p, false)]);
+        assert_eq!(app.selection.single_caption(), Some(target));
+        let rev = app.revision;
+        key(&mut app, Key::Delete);
+        key(&mut app, Key::Space);
+        assert_eq!(rev, app.revision);
+        key(&mut app, Key::F2);
+        app.caption_edit.inline.as_mut().unwrap().1 = "Canceled".into();
+        key(&mut app, Key::Escape);
+        assert_eq!(rev, app.revision);
+        app.sch_filter.text = Filter::Only(CaptionField::Value);
+        app.selection.captions.insert(target);
+        assert!(!app.edit_targets_allowed(&Command::SetComponent {
+            component_id: c.id,
+            designator: Some("U42".into()),
+            value: None,
+            footprint_id: None
+        }));
+        key(&mut app, Key::Enter);
+        app.caption_edit.inline.as_mut().unwrap().1 = "Changed".into();
+        key(&mut app, Key::Enter);
+        let snapshot = app.client.snapshot().unwrap();
+        let updated = snapshot
+            .schematic
+            .components
+            .iter()
+            .find(|v| v.id == c.id)
+            .unwrap();
+        assert_eq!(updated.value, "Changed");
+        assert_eq!(updated.position, c.position);
+        app.select_all_on_sheet();
+        frame(&mut app, vec![]);
+        assert_eq!(
+            app.selection.captions.len(),
+            fixture
+                .schematic
+                .components
+                .iter()
+                .filter(|c| !c.value.is_empty() && !c.part_options.hide_value)
+                .count()
+        );
+        assert!(app.selection.ids.is_empty());
+        let pick = |app: &DesktopApp| {
+            *app.caption_edit
+                .hits
+                .iter()
+                .find(|h| h.key() == target)
+                .unwrap()
+        };
+        let p = pick(&app).rect.center();
+        let q = p + Vec2::new(40., 32.);
+        let rev = app.revision;
+        for cancel in [true, false] {
+            frame(&mut app, vec![Event::PointerMoved(p), pointer(p, true)]);
+            frame(&mut app, vec![Event::PointerMoved(q)]);
+            assert!(app.caption_drag.is_some());
+            key(&mut app, Key::Space);
+            assert_eq!(app.caption_drag.as_ref().unwrap().turn, 270);
+            if cancel {
+                key(&mut app, Key::Escape);
+            }
+            frame(&mut app, vec![pointer(q, false)]);
+            if cancel {
+                assert_eq!(rev, app.revision);
+                assert!(app.sch_filter.text.active());
+            }
+        }
+        frame(&mut app, vec![]);
+        let h = pick(&app);
+        assert_eq!(h.angle, 270);
+        let before = h.center;
+        app.nudge_captions(20_000, 0);
+        frame(&mut app, vec![]);
+        assert_eq!(pick(&app).center, Point::new(before.x + 20_000, before.y));
+        assert_eq!(pick(&app).angle, 270);
+    }
+
+    #[test]
     fn caption_box_selects_fields_independently_and_preserves_spacing() {
         use CaptionField::*;
         let id = eda_engine::fixture::power_io().schematic.components[0].id;
         let hit = |field, x| Hit {
+            center: Point::default(),
+            manual: false,
+            angle: 0,
             id,
             field,
             rect: Rect::from_min_size(Pos2::new(x, 0.), Vec2::splat(10.)),
@@ -328,10 +908,11 @@ mod tests {
         let anchor = Point::new(125, 89);
         let drag = Drag {
             members: vec![
-                ((id, Designator), anchor),
-                ((id, Value), Point::new(130, 75)),
+                ((id, Designator), anchor, 0),
+                ((id, Value), Point::new(130, 75), 90),
             ],
             anchor,
+            turn: 270,
             grab: Vec2::ZERO,
             revision: None,
         };
@@ -339,8 +920,8 @@ mod tests {
         assert_eq!(
             result,
             vec![
-                (id, Designator, Point::new(200, 100)),
-                (id, Value, Point::new(205, 86))
+                (id, Designator, Point::new(200, 100), 270),
+                (id, Value, Point::new(205, 86), 0)
             ]
         );
     }
@@ -369,6 +950,7 @@ mod tests {
             hide_name: false,
             style: PowerStyle::Ground,
             rotation: 0,
+            caption_rotation: None,
             caption_offset: Some(Point::new(0, 3_000_000)),
         };
         egui::Context::default()

@@ -578,6 +578,7 @@ pub struct DesktopApp {
     label: String,
     label_draft: Option<net_labels::LabelDraft>,
     caption_drag: Option<captions::Drag>,
+    caption_edit: captions::Editor,
     label_drag: Option<(eda_model::NetLabel, Vec2)>,
     net: Option<Id>,
     layer: Layer,
@@ -900,6 +901,7 @@ impl DesktopApp {
             label: "NET".into(),
             label_draft: None,
             caption_drag: None,
+            caption_edit: Default::default(),
             label_drag: None,
             net: None,
             layer: Layer::TopCopper,
@@ -1085,6 +1087,7 @@ impl DesktopApp {
                     self.jump_marker = None;
                 }
                 if self.revision != Some(response.project_revision) {
+                    self.clear_caption_edit();
                     self.selection.segments.clear();
                     self.selection.held_vertex = None;
                     if self.dragging
@@ -1436,6 +1439,9 @@ impl DesktopApp {
         self.documents.focus = Some(tab);
         self.group.focus = None;
         self.tab = tab;
+        if tab.is_schematic() && self.sch_filter.text.active() {
+            self.selection.clear_objects();
+        }
         self.free
             .windows
             .reveal(EditorView::Document(tab).owned(self.session()));
@@ -1497,9 +1503,7 @@ impl DesktopApp {
         self.original_outline.clear();
         self.board_edge = None;
         self.label_draft = None;
-        self.caption_drag = None;
-        self.selection.all_captions = false;
-        self.selection.captions.clear();
+        self.clear_caption_edit();
         self.label_drag = None;
         self.position_draft = None;
         self.placement_paused = false;
@@ -3223,6 +3227,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if self.tab.is_schematic()
             && self.tool == Tool::Select
+            && !self.selection.captions.is_empty()
+        {
+            self.caption_properties(ui);
+            return;
+        }
+        if self.tab.is_schematic()
+            && self.tool == Tool::Select
             && let Some(s) = self.state.clone()
             && self.bus_properties(ui, &s)
         {
@@ -3586,6 +3597,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             && (component.value != draft.value
                                 || component.designator != draft.designator))
                     {
+                        if component.part_options.lock_designator
+                            && draft.designator != component.designator
+                        {
+                            self.status = "Designator locked".into();
+                            return;
+                        }
                         if draft.designator.trim().is_empty()
                             || draft.designator.contains(char::is_control)
                         {
@@ -4730,7 +4747,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 if response.secondary_clicked() {
                     self.selection.wire_context = response.interact_pointer_pos();
-                    if let Some(point) = self.selection.wire_context
+                    if !self.sch_filter.text.active()
+                        && self.selection.captions.is_empty()
+                        && let Some(point) = self.selection.wire_context
                         && let Some(id) = schematic_component_at(&state, &view, point, 8.)
                         && self.sch_filter.components
                         && self.allows(id)
@@ -4741,6 +4760,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 response.context_menu(|ui| {
                     self.clear_validated(ui);
+                    if self.sch_filter.text.active() || !self.selection.captions.is_empty() {
+                        if ui.button("Properties").clicked() {
+                            self.reveal(PanelTab::Properties);
+                            ui.close();
+                        }
+                        ui.menu_button("Place", |ui| self.power_menu(ui));
+                        return;
+                    }
                     self.selection_context(ui, &state, &view);
                     if self.documents.hierarchy.compiled.is_none() {
                         self.schematic_edit_menu(ui);
@@ -5202,12 +5229,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         );
         let mut sheet_hits = captions::SheetHits::default();
         if self.tab.is_schematic() {
-            if let Some(drag) = &self.caption_drag
+            if let Some(drag) = &mut self.caption_drag
                 && let Some(pos) = response.interact_pointer_pos()
             {
-                for (id, field, point) in drag.positions(ui, &view, pos, self.grid) {
-                    let _ =
-                        eda_engine::commands::set_text_position(&mut state, id, field, Some(point));
+                drag.rotate(ui);
+                for (id, field, point, angle) in drag.positions(ui, &view, pos, self.grid) {
+                    let _ = eda_engine::commands::set_caption(
+                        &mut state,
+                        id,
+                        field,
+                        Some(point),
+                        Some(angle),
+                    );
                 }
             }
             sheet_hits = self.paint_sheet(&painter, &state, &view, &self.selection);
@@ -5747,10 +5780,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
             return;
         }
-        if self.inline_editor(ui, &response, &state, &sheet_hits) {
+        self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
+        if self.caption_inline(ui, &response, &state, &sheet_hits.captions)
+            || self.inline_editor(ui, &response, &state, &sheet_hits)
+        {
             return;
         }
-        self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
         self.canvas_prompt(&painter, &state, &view);
         if self.similar.picking {
             response
@@ -7100,14 +7135,13 @@ impl DesktopApp {
             self.block_editor.cancel();
             self.board_edge = None;
             if self.caption_drag.take().is_none() {
+                self.clear_caption_edit();
                 if self.tab.is_schematic()
                     && self.tool == Tool::Select
                     && self.selection.origin.is_none()
                 {
                     self.sch_filter.text = Default::default();
                 }
-                self.selection.all_captions = false;
-                self.selection.captions.clear();
             }
             self.selection.origin = None;
             self.label_drag = None;
@@ -7313,6 +7347,15 @@ impl DesktopApp {
                     None
                 }
             });
+            if let Some((dx, dy)) = nudge
+                && self.tab.is_schematic()
+                && self.tool == Tool::Select
+                && !self.selection.captions.is_empty()
+                && self.caption_drag.is_none()
+            {
+                self.nudge_captions(dx, dy);
+                return;
+            }
             if let Some((dx, dy)) = nudge
                 && self.tool == Tool::Select
                 && !self.dragging
@@ -9007,8 +9050,19 @@ fn draw_symbol(
             }
             Rect::from_min_size(origin, size)
         };
-        captions[idx] = Some(rect);
-        shape.paint(painter, rect.min, 0.);
+        let local = options.and_then(|o| {
+            if idx == 0 {
+                o.designator_rotation
+            } else {
+                o.value_rotation
+            }
+        });
+        captions[idx] = Some(captions::paint(
+            painter,
+            shape,
+            rect,
+            eda_engine::commands::caption_rotation(local, rotation.0, rotation.1),
+        ));
     }
     if let Some(comment) = options.and_then(|o| o.visible_comment()) {
         let origin = captions[1].map_or(label_bounds.left_bottom(), |r| r.left_bottom());
@@ -9303,11 +9357,21 @@ fn draw_schematic(
             .zip(fields)
             {
                 if let Some(rect) = bounds {
-                    captions.push(captions::Hit {
-                        id: component.id,
-                        field,
+                    let o = &component.part_options;
+                    let (offset, angle) = if field == captions::CaptionField::Designator {
+                        (o.designator_offset, o.designator_rotation)
+                    } else {
+                        (o.value_offset, o.value_rotation)
+                    };
+                    captions.push(captions::Hit::new(
+                        view,
+                        (component.id, field),
                         rect,
-                    });
+                        component.position,
+                        (component.rotation, component.mirrored),
+                        offset,
+                        angle,
+                    ));
                     placed_labels.push(rect);
                 }
             }
@@ -9361,11 +9425,15 @@ fn draw_schematic(
                 continue;
             }
             placed_labels.extend([rect, caption]);
-            captions.push(captions::Hit {
-                id: label.id,
-                field: captions::CaptionField::Power,
-                rect: caption,
-            });
+            captions.push(captions::Hit::new(
+                view,
+                (label.id, captions::CaptionField::Power),
+                caption,
+                label.position,
+                ((360 - port.rotation % 360) % 360, port.mirrored),
+                port.caption_offset,
+                port.caption_rotation,
+            ));
             hit_rects.push((label.id, rect));
             continue;
         }
@@ -10838,6 +10906,7 @@ mod workspace_tests {
                 power: Some(PowerPort {
                     mirrored: false,
                     hide_name: false,
+                    caption_rotation: None,
                     caption_offset: None,
                     style,
                     rotation: 90,

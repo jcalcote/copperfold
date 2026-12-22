@@ -21,6 +21,7 @@ pub(super) struct Settings {
     pub split: bool,
     pub crossover: bool,
     pub in_place: bool,
+    pub mark_manual: bool,
     pub increment: u16,
     pub mode: u8,
     pub multiple: u8,
@@ -49,6 +50,7 @@ impl Default for Settings {
             split: false,
             crossover: false,
             in_place: true,
+            mark_manual: false,
             increment: 1,
             mode: 0,
             multiple: 2,
@@ -113,6 +115,7 @@ impl Settings {
             &mut self.permanent,
             "Permanent · preserve sheet symbol, entry, port and power defaults",
         );
+        ui.checkbox(&mut self.mark_manual, "Mark Manual Parameters");
         ui.checkbox(&mut self.in_place, "Enable in-place editing");
         ui.add(
             egui::DragValue::new(&mut self.increment)

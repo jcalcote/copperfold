@@ -172,11 +172,20 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                     y + 0.8 + v * 2.2 * theta.cos(),
                 ];
                 if let Some(d) = power.caption_offset {
-                    let [a, b] = xy(d);
-                    at = [
-                        x + mirror * a * theta.cos() - b * theta.sin(),
-                        y + mirror * a * theta.sin() + b * theta.cos(),
-                    ];
+                    let r = (360 - power.rotation % 360) % 360;
+                    let [a, b] = xy(crate::geometry::rotate(d, r, power.mirrored));
+                    p.manual_caption(
+                        [x + a, y + b],
+                        crate::commands::caption_rotation(
+                            power.caption_rotation,
+                            r,
+                            power.mirrored,
+                        ),
+                        &l.name,
+                        1.8,
+                        &color,
+                    );
+                    continue;
                 }
             }
             let text = crate::bus::Harness::read(&l.name)
@@ -413,6 +422,14 @@ impl Page {
             self.end();
         }
     }
+    fn manual_caption(&mut self, [x, y]: XY, rotation: u16, text: &str, height: f64, color: &str) {
+        let _ = write!(
+            self.svg,
+            r#"<g transform="translate({x} {y}) rotate({rotation})" text-anchor="middle">"#
+        );
+        self.text([0., height * 0.35], text, height, color);
+        self.end();
+    }
     fn component(&mut self, s: &ProjectState, c: &Component) -> Result<()> {
         let symbol = s
             .symbols
@@ -555,37 +572,50 @@ impl Page {
         }
         let (fit, value) =
             crate::variants::effective(crate::assembly::job_variant(s), c.physical_id(), &c.value);
-        let pos = |offset: Option<Point>, default: XY| {
-            offset
-                .map(|d| {
-                    let [a, b] = xy(c.position);
-                    let [u, v] = xy(d);
-                    [a + u, b + v]
-                })
-                .unwrap_or(default)
-        };
-        if !c.part_options.hide_designator {
-            self.text(
-                pos(c.part_options.designator_offset, [x, y - 1.]),
-                &s.symbols
-                    .symbols
-                    .iter()
-                    .find(|v| v.id == c.symbol_id)
-                    .map_or_else(
-                        || c.designator.clone(),
-                        |v| s.symbols.displayed_reference(v, &c.designator, false),
-                    ),
-                2.5,
-                INK,
+        let reference = s
+            .symbols
+            .symbols
+            .iter()
+            .find(|v| v.id == c.symbol_id)
+            .map_or_else(
+                || c.designator.clone(),
+                |v| s.symbols.displayed_reference(v, &c.designator, false),
             );
-        }
-        if !c.part_options.hide_value {
-            self.text(
-                pos(c.part_options.value_offset, [x, y1 + 2.4]),
+        let opts = &c.part_options;
+        for (hidden, text, offset, angle, at, height) in [
+            (
+                opts.hide_designator,
+                reference.as_str(),
+                opts.designator_offset,
+                opts.designator_rotation,
+                [x, y - 1.],
+                2.25,
+            ),
+            (
+                opts.hide_value,
                 value,
-                2.1,
-                INK,
-            );
+                opts.value_offset,
+                opts.value_rotation,
+                [x, y1 + 2.4],
+                2.,
+            ),
+        ] {
+            if hidden {
+                continue;
+            }
+            if let Some(d) = offset {
+                let [a, b] = xy(c.position);
+                let [u, v] = xy(crate::geometry::rotate(d, c.rotation, c.mirrored));
+                self.manual_caption(
+                    [a + u, b + v],
+                    crate::commands::caption_rotation(angle, c.rotation, c.mirrored),
+                    text,
+                    height,
+                    INK,
+                );
+            } else {
+                self.text(at, text, height, INK);
+            }
         }
         if let Some(comment) = c.part_options.visible_comment() {
             self.text(

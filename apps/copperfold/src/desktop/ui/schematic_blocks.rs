@@ -194,6 +194,9 @@ impl DesktopApp {
         }
     }
     fn duplicate_selection(&mut self) {
+        if self.sch_filter.text.active() || !self.selection.captions.is_empty() {
+            return;
+        }
         let Some(s) = &self.state else { return };
         if self.documents.hierarchy.compiled.is_some() {
             return;

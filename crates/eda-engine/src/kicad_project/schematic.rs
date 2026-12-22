@@ -697,6 +697,7 @@ impl Source {
                     power: Some(PowerPort {
                         mirrored: mirror.is_some(),
                         hide_name: false,
+                        caption_rotation: None,
                         caption_offset: None,
                         style,
                         rotation,

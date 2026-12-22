@@ -167,6 +167,7 @@ fn dragging_a_flag_cannot_silently_mark_a_different_net_driven() {
         mirrored: false,
         hide_name: false,
         style: PowerStyle::Flag,
+        caption_rotation: None,
         caption_offset: None,
         rotation: 0,
     });
@@ -795,6 +796,7 @@ fn realigning_ordinary_wire_ends_moves_only_free_labels() {
                 mirrored: false,
                 hide_name: false,
                 style: PowerStyle::Ground,
+                caption_rotation: None,
                 caption_offset: None,
                 rotation: 0,
             });
@@ -969,6 +971,7 @@ fn power_glyph_drag_rotates_around_its_anchor_and_retains_the_wire() {
             style: PowerStyle::Chassis,
             rotation: 90,
             mirrored: false,
+            caption_rotation: None,
             caption_offset: Some(p(1, 2)),
             hide_name: false,
         });

@@ -20,7 +20,7 @@ See the [MCP tools](mcp.md#power-ports-and-flags), [native representation](nativ
 
 ## Caption and direction
 
-At zero rotation, all ground styles extend downward from the connection and both positive and negative rails extend upward. This convention applies to existing symbols too. Explicit rotations remain relative to this orientation. Drag a port or flag by its glyph to move its anchor. Drag its text to move only the caption. Double-click the text and choose **Auto-position caption** in Properties to restore the default. Independent caption placement is a Copperfold extension to the documented power-port workflow.
+At zero rotation, all ground styles extend downward from the connection and both positive and negative rails extend upward. This convention applies to existing symbols too. Explicit rotations remain relative to this orientation. Drag a port or flag by its glyph to move its anchor. Drag its text to move only the caption. Double-click the text and choose **Auto-position** in Properties to restore the default. Independent caption placement is a Copperfold extension to the documented power-port workflow.
 
 ## U01 revisions · 2026-12-22
 

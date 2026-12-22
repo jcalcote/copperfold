@@ -7,7 +7,7 @@ Baseline 472fc88. 33 commits and 149 paths from eebd17e through 13a3817. Test or
 | ID | Tagged workflows | Stage |
 | --- | --- | --- |
 | U01 | 5df2dc6. Place and edit power ports and flags, global supply connections, conversion, KiCad import, ERC and ECO. | Accepted |
-| U02 | 4d278d9, 29e62cb, a1aedc6, 8764001. Independent and grouped caption movement, grid override, rotation and zoom. | After U01 |
+| U02 | 4d278d9, 29e62cb, a1aedc6, 8764001. Independent and grouped caption movement, grid override, rotation and zoom. | Accepted |
 | U03 | dabea44, d98d0ac. Group drag of connected parts, ports, sheet symbols and branches, recovery, Select All. | After U02 |
 | U04 | 65aa121, dcb6d04, 27f7eeb, 24d04d9, 6458c56. Schematic styles, imported fills and colors, mixed-library normalization and outlines. | After U03 |
 | U05 | 1779ebc, 90ef21d, 4d70868. Wire placement, junction editing, normalization and port transformations, preserving later bus behavior. | After U04 |
@@ -20,3 +20,7 @@ Baseline 472fc88. 33 commits and 149 paths from eebd17e through 13a3817. Test or
 ## U01 · Supply connections
 
 Baseline 472fc88. [Contract](../specs/retro-u01-power.md) · [Evidence](../verification/retro-u01-power.md). Design returned af51012a, approved de3f70f1 after D1–5. Accepted 1f47a7c9 after P2 and P5 corrections. Proceed to U02.
+
+## U02 · Caption editing
+
+Baseline 209f4a4. [Contract](../specs/retro-u02-captions.md) · [Evidence](../verification/retro-u02-captions.md). Design returned b2c72224 and approved 0bb8ee93 after D1–6. Accepted 3e13a755 after three corrections and independent retest. Proceed to U03.

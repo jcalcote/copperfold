@@ -343,7 +343,7 @@ impl DesktopApp {
                 .ids
                 .retain(|id| ids.binary_search(id).is_ok());
         }
-        if options.select {
+        if options.select && !(self.tab.is_schematic() && self.sch_filter.text.active()) {
             if options.clear {
                 self.selection.replace(None);
             }
@@ -414,6 +414,9 @@ impl DesktopApp {
         }
     }
     pub(super) fn refresh_selection(&mut self) {
+        if self.tab.is_schematic() && self.sch_filter.text.active() {
+            self.selection.clear_objects();
+        }
         if !self.tab.is_design()
             || (!self.documents.filters.contains_key(&self.tab) && self.selection.ids.is_empty())
         {
@@ -446,6 +449,35 @@ impl DesktopApp {
             return true;
         }
         use Command::*;
+        if self.tab.is_schematic() && self.sch_filter.text.active() {
+            // Only the selected field may bypass its owner's type toggle.
+            use captions::CaptionField::*;
+            let field = match command {
+                SetComponent {
+                    component_id,
+                    designator: Some(_),
+                    value: None,
+                    footprint_id: None,
+                } => Some((*component_id, Designator)),
+                SetComponent {
+                    component_id,
+                    designator: None,
+                    value: Some(_),
+                    footprint_id: None,
+                } => Some((*component_id, Value)),
+                SetNetLabel {
+                    label_id,
+                    name: Some(_),
+                    position: None,
+                } => Some((*label_id, Power)),
+                _ => None,
+            };
+            if let Some((id, field)) = field {
+                return self.selection.single_caption() == Some((id, field))
+                    && self.sch_filter.admits(field)
+                    && self.allows(id);
+            }
+        }
         match command {
             InteractiveDrag { edit, .. } => self.edit_targets_allowed(edit),
             ReviseRouting { ids, .. } => self.targets_allowed(ids.iter().copied()),
@@ -540,6 +572,9 @@ impl DesktopApp {
         }
     }
     pub(super) fn targets_allowed(&mut self, mut ids: impl Iterator<Item = Id>) -> bool {
+        if self.tab.is_schematic() && self.sch_filter.text.active() {
+            return false;
+        }
         self.prepare_eligibility();
         ids.all(|id| self.allows(id) && !self.object_list.excluded.contains(&id))
     }

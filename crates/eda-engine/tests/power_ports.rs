@@ -347,6 +347,7 @@ fn caption_group_is_atomic_and_undo_restores_automatic_positions() {
         hide_name: false,
         style: Ground,
         rotation: 90,
+        caption_rotation: None,
         caption_offset: None,
     });
     let rail = label.id;
@@ -561,4 +562,72 @@ fn printed_earth_is_distinguishable_without_a_name() {
         svg.matches("<circle ").count()
     };
     assert_eq!(render(Earth), render(Ground) + 1);
+}
+
+#[test]
+fn authored_caption_orientation_tracks_owner_and_prints_at_center() {
+    use eda_engine::commands::{CaptionField::*, caption_rotation};
+    let mut s = fixture::power_io();
+    let c = &mut s.schematic.components[0];
+    let id = c.id;
+    c.rotation = 90;
+    c.mirrored = true;
+    c.part_options.lock_designator = true;
+    c.part_options.value_offset = Some(eda_model::Point::new(-55, 100));
+    let saved = c.clone();
+    let mut engine = Engine::new(s);
+    let edit = |angle| Command::SetSchematicCaptions {
+        placements: vec![(id, Designator, mm(13), angle)],
+    };
+    let rev = engine.revision();
+    assert!(engine.execute(rev, edit(15)).is_err());
+    for a in [0, 90, 180, 270] {
+        engine.execute(engine.revision(), edit(a)).unwrap();
+        let s = engine.snapshot();
+        let c = &s.schematic.components[0];
+        let local = c.part_options.designator_rotation;
+        assert!(local.is_some());
+        assert_eq!(caption_rotation(local, 90, true), a);
+        assert_eq!(caption_rotation(local, 180, true), (a + 90) % 360);
+        assert_eq!(caption_rotation(local, 90, false), (540 + 180 - a) % 360);
+        assert_eq!(caption_rotation(c.part_options.value_rotation, 90, true), 0);
+        assert_eq!(c.position, saved.position);
+        assert_eq!(c.part_options.value_offset, saved.part_options.value_offset);
+        let page = &eda_engine::publishing::schematics(s, &Default::default()).unwrap()[0];
+        let expected = format!("rotate({a})\" text-anchor=\"middle\">");
+        assert!(page.svg.contains(&expected));
+    }
+    assert!(engine.execute(rev, edit(0)).is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("power_io.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(
+        reopened.schematic.components[0].part_options,
+        engine.snapshot().schematic.components[0].part_options
+    );
+    let tx = engine
+        .execute(
+            engine.revision(),
+            Command::SetSchematicTextPosition {
+                object_id: id,
+                field: Designator,
+                position: None,
+            },
+        )
+        .unwrap();
+    let opts = &engine.snapshot().schematic.components[0].part_options;
+    assert!(opts.designator_offset.is_none() && opts.designator_rotation.is_none());
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: tx.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        reopened.schematic.components[0].part_options,
+        engine.snapshot().schematic.components[0].part_options
+    );
 }

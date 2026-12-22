@@ -2,7 +2,7 @@
 
 ## User workflow
 
-In an editable schematic, draw a rectangle around a section. A left-to-right rectangle encloses whole objects. A right-to-left crossing also picks up touched wires. Include the internal wires, junctions, power symbols and labels that should travel together. Grab a selected body, port or wire. Starting on blank canvas draws a new selection box. Shift-click a component caption to toggle the component. Dragging a separate caption still adjusts its text.
+In an editable schematic, draw a rectangle around a section. A left-to-right rectangle encloses whole objects. A right-to-left crossing also picks up touched wires. Include the internal wires, junctions, power symbols and labels that should travel together. Grab a selected body, port or wire. Starting on blank canvas draws a new selection box. Shift-click a body to toggle the component. Dragging a separate caption still adjusts its text.
 
 **Always Drag** starts enabled under Schematic preferences. Ctrl at pickup reverses the mode. **Edit → Move → Drag Selection** explicitly requests connection preservation. **Move Selection** and **Move Selection by X, Y** can disconnect external wires. Check the active mode before dropping. Ctrl+A selects the active drawing including the ports and sheet symbols.
 
@@ -35,6 +35,8 @@ A T branch, connected crossing, junction, pin, terminal, endpoint label, shared 
 With **Optimize Wires & Buses** enabled, follow matching orthogonal records through unbranched corners. Stop at a style boundary, protected ID or selected wire. Disabling optimization prevents merging across records. Reopening a file does not change its wiring. Drag the port to reflow an older path. An existing electrical branch still counts as a stop even if it arose from an earlier edit.
 
 Connected selection drags and ordinary component translations use the same routing logic. Parallel leads to a column of labels retain their dedicated fanout layout. Rotation, mirroring and alternate bend mode retain their separate handling. The same port edit is available through `eda.schematic_set_sheet_geometry`. See [ADR 0036](../adr/0036-schematic-lead-routing.md).
+
+A caption-only selection cannot authorize cutting or deleting the component. Use Ctrl+Arrow to translate by one grid increment or Ctrl+Shift+Arrow for ten. The general Move Selection and X,Y group commands are unavailable for captions. Use field Properties for a single absolute position. [U02 reference and differences](retro-u02-captions.md) reviewed 2026-12-22.
 
 ## Public references
 

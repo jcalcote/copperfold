@@ -94,6 +94,9 @@ pub(super) fn width_mm(width: i64) -> String {
 
 impl Selection {
     pub(super) fn selected_count(&self) -> String {
+        if !self.captions.is_empty() {
+            return format!("{} captions selected", self.captions.len());
+        }
         let count = self.ids.len();
         format!(
             "{count} object{} selected",
@@ -101,6 +104,12 @@ impl Selection {
         )
     }
 
+    pub(super) fn circuit_hit(&self, p: Pos2) -> bool {
+        self.geometry.as_ref().is_some_and(|(_, g)| {
+            !g.matching(Rect::from_center_size(p, Vec2::splat(0.1)), true)
+                .is_empty()
+        })
+    }
     pub fn contains(&self, id: Id) -> bool {
         self.ids.binary_search(&id).is_ok()
     }
@@ -119,15 +128,18 @@ impl Selection {
             _ => None,
         }
     }
-    pub fn replace(&mut self, id: Option<Id>) {
+    pub(super) fn clear_objects(&mut self) {
         self.segments.clear();
         self.held_vertex = None;
-        self.all_captions = false;
-        self.captions.clear();
         self.ids.clear();
-        self.ids.extend(id);
         self.draft = None;
         self.narrowed = None;
+    }
+    pub fn replace(&mut self, id: Option<Id>) {
+        self.clear_objects();
+        self.all_captions = false;
+        self.captions.clear();
+        self.ids.extend(id);
     }
     pub fn pick(&mut self, hit: Option<Id>, toggle: bool) {
         self.all_captions = false;
@@ -635,8 +647,9 @@ impl DesktopApp {
                     self.selection
                         .ids
                         .retain(|id| ids.binary_search(id).is_err());
-                } else if active.is_none()
-                    && (self.sch_filter.components || self.sch_filter.text.active())
+                } else if (self.sch_filter.components
+                    || self.sch_filter.labels
+                    || self.sch_filter.text.active())
                     && self.tab.is_schematic()
                     && ids.is_empty()
                     && (!extend || self.selection.ids.is_empty())
@@ -646,6 +659,7 @@ impl DesktopApp {
                     }
                     self.selection
                         .add_captions(&hits.captions, rect, crossing, self.sch_filter);
+                    self.selection.captions.retain(|(id, _)| allowed(id));
                 } else if extend {
                     self.selection.captions.clear();
                     self.selection.ids.extend(ids);
@@ -1158,6 +1172,7 @@ impl DesktopApp {
 impl DesktopApp {
     pub(super) fn type_controls(&mut self, ui: &mut egui::Ui) {
         let pcb = self.tab == Tab::Pcb;
+        let old = self.sch_filter;
         if !pcb {
             self.caption_filter(ui);
         }
@@ -1202,6 +1217,9 @@ impl DesktopApp {
                 }
             });
         });
+        if !pcb && old != self.sch_filter {
+            self.clear_caption_edit();
+        }
         self.refresh_selection();
     }
     pub(super) fn selection_choices(&mut self, ui: &mut egui::Ui, select: bool) {

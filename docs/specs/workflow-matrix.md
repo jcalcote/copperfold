@@ -2231,3 +2231,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. On an isolated Power IO U1, saved and recompiled three separate pin groups +5V, GND and +3V3. Safe legacy conversion survived reopen. Unsafe VCC/vcc split refused in desktop and MCP. Flags are a KiCad extension.
 - Interaction. Linux X11. Main and context Place → Power Port, Active Bar presets, Tab and resume, click, Enter, repeated placement, Ctrl+W, glyph drag, Ctrl detachment, inline cancel, Properties, spelling feedback and Undo exercised. Alternate preference combinations, Alt and other platforms remain unverified.
+
+## 2026-12-22 · U02 schematic captions
+
+[Public parameter, shortcut and selection sources](retro-u02-captions.md) checked 2026-12-22 · [Evidence](../verification/retro-u02-captions.md).
+
+- Design result. Four references moved as a group on Power IO, saved with original pin groups. A legacy mirrored instance retained upright text. Applied 142 mm, 4500 mil, 90° and verified the PDF center and rotation. Six independent MCP placements reset, undid and reopened. Locked designator renames refused.
+- Interaction. Linux X11. Active Bar Values Ctrl+A selected 17. Checked box directions, Ctrl+Shift free drag, Space, delayed click, Escape, Enter, double-click Properties, mixed units, invalid input, reset, nudge, page zoom, Undo and Redo. Delete and Cut after a tab switch preserved the filtered component. Generic group Move menus unavailable, F2 and exhaustive pixel comparison unverified.

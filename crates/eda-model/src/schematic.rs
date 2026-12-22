@@ -523,8 +523,14 @@ pub struct PartOptions {
     pub local_colors: Option<LocalColors>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designator_offset: Option<Point>,
+    /// Clockwise baseline angle in owner axes. Absent on legacy upright captions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designator_rotation: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_offset: Option<Point>,
+    /// Clockwise baseline angle in owner axes. Absent on legacy upright captions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_rotation: Option<u16>,
 
     /// Pinless mechanical hardware carries parameters without a PCB library link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1515,6 +1521,9 @@ pub struct PowerPort {
     pub hide_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption_offset: Option<Point>,
+    /// Clockwise baseline angle in owner axes. Absent on legacy upright captions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_rotation: Option<u16>,
 
     pub style: PowerStyle,
     #[serde(default)]
