@@ -1561,3 +1561,314 @@ fn sweep_saved_power_limit_includes_original_sample() {
     assert!(reading.passed);
     assert!(!repeated.readings[0].passed);
 }
+
+mod digital_drives {
+    use super::*;
+
+    fn voltage(net: &str, dc: f64) -> Source {
+        Source {
+            positive: net.into(),
+            dc,
+            ..Default::default()
+        }
+    }
+
+    fn bus(lines: &[&str], words: &str) -> digital::Bus {
+        digital::Bus {
+            nets: lines.iter().map(|s| s.to_string()).collect(),
+            reference: "GND".into(),
+            low: 0.,
+            high: 3.3,
+            period: 0.001,
+            words: words.into(),
+        }
+    }
+
+    fn sample(plot: &Plot, name: &str, time: f64) -> f64 {
+        let trace = plot.traces.iter().find(|t| t.label == name).unwrap();
+        trace.values[plot.axis.partition_point(|v| *v < time)]
+    }
+
+    #[test]
+    fn bus_bounds_include_disabled_slots_and_generated_targets() {
+        let mut s = Setup {
+            sources: vec![],
+            ..Default::default()
+        };
+        let mut c = Catalog::new();
+        let nets = (0..16).map(|i| format!("N{i}")).collect::<Vec<_>>();
+        for name in &nets {
+            c.insert(name.clone(), numbered(&[name, "GND"]));
+            s.parts.push(template("Load", name, "1 2"));
+        }
+        let names = nets.iter().map(String::as_str).collect::<Vec<_>>();
+        s.buses = vec![bus(&names, &("1010101010101010 ".repeat(256)))];
+        prepare(&c, &s).unwrap();
+        s.buses[0].words.push_str("1010101010101010");
+        assert!(prepare(&c, &s).is_err());
+        s.buses = names.chunks(2).map(|pair| bus(pair, "01")).collect();
+        prepare(&c, &s).unwrap();
+        s.buses[0].nets.pop();
+        s.buses[0].words = "0".into();
+        s.buses.push(bus(&["N1"], "1"));
+        assert!(prepare(&c, &s).is_err());
+        s.buses = vec![bus(&names[..7], "0000000"), bus(&names[7..14], "1111111")];
+        s.sources = vec![
+            voltage("N14", 1.),
+            Source {
+                enabled: false,
+                ..voltage("N0", 0.)
+            },
+        ];
+        prepare(&c, &s).unwrap();
+        s.sources.push(voltage("N15", 1.));
+        assert!(prepare(&c, &s).is_err());
+        s.sources.pop();
+        s.sweep = Some(analysis::Sweep {
+            target: "Source 1 DC".into(),
+            ..Default::default()
+        });
+        prepare(&c, &s).unwrap();
+        s.sweep.as_mut().unwrap().target = "Source 3 DC".into();
+        assert!(prepare(&c, &s).is_err());
+        s.sweep = None;
+        for words in ["", "0X", "01 1", "0 1", "11,00"] {
+            assert!(bus(&["A", "B"], words).compile().is_err());
+        }
+        for (low, high, period) in [
+            (1., 1., 1.),
+            (2., 1., 1.),
+            (f64::NAN, 1., 1.),
+            (0., f64::INFINITY, 1.),
+            (0., 1., 0.),
+            (0., 1., 1e-320),
+        ] {
+            s.buses = vec![digital::Bus {
+                low,
+                high,
+                period,
+                ..bus(&["N0"], "1")
+            }];
+            assert!(prepare(&c, &s).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ngspice"]
+    fn shifted_levels_clock_edges_and_dc() {
+        let (parts, mut s) = rc();
+        s.sources = vec![voltage("OUT", 1.)];
+        s.buses = vec![digital::Bus {
+            reference: "OUT".into(),
+            low: 0.5,
+            high: 2.5,
+            ..bus(&["IN"], "1 0 0 1")
+        }];
+        s.differential = vec![["IN".into(), "OUT".into()]];
+        let solve = |s: &Setup| prepare(&parts, s).unwrap().run().unwrap();
+        let label = "IN − OUT [V]";
+        assert!((sample(&solve(&s), label, 0.) - 0.5).abs() < 1e-6);
+        s.analysis = Analysis::Ac;
+        assert!(sample(&solve(&s), label, 0.).abs() < 1e-8);
+        s.analysis = Analysis::Transient;
+        s.step = 2e-7;
+        s.stop = 0.005;
+        let p = solve(&s);
+        for (us, level) in [
+            (0., 2.5),
+            (998., 2.5),
+            (1001., 0.5),
+            (2001., 0.5),
+            (2998., 0.5),
+            (3001., 2.5),
+            (4500., 2.5),
+        ] {
+            assert!((sample(&p, label, us * 1e-6) - level).abs() < 1e-6);
+        }
+        s.buses.clear();
+        s.sources.push(Source {
+            negative: "OUT".into(),
+            high: 0.5,
+            pulse: true,
+            period: 0.001,
+            ..voltage("IN", 2.5)
+        });
+        let p = solve(&s);
+        for (us, level) in [
+            (0., 2.5),
+            (2., 0.5),
+            (500., 0.5),
+            (503., 2.5),
+            (1002., 0.5),
+            (1503., 2.5),
+        ] {
+            assert!((sample(&p, label, us * 1e-6) - level).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ngspice"]
+    fn schmitt_remembers_both_directions() {
+        let parts: Catalog = [
+            ("U".into(), numbered(&["A", "Y", "VCC", "GND"])),
+            ("R".into(), numbered(&["X", "GND"])),
+        ]
+        .into();
+        let mut s = Setup {
+            parts: vec![
+                template("Schmitt buffer", "U", "1 2 3 4"),
+                template("Load", "R", "1 2"),
+            ],
+            sources: vec![voltage("VCC", 3.3)],
+            buses: vec![
+                digital::Bus {
+                    high: 2.,
+                    ..bus(&["X"], "0 1 1 0 0")
+                },
+                digital::Bus {
+                    high: 2.,
+                    reference: "X".into(),
+                    ..bus(&["A"], "0 0 1 1 0")
+                },
+            ],
+            analysis: Analysis::Transient,
+            step: 1e-5,
+            stop: 0.005,
+            probes: vec!["Y".into()],
+            ..Default::default()
+        };
+        for (name, expected) in [
+            ("Schmitt buffer", "00110"),
+            ("Buffer", "01110"),
+            ("Inverter", "10001"),
+        ] {
+            s.parts[0] = template(name, "U", "1 2 3 4");
+            let p = prepare(&parts, &s).unwrap().run().unwrap();
+            for (i, b) in expected.bytes().enumerate() {
+                let got = sample(&p, "Y [V]", (i as f64 + 0.5) * 0.001);
+                assert!(
+                    (got - 3.3 * f64::from(b - b'0')).abs() < 0.01,
+                    "{name} {i} {got}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ngspice"]
+    fn signed_drain_current_for_local_jfet_and_mos_body_bias() {
+        let parts: Catalog = [("Q".into(), numbered(&["D", "G", "GND", "B"]))].into();
+        for (prefix, sign) in [("N", 1.), ("P", -1.)] {
+            let jfet = format!(".model F {prefix}JF(VTO=-2 BETA=1m)");
+            let nested = format!(
+                ".subckt INNER D G S\nJ1 D G S F\n{jfet}\n.ends\n.subckt OUTER D G S\nX1 D G S INNER\n.ends"
+            );
+            let mos = format!(".model F {prefix}MOS(LEVEL=1 VTO={sign} KP=1m GAMMA=0.5 PHI=1)");
+            for (text, definition, gate, body, expected) in [
+                (&jfet, "F", -1., None, 1e-3),
+                (&nested, "OUTER", -1., None, 1e-3),
+                (&mos, "F", 2., Some("3"), 0.5e-3),
+                // Reverse bias of 3 V raises |Vth| by 0.5 * (sqrt(1+3)-1).
+                (&mos, "F", 2., Some("4"), 0.125e-3),
+            ] {
+                let asset = spice::discover("fet.lib", text)
+                    .unwrap()
+                    .into_iter()
+                    .find(|a| a.definition == definition)
+                    .unwrap();
+                let def = spice::definition(&asset).unwrap();
+                let mut a = spice::Assignment::suggest(asset, &parts["Q"]).unwrap();
+                a.reviewed = true;
+                assert_eq!(def.is_mosfet(), body.is_some());
+                let mut sources = vec![voltage("D", sign * 5.), voltage("G", sign * gate)];
+                if let Some(pin) = body {
+                    a.pins[3] = pin.into();
+                    if pin == "4" {
+                        sources.push(voltage("B", -sign * 3.));
+                    }
+                }
+                let mut bad = a.pins.clone();
+                bad[1] = "1".into();
+                assert!(!def.valid_mapping(&bad));
+                assert!(!def.valid_mapping(&a.pins[..2]));
+                let setup = Setup {
+                    parts: vec![Binding {
+                        reference: "Q".into(),
+                        positive: String::new(),
+                        negative: String::new(),
+                        model: Model::Spice(Box::new(a)),
+                    }],
+                    currents: vec![PinProbe {
+                        reference: "Q".into(),
+                        pin: "1".into(),
+                    }],
+                    sources,
+                    ..Default::default()
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("fet.edasim");
+                save(&path, &setup).unwrap();
+                let p = prepare(&parts, &load(&path).unwrap())
+                    .unwrap()
+                    .run()
+                    .unwrap();
+                let drain = sample(&p, "I(Q-1) [A]", 0.);
+                assert!(
+                    (drain - sign * expected).abs() < 1e-7,
+                    "{text} {body:?}: {drain}"
+                );
+            }
+            for bad in ["", ".model F D", ".model F NMOS"] {
+                assert!(spice::discover("invalid.lib", &nested.replace(&jfet, bad)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ngspice"]
+    fn shifted_buffer_load_halves_rail_and_output_time_constant() {
+        let parts: Catalog = [
+            ("U".into(), numbered(&["A", "Y", "VCC", "REF"])),
+            ("R".into(), numbered(&["Y", "REF"])),
+            ("R0".into(), numbered(&["REF", "GND"])),
+        ]
+        .into();
+        let mut buffer = template("Buffer", "U", "1 2 3 4");
+        let t = generic::LIBRARY
+            .iter()
+            .find(|t| t.name == "Buffer")
+            .unwrap();
+        let Model::Spice(m) = &mut buffer.model else {
+            unreachable!()
+        };
+        m.asset = t.asset(&[1.65, 20., 240., 1e-9]).unwrap();
+        let setup = Setup {
+            parts: vec![
+                buffer,
+                template("Load", "R", "1 2"),
+                template("Load", "R0", "1 2"),
+            ],
+            sources: vec![voltage("VCC", 4.3), voltage("REF", 1.)],
+            buses: vec![digital::Bus {
+                reference: "REF".into(),
+                period: 1e-6,
+                ..bus(&["A"], "0 1")
+            }],
+            analysis: Analysis::Transient,
+            step: 2e-10,
+            stop: 2e-6,
+            differential: vec![["Y".into(), "REF".into()]],
+            ..Default::default()
+        };
+        let p = prepare(&parts, &setup).unwrap().run().unwrap();
+        // 240 Ω || 240 Ω into 1 nF. Count from the midpoint of the 1 ns edge.
+        for (time, expected) in [
+            (0., 0.),
+            (999.5e-9 + 120e-9, 1.65 * (1. - (-1f64).exp())),
+            (1.99e-6, 1.65),
+        ] {
+            let v = sample(&p, "Y − REF [V]", time);
+            assert!((v - expected).abs() < 0.01, "{time} {v}");
+        }
+    }
+}

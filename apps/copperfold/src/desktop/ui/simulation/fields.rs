@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Fields {
     pub(super) models: HashMap<usize, models::Draft>,
     pub(super) sweep: Numbers,
+    pub(super) buses: Vec<Numbers>,
     pub(super) limits: Vec<Numbers>,
     numbers: Numbers,
 }
@@ -40,6 +41,7 @@ impl Fields {
             .sweep
             .invalid
             .first()
+            .or_else(|| self.buses.iter().find_map(|b| b.invalid.first()))
             .or_else(|| self.limits.iter().find_map(|l| l.invalid.first()))
         {
             return Some(format!("Invalid {name} · check Sources & probes"));

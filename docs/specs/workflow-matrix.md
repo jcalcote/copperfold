@@ -2179,3 +2179,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t03-sweeps.md). Verified varied response, negative sources, signed end points, individual and combined limits, deterministic replay and recovery on Power IO and a synthetic driver. CLI and MCP compared complete pass results.
 - Interaction. [Public controls and substitutions](retro-t03-sweeps.md). X11 Sources & probes, Run, F9, Results, pass picker, First failure, Wave, Edit, Delete, name and plot context actions, recovery, waveform persistence, resize and scrolling, shared cursor and marker return. Alternate entries and native Windows/macOS unverified. Dashboard strips remain an alternative to SimData documents.
+
+### T04 · SIM-001–005 mixed-signal stimulus · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t04-logic.md). Five staggered relays, drive renumbering, separate body and tied MOS, JFET, loaded logic, clock and current controls. DC-136 verified on repeated edits, solver loads and saved dependencies.
+- Interaction. [Reference and substitutions](retro-t04-logic.md). X11 dashboard edited a bus, recovered from bad width, protected a selected current, removed and remapped a preceding bus, checked five saved traces and loaded a discrete model with explicit body copy. Other platforms and unexercised alternate actions remain unverified.

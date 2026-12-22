@@ -49,8 +49,7 @@ fn waveform_transitions() {
     }
 }
 
-pub(super) const WAVEFORM: &str =
-    "Clear this waveform selection before changing source type, disabling or removing.";
+pub(super) const WAVEFORM: &str = "Forget this waveform before changing or removing the drive.";
 fn trace(i: usize) -> String {
     format!("I(V{}) [A]", i + 1)
 }
@@ -98,12 +97,79 @@ fn remap(setup: &mut Setup, old: usize, new: usize) {
 }
 
 impl Dashboard {
+    // The editor only grows and trims at the right edge of a bus. Shift
+    // subsequent labels in collision-free order, including disabled slots.
+    fn resize_drives(&mut self, start: usize, old: usize, new: usize) -> bool {
+        let count = source_count(&self.setup);
+        if new > old {
+            // A saved reference beyond the previous end has no known owner.
+            for i in count..count + (new - old) {
+                if let Some(reason) = dependency(&self.setup, i) {
+                    self.message = format!("Missing V{} · {reason}", i + 1);
+                    return false;
+                }
+            }
+            for i in (start + old..count).rev() {
+                remap(&mut self.setup, i, i + (new - old));
+            }
+        } else if old > new {
+            for i in start + new..start + old {
+                if let Some(reason) = dependency(&self.setup, i) {
+                    self.message = format!("V{} · {reason}", i + 1);
+                    return false;
+                }
+            }
+            for i in start + old..count {
+                remap(&mut self.setup, i, i - (old - new));
+            }
+        }
+        true
+    }
+
+    pub(super) fn bus_start(&self, index: usize) -> usize {
+        self.setup.sources.len()
+            + self.setup.buses[..index]
+                .iter()
+                .map(|b| b.nets.len())
+                .sum::<usize>()
+    }
+
+    pub(super) fn edit_bus(&mut self, index: usize, next: Option<sim::digital::Bus>) {
+        let start = self.bus_start(index);
+        let previous = self.setup.buses.get(index);
+        if let (Some(a), Some(b)) = (previous, &next) {
+            for (bit, (old, new)) in a.nets.iter().zip(&b.nets).enumerate() {
+                if (a.reference != b.reference || old != new)
+                    && let Some(reason) = dependency(&self.setup, start + bit)
+                {
+                    self.message = format!("V{} · {reason}", start + bit + 1);
+                    return;
+                }
+            }
+        }
+        let old = previous.map_or(0, |b| b.nets.len());
+        let new = next.as_ref().map_or(0, |b| b.nets.len());
+        if !self.resize_drives(start, old, new) {
+            return;
+        }
+        match next {
+            Some(bus) if index == self.setup.buses.len() => self.setup.buses.push(bus),
+            Some(bus) => self.setup.buses[index] = bus,
+            None => {
+                self.setup.buses.remove(index);
+                if index < self.fields.buses.len() {
+                    self.fields.buses.remove(index);
+                }
+            }
+        }
+        self.refresh_source_traces();
+    }
+
     pub(super) fn append_source(&mut self, current: bool) {
         self.page = 1;
-        for old in (self.setup.sources.len()..source_count(&self.setup)).rev() {
-            remap(&mut self.setup, old, old + 1);
+        if !self.resize_drives(self.setup.sources.len(), 0, 1) {
+            return;
         }
-
         self.setup.sources.push(Source {
             current,
             negative: self.setup.ground.clone(),
@@ -123,12 +189,8 @@ impl Dashboard {
         self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
     }
     pub(super) fn remove_source(&mut self, i: usize) {
-        if dependency(&self.setup, i).is_some() {
+        if !self.resize_drives(i, 1, 0) {
             return;
-        }
-        // Walk forwards when shifting down so a renamed row is not visited twice.
-        for old in i + 1..source_count(&self.setup) {
-            remap(&mut self.setup, old, old - 1);
         }
         self.setup.sources.remove(i);
         self.fields.remove_source(i + 1);
@@ -199,4 +261,118 @@ fn adding_and_removing_a_source_preserves_generated_bus_current_references() {
     assert_eq!(d.setup.waveforms, [trace(2), trace(3)]);
     d.remove_source(1);
     assert_eq!(d.setup, original);
+}
+
+#[cfg(test)]
+mod bus_edits {
+    use super::*;
+    use sim::digital::Bus;
+
+    fn bus(lines: &[&str]) -> Bus {
+        Bus {
+            nets: lines.iter().map(|s| s.to_string()).collect(),
+            reference: "GND".into(),
+            low: 0.,
+            high: 3.3,
+            period: 0.001,
+            words: "1".repeat(lines.len()),
+        }
+    }
+
+    #[test]
+    fn consecutive_edits_keep_loaded_line_identity_without_a_plot() {
+        let mut d = Dashboard::default();
+        d.setup.sources[0].positive = "VCC".into();
+        d.setup.sweep = Some(sim::analysis::Sweep {
+            target: sweep(0),
+            ..Default::default()
+        });
+        d.setup.buses = vec![bus(&["EN"]), bus(&["A", "B"])];
+        d.setup.waveforms = vec![trace(3), trace(2)];
+        for i in [2, 3] {
+            d.setup.limits.push(sim::analysis::Limit {
+                trace: trace(i),
+                min: -(i as f64) * 1e-3,
+                max: 0.,
+            });
+        }
+        d.setup.dc_checks.push(sim::DcCheck {
+            trace: trace(3),
+            expected: -0.003,
+            tolerance: 1e-6,
+            source: "B".into(),
+        });
+        let check = |d: &Dashboard, a: usize| {
+            let b = a + 1;
+            assert_eq!(d.setup.waveforms, [trace(b), trace(a)]);
+            assert!(d.stacked.contains(&trace(a)));
+            assert_eq!(d.setup.limits[0].trace, trace(a));
+            assert_eq!(d.setup.limits[0].min, -0.002);
+            assert_eq!(d.setup.limits[1].trace, trace(b));
+            assert_eq!(d.setup.limits[1].min, -0.003);
+            assert_eq!(d.setup.dc_checks[0].trace, trace(b));
+            assert_eq!(d.setup.sweep.as_ref().unwrap().target, sweep(0));
+            assert!(d.plot.is_none());
+        };
+        d.edit_bus(0, Some(bus(&["EN", "X"])));
+        check(&d, 3);
+        d.append_source(true);
+        d.setup.sources[1].enabled = false;
+        check(&d, 4);
+        d.edit_bus(0, None);
+        check(&d, 2);
+        d.remove_source(1);
+        check(&d, 1);
+        let before = d.setup.clone();
+        let mut shifted = bus(&["A", "B"]);
+        shifted.reference = "REF".into();
+        for edit in [
+            None,
+            Some(shifted),
+            Some(bus(&["A"])),
+            Some(bus(&["B", "A"])),
+            Some(bus(&["C", "B"])),
+        ] {
+            d.edit_bus(0, edit);
+            assert_eq!(d.setup, before);
+        }
+        let mut changed = bus(&["A", "B"]);
+        changed.words = "10 01".into();
+        changed.high = 5.;
+        changed.period = 0.002;
+        d.edit_bus(0, Some(changed.clone()));
+        assert_eq!(d.setup.buses[0], changed);
+        check(&d, 1);
+        d.setup.dc_checks.clear();
+        d.setup.limits.pop();
+        d.edit_bus(0, Some(bus(&["A"])));
+        assert_eq!(d.setup.buses[0], changed);
+        d.forget_source_waveform(2);
+        d.edit_bus(0, Some(bus(&["A"])));
+        d.edit_bus(1, Some(bus(&["C"])));
+        assert_eq!(d.setup.waveforms, [trace(1)]);
+        assert_eq!(d.setup.buses[1].nets, ["C"]);
+        assert_eq!(d.setup.limits[0].trace, trace(1));
+    }
+
+    #[test]
+    fn vacant_labels_cannot_acquire_an_unrelated_drive() {
+        let mut d = Dashboard::default();
+        d.setup.buses.push(bus(&["EN"]));
+        d.setup.waveforms = vec![trace(1), trace(2)];
+        let before = d.setup.clone();
+        d.append_source(false);
+        d.edit_bus(0, Some(bus(&["EN", "B"])));
+        d.edit_bus(1, Some(bus(&["B"])));
+        assert_eq!(d.setup, before);
+        d.forget_source_waveform(2);
+        d.append_source(false);
+        assert_eq!(d.setup.waveforms, [trace(2)]);
+        d.setup.sweep = Some(sim::analysis::Sweep {
+            target: sweep(4),
+            ..Default::default()
+        });
+        d.edit_bus(1, Some(bus(&["B", "C"])));
+        assert_eq!(d.setup.buses.len(), 1);
+    }
 }

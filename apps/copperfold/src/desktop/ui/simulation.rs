@@ -753,12 +753,14 @@ impl Dashboard {
                         }
                         if sources::mode(s) == 3 {
                             ui.label("Bits · hold last");
+                            // The empty string represents DC in the file format.
+                            // Keep an empty pattern draft invalid until corrected.
+                            if s.pattern == " " {
+                                s.pattern.clear();
+                            }
                             ui.text_edit_singleline(&mut s.pattern);
                             if s.pattern.is_empty() {
                                 s.pattern = " ".into();
-                            }
-                            if !s.pattern.trim().is_empty() {
-                                s.pattern = s.pattern.trim().to_string();
                             }
                         }
                     });
@@ -770,7 +772,7 @@ impl Dashboard {
         } else if let Some(i) = forget {
             self.forget_source_waveform(i);
         }
-        analysis::buses(ui, &mut self.setup, &nets);
+        analysis::buses(ui, self, &nets);
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Probes");
@@ -871,11 +873,17 @@ impl Dashboard {
             return Some(vec![]);
         }
         let name = &plot.traces.get(self.trace)?.label;
-        Some(
-            std::iter::once(name.clone())
-                .chain(self.stacked.iter().filter(|t| *t != name).cloned())
-                .collect(),
-        )
+        // Keep saved strips in their original order and append new selections.
+        let mut remaining = self.stacked.clone();
+        remaining.remove(name);
+        let mut ordered = vec![name.clone()];
+        for label in &self.setup.waveforms {
+            if remaining.remove(label) {
+                ordered.push(label.clone());
+            }
+        }
+        ordered.extend(remaining);
+        Some(ordered)
     }
     fn record_waveforms(&mut self) {
         if let Some(names) = self.waveforms() {
@@ -1012,7 +1020,7 @@ impl Dashboard {
             ui,
             p,
             self.trace,
-            &self.stacked,
+            &self.waveforms().unwrap_or_default(),
             self.phase,
             &mut self.sample,
             &mut add,

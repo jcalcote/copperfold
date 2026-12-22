@@ -114,6 +114,23 @@ fn unit(key: &str) -> &'static str {
 }
 
 impl Draft {
+    fn from_values(values: &[f64]) -> Self {
+        // Editing one field reparses every sibling. Both formats must round-trip.
+        let text = values
+            .iter()
+            .map(|v| {
+                let decimal = v.to_string();
+                let scientific = format!("{v:e}");
+                if scientific.len() < decimal.len() {
+                    scientific
+                } else {
+                    decimal
+                }
+            })
+            .collect();
+        Self { text, error: None }
+    }
+
     fn apply(&mut self, t: &sim::generic::Template, m: &mut Assignment) {
         m.reviewed = false;
         let values = self
@@ -240,7 +257,7 @@ pub(super) fn editor(
         .find_map(|t| Some((t, parameters(t, &m.asset)?)))
     {
         if draft.text.is_empty() {
-            draft.text = values.iter().map(|x| x.to_string()).collect();
+            *draft = Draft::from_values(&values);
         }
         ui.weak(t.note);
         let mut changed = false;
@@ -356,10 +373,7 @@ fn generic_model_identity_and_recovery() {
         reviewed: true,
     };
     let sibling = m.clone();
-    let mut draft = Draft {
-        text: values.iter().map(f64::to_string).collect(),
-        error: None,
-    };
+    let mut draft = Draft::from_values(&values);
     for input in ["0.8", "0.5", "", "1e"] {
         draft.text[2] = input.into();
         draft.apply(t, &mut m);
@@ -377,4 +391,29 @@ fn generic_model_identity_and_recovery() {
     assert_eq!(parameters(t, &m.asset).unwrap()[2], 3.);
     assert_ne!(m.asset.sha256, sibling.asset.sha256);
     assert_eq!(m.pins, sibling.pins);
+}
+
+#[test]
+fn generic_model_compact_values_survive_sibling_edits() {
+    let t = sim::generic::LIBRARY
+        .iter()
+        .find(|t| t.name == "Schmitt buffer")
+        .unwrap();
+    let values = [3., 1.5, 1e9, 1e-11];
+    let mut draft = Draft::from_values(&values);
+    assert_eq!(draft.text, ["3", "1.5", "1e9", "1e-11"]);
+    let mut m = Assignment {
+        asset: t.asset(&values).unwrap(),
+        pins: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+        reviewed: true,
+    };
+    draft.text[3] = "1.2345678901234567e-11".into();
+    draft.apply(t, &mut m);
+    assert!(draft.error.is_none());
+    let mut values = parameters(t, &m.asset).unwrap();
+    let mut reopened = Draft::from_values(&values);
+    reopened.text[0] = "2.75".into();
+    reopened.apply(t, &mut m);
+    values[0] = 2.75;
+    assert_eq!(parameters(t, &m.asset).unwrap(), values);
 }

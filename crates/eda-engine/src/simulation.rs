@@ -528,8 +528,11 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
     if !s.buses.is_empty() {
         let mut expanded = s.clone();
         ensure!(s.buses.len() <= 8, "Use at most eight buses");
-        for bus in std::mem::take(&mut expanded.buses) {
-            expanded.sources.extend(bus.compile()?);
+        for (i, bus) in std::mem::take(&mut expanded.buses).into_iter().enumerate() {
+            expanded.sources.extend(
+                bus.compile()
+                    .with_context(|| format!("Digital bus {}", i + 1))?,
+            );
         }
         return prepare(parts, &expanded);
     }
@@ -545,7 +548,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
     );
     ensure!(
         s.sources.iter().any(|s| s.enabled) && s.sources.len() <= 16,
-        "Enable a source (maximum 16 sources)"
+        "Enable a source and use at most 16 slots including bus bits and disabled sources"
     );
     let mut nodes = BTreeSet::new();
     let mut refs = BTreeSet::new();
@@ -765,9 +768,11 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
                 text += &format!(" SIN({:e} {:e} {:e})", src.dc, src.high, t.recip());
             } else {
                 ensure!(
-                    src.pattern.len() <= 256
-                        && src.pattern.bytes().all(|b| b == b'0' || b == b'1')
-                        && (t * 256.).is_finite(),
+                    (t * 256.).is_finite(),
+                    "Bit period exceeds finite time range"
+                );
+                ensure!(
+                    src.pattern.len() <= 256 && src.pattern.bytes().all(|b| b == b'0' || b == b'1'),
                     "Use 1–256 binary digits"
                 );
                 text += " PWL(";
@@ -782,7 +787,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         if src.pulse {
             let t = src.period;
             ensure!(
-                t.is_finite() && t / 1000. > 0. && src.high.is_finite(),
+                t.is_finite() && t > 0. && t.recip().is_finite() && src.high.is_finite(),
                 "Invalid pulse"
             );
             text += &format!(

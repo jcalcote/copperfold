@@ -183,13 +183,21 @@ pub(super) fn strips(
     ui: &mut egui::Ui,
     plot: &Plot,
     active: usize,
-    shown: &BTreeSet<String>,
+    shown: &[String],
     phase: bool,
     sample: &mut usize,
     add: &mut Option<usize>,
 ) {
-    for (i, t) in plot.traces.iter().enumerate() {
-        if i == active || !shown.contains(&t.label) {
+    for name in shown {
+        let Some((i, t)) = plot
+            .traces
+            .iter()
+            .enumerate()
+            .find(|(_, t)| &t.label == name)
+        else {
+            continue;
+        };
+        if i == active {
             continue;
         }
         let values = if phase { &t.phase_deg } else { &t.values };
@@ -250,50 +258,96 @@ pub(super) fn strips(
     }
 }
 
-pub(super) fn buses(ui: &mut egui::Ui, s: &mut Setup, nets: &BTreeSet<String>) {
-    let mut i = 0;
-    s.buses.retain_mut(|bus| {
-        i += 1;
-        ui.push_id(("bus", i), |ui| {
-            ui.group(|ui| {
-                ui.strong(format!("Digital bus {i} · bits from left to right"));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Reference");
-                    choose(ui, "ref", &mut bus.reference, nets);
-                    number(ui, "Low (V)", &mut bus.low);
-                    number(ui, "High (V)", &mut bus.high);
-                    number(ui, "Word time (s)", &mut bus.period);
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for (j, net) in bus.nets.iter_mut().enumerate() {
-                        choose(ui, &format!("bit{j}"), net, nets);
+pub(super) fn buses(ui: &mut egui::Ui, d: &mut Dashboard, nets: &BTreeSet<String>) {
+    let count = d.bus_start(d.setup.buses.len());
+    ui.weak(format!(
+        "{count}/16 source slots · includes disabled rows and every bus bit"
+    ));
+    // Offer recovery for orphaned selections even when there is no result plot.
+    for i in count..count + 2 {
+        if sources::dependency(&d.setup, i) == Some(sources::WAVEFORM)
+            && ui
+                .small_button(format!("Forget waveform for missing V{}", i + 1))
+                .clicked()
+        {
+            d.forget_source_waveform(i);
+        }
+    }
+    d.fields
+        .buses
+        .resize_with(d.setup.buses.len(), Default::default);
+    for i in 0..d.setup.buses.len() {
+        let mut bus = d.setup.buses[i].clone();
+        let start = d.bus_start(i);
+        let mut forget = None;
+        let f = &mut d.fields.buses[i];
+        let remove = ui
+            .push_id(("bus", i), |ui| {
+                ui.group(|ui| {
+                    ui.strong(format!("Digital bus {} · bits from left to right", i + 1));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Reference");
+                        choose(ui, "ref", &mut bus.reference, nets);
+                        f.number(ui, 0, "Low (V)", &mut bus.low);
+                        f.number(ui, 0, "High (V)", &mut bus.high);
+                        f.number(ui, 0, "Word time (s)", &mut bus.period);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (j, net) in bus.nets.iter_mut().enumerate() {
+                            ui.label(format!("V{}", start + j + 1));
+                            choose(ui, &format!("bit{j}"), net, nets);
+                        }
+                        if bus.nets.len() < 16 && ui.small_button("+ Bit").clicked() {
+                            bus.nets.push(String::new());
+                        }
+                        if bus.nets.len() > 1 && ui.small_button("− Bit").clicked() {
+                            bus.nets.pop();
+                        }
+                    });
+                    for j in 0..d.setup.buses[i].nets.len() {
+                        let k = start + j;
+                        if let Some(reason) = sources::dependency(&d.setup, k) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("V{} · {reason}", k + 1));
+                                if reason == sources::WAVEFORM
+                                    && ui.small_button("Forget waveform").clicked()
+                                {
+                                    forget = Some(k);
+                                }
+                            });
+                        }
                     }
-                    if bus.nets.len() < 16 && ui.small_button("+ Bit").clicked() {
-                        bus.nets.push(String::new());
-                    }
-                    if bus.nets.len() > 1 && ui.small_button("− Bit").clicked() {
-                        bus.nets.pop();
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Words");
-                    ui.text_edit_singleline(&mut bus.words);
-                    !ui.small_button("Remove bus").clicked()
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Words");
+                        ui.text_edit_singleline(&mut bus.words);
+                        ui.small_button("Remove bus").clicked()
+                    })
+                    .inner
                 })
                 .inner
             })
-            .inner
-        })
-        .inner
-    });
+            .inner;
+        if remove || bus != d.setup.buses[i] {
+            d.edit_bus(i, (!remove).then_some(bus));
+            if remove {
+                break;
+            }
+        }
+        if let Some(k) = forget {
+            d.forget_source_waveform(k);
+        }
+    }
     if ui.button("+ Digital bus").clicked() {
-        s.buses.push(sim::digital::Bus {
-            nets: vec![String::new(), String::new()],
-            reference: s.ground.clone(),
-            low: 0.,
-            high: 3.3,
-            period: 0.001,
-            words: "00 01 10 11".into(),
-        });
+        d.edit_bus(
+            d.setup.buses.len(),
+            Some(sim::digital::Bus {
+                nets: vec![String::new(), String::new()],
+                reference: d.setup.ground.clone(),
+                low: 0.,
+                high: 3.3,
+                period: 0.001,
+                words: "00 01 10 11".into(),
+            }),
+        );
     }
 }
