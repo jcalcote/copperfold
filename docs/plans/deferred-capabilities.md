@@ -156,6 +156,11 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-137 | Open | [Simulation probe authoring](../specs/retro-q08-probes.md) P1 | Menu and dashboard placement lack Active Bar, dedicated power and graphical differential shortcuts. | Probe authoring | Place and cancel each from the Active Bar, compare the measured differential and instantaneous power with independent traces. |
 | DC-138 | Open | [Probe presentation](../specs/retro-q08-probes.md) P2 | Automatic tag arrangement and colors with combined visibility limit custom annotation. | Probe presentation | Preview in Properties, move and recolor a tag, hide one quantity, save and reopen. |
 | DC-139 | Open | [Outside-board pad reporting](../verification/retro-q09-exit.md) | On the post-ECO fixture a large unsigned gap for a pad outside the board can read as a clearance pass beside the violation text. | 0.7.0 DRC diagnostics review | Distinguish outside, straddling and interior shapes in both report and jump-to-object details using the 35 unplaced pads and an inside control. |
+
+## Discovered during the 0.3.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
 | DC-140 | Open | [Model-only placement](../specs/retro-t01-assets.md) D4 | A file alone cannot generate and place a new schematic symbol. | Model-driven component placement | Place a subcircuit with no symbol and compare generated pin numbers and terminal order to the source. |
 | DC-141 | Open | [Simulation part filtering](../specs/retro-t01-assets.md) D4 | No Has Simulation filter, ordered search or one-to-one versus generic preference. | Automatic model discovery with DC-133 | Make local, installed and authorized provider candidates conflict, verify precedence, filter and review an override. |
 | DC-142 | Open | [Multipart model scope](../specs/retro-t01-assets.md) D4 | Package-level assignment can be hard to trace to a specific unit. | Multipart simulation editing | Navigate shared and distinct pins, exclude one unit, verify the resulting netlist and reopen. |
@@ -190,6 +195,11 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-171 | Open | [T10 G5](../specs/retro-t10-artwork.md) | Post-edit clearance checking cannot steer a route. | Artwork-aware interactive routing | Avoid arbitrary no-net copper boundaries during a route and preserve clearances after drag. |
 | DC-172 | Open | [T10 G5](../specs/retro-t10-artwork.md) | Individual artwork details may be smaller than the fabrication process supports. | Artwork manufacturing review | Screen plotted widths, voids and mask registration against process limits. |
 | DC-173 | Open | [T11 V4](../specs/retro-t11-coverage.md) | A silk check against whole mask openings can flag empty parts of an aperture without exposed copper. | Advanced manufacturing rules | Choose whole opening or exposed metal. Compare a partially filled aperture, an empty one, tented via and bare pad against independent plots. Retain the choice on reopen. |
+
+## Discovered during the 0.4.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
 | DC-174 | Open | [U01 P2](../specs/retro-u01-power.md) | Full Circle, Wave, GOST, arbitrary font and overbar presentation cannot be assumed from six electrical presets. | Power port artwork and typography | Compare all stock symbols, both negation forms and text overrides on screen and in print. Verify no connection changes. |
 | DC-175 | Open | [U01 P5](../specs/retro-u01-power.md) | Custom OrCAD and xDX power shapes need importer-specific artwork. | Additional schematic translators | Import two custom definitions, edit their names, compare transformed graphics and physical nets. |
 | DC-176 | Open | [U01 P3](../specs/retro-u01-power.md) | A rail name does not provide directive-based high speed properties or advanced automatic Supply Nets suggestions. | Supply net rule transfer | Compare enabled and disabled suggestions through ECO, edit the directive and repeat. |

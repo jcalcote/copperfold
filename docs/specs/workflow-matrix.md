@@ -2287,3 +2287,10 @@ CMP-011 · [Dated Altium references and scope](retro-u06-generics.md) · [Linux 
 
 - Design. Ten guide recipes, original 61 stock fingerprints, polarity and reordered terminals, assembly SVG on both faces, fabrication separation and KiCad mechanical paths. RC3 stock Row2 reopened with identical six files and empty ECO.
 - Interaction. Components → Footprint Wizard → Pattern. X11 radial conflict and correction, header 24-column preview, 5×2, no silk → restore gap, review and place, Esc, Save All, Configure Generic and cancel. Browser comparison and stdio mapping. Other families exercised through generation and automation. Standalone routes, more patterns and reports tracked in DC-195, DC-197–199.
+
+## 2026-12-22 · U10 offline RC tutorial and atlas
+
+[Local packaging contract](retro-u10-exit.md) · [Linux release and compatibility evidence](../verification/retro-u10-exit.md). Copperfold-specific.
+
+- Design. Bundled solver and CLI agreed at 1 kHz, manufacturing export ran and 26 copied examples retained their check summaries after two saves. All 62 footprint diagrams present in printed Atlas.
+- Interaction. Extracted package with spaces in path, F9 → OUT [V] → sample 30, board tab, Components → nand → Mode → Cancel. Unchanged files on close. Browser checked search, size, links and Customize. Other OS runtimes unverified.
