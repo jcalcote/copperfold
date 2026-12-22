@@ -6,6 +6,7 @@ mod files;
 mod markers;
 mod models;
 mod sources;
+mod waves;
 #[derive(Clone, Copy, PartialEq)]
 enum ProbeTool {
     Voltage,
@@ -45,6 +46,7 @@ pub(super) struct Dashboard {
     plot: Option<Plot>,
     pass: usize,
     stacked: BTreeSet<String>,
+    empty: bool,
     trace: usize,
     default_trace: usize,
     sample: usize,
@@ -273,6 +275,7 @@ impl Dashboard {
         self.measured.clear();
         self.sample = 0;
         self.trace = 0;
+        self.empty = false;
         self.phase = false;
     }
     fn add_buttons(ui: &mut egui::Ui) -> Option<bool> {
@@ -294,11 +297,7 @@ impl Dashboard {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Simulation stopped")));
             match result {
                 Ok(plot) => {
-                    self.message = format!(
-                        "Samples · {}    Traces · {}",
-                        plot.axis.len(),
-                        plot.traces.len()
-                    );
+                    self.message.clear();
                     self.trace = plot
                         .traces
                         .iter()
@@ -328,6 +327,16 @@ impl Dashboard {
                     {
                         self.trace = i;
                     }
+                    self.stacked = self
+                        .setup
+                        .waveforms
+                        .iter()
+                        .filter(|name| {
+                            plot.traces.iter().any(|t| t.label == name.as_str())
+                                && plot.traces[self.trace].label != name.as_str()
+                        })
+                        .cloned()
+                        .collect();
                     self.plot = Some(plot);
                     self.page = 2;
                 }
@@ -484,7 +493,20 @@ impl Dashboard {
                     }
                 }
             }
-            ui.label(&self.message);
+            if self.message.is_empty()
+                && let Some(p) = self
+                    .plot
+                    .as_ref()
+                    .and_then(|plot| plot.passes().nth(self.pass))
+            {
+                ui.label(format!(
+                    "Samples · {}    Traces · {}",
+                    p.axis.len(),
+                    p.traces.len()
+                ));
+            } else {
+                ui.label(&self.message);
+            }
         });
     }
     fn models(&mut self, ui: &mut egui::Ui) {
@@ -634,7 +656,7 @@ impl Dashboard {
         }
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
-        analysis::settings(ui, &mut self.setup);
+        analysis::settings(ui, &mut self.setup, &mut self.fields);
         if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
             if self.setup.analysis != Analysis::OperatingPoint {
@@ -845,6 +867,9 @@ impl Dashboard {
     }
     fn waveforms(&self) -> Option<Vec<String>> {
         let plot = self.plot.as_ref()?;
+        if self.empty {
+            return Some(vec![]);
+        }
         let name = &plot.traces.get(self.trace)?.label;
         Some(
             std::iter::once(name.clone())
@@ -869,67 +894,34 @@ impl Dashboard {
             ui.label("Run a simulation to see results.");
             return;
         };
-        let p = analysis::passes(ui, p, &mut self.pass, &mut self.sample, &mut self.measured);
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.menu_button("Add waveform…", |ui| {
-                for t in &p.traces {
-                    let mut on = self.stacked.contains(&t.label);
-                    if ui.checkbox(&mut on, &t.label).changed() {
-                        changed = true;
-                        if on {
-                            self.stacked.insert(t.label.clone());
-                        } else {
-                            self.stacked.remove(&t.label);
-                        }
-                    }
-                }
-                if ui.button("Clear additional plots").clicked() {
-                    changed |= !self.stacked.is_empty();
-                    self.stacked.clear();
-                    ui.close();
-                }
-            });
-            for (i, t) in p.traces.iter().enumerate() {
-                let response = ui.selectable_value(&mut self.trace, i, &t.label);
-                if Self::has_probe(&self.setup, &t.label) {
-                    response.context_menu(|ui| {
-                        if ui.button("Cross Probe to Schematic").clicked() {
-                            self.trace = i;
-                            self.measured.clear();
-                            changed = true;
-                            self.locate = Some(t.label.clone());
-                            ui.close();
-                        }
-                    });
-                }
-                if response.changed() {
-                    changed = true;
-                    self.measured.clear();
-                }
-            }
-            if p.analysis == Analysis::Ac && ui.checkbox(&mut self.phase, "Phase (°)").changed() {
-                self.measured.clear();
-            }
-        });
+        analysis::passes(
+            ui,
+            p,
+            &self.setup,
+            &mut self.pass,
+            &mut self.sample,
+            &mut self.measured,
+        );
+        self.wave_menu(ui);
+        let p = self.plot.as_ref().unwrap().passes().nth(self.pass).unwrap();
+        let mut add = None;
         if p.analysis != Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
             ui.weak("DC reference checks inactive during this analysis.");
         }
         for result in &p.comparisons {
             let c = &result.check;
             ui.label(format!(
-                "{} · {} · {:.5e} vs {:.5e} ± {:.3e} · {}",
-                if result.passed {
-                    "PASS"
-                } else {
-                    "OUTSIDE LIMIT"
-                },
+                "DC check {} · {} · {:.5e} vs {:.5e} ± {:.3e} · {}",
+                if result.passed { "PASS" } else { "FAILED" },
                 c.trace,
                 result.simulated,
                 c.expected,
                 c.tolerance,
                 c.source
             ));
+        }
+        if self.empty {
+            return;
         }
         let t = &p.traces[self.trace];
         if t.label.ends_with(" [W]") {
@@ -980,7 +972,10 @@ impl Dashboard {
                 (0..v.len()).map(pos).collect(),
                 Stroke::new(1.8, Color32::LIGHT_GREEN),
             ));
-            if let Some(mouse) = r.interact_pointer_pos() {
+            waves::plot_menu(&r, p, &mut add);
+            if (r.clicked() || r.dragged())
+                && let Some(mouse) = r.interact_pointer_pos()
+            {
                 self.sample = (0..v.len())
                     .min_by(|&i, &j| {
                         (pos(i).x - mouse.x)
@@ -1020,13 +1015,13 @@ impl Dashboard {
             &self.stacked,
             self.phase,
             &mut self.sample,
+            &mut add,
         );
         if self.sample != before {
+            ui.ctx().request_repaint();
             self.measured.clear();
         }
-        if !self.phase {
-            analysis::add_limit(ui, t, &mut self.setup, &mut self.page);
-        }
+        analysis::add_limit(ui, t, &mut self.setup, &mut self.page);
         let y = v[self.sample];
         let axis = match p.analysis {
             Analysis::OperatingPoint => "DC".into(),
@@ -1071,7 +1066,10 @@ impl Dashboard {
                 ui.label(format!("Measured − simulated   {:.5e}", m - y));
             }
         });
-        if changed {
+        if let Some(i) = add
+            && i != self.trace
+        {
+            self.stacked.insert(p.traces[i].label.clone());
             self.record_waveforms();
         }
     }
@@ -1089,7 +1087,7 @@ impl Dashboard {
     fn waveforms_saved(&self) -> bool {
         self.waveforms().is_none_or(|selection| {
             if self.saved_setup.waveforms.is_empty() {
-                self.trace == self.default_trace && self.stacked.is_empty()
+                self.empty || (self.trace == self.default_trace && self.stacked.is_empty())
             } else {
                 selection.first() == self.saved_setup.waveforms.first()
                     && selection.iter().skip(1).collect::<BTreeSet<_>>()

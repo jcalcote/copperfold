@@ -5,6 +5,13 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Fields {
     pub(super) models: HashMap<usize, models::Draft>,
+    pub(super) sweep: Numbers,
+    pub(super) limits: Vec<Numbers>,
+    numbers: Numbers,
+}
+
+#[derive(Default)]
+pub(super) struct Numbers {
     text: HashMap<(usize, &'static str), String>,
     invalid: BTreeSet<(usize, &'static str)>,
 }
@@ -29,7 +36,15 @@ impl Fields {
         if let Some(error) = self.models.values().find_map(|d| d.error.clone()) {
             return Some(error);
         }
-        self.invalid.first().map(|(i, k)| {
+        if let Some((_, name)) = self
+            .sweep
+            .invalid
+            .first()
+            .or_else(|| self.limits.iter().find_map(|l| l.invalid.first()))
+        {
+            return Some(format!("Invalid {name} · check Sources & probes"));
+        }
+        self.numbers.invalid.first().map(|(i, k)| {
             if *i == 0 {
                 format!("Invalid {k} · check the analysis fields")
             } else {
@@ -39,6 +54,21 @@ impl Fields {
     }
 
     pub(super) fn remove_source(&mut self, row: usize) {
+        self.numbers.remove_source(row);
+    }
+    pub(super) fn number(
+        &mut self,
+        ui: &mut egui::Ui,
+        row: usize,
+        name: &'static str,
+        value: &mut f64,
+    ) {
+        self.numbers.number(ui, row, name, value);
+    }
+}
+
+impl Numbers {
+    fn remove_source(&mut self, row: usize) {
         let shift = |(i, k)| {
             if i == row {
                 None
@@ -72,9 +102,14 @@ impl Fields {
                 .desired_width(82.),
         );
         if response.changed() {
-            let valid = sim::spice::analysis_number(text).ok().filter(|v| {
-                name != "Points / decade" || (v.fract() == 0. && (1.0..=65535.).contains(v))
-            });
+            let valid = sim::spice::analysis_number(text)
+                .ok()
+                .filter(|v| match name {
+                    "Points / decade" => v.fract() == 0. && (1.0..=65535.).contains(v),
+                    "Runs" => v.fract() == 0. && (2.0..=64.).contains(v),
+                    "Seed" => v.fract() == 0. && (0.0..=u32::MAX as f64).contains(v),
+                    _ => true,
+                });
             if let Some(v) = valid {
                 *value = v;
                 self.invalid.remove(&key);

@@ -1282,3 +1282,282 @@ fn behavioral_current_and_floating_domain() {
     let t = plot.traces.iter().find(|t| t.label == "A − B [V]").unwrap();
     assert!((t.values[0] - 2.).abs() < 1e-6);
 }
+
+#[test]
+fn sweep_validates_whole_range_and_mode() {
+    let (c, mut s) = rc();
+    for (target, from, to, step) in [
+        ("Temperature", 0., -273.15, -91.05),
+        ("Part R1", 1., 0., -0.5),
+        ("Source 1 DC", 0., 1., -1.),
+        ("Source 1 DC", 0., 64., 1.),
+        ("Source 1 DC", 0., 0., 1.),
+        ("Source 1 DC", 0., 1., f64::NAN),
+        ("Source 1 DC", 0., 1., 0.),
+        ("Source 2 DC", 0., 1., 1.),
+        ("All passives", 1., 2., 1.),
+    ] {
+        s.sweep = Some(analysis::Sweep {
+            target: target.into(),
+            from,
+            to,
+            step,
+            ..Default::default()
+        });
+        assert!(prepare(&c, &s).is_err(), "{target} {from} {to} {step}");
+    }
+    for (target, runs, tolerance_pct) in [
+        ("Part R1", 1, 5.),
+        ("Part R1", 65, 5.),
+        ("Part R1", 2, 100.),
+        ("Part R1", 2, 0.),
+        ("Temperature", 2, 5.),
+        ("", 2, 5.),
+    ] {
+        s.sweep = Some(analysis::Sweep {
+            target: target.into(),
+            monte_carlo: true,
+            runs,
+            tolerance_pct,
+            ..Default::default()
+        });
+        assert!(prepare(&c, &s).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn sweep_passive_impedances_and_ac_magnitude() {
+    for (target, model, value, from, step) in [
+        ("R1", Model::Capacitor, "1u", 500., 500.),
+        ("C1", Model::Capacitor, "1u", 0.5e-6, 0.5e-6),
+        ("C1", Model::Inductor, "1H", 0.5, 0.5),
+    ] {
+        let (mut c, mut s) = rc();
+        c.get_mut("C1").unwrap().value = value.into();
+        s.parts
+            .iter_mut()
+            .find(|b| b.reference == "C1")
+            .unwrap()
+            .model = model.clone();
+        s.sweep = Some(analysis::Sweep {
+            target: format!("Part {target}"),
+            from,
+            to: from + 2. * step,
+            step,
+            ..Default::default()
+        });
+        s.analysis = Analysis::Ac;
+        s.start_hz = 100.;
+        s.end_hz = 1000.;
+        s.limits.push(analysis::Limit {
+            trace: "OUT [V]".into(),
+            min: 0.,
+            max: 1.,
+        });
+        let plot = prepare(&c, &s).unwrap().run().unwrap();
+        for (i, p) in plot.passes().enumerate() {
+            assert_eq!(p.varied[target], from + i as f64 * step);
+            let r = p.varied.get("R1").copied().unwrap_or(1000.);
+            let out = p.traces.iter().find(|t| t.label == "OUT [V]").unwrap();
+            let mut lo = f64::INFINITY;
+            let mut hi = 0f64;
+            for ((hz, v), phase) in p.axis.iter().zip(&out.values).zip(&out.phase_deg) {
+                let omega = std::f64::consts::TAU * hz;
+                let ratio = if model == Model::Inductor {
+                    -r / (omega * p.varied["C1"])
+                } else {
+                    omega * r * p.varied.get("C1").unwrap_or(&1e-6)
+                };
+                let expected = 1. / ratio.hypot(1.);
+                assert!((v - expected).abs() < 1e-6);
+                assert!((phase + ratio.atan().to_degrees()).abs() < 1e-4);
+                lo = lo.min(expected);
+                hi = hi.max(expected);
+            }
+            assert!(p.passed());
+            assert!((p.readings[0].minimum - lo).abs() < 1e-6);
+            assert!((p.readings[0].maximum - hi).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn sweep_negative_current_limits_and_independent_draws() {
+    let (mut c, mut s) = rc();
+    c.get_mut("C1").unwrap().value = "1k".into();
+    for b in &mut s.parts {
+        b.model = Model::Resistor;
+    }
+    s.sources[0].current = true;
+    s.sources[0].dc = -0.001;
+    s.probes.push("IN".into());
+    s.sweep = Some(analysis::Sweep {
+        target: "Source 1 DC".into(),
+        from: -0.001,
+        to: -0.003,
+        step: -0.001,
+        ..Default::default()
+    });
+    s.dc_checks.push(DcCheck {
+        trace: "OUT [V]".into(),
+        expected: 2.,
+        tolerance: 0.01,
+        source: "Ohm's law".into(),
+    });
+    for (trace, min, max) in [("OUT [V]", 1., 2.), ("IN [V]", 2., 4.)] {
+        s.limits.push(analysis::Limit {
+            trace: trace.into(),
+            min,
+            max,
+        });
+    }
+    let run = |s: &Setup| prepare(&c, s).unwrap().run().unwrap();
+    let plot = run(&s);
+    assert_eq!(plot.passes().filter(|p| !p.passed()).count(), 2);
+    for (i, p) in plot.passes().enumerate() {
+        assert_eq!(p.comparisons[0].passed, i == 1);
+        assert_eq!(
+            p.readings.iter().filter(|r| !r.passed).count(),
+            if i == 2 { 2 } else { 0 }
+        );
+        assert!((p.readings[0].minimum - (i + 1) as f64).abs() < 1e-9);
+    }
+    s.sweep = None;
+    assert!(!run(&s).passed());
+    s.limits[0].max = 0.;
+    assert!(prepare(&c, &s).is_err());
+    s.limits[0].max = 2.;
+    s.disabled_probes.insert("IN [V]".into());
+    assert!(prepare(&c, &s).is_err());
+    s.disabled_probes.clear();
+    for target in ["All passives", "Part R1", "Source 1 DC"] {
+        s.sweep = Some(analysis::Sweep {
+            target: target.into(),
+            monte_carlo: true,
+            runs: 3,
+            ..Default::default()
+        });
+        let result = run(&s);
+        for p in result.passes() {
+            let r = p.varied.get("R1").copied().unwrap_or(1000.);
+            let load = p.varied.get("C1").copied().unwrap_or(1000.);
+            let amps = -p.varied.get("Source 1 DC").copied().unwrap_or(-0.001);
+            assert!((950.0..=1050.).contains(&r) && (950.0..=1050.).contains(&load));
+            assert!((0.00095..=0.00105).contains(&amps));
+            if target == "All passives" {
+                assert_ne!(r, load);
+            }
+            assert!((p.readings[0].minimum - amps * load).abs() < 1e-8);
+            assert!((p.readings[1].maximum - amps * (load + r)).abs() < 1e-8);
+        }
+        s.sweep.as_mut().unwrap().seed += 1;
+        assert_ne!(result.varied, run(&s).varied);
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn sweep_temperature_diode_keeps_model_nominal() {
+    let (c, mut s) = rc();
+    let asset = spice::discover(
+        "temp.lib",
+        ".MODEL DTEST D(IS=1e-12 N=1 EG=1.11 XTI=3 TNOM=20)\n",
+    )
+    .unwrap()
+    .remove(0);
+    let mut a = spice::Assignment::suggest(asset, &c["C1"]).unwrap();
+    a.reviewed = true;
+    s.parts.retain(|b| b.reference == "C1");
+    s.parts[0].model = Model::Spice(Box::new(a));
+    s.sources[0].positive = "OUT".into();
+    s.sources[0].dc = 0.5;
+    s.sweep = Some(analysis::Sweep {
+        from: -20.,
+        to: 40.,
+        step: 20.,
+        ..Default::default()
+    });
+    let plot = prepare(&c, &s).unwrap().run().unwrap();
+    for (pass, temp) in plot.passes().zip([-20., 0., 20., 40.]) {
+        assert_eq!(pass.varied["°C"], temp);
+        let t = temp + 273.15;
+        let nominal = 293.15;
+        let vt = 8.61733e-5 * t;
+        let saturation = 1e-12 * (t / nominal).powi(3) * (1.11 * (t / nominal - 1.) / vt).exp();
+        let expected = saturation * (0.5 / vt).exp_m1();
+        let amps = -pass
+            .traces
+            .iter()
+            .find(|t| t.label == "I(V1) [A]")
+            .unwrap()
+            .values[0];
+        assert!(
+            (amps / expected - 1.).abs() < 0.001,
+            "{temp}: {amps} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn sweep_limit_roundtrips_exactly_in_file_and_json_arguments() {
+    // Pass 46 of the seeded Power IO study. Rounding down by one ULP
+    // would make an unchanged sample exceed its own inclusive bound.
+    let watts = 0.0066763800661975604;
+    let (_, mut setup) = rc();
+    setup.limits.push(analysis::Limit {
+        trace: "P(R1-1) [W]".into(),
+        min: watts,
+        max: watts,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limit.edasim");
+    save(&path, &setup).unwrap();
+    assert_eq!(load(&path).unwrap().limits, setup.limits);
+    let json = serde_json::to_string(&setup).unwrap();
+    let args: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Setup>(args).unwrap().limits,
+        setup.limits
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn sweep_saved_power_limit_includes_original_sample() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let state =
+        eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+            .unwrap();
+    let parts = catalog(&state);
+    let mut setup = load(&root.join("simulation/power-io-sweep.edasim")).unwrap();
+    setup.currents[0].pin = "1".into();
+    let sweep = setup.sweep.as_mut().unwrap();
+    sweep.monte_carlo = true;
+    sweep.runs = 48;
+    setup.limits.clear();
+    let run = |s: &Setup| prepare(&parts, s).unwrap().run().unwrap();
+    let original = run(&setup);
+    let power = original.more[44]
+        .traces
+        .iter()
+        .find(|t| t.label == "P(J3-1) [W]")
+        .unwrap();
+    let watts = power.values[0];
+    setup.limits.push(analysis::Limit {
+        trace: power.label.clone(),
+        min: watts,
+        max: watts,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limit.edasim");
+    save(&path, &setup).unwrap();
+    let reopened = load(&path).unwrap();
+    assert_eq!(reopened.limits, setup.limits);
+    let repeated = run(&reopened);
+    let reading = &repeated.more[44].readings[0];
+    assert_eq!((reading.minimum, reading.maximum), (watts, watts));
+    assert!(reading.passed);
+    assert!(!repeated.readings[0].passed);
+}

@@ -1,59 +1,113 @@
 use super::*;
 use sim::analysis::{Limit, Sweep, targets};
-pub(super) fn settings(ui: &mut egui::Ui, s: &mut Setup) {
+fn unit(s: &Setup, target: &str) -> &'static str {
+    if matches!(target, "Temperature" | "°C") {
+        return "°C";
+    }
+    for (i, source) in s.sources.iter().enumerate() {
+        if target == format!("Source {} DC", i + 1) {
+            return if source.current { "A" } else { "V" };
+        }
+    }
+    for b in &s.parts {
+        if b.reference == target || target == format!("Part {}", b.reference) {
+            return match b.model {
+                Model::Resistor => "Ω",
+                Model::Capacitor => "F",
+                Model::Inductor => "H",
+                _ => "",
+            };
+        }
+    }
+    ""
+}
+
+pub(super) fn settings(ui: &mut egui::Ui, s: &mut Setup, fields: &mut fields::Fields) {
     let mut active = s.sweep.is_some();
     if ui.checkbox(&mut active, "Sweep / Monte Carlo").changed() {
+        fields.sweep = Default::default();
         s.sweep = active.then(Sweep::default)
     }
     if let Some(mut w) = s.sweep.take() {
         ui.horizontal_wrapped(|ui| {
+            let old = w.monte_carlo;
             ui.selectable_value(&mut w.monte_carlo, false, "Parameter sweep");
             ui.selectable_value(&mut w.monte_carlo, true, "Monte Carlo");
+            if old != w.monte_carlo {
+                fields.sweep = Default::default();
+            }
             let options = targets(s, w.monte_carlo);
             choose(ui, "sweep_target", &mut w.target, &options);
             if !options.contains(&w.target) {
                 ui.label("Choose a valid target");
+            } else {
+                ui.label(unit(s, &w.target));
             }
         });
         ui.horizontal_wrapped(|ui| {
+            let f = &mut fields.sweep;
             if w.monte_carlo {
-                number(ui, "Uniform ± %", &mut w.tolerance_pct);
-                ui.label("Runs");
-                ui.add(egui::DragValue::new(&mut w.runs).range(2..=64));
-                ui.label("Seed");
-                ui.add(egui::DragValue::new(&mut w.seed));
+                f.number(ui, 0, "Uniform ± %", &mut w.tolerance_pct);
+                let mut runs = f64::from(w.runs);
+                f.number(ui, 0, "Runs", &mut runs);
+                w.runs = runs as u16;
+                let mut seed = f64::from(w.seed);
+                f.number(ui, 0, "Seed", &mut seed);
+                w.seed = seed as u32;
+                ui.weak("Independent draws · no yield estimate");
             } else {
-                number(ui, "From", &mut w.from);
-                number(ui, "To", &mut w.to);
-                number(ui, "Step", &mut w.step);
-                ui.weak("SI units or °C · 2–64 passes");
+                f.number(ui, 0, "From", &mut w.from);
+                f.number(ui, 0, "To", &mut w.to);
+                f.number(ui, 0, "Step", &mut w.step);
             }
+            ui.weak("2–64 passes");
         });
         s.sweep = Some(w);
     }
-    s.limits.retain_mut(|limit| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(&limit.trace);
-            number(ui, "Min", &mut limit.min);
-            number(ui, "Max", &mut limit.max);
-            !ui.small_button("Remove limit").clicked()
-        })
-        .inner
-    });
+    fields.limits.resize_with(s.limits.len(), Default::default);
+    let mut remove = None;
+    for (i, (limit, f)) in s.limits.iter_mut().zip(&mut fields.limits).enumerate() {
+        ui.push_id(("limit", i), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&limit.trace);
+                f.number(ui, 0, "Min", &mut limit.min);
+                f.number(ui, 0, "Max", &mut limit.max);
+                if ui.small_button("Remove limit").clicked() {
+                    remove = Some(i);
+                }
+            })
+        });
+    }
+    if let Some(i) = remove {
+        s.limits.remove(i);
+        fields.limits.remove(i);
+    }
 }
-pub(super) fn passes<'a>(
+pub(super) fn passes(
     ui: &mut egui::Ui,
-    root: &'a Plot,
+    root: &Plot,
+    setup: &Setup,
     index: &mut usize,
     sample: &mut usize,
     measured: &mut String,
-) -> &'a Plot {
+) {
     if !root.more.is_empty() {
         let old = *index;
         let count = root.more.len() + 1;
         let failed = root.passes().filter(|p| !p.passed()).count();
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{count} passes · {failed} outside limits"));
+            let kind = match &setup.sweep {
+                Some(w) if w.monte_carlo => "Monte Carlo",
+                Some(w) if w.target == "Temperature" => "Temperature",
+                _ => "Parameter sweep",
+            };
+            ui.label(format!("{kind} · {count} passes · {failed} failing passes"));
+            if let Some(last) = root.more.last()
+                && setup.sweep.as_ref().is_some_and(|w| !w.monte_carlo)
+                && let Some((k, v)) = last.varied.iter().next()
+            {
+                ui.label(format!("End {v} {}", unit(setup, k)));
+            }
             egui::ComboBox::from_id_salt("pass")
                 .selected_text(format!("Pass {}", *index + 1))
                 .show_ui(ui, |ui| {
@@ -71,7 +125,7 @@ pub(super) fn passes<'a>(
                                 "{}  {} {}",
                                 i + 1,
                                 what,
-                                if p.passed() { "" } else { "OUTSIDE LIMIT" }
+                                if p.passed() { "" } else { "FAILED CHECK" }
                             ),
                         );
                     }
@@ -83,7 +137,7 @@ pub(super) fn passes<'a>(
             }
         });
         if *index != old {
-            *sample = 0;
+            *sample = (*sample).min(root.passes().nth(*index).unwrap().axis.len() - 1);
             measured.clear();
         }
     }
@@ -91,20 +145,24 @@ pub(super) fn passes<'a>(
     if !p.varied.is_empty() {
         ui.horizontal_wrapped(|ui| {
             for (name, value) in &p.varied {
-                ui.label(format!("{name} = {value:.5e}"));
+                let label = if name == "°C" {
+                    "Temperature"
+                } else {
+                    name.as_str()
+                };
+                ui.label(format!("{label} = {value} {}", unit(setup, name)));
             }
         });
     }
     for r in &p.readings {
         ui.label(format!(
-            "{} · {}    min {:.5e}   max {:.5e}",
+            "Limit {} · {}    min {:e}   max {:e}",
             if r.passed { "PASS" } else { "OUTSIDE LIMIT" },
             r.trace,
             r.minimum,
             r.maximum
         ));
     }
-    p
 }
 pub(super) fn add_limit(ui: &mut egui::Ui, t: &sim::Trace, s: &mut Setup, page: &mut usize) {
     if !s.limits.iter().any(|l| l.trace == t.label)
@@ -128,6 +186,7 @@ pub(super) fn strips(
     shown: &BTreeSet<String>,
     phase: bool,
     sample: &mut usize,
+    add: &mut Option<usize>,
 ) {
     for (i, t) in plot.traces.iter().enumerate() {
         if i == active || !shown.contains(&t.label) {
@@ -152,6 +211,7 @@ pub(super) fn strips(
             egui::vec2(ui.available_width(), 78.),
             Sense::click_and_drag(),
         );
+        waves::plot_menu(&response, plot, add);
         let paint = ui.painter_at(r);
         paint.rect_filled(r, 4., Color32::from_rgb(11, 24, 38));
         let axis = |i: usize| {
@@ -179,7 +239,9 @@ pub(super) fn strips(
                 .collect(),
             Stroke::new(1.5, Color32::LIGHT_BLUE),
         ));
-        if let Some(pos) = response.interact_pointer_pos() {
+        if (response.clicked() || response.dragged())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
             *sample = (0..values.len())
                 .min_by(|&a, &b| (x(a) - pos.x).abs().total_cmp(&(x(b) - pos.x).abs()))
                 .unwrap();

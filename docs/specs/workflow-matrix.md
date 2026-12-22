@@ -2174,3 +2174,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux measurements](../verification/retro-t02-drivers.md). Separate and shared terminal currents, relay response, complex differential voltage, model parameter scope, malformed expressions and floating-domain recovery checked on synthetic copies.
 - Interaction. [Public controls and differences](retro-t02-drivers.md). X11 Simulation Dashboard → Models, channel addition and removal, invalid edit recovery, save and reopen, Sources & probes, Run, F9 and cursor. Ordered differential selectors and independent channel assignments. Graphical differential placement, alternate paths and other platforms unverified.
+
+### T03 · SIM-005 parameter studies and limits · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t03-sweeps.md). Verified varied response, negative sources, signed end points, individual and combined limits, deterministic replay and recovery on Power IO and a synthetic driver. CLI and MCP compared complete pass results.
+- Interaction. [Public controls and substitutions](retro-t03-sweeps.md). X11 Sources & probes, Run, F9, Results, pass picker, First failure, Wave, Edit, Delete, name and plot context actions, recovery, waveform persistence, resize and scrolling, shared cursor and marker return. Alternate entries and native Windows/macOS unverified. Dashboard strips remain an alternative to SimData documents.

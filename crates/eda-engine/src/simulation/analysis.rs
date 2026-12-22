@@ -69,12 +69,12 @@ pub(super) fn prepare_sweep(parts: &Catalog, s: &Setup, w: &Sweep) -> Result<Dec
         targets(s, w.monte_carlo).contains(&w.target),
         "Select an active sweep target"
     );
-    let runs = if w.monte_carlo {
+    let (runs, exact_end) = if w.monte_carlo {
         ensure!(
             w.tolerance_pct > 0. && w.tolerance_pct < 100.,
             "Use a tolerance between 0 and 100 percent"
         );
-        usize::from(w.runs)
+        (usize::from(w.runs), false)
     } else {
         let intervals = (w.to - w.from) / w.step;
         ensure!(
@@ -84,7 +84,10 @@ pub(super) fn prepare_sweep(parts: &Catalog, s: &Setup, w: &Sweep) -> Result<Dec
                 && (1. - 1e-10..64.).contains(&intervals),
             "Check sweep direction and range (2–64 passes)"
         );
-        (intervals + 1e-10).floor() as usize + 1
+        // Snap an integral last pass to the requested bound. Recomputing
+        // 0.3 - 3 * 0.1 can change the sign at a zero boundary.
+        let count = (intervals + 1e-10).floor();
+        (count as usize + 1, (intervals - count).abs() <= 1e-10)
     };
     ensure!((2..=64).contains(&runs), "Use 2–64 passes");
     let mut individual = s.clone();
@@ -96,7 +99,11 @@ pub(super) fn prepare_sweep(parts: &Catalog, s: &Setup, w: &Sweep) -> Result<Dec
     for i in 0..runs {
         let mut sample = |nominal: f64| {
             if !w.monte_carlo {
-                return w.from + i as f64 * w.step;
+                return if exact_end && i + 1 == runs {
+                    w.to
+                } else {
+                    (i as f64).mul_add(w.step, w.from)
+                };
             }
             rng = rng
                 .wrapping_mul(6364136223846793005)

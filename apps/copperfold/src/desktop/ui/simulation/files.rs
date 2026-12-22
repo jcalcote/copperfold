@@ -63,6 +63,10 @@ impl Dashboard {
     pub(super) fn save_as(&mut self) -> bool {
         if let Some(msg) = self.fields.error() {
             self.message = msg;
+        } else if (self.setup.sweep.is_some() || !self.setup.limits.is_empty())
+            && let Err(error) = self.targets.prepare(&self.parts, &self.setup)
+        {
+            self.message = format!("{error:#}");
         } else if let Some(p) = rfd::FileDialog::new()
             .set_directory(
                 self.file

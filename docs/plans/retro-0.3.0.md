@@ -8,7 +8,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 | --- | --- | --- |
 | T01 | 4715a7b. Acquire, review, assign and retain SPICE assets. Diode fit and operating-point reference. DC-133. | Accepted locally |
 | T02 | 9c7e721. Generic and hierarchical analog devices, repeated drivers, switched loads and instance parameters, terminal semantics. | Accepted locally |
-| T03 | cc9bd3b. Parameter and temperature sweeps, tolerance passes, waveform comparison and operating limits. | After T02 |
+| T03 | cc9bd3b. Parameter and temperature sweeps, tolerance passes, waveform comparison and operating limits. | Accepted locally |
 | T04 | 5e4d054. Digital stimuli, synchronized buses and mixed-signal behavior. Recheck DC-136 on original bus editor. | After T03 |
 | T05 | 01c90d9, 5b61766. Local Git initiation, project scope, state, compare, restore, branch and tagged manufacturing. | After T04 |
 | T06 | 3cae5d5. Diagonal thermal and engineering readiness, native and source-control round trips. | After T05 |
@@ -26,3 +26,7 @@ Baseline a27c39a. [Contract](../specs/retro-t01-assets.md) · SIM-001–003. Des
 ## T02 · Repeated driver and switched load
 
 Baseline a1b1f24. [Contract](../specs/retro-t02-drivers.md) · [Evidence](../verification/retro-t02-drivers.md). Design approved at 2efff1c9. Accepted a4edd8d3 after independent retest. Continue to T03.
+
+## T03 · Sweeps, limits and waveform comparison
+
+Baseline c6811e0. [Contract](../specs/retro-t03-sweeps.md) · [Evidence](../verification/retro-t03-sweeps.md). Design approved at a059891c. Accepted f90ba041 after independent retest. Continue to T04.
