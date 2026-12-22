@@ -1,0 +1,32 @@
+# V05 · Fixed and patterned copper
+
+2026-12-22 · [Contract and sources](../specs/retro-v05-fixed-pattern.md) · [Plan](../plans/retro-0.5.0.md) · fdac0f5. Linux disposable copies.
+
+## Baseline and design review
+
+- W08-16. Routed Power IO minus VIN12. X11 Place → Fill, click (3,11.5), Enter at (8,12.5), Esc. Properties showed Top VIN12 and attached drc_run returned no issues. Moved right midpoint to x=6, verified DRC_UNROUTED. Undo/Redo/Undo, Save, close, independent CAM matched at 0.001 mm. No rotation handle or numeric angle. Stdio controls on separate copy including short fill, stale request, Undo, removal and six-vertex replacement passed.
+- Dual KiCad disposable import, source moved and reopened through stdio. 45° copper grid at 393701 pitch and 98425 native width, display-only edge hatch remained solid. 23° refused. Zero-stroke solid front gr_poly imported as two positive copper triangles. Equivalent gr_rect refused. Stroke 0.2 mm polygon refused.
+- Independent challenge of 3ae5d417 highlighted missing isolated fill routing, conflicting edge gestures, non-orthogonal transforms, hatch void and saturation checks, and mandatory persistence and API regressions. Adopted object chapter plus polygonal Move mode and shortcut table, pinned engineering witnesses and separated DC-125, DC-126 and DC-210.
+Independent recheck approved a2329e5e836dd375b0f413183b4c2ed7032234a6. Remove VIN12 means only its J1–F1 track.
+
+## Pattern and file controls
+
+Before implementation, separate process checks on real MCP stdio. Mixed solid, hatch and shelved outline, invalid second entry for width, pitch and minimum, unchanged history and revision, fresh read matching every polygon after Save. Rust native reader inspected Board/Data record 40. Legacy solid field 3 and patterned field 8 including shelved-only were required. Injected conflict rejected in each case. Unknown required fixed record 49 field rejected. Shelved horizontal estimates 65535 and 65536 accepted, 65537 rejected.
+
+The ordinary fixed-shape Gerber comparator accepts dark regions only. Used Gerbonara and Shapely through verify_poured_copper for positive and negative geometry. The terminal reader requires one bore per plated point. On original Power IO it detected the known overlapping drill hits. Used V04 Review Duplicate Vias copy (six remaining) for all comparative witnesses. Checked 40 terminals across seven nets in every film. Box (12.4,1.6)–(17.6,3.8) inside a 6 × 3 mm GND polygon contained 4.973 mm² at 45°, 4.725 at 90°, 2.60 horizontal and 2.75 vertical at 1 mm grid and 0.25 mm width. Outline and shelved both zero inside, only outline covered (12,2). Mixed matched 45°. Region witnesses at (5,12) and (5,12.375) correctly differentiated metal and notch.
+
+## Implementation review and acceptance
+
+Independent review of b9b1e8b2 found three concrete failures. Returned together. Reviewer approved ba019aa6 after exercising all three fixes and the bridge, ECO, history, ambiguous Auto, stale ID, absent layer, skew and reopened geometry controls again.
+
+- F2. At 30°, dragging edge zero of the VIN12 fill to (5.7,10.6) mm could invalidate the rectangle through rounding. All 420 snapped samples passed after [0135](../adr/0135-fixed-fill-geometry.md).
+- F3. On a 10400000 × 6400000 rectangle, horizontal pitch 120000 and minimum 12000000, increasing width from 119999 to 120000 unexpectedly flooded the interior. Minimum length takes precedence over saturation because every contributing primitive fails. Zero islands at all three widths including 120001, plus 35 boundary cases. Previously accepted saturated plans with positive minimum over the estimate limit may now fail to load.
+- F4. Reader accepted optional 8 and patterned 3. Both refused now. Required 8, 15 and 16 controls passed.
+
+**Desktop and result.** Linux X11 isolated Power IO copies, [W08-16](../specs/workflow-matrix.md#w08-16) and [W08-17](../specs/workflow-matrix.md#w08-17). In the first candidate selected VIN12, set 30° and applied, dragged rotation knob to 96.166° and observed an open through attached MCP. Undo, Assign Net picked VIN12 from the pad. Saved. On the concave region Ctrl+edge split six vertices into seven, Delete during drag restored six. Edge slide changed both neighbors. X during body drag exchanged notch sides. Saved and independently matched the mirrored film. Place → Polygon Pour on GND with dead removal off, Hatched, Start Placement, two corners, Tab, 90°, Resume Placement, two more corners and right-click produced a grid. Right-click → Polygon Actions → Properties → Outline Only → Apply cleared the interior. Undo, Redo and Save. On the corrected desktop reopened 30° fill, translated by missing the midpoint, undid, dragged midpoint to snapped (5.5,10.5) mm. Height grew from 1 to 1.7990 mm, opposite edge stationary. Saved and matched Gerber within 0.001 mm. Exact off-grid regression separately exercised in review. Prior W08 entries cover placement shortcuts. Alternate layer keys, repeat, lock, copy, popup conflicts and all preview permutations were not independently replayed on the final executable.
+
+**Data and fabrication.** Final stdio repeated bridge, shorter open, concave region, rotated assignment, locks, removal, stale requests and save. Repeated marker, conflict, unknown field and estimate checks. Gerbonara matched rotated native vertices within 0.001 mm. All seven patterned films repeated the areas above. In local comparison windows the symmetric difference between mechanical top copper and film was at most 0.008613 mm² against a 0.02 mm² budget, including 0.000208 for rotated and 0.000001 for concave. Engine tests cover real mesh contacts, clearance, thermal clipping, isolated fills and blocked routing. DC-125 keeps conversion separate, DC-126 retains selective policy and island review for V13, DC-210 tracks advanced region editing.
+
+**KiCad.** Disposable Dual changes. Removed source from original location before native read. A 45° grid retained 0.25 mm tracks on 1 mm pitch. Display hatch alone remained solid. Filled front polygon became copper artwork. Angle 23°, front gr_rect and stroked copper polygon were explicitly refused. No imported net ownership inferred from artwork.
+
+**v05A.** Formatting, locked workspace build, all-target Clippy with warnings denied, 1,328 passed and 33 ignored, MCP and desktop smoke, parity generation, Windows GNU compile and 84 paired rule controls passed. No native Windows or macOS runtime check.

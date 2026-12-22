@@ -26,10 +26,15 @@ pub(super) struct Manager {
 fn length(ui: &mut egui::Ui, n: &mut i64, name: &str) {
     let mut v = *n as f64 / NATIVE_PER_MM as f64;
     ui.label(name);
+    let range = if matches!(name, "Track Width" | "Grid Size" | "Min Prim Length") {
+        -10000.0..=10000.0
+    } else {
+        0.0..=100.0
+    };
     if ui
         .add(
             egui::DragValue::new(&mut v)
-                .range(0.0..=100.)
+                .range(range)
                 .speed(0.025)
                 .suffix(" mm")
                 .max_decimals(4),
@@ -257,7 +262,7 @@ impl Manager {
         }
     }
 }
-fn edge(points: &[Point], v: &View, pos: Pos2) -> Option<usize> {
+pub(super) fn edge(points: &[Point], v: &View, pos: Pos2) -> Option<usize> {
     (0..points.len()).find(|&i| {
         primitive::segment_distance(
             [
@@ -721,7 +726,7 @@ impl DesktopApp {
                     if let Some(error) = z.pattern_error() {
                         ui.colored_label(Color32::LIGHT_RED, error);
                     } else if z.pattern.mode == PourMode::Hatched && z.pattern.track_width >= z.pattern.grid_size {
-                        ui.label("Grid spacing is at or below track width. The interior will be solid.");
+                        ui.label("Tracks meet or overlap. Min Prim Length still filters each span.");
                     } else if z.pattern.mode != PourMode::Solid && z.remove_dead {
                         ui.label("Remove dead copper hides any outline or mesh without a same-net contact.");
                     }
@@ -800,6 +805,7 @@ impl DesktopApp {
                 }
                 self.drc_cursor(ui, r, v);
                 r.context_menu(|ui| {
+                    self.fixed_context(ui,s,v);
                     self.drc_context(ui, v);
                     self.selection_context(ui, s, v);
                     self.union_menu(ui, s, v);

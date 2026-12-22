@@ -721,7 +721,7 @@ impl DesktopApp {
             {
                 if self.similar.picking {
                     self.similar_reference(id);
-                } else if self.allows(id) {
+                } else if self.allows(id) && !self.picked_fixed(id) {
                     self.selection
                         .canvas_pick(Some(id), self.pcb_ui.picker_toggle);
                 }

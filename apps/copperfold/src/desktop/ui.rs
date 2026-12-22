@@ -5580,7 +5580,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             self.paint_unwind(&painter, &state, &view);
             if !self.primitive.placing
-                && !self.placing_fixed()
+                && !self.fixed_busy()
                 && !self.graphics.busy()
                 && self.pcb_ui.pickup.command.is_none()
                 && self.pcb_ui.pickup.connection.is_none()
@@ -5890,6 +5890,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if self.pcb_ui.pickup.command.is_none()
                 && self.pcb_ui.pickup.connection.is_none()
                 && !self.graphics.busy()
+                && !self.fixed_busy()
                 && self.legend_canvas(&response, &painter, &view, &state, &labels)
             {
                 return;

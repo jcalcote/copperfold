@@ -64,3 +64,7 @@ Run `cargo run -p eda-engine --example copper_reference -- <new-directory>` for 
 ### Imported pad orientation · 2026-12-22
 
 [T06 geometry](retro-t06-readiness.md) and [film evidence](../verification/retro-t06-readiness.md). For new KiCad imports combine the pad rotation with its thermal offset in the footprint frame, accounting for the face. The board source uses absolute pad orientation. For example a round land at 30° with a zero offset produces 30° conductors even when the body is at 90°. An omitted round offset gives 75°. Fixed polygon and component overrides still supersede these settings. Inspect old imports against the source. Native documents that lost the original pad orientation cannot recover it on reopen.
+
+### Minimum length and dense hatching · 2026-12-22
+
+[V05](retro-v05-fixed-pattern.md) applies Min Prim Length to individual perimeter segments and continuous stripe spans before combining them and before obstacles clip them. Final fragments can be shorter. Width at or above pitch covers the interior when the minimum is zero. With a positive minimum, adjacent strokes can each fail the length test even if their union would cover the interior. The 65,536 estimate cap then applies even at saturation, including when loading old or shelved plans. A previously accepted over-limit design can be refused. Reduce density in the originating version on a copy and review the new copper. Native patterned plans require field 8 or its successors 15 or 16. Solid legacy field 3 cannot carry a patterned plan.

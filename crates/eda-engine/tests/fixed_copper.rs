@@ -296,3 +296,45 @@ fn assigned_islands_require_real_connections_before_a_track_is_added() {
     );
     assert!(!open(e.snapshot()));
 }
+
+#[test]
+fn ordered_rotated_fill_round_trips_and_rejects_skew_or_fold() {
+    let mut e = Engine::new(power_io());
+    let points = vec![
+        Point::new(1000000, 1000000),
+        Point::new(1800000, 1600000),
+        Point::new(1680000, 1760000),
+        Point::new(880000, 1160000),
+    ];
+    let fill = |id, vertices| Command::SetFixedCopper {
+        object_id: id,
+        kind: CopperKind::Fill,
+        layer: Layer::TopCopper,
+        vertices,
+        net_id: None,
+        auto_net: false,
+        locked: false,
+    };
+    let id = place(&mut e, fill(None, points.clone()));
+    let pcb = &e.snapshot().pcb;
+    let saved = decode_pcb(&encode_pcb(pcb).unwrap()).unwrap();
+    assert_eq!(saved.board.fixed_copper[0].vertices, points);
+    let mut skew = points.clone();
+    skew[2].x += 100;
+    skew[3].x += 100;
+    let mut fold = points.clone();
+    fold.swap(2, 3);
+    let rev = e.revision();
+    let tip = e.undo_tip();
+    for bad in [skew, fold, points[0..3].to_vec()] {
+        assert!(e.execute(rev, fill(Some(id), bad)).is_err());
+        assert_eq!(rev, e.revision());
+        assert_eq!(tip, e.undo_tip());
+    }
+    assert!(e.execute(rev, fill(Some(Id::new_v4()), points)).is_err());
+    place(&mut e, fill(Some(id), bridge()));
+    assert!(
+        e.execute(rev, Command::RemoveFixedCopper { object_id: id })
+            .is_err()
+    );
+}

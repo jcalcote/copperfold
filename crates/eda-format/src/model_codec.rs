@@ -2286,6 +2286,20 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             });
         }
     }
+    if board
+        .pours
+        .polygons
+        .iter()
+        .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid)
+        && !board_rows[0]
+            .fields
+            .iter()
+            .any(|f| matches!(f.id, 8 | 15 | 16) && f.required)
+    {
+        return Err(FormatError::Invalid(
+            "Patterned copper requires a mandatory polygon plan".into(),
+        ));
+    }
     if !board.pours.valid(&nets) {
         return Err(FormatError::Invalid("invalid polygon settings".into()));
     }

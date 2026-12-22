@@ -20,26 +20,50 @@ fn stripes(boundary: &Ring, axis: XY, pitch: f64, width: f64, min: f64) -> Areas
     let normal = [-axis[1], axis[0]];
     let (start, end) = extent(boundary, axis);
     let (lo, hi) = extent(boundary, normal);
-    let mut tracks = Vec::new();
-    for n in ((lo - width / 2.) / pitch).ceil() as i64..=((hi + width / 2.) / pitch).floor() as i64
-    {
-        let center = n as f64 * pitch;
-        let point = |x: f64, y: f64| [x * axis[0] + y * normal[0], x * axis[1] + y * normal[1]];
-        let a = center - width / 2.;
-        let b = center + width / 2.;
-        tracks.push(vec![
-            point(start, a),
-            point(end, a),
-            point(end, b),
-            point(start, b),
-        ]);
+    if end - start < min {
+        return Areas::new();
     }
-    let mut spans = boundary.overlay(&tracks, Intersect, FillRule::NonZero);
-    if min > 0. {
-        spans.retain(|s| {
-            let (a, b) = extent(&s[0], axis);
-            b - a >= min
-        });
+    let mut first = ((lo - width / 2.) / pitch).ceil() as i64;
+    let mut last = ((hi + width / 2.) / pitch).floor() as i64;
+    if width >= pitch {
+        // Outside strips are contained in the outermost strips that cross
+        // the bounds. A contained span cannot qualify if its superset fails.
+        first = ((lo + width / 2.) / pitch).floor() as i64;
+        last = ((hi - width / 2.) / pitch).ceil() as i64;
+        if first >= last {
+            return vec![vec![boundary.clone()]];
+        }
+    }
+    // Clip only disjoint tracks together. For touching/overlapping strips,
+    // interleave families, filter each, and union incrementally to bound memory.
+    let stride = (width / pitch).floor() as i64 + 1;
+    let mut spans = Areas::new();
+    for offset in 0..stride.min(last - first + 1) {
+        let mut tracks = Vec::new();
+        for n in (first + offset..=last).step_by(stride as usize) {
+            let center = n as f64 * pitch;
+            let point = |x: f64, y: f64| [x * axis[0] + y * normal[0], x * axis[1] + y * normal[1]];
+            let a = center - width / 2.;
+            let b = center + width / 2.;
+            tracks.push(vec![
+                point(start, a),
+                point(end, a),
+                point(end, b),
+                point(start, b),
+            ]);
+        }
+        let mut clipped = boundary.overlay(&tracks, Intersect, FillRule::NonZero);
+        if min > 0. {
+            clipped.retain(|s| {
+                let (a, b) = extent(&s[0], axis);
+                b - a >= min
+            });
+        }
+        spans = if spans.is_empty() {
+            clipped
+        } else {
+            spans.overlay(&clipped, Union, FillRule::NonZero)
+        };
     }
     spans
 }
@@ -69,7 +93,7 @@ pub(super) fn metal(z: &Polygon) -> Areas {
         Hatch::Grid45 => &[[D, D], [D, -D]],
     };
     if p.mode == PourMode::Hatched {
-        if p.track_width >= p.grid_size {
+        if p.track_width >= p.grid_size && p.min_length == 0 {
             paths.push(vec![boundary]);
         } else {
             for &axis in axes {

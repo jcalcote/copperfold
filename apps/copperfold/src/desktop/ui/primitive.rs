@@ -714,7 +714,7 @@ impl DesktopApp {
             || self.dragging
             || self.graphics.busy()
             || self.polygon_active()
-            || self.placing_fixed()
+            || self.fixed_busy()
         {
             return false;
         }

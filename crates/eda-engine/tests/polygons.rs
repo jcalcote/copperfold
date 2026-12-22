@@ -1334,3 +1334,134 @@ fn tilted_pour_track_tangency_survives_overlay_rounding() {
         }
     }
 }
+
+#[test]
+fn patterned_required_marker_and_atomic_density_limit() {
+    use eda_format::model_codec::{decode_pcb, encode_pcb};
+    let mut s = patterned(Hatch::Horizontal);
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.shelved = true;
+    z.pattern.track_width = 50;
+    z.pattern.grid_size = 100;
+    z.outline = rect(2, 2, 28, 18);
+    for v in &mut z.outline[2..] {
+        v.y = 800000 + 65535 * 100;
+    }
+    assert_eq!(z.pattern_error(), None);
+    let mut native = encode_pcb(&s.pcb).unwrap();
+    for (id, required, ok) in [
+        (3, true, false),
+        (8, false, false),
+        (15, true, true),
+        (16, true, true),
+    ] {
+        let mut altered = native.clone();
+        let marker = altered
+            .streams
+            .values_mut()
+            .flatten()
+            .find(|r| r.tag == 40)
+            .unwrap()
+            .fields
+            .iter_mut()
+            .find(|f| f.id == 8)
+            .unwrap();
+        marker.id = id;
+        marker.required = required;
+        assert_eq!(decode_pcb(&altered).is_ok(), ok);
+    }
+    assert_eq!(decode_pcb(&native).unwrap(), s.pcb);
+    let board = native
+        .streams
+        .values_mut()
+        .flatten()
+        .find(|r| r.tag == 40)
+        .unwrap();
+    let mut competing = board
+        .fields
+        .iter()
+        .find(|f| f.id == 8 && f.required)
+        .unwrap()
+        .clone();
+    competing.id = 3;
+    board.fields.push(competing);
+    assert!(decode_pcb(&native).is_err());
+    let mut valid = s.pcb.board.pours.polygons[0].clone();
+    valid.pattern.mode = PourMode::Solid;
+    valid.id = Id::new_v4();
+    let mut bad = s.pcb.board.pours.polygons[0].clone();
+    bad.outline[2].y += 100;
+    assert!(bad.pattern_error().is_some());
+    let mut e = Engine::new(s);
+    let rev = e.revision();
+    assert!(
+        e.execute(
+            rev,
+            Command::SetPolygons {
+                polygons: vec![valid, bad]
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(rev, e.revision());
+    assert_eq!(e.undo_tip(), None);
+    assert_eq!(e.snapshot().pcb.board.pours.polygons.len(), 1);
+}
+
+#[test]
+fn patterned_relief_and_direct_require_actual_contact() {
+    let mut s = patterned(Hatch::Horizontal);
+    s.pcb.board.routing.planning.check_thermals = true;
+    s.pcb.vias = board().pcb.vias;
+    s.pcb.vias.truncate(2);
+    for v in &mut s.pcb.vias {
+        v.net_id = s.pcb.nets[0].id;
+    }
+    for style in [Connect::Direct, Connect::None, Connect::Thermal] {
+        s.pcb.board.pours.polygons[0].vias = style;
+        for v in &mut s.pcb.vias {
+            v.position.y = at(0, 10).y;
+        }
+        assert!(!connected(&s));
+        assert_eq!(
+            eda_engine::checks::drc(&s)
+                .iter()
+                .any(|f| f.rule_id == "DRC_THERMAL_SPOKES"),
+            style == Connect::Thermal
+        );
+        for v in &mut s.pcb.vias {
+            v.position.y = at(0, 8).y;
+        }
+        assert_eq!(connected(&s), style != Connect::None);
+    }
+}
+
+#[test]
+fn saturated_hatch_filters_individual_spans_before_union() {
+    for width in [119999, 120000, 120001, 260000] {
+        let mut s = patterned(Hatch::Horizontal);
+        let z = &mut s.pcb.board.pours.polygons[0];
+        z.pattern.track_width = width;
+        z.pattern.grid_size = 120000;
+        z.pattern.min_length = 12000000;
+        assert!(pours::fill(&s).is_empty());
+        // A short upper arm touches a longer lower arm. Joining before
+        // filtering would wrongly retain the upper arm's interior.
+        let z = &mut s.pcb.board.pours.polygons[0];
+        z.outline = vec![
+            at(2, 2),
+            at(28, 2),
+            at(28, 8),
+            at(10, 8),
+            at(10, 18),
+            at(2, 18),
+        ];
+        z.pattern.min_length = 10400000;
+        assert!(contains(&s, at(6, 6)));
+        assert!(!contains(&s, at(6, 15)));
+        s.pcb.board.pours.polygons[0].pattern.min_length += 1;
+        assert!(pours::fill(&s).is_empty());
+        s.pcb.board.pours.polygons[0].pattern.min_length = 0;
+        assert!(contains(&s, at(6, 15)));
+    }
+}

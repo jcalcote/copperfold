@@ -381,7 +381,10 @@ impl Polygon {
         if !matches!(self.zone, Zone::Pour(_)) {
             return Some("Only copper pours can have a pattern");
         }
-        if p.mode == PourMode::Hatched && p.grid_size > p.track_width && !self.outline.is_empty() {
+        if p.mode == PourMode::Hatched
+            && (p.grid_size > p.track_width || p.min_length > 0)
+            && !self.outline.is_empty()
+        {
             // Limit the number of generated grid cells before allocation and triangulation.
             let span = |axis: fn(&Point) -> i64| {
                 let lo = self.outline.iter().map(axis).min().unwrap();
@@ -485,10 +488,37 @@ impl FixedCopper {
             return false;
         }
         if self.kind == CopperKind::Fill {
-            return v.len() == 4
-                && v[0].x != v[2].x
-                && v[0].y != v[2].y
-                && *v == Self::rectangle(v[0], v[2]);
+            if v.len() != 4 {
+                return false;
+            }
+            // Opposite corners share a center. Rounding each coordinate to
+            // native units can move each diagonal sum by one unit.
+            if (v[0].x + v[2].x - v[1].x - v[3].x).abs() > 2
+                || (v[0].y + v[2].y - v[1].y - v[3].y).abs() > 2
+            {
+                return false;
+            }
+            // Bound the dot product error by the effect of one native unit
+            // of rounding per edge component. Require strict convexity too.
+            let mut winding = 0;
+            for i in 0..4 {
+                let (a, b, c) = (v[i], v[(i + 1) % 4], v[(i + 2) % 4]);
+                let (x, y, u, w) = (
+                    i128::from(b.x - a.x),
+                    i128::from(b.y - a.y),
+                    i128::from(c.x - b.x),
+                    i128::from(c.y - b.y),
+                );
+                let turn = (x * w - y * u).signum();
+                if turn == 0
+                    || (i > 0 && turn != winding)
+                    || (x * u + y * w).abs() > x.abs() + y.abs() + u.abs() + w.abs() + 2
+                {
+                    return false;
+                }
+                winding = turn;
+            }
+            return true;
         }
         // Native coordinates can exceed exact f64 products. Validate the simple
         // boundary in integer space, including folds and nonadjacent touches.

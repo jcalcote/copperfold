@@ -81,7 +81,7 @@ impl DesktopApp {
                 self.layer_shown(l)
                     && (self.pcb_ui.mode == LayerMode::Normal
                         || self.pcb_ui.excluded & l.bit() == 0)
-                    && (self.path.is_empty()
+                    && ((self.path.is_empty() && !self.placing_fixed())
                         || self.state.as_ref().is_some_and(|s| s.pcb.board.signal(l)))
             })
             .unwrap_or(self.layer)

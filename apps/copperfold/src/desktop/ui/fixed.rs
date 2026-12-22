@@ -1,11 +1,19 @@
-//! Direct placement and graphical editing of copper on the two signal layers.
+//! Direct placement and graphical editing of copper on signal layers.
 use super::*;
 use eda_model::pcb::{CopperKind, FixedCopper};
+
+mod transform;
+use transform::{Dimensions, center, translate};
 
 #[derive(Default)]
 pub(super) struct Editor {
     placement: Option<Placement>,
     selected: Option<Id>,
+    revision: Option<ProjectRevision>,
+    assigning: bool,
+    ctrl_pressed: bool,
+    held_vertex: Option<usize>,
+    dimensions: Option<Dimensions>,
     drag: Option<Drag>,
     properties: Option<(FixedCopper, FixedCopper)>,
 }
@@ -24,7 +32,7 @@ struct Placement {
     auto: bool,
     style: CornerStyle,
     forward: bool,
-    steps: Vec<usize>,
+    single: bool,
 }
 impl Placement {
     fn append(&self, cursor: Point) -> Vec<Point> {
@@ -45,50 +53,17 @@ enum Handle {
     Body,
     Vertex(usize),
     Edge(usize),
+    Rotate,
+    Insert(usize),
 }
 struct Drag {
     old: FixedCopper,
     handle: Handle,
     anchor: Point,
     copy: bool,
-}
-impl Drag {
-    fn preview(&self, at: Point) -> FixedCopper {
-        let mut result = self.old.clone();
-        let v = &mut result.vertices;
-        let delta = Point::new(at.x - self.anchor.x, at.y - self.anchor.y);
-        let shift = |p: &mut Point| {
-            p.x += delta.x;
-            p.y += delta.y;
-        };
-        match self.handle {
-            Handle::Body => v.iter_mut().for_each(shift),
-            Handle::Vertex(i) => {
-                v[i] = at;
-                if result.kind == CopperKind::Fill {
-                    if i % 2 == 0 {
-                        *v = FixedCopper::rectangle(v[0], v[2]);
-                    } else {
-                        *v = FixedCopper::rectangle(
-                            Point::new(v[3].x, v[1].y),
-                            Point::new(v[1].x, v[3].y),
-                        );
-                    }
-                }
-            }
-            Handle::Edge(i) if result.kind == CopperKind::Fill => {
-                for j in [i, (i + 1) % 4] {
-                    if i % 2 == 0 {
-                        v[j].y = at.y;
-                    } else {
-                        v[j].x = at.x;
-                    }
-                }
-            }
-            Handle::Edge(i) => v.insert(i + 1, at),
-        }
-        result
-    }
+    degrees: f64,
+    flip_x: bool,
+    flip_y: bool,
 }
 fn name(kind: CopperKind) -> &'static str {
     match kind {
@@ -155,10 +130,16 @@ fn fields(
     mut auto: Option<&mut bool>,
 ) {
     ui.strong(name(item.kind));
-    ui.horizontal(|ui| {
-        for layer in s.pcb.board.layers() {
+    ui.horizontal_wrapped(|ui| {
+        for layer in s
+            .pcb
+            .board
+            .layers()
+            .into_iter()
+            .filter(|&l| s.pcb.board.signal(l))
+        {
             ui.selectable_value(&mut item.layer, layer, s.pcb.board.title(layer));
-        } //"Bottom Layer");
+        }
     });
     let automatic = auto.as_deref().copied().unwrap_or(false);
     egui::ComboBox::from_id_salt("fixed-net")
@@ -219,7 +200,7 @@ impl DesktopApp {
                             i + 1,
                             name(f.kind),
                             label(state, f.net_id),
-                            layer_name(f.layer)
+                            state.pcb.board.title(f.layer)
                         ))
                         .clicked()
                     {
@@ -249,7 +230,7 @@ impl DesktopApp {
             auto: true,
             style: CornerStyle::Track45,
             forward: true,
-            steps: vec![],
+            single: false,
         });
         self.reveal(PanelTab::Properties);
         self.status = format!(
@@ -261,12 +242,17 @@ impl DesktopApp {
         self.selection.replace(None);
         self.graphics = Default::default();
         self.fixed.selected = Some(item.id);
+        self.fixed.held_vertex = None;
+        self.fixed.revision = self.revision;
+        self.fixed.dimensions = None;
+        self.fixed.assigning = false;
+        self.primitive = Default::default();
         self.fixed.properties = None;
         self.reveal(PanelTab::Properties);
         self.status = if item.locked {
             "Locked · Unlock in Properties"
         } else {
-            "Drag body to move · Drag a handle to reshape · Ctrl+drag to copy · Delete to remove"
+            "Ctrl+drag body copies · Ctrl+edge splits regions · Space rotates · X/Y mirrors"
         }
         .into();
     }
@@ -278,13 +264,18 @@ impl DesktopApp {
     pub(super) fn fixed_properties(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> bool {
         if let Some(place) = &mut self.fixed.placement {
             fields(ui, s, &mut place.item, Some(&mut place.auto));
+            ui.toggle_value(&mut self.fixed.assigning, "Assign Net · pick object");
             let layer = place.item.layer;
             if place.item.kind == CopperKind::Region {
-                ui.label("Corner mode");
+                ui.label(format!(
+                    "{} vertices · Corner mode",
+                    place.item.vertices.len()
+                ));
+                ui.checkbox(&mut place.single, "One edge + look-ahead (1)");
                 for style in CornerStyle::ALL {
                     ui.selectable_value(&mut place.style, style, style.label());
                 }
-                ui.label("Shift+Space cycles corners. Space reverses the bend. Backspace removes the last step. Right-click or Esc closes the region.");
+                ui.label("Shift+Space cycles corners. Space reverses the bend. Backspace removes the last vertex. Right-click or Esc closes the region.");
             } else {
                 ui.label("Click opposite corners. Right-click or Esc ends placement.");
             }
@@ -308,6 +299,15 @@ impl DesktopApp {
         else {
             return false;
         };
+        if self.fixed.revision != self.revision {
+            ui.memory_mut(|m| m.stop_text_input());
+            self.fixed.properties = None;
+            self.fixed.dimensions = None;
+            self.fixed.assigning = false;
+            self.fixed.drag = None;
+            self.fixed.revision = self.revision;
+            self.status = "Board changed · Fixed copper reloaded".into();
+        }
         if self
             .fixed
             .properties
@@ -320,52 +320,112 @@ impl DesktopApp {
             return false;
         };
         fields(ui, s, draft, None);
+        ui.toggle_value(&mut self.fixed.assigning, "Assign Net · pick object");
         let fill = draft.kind == CopperKind::Fill;
-        ui.label(if fill {
-            "Opposite corners (X, Y)"
-        } else {
-            "Vertices (X, Y)"
-        });
-        let mut delete = None;
-        let removable = !fill && draft.vertices.len() > 3;
-        egui::ScrollArea::vertical()
-            .max_height(250.)
-            .show(ui, |ui| {
-                for (i, at) in draft.vertices.iter_mut().enumerate() {
-                    if fill && i % 2 == 1 {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        dimension(ui, &mut at.x);
-                        dimension(ui, &mut at.y);
-                        if removable
-                            && ui
-                                .small_button("−")
-                                .on_hover_text("Remove vertex")
-                                .clicked()
-                        {
-                            delete = Some(i);
-                        }
-                    });
-                }
-            });
-        if let Some(i) = delete {
-            draft.vertices.remove(i);
-        }
         if fill {
-            draft.vertices = FixedCopper::rectangle(draft.vertices[0], draft.vertices[2]);
+            let d = self
+                .fixed
+                .dimensions
+                .get_or_insert_with(|| Dimensions::read(&draft.vertices));
+            let before = *d;
+            for (text, value) in [
+                ("Center X", &mut d.center.x),
+                ("Center Y", &mut d.center.y),
+                ("Width", &mut d.width),
+                ("Height", &mut d.height),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(text);
+                    dimension(ui, value);
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Rotation");
+                ui.add(
+                    egui::DragValue::new(&mut d.degrees)
+                        .speed(0.1)
+                        .fixed_decimals(3)
+                        .range(-360.0..=360.0)
+                        .suffix("°"),
+                );
+            });
+            if d.width <= 0 || d.height <= 0 {
+                ui.colored_label(Color32::LIGHT_RED, "Width and height must be positive");
+            } else if before.width != d.width
+                || before.height != d.height
+                || before.degrees != d.degrees
+            {
+                draft.vertices = d.corners();
+            } else if before.center != d.center {
+                let source = center(&draft.vertices);
+                translate(&mut draft.vertices, source, d.center);
+            }
+        } else {
+            let old_center = center(&draft.vertices);
+            let mut c = old_center;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Center");
+                dimension(ui, &mut c.x);
+                dimension(ui, &mut c.y);
+            });
+            translate(&mut draft.vertices, old_center, c);
+            let n = draft.vertices.len();
+            ui.label(format!("{n} vertices (X, Y)"));
+            let mut delete = None;
+            let mut insert = None;
+            egui::ScrollArea::vertical()
+                .max_height(240.)
+                .show(ui, |ui| {
+                    for (i, at) in draft.vertices.iter_mut().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            dimension(ui, &mut at.x);
+                            dimension(ui, &mut at.y);
+                            if n > 3
+                                && ui
+                                    .small_button("−")
+                                    .on_hover_text("Remove vertex")
+                                    .clicked()
+                            {
+                                delete = Some(i);
+                            }
+                            if n < 4096
+                                && ui
+                                    .small_button("+")
+                                    .on_hover_text("Insert midpoint after vertex")
+                                    .clicked()
+                            {
+                                insert = Some(i);
+                            }
+                        });
+                    }
+                });
+            if let Some(i) = delete {
+                draft.vertices.remove(i);
+            } else if let Some(i) = insert {
+                let (a, b) = (draft.vertices[i], draft.vertices[(i + 1) % n]);
+                draft
+                    .vertices
+                    .insert(i + 1, Point::new((a.x + b.x) / 2, (a.y + b.y) / 2));
+            }
         }
-        let changed = draft != old;
+        let valid = self
+            .fixed
+            .dimensions
+            .is_none_or(|d| d.width > 0 && d.height > 0);
+        let changed = draft != old || !valid;
         let layer = draft.layer;
         let edit = command(draft, false, false);
         if ui
-            .add_enabled(changed, egui::Button::new("Apply Changes"))
+            .add_enabled(changed && valid, egui::Button::new("Apply Changes"))
             .clicked()
             && self.execute_result(edit)
         {
             self.activate_layer(layer);
+            self.fixed.revision = self.revision;
+            self.fixed.dimensions = None;
         }
         if changed && ui.button("Reset").clicked() {
+            self.fixed.dimensions = None;
             self.fixed.properties = None;
         }
         if ui
@@ -384,6 +444,13 @@ impl DesktopApp {
             return self.fixed.placement.is_some();
         }
         let key = |k| ui.input(|i| i.key_pressed(k));
+        let cancel = || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if self.fixed.assigning {
+            if cancel() {
+                self.fixed.assigning = false;
+            }
+            return true;
+        }
         if let Some(place) = &mut self.fixed.placement {
             if key(egui::Key::Tab) {
                 if self.placement_paused {
@@ -392,20 +459,22 @@ impl DesktopApp {
                     self.pause_properties();
                 }
             } else if self.placement_paused {
-                if key(egui::Key::Escape) {
+                if cancel() {
                     self.resume_interaction();
                 }
             } else if key(egui::Key::Backspace) {
-                if let Some(n) = place.steps.pop() {
-                    place.item.vertices.truncate(n);
-                }
+                place.item.vertices.pop();
+            } else if key(egui::Key::Num1) {
+                place.single = !place.single;
             } else if key(egui::Key::Space) {
                 if ui.input(|i| i.modifiers.shift) {
                     place.style = place.style.next();
                 } else {
                     place.forward = !place.forward;
                 }
-            } else if (key(egui::Key::L) && place.item.vertices.is_empty())
+            } else if (key(egui::Key::L)
+                && place.item.kind == CopperKind::Fill
+                && place.item.vertices.is_empty())
                 || key(egui::Key::Plus)
                 || key(egui::Key::Minus)
                 || ui.input(|i| {
@@ -414,8 +483,72 @@ impl DesktopApp {
                         .any(|e| matches!(e,egui::Event::Text(t) if t=="*"))
                 })
             {
-                let layer = self.next_layer();
-                self.activate_layer(layer);
+                self.step_layers(
+                    if key(egui::Key::Minus)
+                        || (!key(egui::Key::Plus) && ui.input(|i| i.modifiers.shift))
+                    {
+                        -1
+                    } else {
+                        1
+                    },
+                );
+            }
+            return true;
+        }
+        if self.fixed.selected.is_some()
+            && key(egui::Key::Delete)
+            && ui.input(|i| i.pointer.primary_down())
+        {
+            let vertex = match self.fixed.drag.as_ref().map(|drag| drag.handle) {
+                Some(Handle::Vertex(i)) => Some(i),
+                None => self.fixed.held_vertex,
+                _ => None,
+            };
+            if let Some(i) = vertex
+                && let Some(mut item) = self
+                    .state
+                    .as_ref()
+                    .and_then(|s| {
+                        s.pcb
+                            .board
+                            .fixed_copper
+                            .iter()
+                            .find(|f| Some(f.id) == self.fixed.selected)
+                    })
+                    .cloned()
+            {
+                self.fixed.drag = None;
+                self.fixed.held_vertex = None;
+                if item.kind != CopperKind::Fill
+                    && item.vertices.len() > 3
+                    && self.fixed.revision == self.revision
+                    && !item.locked
+                {
+                    item.vertices.remove(i);
+                    if self.execute_result(command(&item, false, false)) {
+                        self.fixed.revision = self.revision;
+                    }
+                } else {
+                    self.status = "Cannot remove corner".into();
+                }
+            }
+            return true;
+        }
+        if let Some(motion) = &mut self.fixed.drag {
+            if key(egui::Key::Escape) {
+                self.fixed.drag = None;
+                self.fixed.held_vertex = None;
+                self.status = "Edit cancelled".into();
+            } else if matches!(motion.handle, Handle::Body | Handle::Rotate) {
+                if key(egui::Key::Space) {
+                    motion.degrees += if ui.input(|i| i.modifiers.shift) {
+                        -90.
+                    } else {
+                        90.
+                    };
+                }
+                motion.flip_x ^= key(egui::Key::X);
+                motion.flip_y ^= key(egui::Key::Y);
             }
             return true;
         }
@@ -426,7 +559,24 @@ impl DesktopApp {
                 return true;
             }
             if key(egui::Key::Delete) {
-                self.remove_fixed(id);
+                if !ui.input(|i| i.pointer.primary_down())
+                    && self.fixed.revision == self.revision
+                    && ui.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: egui::Key::Delete,
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                        })
+                    })
+                {
+                    self.remove_fixed(id);
+                }
                 return true;
             }
             if key(egui::Key::Enter) {
@@ -450,7 +600,10 @@ impl DesktopApp {
         let Some(place) = &mut self.fixed.placement else {
             return;
         };
-        if self.placement_paused {
+        if self.placement_paused
+            || egui::Popup::is_any_open(ui.ctx())
+            || ui.ctx().text_edit_focused()
+        {
             return;
         }
         let cursor = r.hover_pos().map(|pos| v.native(pos, self.grid));
@@ -458,8 +611,36 @@ impl DesktopApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         let pts = &place.item.vertices;
+        let anchor = pts.first().copied();
         let fill = place.item.kind == CopperKind::Fill;
-        let path = cursor.map_or_else(|| pts.clone(), |at| place.append(at));
+        let mut path = cursor.map_or_else(|| pts.clone(), |at| place.append(at));
+        if !fill && let Some(at) = cursor {
+            if place.single && path.len() == pts.len() + 2 {
+                path.pop();
+                p.extend(egui::Shape::dashed_line(
+                    &[v.screen(*path.last().unwrap()), v.screen(at)],
+                    Stroke::new(1.6, Color32::YELLOW),
+                    5.,
+                    4.,
+                ));
+            }
+            p.text(
+                v.screen(at) + Vec2::new(12., 10.),
+                egui::Align2::LEFT_TOP,
+                format!(
+                    "{} · {} · {} vertices",
+                    place.style.label(),
+                    if place.single {
+                        "One edge"
+                    } else {
+                        "Two edges"
+                    },
+                    pts.len()
+                ),
+                egui::FontId::proportional(12.),
+                Color32::WHITE,
+            );
+        }
         let points: Vec<_> = path.iter().map(|&a| v.screen(a)).collect();
         if points.len() > 2 {
             p.add(egui::Shape::mesh(board_fill(
@@ -482,13 +663,12 @@ impl DesktopApp {
             if !fill && pts.len() >= 3 && pts.first().copied() == cursor {
                 finish = true;
             } else {
-                place.steps.push(pts.len());
                 place.item.vertices = path;
                 finish = fill && place.item.vertices.len() == 4;
                 self.status = if fill {
                     "Click opposite corner"
                 } else {
-                    "Continue placing · Right-click or Esc closes · Backspace undoes a step"
+                    "Continue placing · Right-click or Esc closes · Backspace undoes a vertex"
                 }
                 .into();
             }
@@ -497,7 +677,6 @@ impl DesktopApp {
             let cmd = command(&place.item, true, place.auto);
             if self.execute_result(cmd) {
                 if let Some(place) = &mut self.fixed.placement {
-                    place.steps.clear();
                     place.item.vertices.clear();
                     if let Some(s) = &self.state
                         && let Some(item) = s.pcb.board.fixed_copper.last()
@@ -510,10 +689,59 @@ impl DesktopApp {
                     }
                 }
             } else if fill && let Some(place) = &mut self.fixed.placement {
-                place.item.vertices.truncate(1);
-                place.steps.truncate(1);
+                place.item.vertices = anchor.into_iter().collect();
             }
         }
+    }
+    fn hits_fixed(&self, item: &FixedCopper, v: &View, pos: Pos2) -> bool {
+        self.allows(item.id)
+            && self.pcb_ui.filter.fixed
+            && item.layer == self.layer
+            && self.pick_layer(item.layer)
+            && (eda_engine::geometry::inside_polygon(
+                v.native(pos, 0.).into(),
+                &item
+                    .vertices
+                    .iter()
+                    .copied()
+                    .map(Into::into)
+                    .collect::<Vec<_>>(),
+            ) || polygons::edge(&item.vertices, v, pos).is_some())
+    }
+    pub(super) fn fixed_context(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
+        let Some(pos) = self.selection.wire_context else {
+            return;
+        };
+        for (i, item) in s.pcb.board.fixed_copper.iter().enumerate() {
+            if self.hits_fixed(item, v, pos)
+                && ui
+                    .button(format!(
+                        "{} {} · {} · Properties…",
+                        name(item.kind),
+                        i + 1,
+                        label(s, item.net_id)
+                    ))
+                    .clicked()
+            {
+                self.select_fixed(item);
+                ui.close();
+            }
+        }
+    }
+    pub(super) fn picked_fixed(&mut self, id: Id) -> bool {
+        if let Some(item) = self
+            .state
+            .as_ref()
+            .and_then(|s| s.pcb.board.fixed_copper.iter().find(|f| f.id == id))
+            .cloned()
+        {
+            self.select_fixed(&item);
+            return true;
+        }
+        false
+    }
+    pub(super) fn fixed_busy(&self) -> bool {
+        self.placing_fixed() || self.fixed.assigning || self.fixed.drag.is_some()
     }
     pub(super) fn fixed_canvas(
         &mut self,
@@ -530,6 +758,84 @@ impl DesktopApp {
         {
             return false;
         }
+        if self.fixed.assigning {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            if !r.clicked() {
+                self.status = "Pick assigned copper on active layer · right-click cancels".into();
+            }
+            if r.secondary_clicked() {
+                self.fixed.assigning = false;
+            }
+            if r.clicked()
+                && let Some(pos) = r.hover_pos()
+            {
+                let at = v.native(pos, 0.).into();
+                let mut nets = HashSet::new();
+                for c in eda_engine::geometry::copper(s) {
+                    if c.layers & self.layer.bit() != 0
+                        && let Some(net) = c.net_id
+                        && eda_engine::geometry::separation(
+                            c.shape,
+                            eda_engine::geometry::Shape::Circle(at, 0.),
+                        ) == 0.
+                    {
+                        nets.insert(net);
+                    }
+                }
+                for f in &s.pcb.board.fixed_copper {
+                    if f.layer == self.layer
+                        && let Some(net) = f.net_id
+                        && eda_engine::geometry::inside_polygon(
+                            at,
+                            &f.vertices
+                                .iter()
+                                .copied()
+                                .map(Into::into)
+                                .collect::<Vec<_>>(),
+                        )
+                    {
+                        nets.insert(net);
+                    }
+                }
+                for island in eda_engine::pours::fill(s)
+                    .iter()
+                    .filter(|i| i.bit == self.layer.bit())
+                {
+                    if island
+                        .contours
+                        .iter()
+                        .filter(|ring| {
+                            eda_engine::geometry::inside_polygon(
+                                at,
+                                &ring
+                                    .iter()
+                                    .map(|&[x, y]| eda_engine::geometry::P { x, y })
+                                    .collect::<Vec<_>>(),
+                            )
+                        })
+                        .count()
+                        % 2
+                        == 1
+                    {
+                        nets.insert(island.net);
+                    }
+                }
+                if nets.len() == 1 {
+                    let net = nets.into_iter().next();
+                    if let Some(place) = &mut self.fixed.placement {
+                        place.auto = false;
+                        place.item.net_id = net;
+                    } else if let Some((_, draft)) = &mut self.fixed.properties {
+                        draft.net_id = net;
+                    }
+                    self.fixed.assigning = false;
+                    self.status = format!("Picked {}", label(s, net));
+                } else {
+                    self.status = "Pick a single net".into();
+                }
+            }
+            return true;
+        }
         if self.fixed.placement.is_some() {
             self.draw_fixed(ui, r, p, v);
             return true;
@@ -543,9 +849,13 @@ impl DesktopApp {
                 && self.allows(f.id)
                 && self.pcb_ui.filter.fixed
                 && self.pick_layer(f.layer)
+                && self.layer == f.layer
         });
         if active.is_none() && self.fixed.selected.is_some() {
             self.fixed = Default::default();
+        }
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.fixed.ctrl_pressed = ui.input(|i| i.modifiers.command);
         }
         let drag = r.drag_started_by(egui::PointerButton::Primary);
         let anchor = if drag {
@@ -576,62 +886,84 @@ impl DesktopApp {
                     handle = Some(h);
                 }
             }
+            let pivot = v.screen(center(&item.vertices));
+            let side = pts[0].lerp(pts[1], 0.5);
+            let knob = side + (side - pivot).normalized() * 24.;
+            p.line_segment([side, knob], Stroke::new(1., color));
+            p.circle_stroke(knob, 4., Stroke::new(2., color));
+            if let Some(pos) = anchor {
+                if pos.distance(knob) < 8. {
+                    handle = Some(Handle::Rotate);
+                }
+                if handle.is_none() {
+                    handle = polygons::edge(&item.vertices, v, pos).map(Handle::Edge);
+                }
+            }
+            if ui.input(|i| i.pointer.primary_pressed()) {
+                self.fixed.held_vertex = if let Some(Handle::Vertex(i)) = handle {
+                    Some(i)
+                } else {
+                    None
+                };
+            }
             outline(p, pts, color);
         }
         if (drag || r.clicked())
             && let Some(pos) = anchor
         {
-            let inside = |f: &FixedCopper| {
-                eda_engine::geometry::inside_polygon(
-                    v.native(pos, 0.).into(),
-                    &f.vertices
-                        .iter()
-                        .copied()
-                        .map(Into::into)
-                        .collect::<Vec<_>>(),
-                )
-            };
+            let hits: Vec<_> = s
+                .pcb
+                .board
+                .fixed_copper
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, f)| self.hits_fixed(f, v, pos))
+                .collect();
             let picked = active
-                .filter(|f| handle.is_some() || inside(f))
-                .or_else(|| {
-                    if self.component_at(s, v, pos).is_some()
-                        || route_handle_at(
-                            s,
-                            v,
-                            pos,
-                            self.pick_layer(Layer::TopCopper),
-                            self.pick_layer(Layer::BottomCopper),
-                            PcbPick {
-                                active: self.layer,
-                                filter: self.pcb_ui.filter,
-                                protect_locked: self.preferences.routing.protect_locked,
-                                selected: self.selection.single(),
-                            },
-                        )
-                        .is_some()
-                    {
-                        return None;
-                    }
-                    s.pcb.board.fixed_copper.iter().rev().find(|f| {
-                        self.allows(f.id)
-                            && self.pcb_ui.filter.fixed
-                            && f.layer == self.layer
-                            && self.pick_layer(f.layer)
-                            && inside(f)
-                    })
-                });
+                .filter(|f| handle.is_some() || self.hits_fixed(f, v, pos))
+                .or_else(|| hits.first().map(|&(_, f)| f));
+            if !drag && !hits.is_empty() && handle.is_none() && self.pcb_ui.popup_enabled {
+                let mut candidates = self.pick_candidates(s, v, pos);
+                candidates.extend(hits.iter().map(|(i, f)| {
+                    (
+                        f.id,
+                        format!("{} {} · {}", name(f.kind), i + 1, label(s, f.net_id)),
+                    )
+                }));
+                if candidates.len() > 1 {
+                    self.fixed = Default::default();
+                    self.pcb_ui.picker_toggle = false;
+                    self.pcb_ui.picker = Some((pos, candidates));
+                    return true;
+                }
+            }
             if let Some(f) = picked {
                 self.select_fixed(f);
                 if drag && !f.locked {
                     self.fixed.drag = Some(Drag {
                         old: f.clone(),
-                        anchor: v.native(pos, self.grid),
-                        handle: if ui.input(|i| i.modifiers.command) {
-                            Handle::Body
-                        } else {
-                            handle.unwrap_or(Handle::Body)
+                        anchor: v.native(
+                            pos,
+                            if matches!(handle, Some(Handle::Rotate)) {
+                                0.
+                            } else {
+                                self.grid
+                            },
+                        ),
+                        handle: match handle {
+                            Some(Handle::Edge(i))
+                                if self.fixed.ctrl_pressed && f.kind != CopperKind::Fill =>
+                            {
+                                Handle::Insert(i)
+                            }
+                            Some(h) => h,
+                            None => Handle::Body,
                         },
-                        copy: ui.input(|i| i.modifiers.command),
+                        copy: self.fixed.ctrl_pressed && handle.is_none(),
+                        degrees: 0.,
+                        flip_x: false,
+                        flip_y: false,
                     });
                 }
                 if !drag || f.locked {
@@ -644,15 +976,39 @@ impl DesktopApp {
         if let Some(motion) = &self.fixed.drag {
             let end = r.drag_stopped_by(egui::PointerButton::Primary);
             if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
-                let preview = motion.preview(v.native(pos, self.grid));
+                let preview = motion.preview(v.native(
+                    pos,
+                    if matches!(motion.handle, Handle::Rotate) {
+                        0.
+                    } else {
+                        self.grid
+                    },
+                ));
+                self.status = if preview.kind == CopperKind::Fill {
+                    let d = Dimensions::read(&preview.vertices);
+                    format!(
+                        "{} × {} mm · {:.3}°",
+                        selection::width_mm(d.width),
+                        selection::width_mm(d.height),
+                        d.degrees
+                    )
+                } else {
+                    format!("{} vertices · Esc cancels", preview.vertices.len())
+                };
                 let pts = screen(&preview, v);
                 p.add(egui::Shape::mesh(board_fill(
                     &pts,
                     Color32::from_rgba_unmultiplied(255, 200, 0, 100),
                 )));
                 outline(p, pts, Color32::YELLOW);
-                if end && motion.old != preview && s.pcb.board.fixed_copper.contains(&motion.old) {
-                    self.execute_result(command(&preview, motion.copy, false));
+                if end
+                    && motion.old != preview
+                    && s.pcb.board.fixed_copper.contains(&motion.old)
+                    && self.fixed.revision == self.revision
+                    && self.execute_result(command(&preview, motion.copy, false))
+                {
+                    self.fixed.revision = self.revision;
+                    self.fixed.dimensions = None;
                 }
             }
             if end {
