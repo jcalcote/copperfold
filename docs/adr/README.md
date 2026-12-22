@@ -126,3 +126,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0120](0120-native-schematic-connectivity.md) | Separate supply and label keys in new native designs and preserve existing connectivity on reopen. |
 | [0122](0122-validation-targets.md) | Stage project validation options together and preserve placed pin identities in findings. |
 | [0123](0123-component-links.md) | Preserve explicitly unlinked PCB packages for relinking and review source deletion separately. |
+| [0124](0124-pad-faces.md) | Preserve local pad face overrides separately from scalar expansion and board rules. |

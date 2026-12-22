@@ -18,6 +18,13 @@ fn blocked(msg: &'static str) -> EngineError {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Place {
+        id: Id,
+        position: Point,
+        rotation: u16,
+        bottom: bool,
+        push: bool,
+    },
     Fanout {
         pads: Vec<Id>,
         dx_um: i32,
@@ -436,6 +443,61 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                 route_nodes::validate(&before, s, &changes)?;
             }
             return Ok(changes);
+        }
+        Action::Place {
+            id,
+            position,
+            rotation,
+            bottom,
+            push,
+        } => {
+            if !valid(*position) || !matches!(rotation, 0 | 90 | 180 | 270) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let c = s
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.id == *id)
+                .ok_or(EngineError::UnknownId)?;
+            c.position = *position;
+            c.rotation = *rotation;
+            c.bottom = *bottom;
+            let mut moved = vec![*id];
+            // Resolve the nearest separating translation along either axis.
+            // Do not push a previously resolved package through another one.
+            let gap = native_um(s.pcb.board.placement.clearance_um);
+            let mut i = 0;
+            while i < moved.len() {
+                let c = s.pcb.components.iter().find(|c| c.id == moved[i]).unwrap();
+                let [a, b] = bounds(s, c).ok_or(EngineError::UnknownId)?;
+                for j in 0..s.pcb.components.len() {
+                    let other = &s.pcb.components[j];
+                    if other.id == moved[i] || other.bottom != *bottom {
+                        continue;
+                    }
+                    let [lo, hi] = bounds(s, other).ok_or(EngineError::UnknownId)?;
+                    let x = [a.x - hi.x - gap, b.x - lo.x + gap];
+                    let y = [a.y - hi.y - gap, b.y - lo.y + gap];
+                    if x[0] >= 0 || x[1] <= 0 || y[0] >= 0 || y[1] <= 0 {
+                        continue;
+                    }
+                    if !push || moved.contains(&other.id) {
+                        return Err(blocked("Component boundary collision"));
+                    }
+                    let dx = if x[0].abs() < x[1] { x[0] } else { x[1] };
+                    let dy = if y[0].abs() < y[1] { y[0] } else { y[1] };
+                    moved.push(other.id);
+                    let pos = &mut s.pcb.components[j].position;
+                    if dx.abs() < dy.abs() {
+                        pos.x += dx
+                    } else {
+                        pos.y += dy
+                    }
+                }
+                i += 1;
+            }
+            moved
         }
         Action::Transform {
             members,

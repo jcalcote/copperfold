@@ -31,7 +31,7 @@ fn label(axis: Axis, x: bool, pcb: bool) -> &'static str {
     }
 }
 impl DesktopApp {
-    pub(super) fn align_key(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(super) fn align_key(&mut self, ui: &egui::Ui) -> bool {
         use Axis::*;
         use egui::Key::{B, D, H, L, R, T, V};
         let (Some(s), Some(revision)) = (&self.state, self.revision) else {
@@ -52,13 +52,25 @@ impl DesktopApp {
                     revision,
                     message: String::new(),
                     plan: Arrangement {
-                        document_id: s.schematic.id,
+                        document_id: if self.tab == Tab::Pcb {
+                            s.pcb.id
+                        } else {
+                            s.schematic.id
+                        },
                         component_ids: self.selection.ids.clone(),
                         reference: self.selection.ids.first().copied(),
                         horizontal,
-                        vertical,
+                        vertical: if self.tab == Tab::Pcb {
+                            match vertical {
+                                Minimum => Maximum,
+                                Maximum => Minimum,
+                                v => v,
+                            }
+                        } else {
+                            vertical
+                        },
                         grid: grid_native_step(self.grid),
-                        drag_copper: false,
+                        drag_copper: self.tab == Tab::Pcb && self.connected_tracks,
                     },
                 });
                 return true;
@@ -139,7 +151,10 @@ impl DesktopApp {
             return;
         };
         let pcb = d.plan.document_id == s.pcb.id;
-        if pcb != (self.tab == Tab::Pcb) || Some(d.revision) != self.revision {
+        if pcb && self.selection.ids != d.plan.component_ids
+            || pcb != (self.tab == Tab::Pcb)
+            || Some(d.revision) != self.revision
+        {
             self.status="Alignment closed because its source document changed. Select the components again.".into();
             return;
         }

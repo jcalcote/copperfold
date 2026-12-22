@@ -45,6 +45,16 @@ impl DesktopApp {
             .state
             .as_ref()
             .and_then(|s| s.pcb.components.iter().find(|c| c.id == d.original.id));
+        let bounds = self
+            .state
+            .as_ref()
+            .and_then(|s| {
+                s.footprints
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == d.original.footprint_id)
+            })
+            .map(eda_engine::geometry::footprint_bounds);
         let current = part == Some(&d.original);
         let mut cmd = None;
         let modal = surface::dialog(ctx, "pcb_designator_style").show(ctx, |ui| {
@@ -58,6 +68,15 @@ impl DesktopApp {
                 }
             }
             ui.checkbox(&mut d.visible, "Show designator on overlay");
+            if ui.button("Autoposition · Center-Above").clicked()
+                && let (Some((a, b)), Some(style)) = (bounds, d.style())
+            {
+                let width =
+                    (style.height - style.stroke) * d.original.designator.chars().count() as i64;
+                d.rotation = 0;
+                d.dimensions[0] = selection::width_mm((a.x + b.x - width) / 2);
+                d.dimensions[1] = selection::width_mm(b.y + style.stroke);
+            }
             ui.label("Manual position relative to the footprint origin");
             egui::Grid::new("legend_properties").show(ui, |ui| {
                 for (label, field) in [
@@ -119,5 +138,136 @@ impl DesktopApp {
         if cmd.is_some_and(|cmd| self.execute_result(cmd)) || modal.should_close() {
             self.designator_editor = None;
         }
+    }
+}
+
+pub(super) struct Drag {
+    original: BoardComponent,
+    style: DesignatorStyle,
+    grab: Point,
+    resize: bool,
+}
+impl DesktopApp {
+    pub(super) fn legend_canvas(
+        &mut self,
+        r: &egui::Response,
+        p: &egui::Painter,
+        v: &View,
+        s: &ProjectState,
+        labels: &[(Id, Rect)],
+    ) -> bool {
+        if self.tool != Tool::Select || self.dragging || self.primitive.placing {
+            return false;
+        }
+        let pointer = r.ctx.input(|i| i.pointer.press_origin()).or(r.hover_pos());
+        if self.pcb_ui.legend.is_none()
+            && self.pcb_ui.filter.other
+            && let Some(pos) = pointer
+            && let Some(&(id, rect)) = labels
+                .iter()
+                .rev()
+                .find(|(id, b)| b.expand(2.).contains(pos) && self.allows(*id))
+            && let Some(c) = s.pcb.components.iter().find(|c| c.id == id)
+            && self.pick_layer(if c.bottom {
+                Layer::BottomCopper
+            } else {
+                Layer::TopCopper
+            })
+        {
+            let handle = rect.right_top();
+            p.rect_stroke(
+                rect,
+                0.,
+                Stroke::new(1., Color32::LIGHT_GREEN),
+                egui::StrokeKind::Outside,
+            );
+            p.rect_filled(
+                Rect::from_center_size(handle, Vec2::splat(6.)),
+                0.,
+                Color32::LIGHT_GREEN,
+            );
+            if r.clicked() {
+                self.selection.replace(Some(id));
+                self.designator_editor = Some(c.into());
+                return true;
+            }
+            if r.drag_started_by(egui::PointerButton::Primary) {
+                let q = v.native(pos, 0.);
+                let anchor = v.native(rect.left_bottom(), 0.);
+                let mut style = eda_engine::legend::editable_style(c);
+                let resize = pos.distance(handle) < 5.;
+                let grab = if c.legend.is_none() && !self.plotted_legend && !resize {
+                    style.rotation = if c.bottom {
+                        c.rotation
+                    } else {
+                        (360 - c.rotation) % 360
+                    };
+                    Point::new(q.x - anchor.x, q.y - anchor.y)
+                } else {
+                    let start = symbol_world(c.position, style.offset, (c.rotation, c.bottom));
+                    Point::new(q.x - start.x, q.y - start.y)
+                };
+                self.pcb_ui.legend = Some(Drag {
+                    original: c.clone(),
+                    grab,
+                    resize,
+                    style,
+                });
+            }
+        }
+        let Some(d) = &mut self.pcb_ui.legend else {
+            return false;
+        };
+        if r.secondary_clicked() || !s.pcb.components.contains(&d.original) {
+            self.pcb_ui.legend = None;
+            return true;
+        }
+        let mut c = d.original.clone();
+        if r.ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            d.style.rotation = (d.style.rotation
+                + if r.ctx.input(|i| i.modifiers.shift) {
+                    270
+                } else {
+                    90
+                })
+                % 360;
+        }
+        if let Some(pos) = r.interact_pointer_pos() {
+            let q = v.native(pos, self.grid);
+            let local = eda_engine::geometry::rotate(
+                Point::new(q.x - c.position.x - d.grab.x, q.y - c.position.y - d.grab.y),
+                (360 - c.rotation) % 360,
+                false,
+            );
+            let local = Point::new(if c.bottom { -local.x } else { local.x }, local.y);
+            if d.resize {
+                let distance = (local.x.abs_diff(d.style.offset.x) as f64)
+                    .hypot(local.y.abs_diff(d.style.offset.y) as f64);
+                d.style.height = (distance / (c.designator.len() as f64).hypot(1.)) as i64;
+            } else {
+                d.style.offset = local;
+            }
+            c.legend = Some(d.style);
+            for stroke in eda_engine::legend::designator(&c) {
+                let ends =
+                    [stroke.from, stroke.to].map(|q| v.screen(Point::new(q.x as i64, q.y as i64)));
+                p.line_segment(
+                    ends,
+                    Stroke::new(
+                        (stroke.width as f32 * v.camera.scale / NATIVE_PER_MM).max(1.),
+                        Color32::LIGHT_GREEN,
+                    ),
+                );
+            }
+        }
+        if r.drag_stopped() {
+            let style = d.style;
+            self.pcb_ui.legend = None;
+            self.execute(Command::SetDesignatorStyle {
+                component_id: c.id,
+                style: Some(style),
+            });
+        }
+        true
     }
 }

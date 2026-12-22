@@ -265,6 +265,7 @@ impl DesktopApp {
                     }
                 });
             if self.tab == Tab::Pcb {
+                ui.menu_button("Move", |ui| self.move_menu(ui));
                 for (name, k) in [
                     ("Pad", eda_model::primitive::Kind::Pad),
                     ("Via", eda_model::primitive::Kind::Via),

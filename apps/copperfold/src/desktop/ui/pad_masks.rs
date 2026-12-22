@@ -3,19 +3,32 @@ use eda_model::PcbPad;
 
 pub(super) struct PadMasks {
     original: PcbPad,
-    values: [String; 2],
+    values: [String; 3],
+    tented: [bool; 2],
+    no_paste: bool,
 }
 impl PadMasks {
     pub(super) fn pending_edit(&self) -> bool {
-        self.values != Self::from(&self.original).values
+        let old = Self::from(&self.original);
+        self.values != old.values || self.tented != old.tented || self.no_paste != old.no_paste
     }
 }
 impl From<&PcbPad> for PadMasks {
     fn from(pad: &PcbPad) -> Self {
         Self {
             original: pad.clone(),
-            values: [pad.mask_expansion, pad.paste_expansion]
-                .map(|v| v.map_or_else(String::new, selection::width_mm)),
+            tented: pad.faces.as_ref().map_or([false; 2], |f| f.tented),
+            no_paste: pad.faces.as_ref().is_some_and(|f| f.no_paste),
+            values: [
+                pad.faces
+                    .as_ref()
+                    .map_or(pad.mask_expansion, |f| f.solder[0]),
+                pad.paste_expansion,
+                pad.faces
+                    .as_ref()
+                    .map_or(pad.mask_expansion, |f| f.solder[1]),
+            ]
+            .map(|v| v.map_or_else(String::new, selection::width_mm)),
         }
     }
 }
@@ -33,9 +46,20 @@ impl DesktopApp {
             }
         }
         ui.label("Radial expansion (mm)");
-        for (i, name) in ["Solder mask", "Paste mask"].into_iter().enumerate() {
-            if i == 1 && !surface {
+        for (i, name) in ["Solder mask · front", "Paste mask", "Solder mask · back"]
+            .into_iter()
+            .enumerate()
+        {
+            if (i == 1 && !surface) || (i == 2 && surface) {
                 continue;
+            }
+            if i == 1 {
+                ui.checkbox(&mut draft.no_paste, "Disable paste");
+            } else {
+                ui.checkbox(
+                    &mut draft.tented[i / 2],
+                    if i == 0 { "Tent front" } else { "Tent back" },
+                );
             }
             ui.label(name);
             ui.add(egui::TextEdit::singleline(&mut draft.values[i]).hint_text("From rule"));
@@ -49,19 +73,36 @@ impl DesktopApp {
                     .map(Some)
             }
         });
-        if let [Some(mask_expansion), Some(paste_expansion)] = parsed {
-            let changed =
-                (mask_expansion, paste_expansion) != (pad.mask_expansion, pad.paste_expansion);
+        if let [Some(front), Some(paste_expansion), Some(back)] = parsed {
+            let changed = draft.pending_edit();
             if ui
                 .add_enabled(current && changed, egui::Button::new("Apply Mask Settings"))
                 .clicked()
             {
-                self.pad_masks = None;
-                self.execute(Command::SetPadExpansions {
-                    pad_id: pad.id,
-                    mask_expansion,
-                    paste_expansion,
-                });
+                let faces = eda_model::pcb::PadFaces {
+                    solder: [front, back],
+                    tented: draft.tented,
+                    no_paste: draft.no_paste,
+                };
+                let cmd = if !faces.no_paste
+                    && faces.tented == [false; 2]
+                    && (surface || front == back)
+                {
+                    Command::SetPadExpansions {
+                        pad_id: pad.id,
+                        mask_expansion: front,
+                        paste_expansion,
+                    }
+                } else {
+                    Command::SetPadFaces {
+                        pad_id: pad.id,
+                        faces,
+                        paste_expansion,
+                    }
+                };
+                if self.execute_result(cmd) {
+                    self.pad_masks = None;
+                }
             }
         } else {
             ui.label("Enter a signed length or clear the field to inherit the rule.");

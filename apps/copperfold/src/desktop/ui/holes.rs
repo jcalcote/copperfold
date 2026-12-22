@@ -10,6 +10,16 @@ pub(super) struct HoleEditor {
     mask_open: [bool; 2],
 }
 impl HoleEditor {
+    pub(super) fn edit(h: &eda_model::pcb::MountingHole) -> Self {
+        Self {
+            selected: Some(h.clone()),
+            x: selection::width_mm(h.position.x),
+            y: selection::width_mm(h.position.y),
+            size: selection::width_mm(h.diameter),
+            mask_open: h.mask_open,
+            open: true,
+        }
+    }
     pub(super) fn new() -> Self {
         Self {
             open: true,

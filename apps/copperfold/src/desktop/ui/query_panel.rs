@@ -299,6 +299,13 @@ impl DesktopApp {
             .is_none_or(|f| f.allows(id))
     }
     pub(super) fn clear_filter(&mut self) {
+        if self.tab == Tab::Pcb {
+            self.measurement.clear_marks();
+            self.highlight_net = None;
+            self.board_net_search.clear();
+            self.pcb_ui.net_class.clear();
+            self.pcb_ui.terminal.clear();
+        }
         self.documents.filters.remove(&self.tab);
         self.queries[usize::from(self.tab == Tab::Pcb)]
             .result
@@ -496,6 +503,7 @@ impl DesktopApp {
             | DragRouteJunction { track_id: id, .. }
             | DragVia { via_id: id, .. }
             | SetViaDimensions { via_id: id, .. }
+            | SetPadFaces { pad_id: id, .. }
             | SetPadExpansions { pad_id: id, .. }
             | MovePcbComponent {
                 component_id: id, ..

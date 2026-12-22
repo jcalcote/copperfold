@@ -102,7 +102,7 @@ impl DesktopApp {
         };
     }
     pub(super) fn virtual_cursor(&mut self, ui: &egui::Ui, view: &View) -> Option<Pos2> {
-        if self.tab.is_schematic()
+        if (self.tab.is_schematic() || self.tab == Tab::Pcb)
             && !self.placement_paused
             && !ui.ctx().egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
@@ -133,7 +133,10 @@ impl DesktopApp {
                             .map(|p| view.native(p, self.grid))
                     })
             {
-                let next = Point::new(p.x.saturating_add(x), p.y.saturating_add(y));
+                let next = Point::new(
+                    p.x.saturating_add(x),
+                    p.y.saturating_add(if self.tab == Tab::Pcb { -y } else { y }),
+                );
                 self.jump_marker = Some((self.tab, next));
                 if !view.rect.contains(view.screen(next)) {
                     self.focused = self.jump_marker;

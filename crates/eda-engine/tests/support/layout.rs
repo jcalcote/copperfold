@@ -69,6 +69,7 @@ pub fn field(family: Family) -> ProjectState {
             member_pad_ids: vec![pid],
         });
         b.pads.push(PcbPad {
+            faces: None,
             assembly_accessible: false,
             testpoints: [false; 4],
             mask_expansion: None,

@@ -302,6 +302,20 @@ impl DesktopApp {
 
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         self.jump_messages(ui);
+        for &(a, b) in &self.measurement.readings {
+            let row = ui.link(format!(
+                "Distance {}",
+                measure::distances(a, b, self.pcb_grid_mils)
+            ));
+            if row.clicked() || row.double_clicked() {
+                self.focused = Some((Tab::Pcb, b));
+                self.jump_marker = self.focused;
+                if !self.measurement.visible.contains(&(a, b)) {
+                    self.measurement.visible.push((a, b));
+                }
+                self.status = measure::distances(a, b, self.pcb_grid_mils);
+            }
+        }
         // Keep the clicked row stationary when its details appear.
         ui.set_min_height(120.0);
         ui.horizontal(|ui| {

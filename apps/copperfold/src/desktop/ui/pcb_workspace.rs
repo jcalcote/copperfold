@@ -54,6 +54,7 @@ impl LayerMode {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SelectionFilter {
+    pub other: bool,
     pub fixed: bool,
     pub tracks: bool,
     pub components: bool,
@@ -63,6 +64,7 @@ pub(super) struct SelectionFilter {
 impl Default for SelectionFilter {
     fn default() -> Self {
         Self {
+            other: true,
             fixed: true,
             tracks: true,
             components: true,
@@ -116,6 +118,17 @@ impl FootprintBody {
 }
 
 pub(super) struct PcbWorkspace {
+    pub legend: Option<designators::Drag>,
+    pub origin: Point,
+    pub setting_origin: bool,
+    pub grid_dialog: bool,
+    pub outline: board_shape::Options,
+    pub excluded: u64,
+    pub view_options: bool,
+    pub swatches: HashMap<u64, Color32>,
+    pub net_class: String,
+    pub terminal: String,
+    pub pickup: board_move::Pickup,
     pub bodies: HashMap<Id, FootprintBody>,
     pub mode: LayerMode,
     pub enabled_modes: [bool; 3],
@@ -131,6 +144,17 @@ pub(super) struct PcbWorkspace {
 impl Default for PcbWorkspace {
     fn default() -> Self {
         Self {
+            legend: None,
+            origin: Point::default(),
+            setting_origin: false,
+            grid_dialog: false,
+            outline: Default::default(),
+            excluded: 0,
+            view_options: false,
+            swatches: Default::default(),
+            net_class: String::new(),
+            terminal: String::new(),
+            pickup: Default::default(),
             bodies: HashMap::new(),
             mode: LayerMode::Normal,
             enabled_modes: [true, false, false],
@@ -147,6 +171,13 @@ impl Default for PcbWorkspace {
 }
 impl PcbWorkspace {
     pub fn clear_gesture(&mut self) {
+        self.setting_origin = false;
+        self.grid_dialog = false;
+        self.legend = None;
+        self.pickup.anchor = None;
+        self.pickup.command = None;
+        self.pickup.connection = None;
+        self.pickup.choose = false;
         self.picker = None;
         self.cycle = false;
         self.last_pick = None;
@@ -198,6 +229,9 @@ impl DesktopApp {
         self.layer_shown(layer) && (self.pcb_ui.mode == LayerMode::Normal || layer == self.layer)
     }
     pub(super) fn activate_layer(&mut self, layer: Layer) {
+        if self.pcb_ui.mode != LayerMode::Normal && self.pcb_ui.excluded & layer.bit() != 0 {
+            self.pcb_ui.mode = LayerMode::Normal;
+        }
         self.set_fixed_layer(layer);
         if self.layer == layer {
             return;
@@ -218,8 +252,37 @@ impl DesktopApp {
             self.pcb_ui.picker = None;
         }
     }
+    fn visibility(&mut self, l: Layer, shown: bool) {
+        let next = self.next_layer();
+        if !shown && l == self.layer && (!self.path.is_empty() || next == l) {
+            self.status = "Keep one active layer visible".into();
+            return;
+        }
+        match l {
+            Layer::TopCopper => self.view_top_copper = shown,
+            Layer::BottomCopper => self.view_bottom_copper = shown,
+            _ => {
+                if shown {
+                    self.stack_ui.hidden &= !l.bit()
+                } else {
+                    self.stack_ui.hidden |= l.bit()
+                }
+            }
+        }
+        if !shown && self.layer == l {
+            self.activate_layer(next);
+        }
+        if shown && !self.layer_shown(self.layer) {
+            self.activate_layer(l);
+        }
+        self.pcb_ui.picker = None;
+    }
     pub(super) fn layer_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            if self.pcb_ui.outline.planning {
+                ui.strong("Board Planning Mode");
+            }
+            ui.menu_button("Layers", |ui| self.layer_visibility(ui));
             ui.menu_button("LS", |ui| self.layer_set_choices(ui))
                 .response
                 .on_hover_text("Layer Sets");
@@ -231,14 +294,46 @@ impl DesktopApp {
                 let text = egui::RichText::new(self.layer_title(layer));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
-                    let color = pcb_copper_color(layer);
+                    let color = self
+                        .pcb_ui
+                        .swatches
+                        .get(&layer.bit())
+                        .copied()
+                        .unwrap_or_else(|| pcb_copper_color(layer));
                     let (swatch, response) =
                         ui.allocate_exact_size(Vec2::splat(9.), Sense::click());
                     ui.painter().rect_filled(swatch, 1., color);
                     let row = ui
                         .selectable_label(active, if active { text.strong() } else { text })
                         .union(response);
+                    if row.double_clicked() {
+                        self.pcb_ui.view_options = false;
+                        self.reveal(PanelTab::View);
+                    }
                     row.context_menu(|ui| {
+                        ui.color_edit_button_srgba(
+                            self.pcb_ui.swatches.entry(layer.bit()).or_insert(color),
+                        );
+                        if ui.button("Hide Layer").clicked() {
+                            self.visibility(layer, false);
+                            ui.close();
+                        }
+                        if ui.button("Show All Layers").clicked() {
+                            for l in self.board_layers() {
+                                self.visibility(l, true);
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Highlight Layer").clicked() {
+                            self.activate_layer(layer);
+                            self.pcb_ui.mode = LayerMode::Gray;
+                            ui.close();
+                        }
+                        if ui.button("View Configuration").clicked() {
+                            self.pcb_ui.view_options = false;
+                            self.reveal(PanelTab::View);
+                            ui.close();
+                        }
                         if ui.button("Layer Stack Manager").clicked() {
                             self.open_stack();
                             ui.close();
@@ -259,34 +354,80 @@ impl DesktopApp {
     pub(super) fn layer_visibility(&mut self, ui: &mut egui::Ui) {
         for layer in self.board_layers() {
             let mut shown = self.layer_shown(layer);
-            let can_change = shown && self.layer != layer || self.path.is_empty() || !shown;
-            if ui
-                .add_enabled(
-                    can_change,
-                    egui::Checkbox::new(&mut shown, self.layer_title(layer)),
-                )
-                .changed()
+            ui.horizontal_wrapped(|ui| {
+                ui.color_edit_button_srgba(
+                    self.pcb_ui
+                        .swatches
+                        .entry(layer.bit())
+                        .or_insert_with(|| pcb_copper_color(layer)),
+                );
+                if ui.checkbox(&mut shown, self.layer_title(layer)).changed() {
+                    self.visibility(layer, shown);
+                }
+                let mut included = self.pcb_ui.excluded & layer.bit() == 0;
+                if ui
+                    .checkbox(&mut included, "Single")
+                    .on_hover_text("Include in Single Layer Mode")
+                    .changed()
+                {
+                    self.pcb_ui.excluded ^= layer.bit();
+                    self.ensure_included();
+                }
+            });
+        }
+    }
+    fn ensure_included(&mut self) {
+        if self.pcb_ui.mode != LayerMode::Normal && self.pcb_ui.excluded & self.layer.bit() != 0 {
+            if let Some(l) = self
+                .board_layers()
+                .into_iter()
+                .find(|&l| self.layer_shown(l) && self.pcb_ui.excluded & l.bit() == 0)
             {
-                if layer.bit() > 2 {
-                    self.stack_ui.hidden ^= layer.bit()
-                } else if layer == Layer::TopCopper {
-                    self.view_top_copper = shown;
-                } else {
-                    self.view_bottom_copper = shown;
-                }
-                if !shown && self.layer == layer && self.layer_shown(self.next_layer()) {
-                    self.activate_layer(self.next_layer());
-                }
-                if shown && !self.layer_shown(self.layer) {
-                    self.activate_layer(layer);
-                }
-                self.pcb_ui.picker = None;
+                self.activate_layer(l);
+            } else {
+                self.pcb_ui.mode = LayerMode::Normal;
             }
         }
     }
 
     pub(super) fn pcb_shortcuts(&mut self, ui: &mut egui::Ui) {
         let key = |mods, k| ui.input_mut(|i| i.consume_key(mods, k));
+        if key(egui::Modifiers::NONE, egui::Key::Q) {
+            if let Some(&(a, b)) = self
+                .measurement
+                .readings
+                .iter()
+                .rev()
+                .find(|&&(a, b)| self.status == measure::distances(a, b, self.pcb_grid_mils))
+            {
+                self.status = measure::distances(a, b, !self.pcb_grid_mils);
+            }
+            self.pcb_grid_mils ^= true;
+        }
+        if key(egui::Modifiers::NONE, egui::Key::G) {
+            self.pcb_ui.grid_dialog = true;
+            if self.dragging {
+                self.pcb_ui.click_to_place = true;
+            }
+        }
+        if key(egui::Modifiers::CTRL, egui::Key::End) {
+            self.jump_marker = Some((Tab::Pcb, self.pcb_ui.origin));
+            self.focused = self.jump_marker;
+        }
+        if self.dragging && self.route_drag.is_none() {
+            if key(egui::Modifiers::NONE, egui::Key::L) && !self.pcb_ui.pickup.connected {
+                self.preview_mirrored ^= true;
+                if self.preview_rotation.is_multiple_of(180) {
+                    self.drag_offset.x = -self.drag_offset.x;
+                } else {
+                    self.drag_offset.y = -self.drag_offset.y;
+                }
+            }
+            return;
+        }
+        if self.tool == Tool::Select && self.align_key(ui) {
+            return;
+        }
         if self.tool == Tool::Route {
             if key(egui::Modifiers::SHIFT, egui::Key::W) {
                 self.choose_width();
@@ -316,7 +457,19 @@ impl DesktopApp {
         }
         if key(egui::Modifiers::SHIFT, egui::Key::S) {
             self.pcb_ui.cycle_mode();
+            self.ensure_included();
             self.pcb_ui.picker = None;
+        }
+        if key(egui::Modifiers::CTRL, egui::Key::D) {
+            self.pcb_ui.view_options = true;
+            self.reveal(PanelTab::View);
+            return;
+        }
+        if key(egui::Modifiers::NONE, egui::Key::Plus) {
+            self.step_layers(1);
+        }
+        if key(egui::Modifiers::NONE, egui::Key::Minus) {
+            self.step_layers(-1);
         }
         if key(egui::Modifiers::CTRL, egui::Key::L) {
             self.pcb_ui.layer_list = true;
@@ -328,6 +481,7 @@ impl DesktopApp {
                     self.status = "Use Ctrl+L or numpad * to change layers with a via".into();
                 }
             } else {
+                self.pcb_ui.view_options = false;
                 self.reveal(PanelTab::View);
             }
         }
@@ -432,7 +586,17 @@ impl DesktopApp {
                 .map_or("No Net", |n| n.name.as_str())
         };
         let mut hits = Vec::new();
-        if filter.pads {
+        if filter.pads && mask != 0 {
+            for h in &state.pcb.board.mounting_holes {
+                if view.screen(h.position).distance(pos)
+                    <= (h.diameter as f32 / NATIVE_PER_MM * view.camera.scale * 0.5).max(5.)
+                {
+                    hits.push((
+                        h.id,
+                        format!("NPTH · Ø {} mm · {}", selection::width_mm(h.diameter), h.id),
+                    ))
+                }
+            }
             let p = view.native(pos, 0.);
             let pointer = eda_engine::geometry::Shape::Circle(p.into(), 0.);
             let pads: HashMap<_, _> = state.pcb.pads.iter().map(|p| (p.id, p)).collect();
@@ -485,6 +649,31 @@ impl DesktopApp {
         hits
     }
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {
+        self.choose_part(ctx);
+        if self.pcb_ui.grid_dialog {
+            let modal = surface::dialog(ctx, "grid_menu").show(ctx, |ui| {
+                ui.heading("Snap Grid");
+                let choices: &[f32] = if self.pcb_grid_mils {
+                    &[1., 5., 10., 20., 25., 50., 100.]
+                } else {
+                    &[0.025, 0.05, 0.1, 0.25, 0.5, 1., 2.5]
+                };
+                for &value in choices {
+                    let (unit, scale) = if self.pcb_grid_mils {
+                        ("mil", MM_PER_MIL)
+                    } else {
+                        ("mm", 1.)
+                    };
+                    if ui.button(format!("{value} {unit}")).clicked() {
+                        self.grid = value * scale;
+                        ui.close();
+                    }
+                }
+            });
+            if modal.should_close() {
+                self.pcb_ui.grid_dialog = false;
+            }
+        }
         if self.tab == Tab::Pcb && self.pcb_ui.layer_list {
             let mut open = true;
             surface::tool("Choose Routing Layer")

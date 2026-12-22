@@ -2082,3 +2082,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Recovered two package links on tagged Power IO. Completed a routed split and merge through the current two-track and arc repair, reconnected J3, saved and reopened. Clean ERC, DRC and comparison. Verified per-net identity and loop policy, numbered swap assignments, stale and malformed proposal rejection.
 - Interaction. Linux X11 schematic Update and PCB Import Changes, manual and automatic Component Links, focused Space and partial application, validation and retained receipt, cross-probe to U1B pin 4, Update Schematics on a saved request, inline rename and Ctrl+W. Comment criterion unavailable. See review for untested paths and DC-069–075.
+
+### 2026-12-21 · W07 and W14 · Board editing and inspection
+
+[Contract and dated sources](retro-10-board.md) · [Checks and limits](../verification/retro-10-board.md) · [Pad faces](../adr/0124-pad-faces.md)
+
+- Design result. Tagged Power IO edge edit plotted at 55 mm. Connected TP4 drag survived save and reopen. Locked overlay and oversized layer land refused unsafe board moves. Checked plated and unplated drills on the isolated straight KiCad control. The original Dual arc comparison remains open.
+- Interaction. Linux X11 board planning, edge slide, mid-drag break, Choose Component pickup, pad overrides, dual-unit measurement and clipboard, Messages recall and single-layer switching exercised. See R10 for unverified alternatives and DC-076–084.

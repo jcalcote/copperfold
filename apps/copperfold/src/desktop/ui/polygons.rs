@@ -583,8 +583,19 @@ impl DesktopApp {
                 }
                 r.context_menu(|ui| {
                     self.selection_context(ui, s, v);
+                    self.align_menu(ui);
                     if let Some(id) = self.polygons.component_context {
                         ui.menu_button("Component Actions", |ui| {
+                            if let Some(c) = s.pcb.components.iter().find(|c| c.id == id) {
+                                for (label, drag) in
+                                    [("Move Component", false), ("Drag Component", true)]
+                                {
+                                    if ui.button(label).clicked() {
+                                        self.pickup_part(c, drag);
+                                        ui.close();
+                                    }
+                                }
+                            }
                             if ui.button("Configure Part Swapping…").clicked() {
                                 self.configure_part_swap(id, true);
                                 ui.close();

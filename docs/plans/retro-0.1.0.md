@@ -136,6 +136,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-09-eco.md) and [review](../verification/retro-09-eco.md). Baseline 50f9020. Design approved at c635b91d after D1–6 on 9c42dd29. IR1–6 closed through 4efad912. Combined gates passed. Reconcile unobserved paths at R15. DC-069–075 remain open. Next R10.
 
+## R10 · Edit and inspect the board
+
+[Contract](../specs/retro-10-board.md) and [review](../verification/retro-10-board.md). Baseline b86cf51. Design approved at 31ea5b74 after D1–9 on 72a9c2c8. IR1–7 closed through 1167c694. Combined gates passed. Reconcile unobserved paths at R15. DC-076–084 remain open. Next R11.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.
@@ -171,7 +175,7 @@ Each subsequent slot without a review record is unstarted and inherits the last 
 | R07 | `schematic_add_child_sheet`, `schematic_set_sheet_geometry`, `schematic_refactor_to_sheet`, `schematic_transfer_to_sheet`, `schematic_place_sheet_terminal`, `schematic_edit_sheet_terminal`, `schematic_synchronize_sheet_terminals` |
 | R08 | `project_set_erc_mode`, `constraints_remove`, `constraints_set`, `erc_run` |
 | R09 | `pcb_stage_gate_swap`, `pcb_resolve_gate_swap`, `eco_propose`, `eco_validate`, `eco_execute` |
-| R10 | `pcb_set_pad_expansions`, `pcb_set_designator_stroke`, `pcb_set_designator_style`, `pcb_set_mounting_hole`, `pcb_remove_mounting_hole`, `pcb_move_board_edge`, `pcb_set_board_outline`, `pcb_move_board`, `pcb_drag_component`, `pcb_move_component` |
+| R10 | `arrange_components` (PCB handoff), `pcb_set_pad_expansions`, `pcb_set_designator_stroke`, `pcb_set_designator_style`, `pcb_set_mounting_hole`, `pcb_remove_mounting_hole`, `pcb_move_board_edge`, `pcb_set_board_outline`, `pcb_move_board`, `pcb_drag_component`, `pcb_move_component` |
 | R11 | `pcb_set_via_tenting`, `pcb_set_via_dimensions`, `pcb_set_via_drills`, `pcb_unroute_connection`, `pcb_unroute_net`, `pcb_delete_routed_copper`, `pcb_set_track_widths`, `pcb_deform_route_corner`, `pcb_drag_route_junction`, `pcb_drag_via`, `pcb_slide_track_segment`, `pcb_gloss_tracks`, `pcb_commit_route`, `pcb_commit_route_with_vias` |
 | R12 | `pcb_set_pad_probe_access`, `set_probe_style`, `set_probe_usage`, `pcb_set_testpoint`, `pcb_manage_testpoints`, `testpoint_report`, `drc_run` |
 | R13 | `variant_create`, `variant_edit`, `variant_set_paste`, `variant_delete`, `variant_set_components`, `outputs_set_variant`, `outputs_set_fabrication`, `outputs_set_assembly`, `outputs_set`, `outputs_generate` |

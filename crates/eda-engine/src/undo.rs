@@ -52,7 +52,7 @@ impl Command {
             Self::SetProbeStyle { .. } => "Set testpoint style rule",
             Self::SetProbeUsage { .. } => "Set testpoint usage rule",
             Self::SetViaTenting { .. } => "Set via tenting",
-            Self::SetPadExpansions { .. } => "Set pad mask expansions",
+            Self::SetPadFaces { .. } | Self::SetPadExpansions { .. } => "Set pad mask expansions",
             Self::SetDesignatorStroke { .. } => "Set designator stroke widths",
             Self::SetDesignatorStyle { .. } => "Edit PCB designator",
             Self::SetViaDimensions { .. } => "Resize via",

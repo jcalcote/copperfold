@@ -1148,6 +1148,7 @@ impl DesktopApp {
                 ("Tracks", &mut f.tracks),
                 ("Vias", &mut f.vias),
                 ("Fills / Regions", &mut f.fixed),
+                ("Other", &mut f.other),
             ]
         } else {
             &mut [

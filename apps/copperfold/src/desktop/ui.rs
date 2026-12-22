@@ -3,6 +3,7 @@ use crate::desktop::surface;
 use eda_engine::alignment::symbol_body_corners;
 mod active_bom;
 mod assembly;
+mod board_move;
 mod board_nets;
 mod board_reports;
 mod board_shape;
@@ -2006,7 +2007,12 @@ impl DesktopApp {
             if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
             if active && self.tab.is_design() {
                 ui.menu_button("Edit", |ui| {
-                    self.jump_menu(ui);
+                    if self.tab==Tab::Pcb{
+                        ui.menu_button("Origin",|ui|{
+                            if ui.button("Set").clicked(){self.reset_editor_interaction();self.pcb_ui.setting_origin=true;self.status="Click to set relative origin".into();ui.close();}
+                            if ui.button("Reset").clicked(){self.pcb_ui.origin=Point::default();ui.close();}
+                        });
+                        ui.menu_button("Move",|ui|self.move_menu(ui));} self.jump_menu(ui);
                     self.align_menu(ui);
                     ui.menu_button("Deselect",|ui|self.selection_choices(ui,false));
                     if ui.button("Find Similar Objects…    Shift+F").clicked() {
@@ -2178,14 +2184,15 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
                     self.reset_editor_interaction();
                     self.tool = Tool::EditOutline;
-                    self.status = "Drag a handle · Shift+drag corner to round · Ctrl+drag an edge to add a corner · hold a corner and press Delete".into();
+                    self.status = "Drag edge or vertex · Shift+Space changes handle mode · Ctrl-click insert or remove · Shift suppresses guides".into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Redefine Board Shape").clicked() {
                     self.begin_outline_tool(Tool::RedefineOutline);
-                    self.status="Click perimeter vertices · Backspace removes last · right-click or Esc closes".into();
+                    self.status="Click vertices · Shift+Space mode · Space bend · 1 single/paired · Backspace · right-click/Esc closes · arcs unavailable".into();
                     ui.close();
                 }
+                if active && self.tab==Tab::Pcb && ui.button("Modify Board Shape").clicked(){self.begin_outline_tool(Tool::RedefineOutline);self.pcb_ui.outline.modify=true;self.status="Start on an edge and rejoin the perimeter · Esc cancels".into();ui.close();}
                 if active && self.tab == Tab::Pcb && ui.button("Move Board Shape").clicked(){
                     self.begin_outline_tool(Tool::MoveOutline);
                     self.status="Place the lower-left corner of the board bounds · Esc to cancel".into();
@@ -2339,16 +2346,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             ui.menu_button("View", |ui| {self.full_button(ui);
                 if let Some(e)=self.active_drawing(){e.view_menu(ui);}
                 if active && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
-                if active && self.tab==Tab::Pcb {for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
+                if active && self.tab==Tab::Pcb {if ui.button("Board Planning Mode    1").clicked(){self.mode(false);self.pcb_ui.outline.planning=true;ui.close();}for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
                 if active && self.tab==Tab::Pcb{
                     if self.mechanical.active{ui.menu_button("3D View Control",|ui|self.mechanical.orientations(ui));}
                     ui.menu_button("Connections",|ui|{
+                        for (label,show,part) in [("Show Net",true,false),("Hide Net",false,false),("Show Component",true,true),("Hide Component",false,true)]{
+                            if ui.button(label).clicked(){self.reset_editor_interaction();self.pcb_ui.pickup.connection=Some((show,part));self.status="Click target or empty space to choose · right-click ends".into();ui.close();}
+                        }
+                        ui.checkbox(&mut self.pcb_ui.pickup.all_lines,"All Connections in Single Layer Mode");
                         if ui.button("Show All").clicked(){self.view_connections=true;self.hidden_connections.clear();ui.close();}
                         if ui.button("Hide All").clicked(){
                             if let Some(s)=&self.state{self.hidden_connections=s.pcb.nets.iter().map(|n|n.id).collect();}
                             ui.close();
                         }
-                        let ids=self.state.as_ref().map(|s|s.pcb.pads.iter().filter(|p|self.selection.contains(p.component_id)).filter_map(|p|p.net_id).collect::<HashSet<_>>()).unwrap_or_default();
+                        let ids=self.state.as_ref().map(|s|s.pcb.pads.iter().filter(|p|self.selection.contains(p.component_id)||self.selection.contains(p.id)).filter_map(|p|p.net_id).collect::<HashSet<_>>()).unwrap_or_default();
                         for (label,show) in [("Show Component Nets",true),("Hide Component Nets",false)]{
                             if ui.add_enabled(!ids.is_empty(),egui::Button::new(label)).clicked(){
                                 if show{self.view_connections=true;self.hidden_connections.retain(|id|!ids.contains(id));}else{self.hidden_connections.extend(&ids);}
@@ -2653,6 +2664,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 ui.separator();
                 if self.tab == Tab::Pcb {
                     ui.label(self.layer_title(self.layer));
+                    let p = self.pause_position;
+                    let o = self.pcb_ui.origin;
+                    let f = if self.pcb_grid_mils {
+                        0.0001
+                    } else {
+                        0.00000254
+                    };
+                    ui.monospace(format!(
+                        "X {:.3}  Y {:.3}",
+                        (p.x - o.x) as f64 * f,
+                        (p.y - o.y) as f64 * f
+                    ));
                 }
                 if self.tab == Tab::Pcb && self.pcb_grid_mils
                     || self.tab.is_schematic() && self.preferences.wiring.mils
@@ -2678,26 +2701,37 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
     }
 
     fn view_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Layers & Colors");
-        ui.horizontal(|ui| {
-            ui.color_edit_button_srgba(&mut self.board_color);
-            ui.label("Board area");
-        });
-        ui.horizontal(|ui| {
-            ui.color_edit_button_srgba(&mut self.workspace_color);
-            ui.label("2D workspace");
-        });
-        self.layer_set_controls(ui);
-        self.layer_visibility(ui);
-        ui.checkbox(&mut self.mask_visible[0], "Top Solder Mask");
-        ui.checkbox(&mut self.mask_visible[1], "Bottom Solder Mask");
-        ui.checkbox(&mut self.paste_visible[0], "Top Paste");
-        ui.checkbox(&mut self.paste_visible[1], "Bottom Paste");
-        self.pcb_ui.mode_config(ui);
-        ui.separator();
-        ui.heading("View Options");
+        if self.pcb_ui.view_options {
+            ui.heading("View Options");
+            if ui.button("Layers & Colors").clicked() {
+                self.pcb_ui.view_options = false;
+            }
+        } else {
+            ui.heading("Layers & Colors");
+            ui.horizontal(|ui| {
+                ui.color_edit_button_srgba(&mut self.board_color);
+                ui.label("Board area");
+            });
+            ui.horizontal(|ui| {
+                ui.color_edit_button_srgba(&mut self.workspace_color);
+                ui.label("2D workspace");
+            });
+            self.layer_set_controls(ui);
+            self.layer_visibility(ui);
+            ui.checkbox(&mut self.mask_visible[0], "Top Solder Mask");
+            ui.checkbox(&mut self.mask_visible[1], "Bottom Solder Mask");
+            ui.checkbox(&mut self.paste_visible[0], "Top Paste");
+            ui.checkbox(&mut self.paste_visible[1], "Bottom Paste");
+            self.pcb_ui.mode_config(ui);
+            ui.separator();
+            ui.heading("View Options");
+        }
         ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
         ui.checkbox(&mut self.view_connections, "Connection lines");
+        ui.checkbox(
+            &mut self.pcb_ui.pickup.all_lines,
+            "All Connections in Single Layer Mode",
+        );
         ui.checkbox(&mut self.view_designators, "Component designators");
         egui::ComboBox::from_label("Testpoints")
             .selected_text(
@@ -3224,13 +3258,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         {
             ui.strong(format!("Move Component · {}", c.designator));
             if ui
-                .checkbox(&mut self.connected_tracks, "Drag connected tracks")
+                .checkbox(&mut self.pcb_ui.pickup.connected, "Drag connected tracks")
                 .changed()
-                && self.connected_tracks
+                && self.pcb_ui.pickup.connected
             {
+                self.preview_mirrored = c.bottom;
                 self.set_move_rotation(c.rotation);
             }
-            if !self.connected_tracks && ui.button("Rotate 90°").clicked() {
+            if !self.pcb_ui.pickup.connected && ui.button("Rotate 90°").clicked() {
                 self.set_move_rotation((self.preview_rotation + 90) % 360);
             }
             if self.placement_paused && ui.button("Resume").clicked() {
@@ -3312,6 +3347,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.selectable_value(&mut self.pcb_grid_mils, true, "mil");
                     });
             });
+            ui.checkbox(&mut self.pcb_ui.pickup.center, "Snap To Center");
             ui.checkbox(&mut self.smart_component_snap, "Smart Component Snap")
                 .on_hover_text(
                     "Pick up a footprint by a nearby pad to place that pad on the grid.",
@@ -3718,6 +3754,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     );
                 }
                 if self.tool == Tool::Select {
+                    if let Some(hole) = state
+                        .pcb
+                        .board
+                        .mounting_holes
+                        .iter()
+                        .find(|h| Some(h.id) == self.selection.single())
+                    {
+                        ui.strong("Nonplated Mounting Hole");
+                        if ui.button("Edit Hole…").clicked() {
+                            self.holes = holes::HoleEditor::edit(hole);
+                        }
+                        if ui.button("Delete Hole").clicked() {
+                            self.execute(Command::RemoveMountingHole { hole_id: hole.id });
+                        }
+                    }
                     if let Some(pad) = state
                         .pcb
                         .pads
@@ -4468,7 +4519,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         self.grid_override = ui.input(|i| i.modifiers.ctrl && i.modifiers.shift);
-        let virtual_cursor = self.virtual_cursor(ui, &view);
+        let mut virtual_cursor = self.virtual_cursor(ui, &view);
+        if self.tab == Tab::Pcb
+            && self.dragging
+            && let Some((origin, anchor)) = self.pcb_ui.pickup.anchor
+            && let Some(pos) = response.hover_pos()
+        {
+            // The chooser can be far from the package. Keep the virtual
+            // pickup attached as physical motion resumes, even without OS warp.
+            virtual_cursor = Some(board_move::anchored_cursor(
+                view.screen(anchor),
+                origin,
+                pos,
+            ));
+        }
         if self.tab.is_schematic() && ui.input(|i| i.pointer.secondary_pressed()) {
             self.repeat_move = false;
             self.next_drag_mode = None;
@@ -4794,14 +4858,30 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         if self.dragging
             && self.route_drag.is_none()
             && self.tab == Tab::Pcb
-            && !self.connected_tracks
+            && !self.pcb_ui.pickup.connected
             && !self.placement_paused
             && !self.command_help
             && self.wire_vertex_drag.is_none()
             && self.wire_segment_drag.is_none()
             && ui.input(|input| input.key_pressed(egui::Key::Space))
         {
-            self.set_move_rotation((self.preview_rotation + 90) % 360);
+            self.set_move_rotation(
+                (self.preview_rotation
+                    + if ui.input(|i| i.modifiers.shift) {
+                        270
+                    } else {
+                        90
+                    })
+                    % 360,
+            );
+        }
+        if self.tab == Tab::Pcb
+            && self.dragging
+            && self.route_drag.is_none()
+            && !self.placement_paused
+            && !self.command_help
+        {
+            self.pickup_keys(ui);
         }
         if self.dragging
             && !self.command_help
@@ -4815,6 +4895,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.wire_segment_drag = None;
             self.status = "Drag canceled".into();
         }
+        let mut assisted = None;
         let mut displaced = Vec::new();
         let mut slide_error = None;
         let mut obstruction = None;
@@ -4905,9 +4986,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                 }
-            } else if self.connected_tracks
+            } else if self.pcb_ui.pickup.connected
                 && let Some(id) = self.selection.single()
             {
+                let position = self.assist_position(ui, position);
+                assisted = Some(position);
                 match eda_engine::drag_component(&mut state, id, position) {
                     Ok(ids) => displaced.extend(ids.into_iter().filter(|&changed| changed != id)),
                     Err(error) => slide_error = Some(error.to_string()),
@@ -4918,8 +5001,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .iter_mut()
                 .find(|component| Some(component.id) == self.selection.single())
             {
-                component.position = position;
-                component.rotation = self.preview_rotation;
+                let position = self.assist_position(ui, position);
+                assisted = Some(position);
+                if self.pcb_ui.pickup.collision == 0 {
+                    component.position = position;
+                    component.rotation = self.preview_rotation;
+                    component.bottom = self.preview_mirrored;
+                } else {
+                    let action = self.assist_action(component.id, position);
+                    match eda_engine::placement::preview(&state, &action) {
+                        Ok(next) => state = next,
+                        Err(err) => slide_error = Some(err.to_string()),
+                    }
+                }
             }
         }
         let copper_target = preview_pointer
@@ -5142,6 +5236,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if !self.primitive.placing
                 && !self.placing_fixed()
                 && !self.graphics.busy()
+                && self.pcb_ui.pickup.command.is_none()
+                && self.pcb_ui.pickup.connection.is_none()
+                && !self.pcb_ui.setting_origin
                 && self.polygon_canvas(ui, &response, &painter, &view, &state)
             {
                 return;
@@ -5453,7 +5550,36 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
         }
         if self.tab == Tab::Pcb {
-            draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
+            let labels =
+                draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
+            self.paint_readings(&painter, &view);
+            if self.pcb_ui.setting_origin {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                if response.clicked()
+                    && let Some(pos) = response.hover_pos()
+                {
+                    self.pcb_ui.origin = state
+                        .pcb
+                        .board
+                        .outline
+                        .iter()
+                        .copied()
+                        .find(|q| view.screen(*q).distance(pos) < 9.)
+                        .unwrap_or_else(|| view.native(pos, self.grid));
+                    self.status = "Relative origin set".into();
+                    self.pcb_ui.setting_origin = false;
+                }
+                if response.secondary_clicked() {
+                    self.pcb_ui.setting_origin = false;
+                }
+                return;
+            }
+            if self.pcb_ui.pickup.command.is_none()
+                && self.pcb_ui.pickup.connection.is_none()
+                && self.legend_canvas(&response, &painter, &view, &state, &labels)
+            {
+                return;
+            }
             if self.primitive_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
@@ -5719,7 +5845,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tool == Tool::RedefineOutline {
-            self.redefine_board_shape(&response, &painter, &view);
+            self.redefine_board_shape(ui, &response, &painter, &view);
             return;
         }
         if self.tool == Tool::EditOutline {
@@ -5806,6 +5932,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .collect(),
             };
         }
+        if self.tab == Tab::Pcb
+            && self.tool == Tool::Select
+            && !self.dragging
+            && !self.primitive.placing
+            && self.pickup_canvas(&response, &state, &view)
+        {
+            return;
+        }
         if self.selection.rectangle.is_some()
             && self.selection_gesture(ui, &response, &painter, &state, &view, &sheet_hits)
         {
@@ -5846,6 +5980,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     || (self.tool == Tool::Wire
                         && i.consume_key(egui::Modifiers::NONE, egui::Key::Insert))
             });
+        let wire_enter = wire_enter
+            || self.tab == Tab::Pcb
+                && self.dragging
+                && self.route_drag.is_none()
+                && !self.placement_paused
+                && !ui.ctx().text_edit_focused()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if let Some(pointer) = response
             .interact_pointer_pos()
             .or_else(|| wire_enter.then_some(preview_pointer).flatten())
@@ -5995,7 +6136,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                     let pointer = view.native(origin, self.grid);
                     if self.tab == Tab::Pcb {
-                        self.status = if self.connected_tracks {
+                        self.preview_mirrored = body.is_some_and(|c| c.bottom);
+                        let pick = &mut self.pcb_ui.pickup;
+                        pick.connected = self.connected_tracks && !state.pcb.tracks.is_empty();
+                        pick.lines = 0;
+                        self.status = if pick.connected {
                             "Dragging component with connected tracks · Esc cancels"
                         } else {
                             "Moving component · routed copper stays in place"
@@ -6003,7 +6148,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .into();
                     }
                     self.drag_offset = if self.tab == Tab::Pcb {
-                        pad_pickup.map_or(Point::default(), |(offset, _)| offset)
+                        pad_pickup.map_or_else(
+                            || {
+                                if self.pcb_ui.pickup.center || self.smart_component_snap {
+                                    Point::default()
+                                } else {
+                                    Point::new(position.x - pointer.x, position.y - pointer.y)
+                                }
+                            },
+                            |(offset, _)| offset,
+                        )
                     } else {
                         if self.preferences.center_pickup {
                             Point::default()
@@ -6248,13 +6402,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if self.tool == Tool::Select
                 && self.dragging
-                && ((!self.pcb_ui.click_to_place
-                    && response.drag_stopped_by(egui::PointerButton::Primary))
+                && (wire_enter
+                    || (!self.pcb_ui.click_to_place
+                        && response.drag_stopped_by(egui::PointerButton::Primary))
                     || (self.pcb_ui.click_to_place && (response.clicked() || wire_enter)))
             {
                 // The subsequent snapshot refresh is our own commit, not an interrupted drag.
                 self.dragging = false;
-                let position = self.drag_position(point, ui.input(|i| i.modifiers.alt));
+                let position = assisted
+                    .unwrap_or_else(|| self.drag_position(point, ui.input(|i| i.modifiers.alt)));
                 if self.tab.is_schematic() {
                     if let Some((wire_id, vertex)) = self.wire_vertex_drag {
                         if let Some(wire) = self
@@ -6344,7 +6500,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     )) {
                         self.status = format!("{} placed", handle.name());
                     }
-                } else if self.connected_tracks
+                } else if self.pcb_ui.pickup.connected
                     && let Some(component_id) = self.selection.single()
                 {
                     if let Some(error) = slide_error {
@@ -6355,6 +6511,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }) {
                         self.status = "Component placed with connected tracks".into();
                     }
+                } else if let Some(reason) = slide_error {
+                    self.status = reason;
+                } else if self.pcb_ui.pickup.collision != 0
+                    && let Some(id) = self.selection.single()
+                {
+                    self.execute(Command::BoardTools {
+                        spec: self.assist_action(id, position),
+                    });
                 } else if let Some(component) = state
                     .pcb
                     .components
@@ -6364,7 +6528,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         component_id: component.id,
                         position: coordinate(position),
                         rotation: self.preview_rotation,
-                        bottom: component.bottom,
+                        bottom: self.preview_mirrored,
                     })
                 {
                     self.status = format!("Placed {}", component.designator);
@@ -6372,6 +6536,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if self.tab.is_schematic() && std::mem::take(&mut self.repeat_move) {
                     self.next_drag_mode = Some(self.drag_keep_connections);
                 }
+                self.pcb_ui.pickup.anchor = None;
                 self.pcb_ui.click_to_place = false;
                 self.wire_vertex_drag = None;
                 self.wire_segment_drag = None;
@@ -6535,6 +6700,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.measurement.result.is_some() {
+            return;
+        }
         if self.links.is_some() || self.eco.is_some() {
             return;
         }
@@ -6762,7 +6930,11 @@ impl DesktopApp {
                 return;
             }
             if self.tool == Tool::RedefineOutline {
-                self.finish_outline();
+                if self.pcb_ui.outline.modify {
+                    self.reset_editor_interaction();
+                } else {
+                    self.finish_outline();
+                }
                 return;
             }
             self.next_drag_mode = None;
@@ -6799,6 +6971,15 @@ impl DesktopApp {
             return;
         }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
+        if editor_shortcuts
+            && self.tab == Tab::Pcb
+            && matches!(self.tool, Tool::Measure | Tool::MeasurePrimitives)
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::C))
+        {
+            self.clear_filter();
+            self.primitive_pair.clear();
+            return;
+        }
         if editor_shortcuts
             && self.tab.is_schematic()
             && ui.input(|i| !i.modifiers.ctrl && i.key_pressed(egui::Key::G))
@@ -6955,7 +7136,9 @@ impl DesktopApp {
             self.show_schematic_grid = !self.show_schematic_grid;
             self.commit_schematic_grid();
         }
-        if self.tab.is_schematic() && !ui.ctx().egui_wants_keyboard_input() {
+        if (self.tab.is_schematic() || self.tab == Tab::Pcb)
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
             let nudge = ui.input(|input| {
                 if !input.modifiers.ctrl {
                     return None;
@@ -6980,7 +7163,18 @@ impl DesktopApp {
                 && !self.block_editor.busy()
                 && !self.selection.ids.is_empty()
             {
-                if let Some(c) = self.state.as_ref().and_then(|s| {
+                if self.tab == Tab::Pcb {
+                    self.execute(Command::BoardTools {
+                        spec: eda_engine::placement::Action::Transform {
+                            members: self.selection.ids.clone(),
+                            origin: Point::default(),
+                            delta: Point::new(dx, -dy),
+                            rotation: 0,
+                            flip: false,
+                            room: None,
+                        },
+                    });
+                } else if let Some(c) = self.state.as_ref().and_then(|s| {
                     s.schematic
                         .components
                         .iter()
@@ -7465,6 +7659,7 @@ impl eframe::App for DesktopApp {
         self.drill_group_dialog(ui.ctx());
         self.graphic_dialog(ui.ctx());
         self.hole_dialog(ui.ctx());
+        self.distance_dialog(ui.ctx());
         self.board_report_dialog(ui.ctx());
         self.net_status_dialog(ui.ctx());
         self.selected_length_dialog(ui.ctx());
@@ -9013,6 +9208,7 @@ fn draw_schematic(
 
 #[derive(Clone, Copy)]
 struct PcbViewOptions<'a> {
+    swatches: &'a HashMap<u64, Color32>,
     inner: u64,
     colors: Option<&'a HashMap<Id, Color32>>,
     dim: u8,
@@ -9042,7 +9238,12 @@ impl PcbViewOptions<'_> {
     fn net_color(self, layer: Layer, net: Option<Id>) -> Color32 {
         let normal = net
             .and_then(|id| self.override_color(id))
-            .unwrap_or_else(|| pcb_copper_color(layer));
+            .unwrap_or_else(|| {
+                self.swatches
+                    .get(&layer.bit())
+                    .copied()
+                    .unwrap_or_else(|| pcb_copper_color(layer))
+            });
         if self.highlight.is_some() && self.highlight != net {
             normal.gamma_multiply(1. - f32::from(self.dim) / 100.)
         } else {
@@ -9128,7 +9329,7 @@ fn draw_pcb_components(
     view: &View,
     selected: &Selection,
     options: PcbViewOptions,
-) {
+) -> Vec<(Id, Rect)> {
     let shapes = eda_engine::geometry::copper(state);
     let mut by_id: HashMap<_, _> = shapes
         .iter()
@@ -9181,7 +9382,7 @@ fn draw_pcb_components(
         pads().filter(|pad| pad.layers & 3 != 3),
     );
     draw_footprint_details(painter, state, view, options, false);
-    draw_pcb_overlay(painter, state, view, selected, &by_id, options);
+    let labels = draw_pcb_overlay(painter, state, view, selected, &by_id, options);
     primitive::drawings(painter, state, view);
     draw_pcb_pads(
         painter,
@@ -9358,6 +9559,7 @@ fn draw_pcb_components(
             }
         }
     }
+    labels
 }
 
 fn draw_land(
@@ -9460,7 +9662,7 @@ fn draw_footprint_details(
         } else {
             Layer::TopCopper
         };
-        if options.mode == LayerMode::Hide && side != options.active {
+        if options.visible() & side.bit() == 0 {
             continue;
         }
         let visible = if c.bottom {
@@ -9486,7 +9688,8 @@ fn draw_pcb_overlay(
     selected: &Selection,
     by_id: &HashMap<Id, eda_engine::geometry::Copper>,
     options: PcbViewOptions,
-) {
+) -> Vec<(Id, Rect)> {
+    let mut labels = Vec::new();
     let variant = options
         .variant
         .and_then(|id| state.manifest.variants.get(&id));
@@ -9509,7 +9712,7 @@ fn draw_pcb_overlay(
         } else {
             Layer::TopCopper
         };
-        if options.mode == LayerMode::Hide && side != options.active {
+        if options.visible() & side.bit() == 0 {
             continue;
         }
         let color = options.color(side, Color32::from_rgb(230, 170, 80));
@@ -9527,7 +9730,7 @@ fn draw_pcb_overlay(
         } else {
             Layer::TopCopper
         };
-        if options.mode == LayerMode::Hide && side != options.active {
+        if options.visible() & side.bit() == 0 {
             continue;
         }
         let mut bounds: Option<(f64, f64, f64, f64)> = None;
@@ -9611,22 +9814,31 @@ fn draw_pcb_overlay(
             let screen = |p: eda_engine::geometry::P| {
                 view.screen(Point::new(p.x.round() as i64, p.y.round() as i64))
             };
+            let mut bounds = Rect::NOTHING;
             for stroke in eda_engine::legend::designator(component) {
                 let ends = [screen(stroke.from), screen(stroke.to)];
                 let width = (stroke.width as f32 / NATIVE_PER_MM * view.camera.scale).max(0.5);
+                if !options.plotted {
+                    painter.line_segment(ends, Stroke::new(width + 1.5, Color32::BLACK));
+                }
                 painter.line_segment(ends, Stroke::new(width, color));
                 for end in ends {
+                    bounds.extend_with(end);
                     painter.circle_filled(end, width / 2., color);
                 }
             }
+            if bounds.is_positive() {
+                labels.push((component.id, bounds));
+            }
         } else if options.designators {
-            painter.text(
+            let hit = painter.text(
                 rect.left_top() + Vec2::new(1.0, -7.0),
                 egui::Align2::LEFT_BOTTOM,
                 &component.designator,
                 egui::FontId::proportional(11.0),
                 color,
             );
+            labels.push((component.id, hit));
         }
         if options.assembly_overlay && !options.plotted {
             variants::mark_absent(painter, rect, variant, component.source_component_id);
@@ -9643,6 +9855,7 @@ fn draw_pcb_overlay(
             );
         }
     }
+    labels
 }
 
 fn pcb_copper_color(layer: Layer) -> Color32 {

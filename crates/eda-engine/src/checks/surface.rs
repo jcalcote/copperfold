@@ -255,21 +255,6 @@ pub(super) fn process(
     let rules = constraints(s);
     for paste in [false, true] {
         let process = process_windows(s, paste);
-        let pads: HashMap<_, _> = s
-            .pcb
-            .pads
-            .iter()
-            .map(|p| {
-                (
-                    p.id,
-                    if paste {
-                        p.paste_expansion
-                    } else {
-                        p.mask_expansion
-                    },
-                )
-            })
-            .collect();
         for (bit, side, amount) in [
             (
                 1,
@@ -290,6 +275,7 @@ pub(super) fn process(
                 },
             ),
         ] {
+            let pads = crate::solder_mask::margins(s, bit, paste);
             let default = amount.unwrap_or_default();
             for shape in shapes.iter().filter(|c| {
                 c.layers & bit != 0

@@ -9,6 +9,7 @@ pub(super) struct Panes {
 impl DesktopApp {
     pub(super) fn pcb_options(&self) -> PcbViewOptions<'_> {
         PcbViewOptions {
+            swatches: &self.pcb_ui.swatches,
             inner: self.state.as_ref().map_or(0, |s| s.pcb.board.mask())
                 & !3
                 & !self.stack_ui.hidden
@@ -154,6 +155,75 @@ impl DesktopApp {
         } else {
             self.ratsnest.clone()
         };
+        if dragging && self.route_drag.is_none() {
+            match self.pcb_ui.pickup.lines {
+                0 => preview_ratsnest.clear(),
+                2 => {
+                    let lands = eda_engine::geometry::lands(state);
+                    let centers: HashMap<_, _> = lands
+                        .iter()
+                        .map(|c| (c.object_id, c.shape.center()))
+                        .collect();
+                    preview_ratsnest.clear();
+                    for net in &state.pcb.nets {
+                        let mut points = net
+                            .member_pad_ids
+                            .iter()
+                            .filter_map(|id| centers.get(id).copied())
+                            .collect::<Vec<_>>();
+                        let Some(first) = points.pop() else {
+                            continue;
+                        };
+                        let mut current = first;
+                        let mut nearest = vec![(f64::INFINITY, first); points.len()];
+                        while !points.is_empty() {
+                            for (best, b) in nearest.iter_mut().zip(&points) {
+                                let distance = (current.x.abs_diff(b.x) as f64)
+                                    .hypot(current.y.abs_diff(b.y) as f64);
+                                if distance < best.0 {
+                                    *best = (distance, current);
+                                }
+                            }
+                            let i = nearest
+                                .iter()
+                                .enumerate()
+                                .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))
+                                .unwrap()
+                                .0;
+                            let (_, a) = nearest.swap_remove(i);
+                            current = points.swap_remove(i);
+                            preview_ratsnest.push((net.id, a, current));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.pcb_ui.mode != LayerMode::Normal
+            && !self.pcb_ui.pickup.all_lines
+            && !preview_ratsnest.is_empty()
+        {
+            let mut visible = HashSet::new();
+            for c in eda_engine::geometry::copper(state)
+                .iter()
+                .filter(|c| c.layers & self.layer.bit() != 0)
+            {
+                let mut add = |at: Point| {
+                    visible.insert((c.net_id, at.x, at.y));
+                };
+                add(c.shape.center());
+                if let eda_engine::geometry::Shape::Capsule(a, b, _) = c.shape {
+                    for q in [a, b] {
+                        add(Point::new(q.x as i64, q.y as i64));
+                    }
+                }
+            }
+            preview_ratsnest.retain(|(id, a, b)| {
+                [a, b]
+                    .into_iter()
+                    .all(|p| visible.contains(&(Some(*id), p.x, p.y)))
+            });
+        }
         preview_ratsnest.retain(|(id, _, _)| !self.hidden_connections.contains(id));
         draw_pcb(
             painter,

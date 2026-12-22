@@ -87,6 +87,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             let id = Id::new_v4();
             net.member_pad_ids.push(id);
             state.pcb.pads.push(PcbPad {
+                faces: None,
                 assembly_accessible: false,
                 mask_expansion: None,
                 testpoints: [false; 4],

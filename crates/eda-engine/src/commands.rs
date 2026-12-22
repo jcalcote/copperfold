@@ -238,6 +238,11 @@ pub enum Command {
         top: Option<bool>,
         bottom: Option<bool>,
     },
+    SetPadFaces {
+        pad_id: Id,
+        faces: eda_model::pcb::PadFaces,
+        paste_expansion: Option<i64>,
+    },
     SetPadExpansions {
         pad_id: Id,
         mask_expansion: Option<i64>,
@@ -1596,9 +1601,12 @@ impl Engine {
         command.require_documents(&self.state.manifest)?;
         let mut next = self.state.clone();
         let label = command.history_label();
-        let trial = matches!(
+        // A rigid translation changes absolute coordinates without editing
+        // the generated routing. Keep trial membership for later reroutes.
+        let preserve_generated = matches!(
             &command,
-            Command::ApplyRouteTrial { .. }
+            Command::MoveBoard { .. }
+                | Command::ApplyRouteTrial { .. }
                 | Command::ApplyGuidedRoutes { .. }
                 | Command::ApplyLayoutBatch { .. }
                 | Command::ApplyRouteBatch { .. }
@@ -1691,7 +1699,7 @@ impl Engine {
         }
         if documents.contains(&next.pcb.id) {
             let p = &mut next.pcb;
-            if !trial && !p.board.routing.generated.is_empty() {
+            if !preserve_generated && !p.board.routing.generated.is_empty() {
                 p.board.routing.generated.retain(|id, _| {
                     p.tracks
                         .iter()
@@ -3205,6 +3213,38 @@ fn apply_with_binding(
             }
             Ok((via_ids, vec![state.pcb.id], vec![]))
         }
+        Command::SetPadFaces {
+            pad_id,
+            faces,
+            paste_expansion,
+        } => {
+            if faces
+                .solder
+                .iter()
+                .flatten()
+                .any(|v| v.unsigned_abs() > 100_000_000)
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let result = apply_with_binding(
+                state,
+                Command::SetPadExpansions {
+                    pad_id,
+                    mask_expansion: None,
+                    paste_expansion,
+                },
+                optimize_wires,
+                bind,
+            )?;
+            state
+                .pcb
+                .pads
+                .iter_mut()
+                .find(|p| p.id == pad_id)
+                .ok_or(EngineError::UnknownId)?
+                .faces = Some(faces);
+            Ok(result)
+        }
         Command::SetPadExpansions {
             pad_id,
             mask_expansion,
@@ -3226,6 +3266,14 @@ fn apply_with_binding(
             if paste_expansion.is_some() && (land.drill != 0 || !matches!(land.layer_mask, 1 | 2)) {
                 return Err(EngineError::InvalidGeometry);
             }
+            if [mask_expansion, paste_expansion]
+                .into_iter()
+                .flatten()
+                .any(|v| v.unsigned_abs() > 100_000_000)
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            pad.faces = None;
             pad.mask_expansion = mask_expansion;
             pad.paste_expansion = paste_expansion;
             Ok((vec![pad_id], vec![state.pcb.id], vec![]))
@@ -3436,6 +3484,20 @@ fn apply_with_binding(
                 *old = hole;
             } else {
                 state.pcb.board.mounting_holes.push(hole);
+            }
+            if let Some(problem) = crate::checks::drc(state)
+                .into_iter()
+                .find(|f| f.object_ids.contains(&id))
+            {
+                return Err(EngineError::Signal(problem.explanation));
+            }
+            if crate::geometry::nonplated_holes(state).iter().any(|other| {
+                other.id != id
+                    && (other.position.x.abs_diff(position.x) as f64)
+                        .hypot(other.position.y.abs_diff(position.y) as f64)
+                        < (diameter as f64 + other.diameter as f64) / 2.
+            }) {
+                return Err(EngineError::InvalidGeometry);
             }
             Ok((vec![id], vec![state.pcb.id], vec![]))
         }
@@ -3980,7 +4042,7 @@ fn apply_with_binding(
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::MoveBoard { offset } => {
-            let objects = crate::board_shape::translate_board(&mut state.pcb, offset.to_native()?)?;
+            let objects = crate::board_shape::translate_board(state, offset.to_native()?)?;
             Ok((objects, vec![state.pcb.id], vec![]))
         }
         Command::SetViaDrills {

@@ -2,6 +2,34 @@ use crate::geometry::{Copper, P, Shape};
 use eda_model::{Id, ProjectState, schematic::Aperture};
 use std::collections::HashMap;
 
+/// Resolve local pad faces after board-side placement. A missing map entry
+/// means deliberately closed, while a missing value means inherit.
+pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<Id, Option<i64>> {
+    let parents: HashMap<_, _> = state
+        .pcb
+        .components
+        .iter()
+        .map(|c| (c.id, c.bottom))
+        .collect();
+    state
+        .pcb
+        .pads
+        .iter()
+        .filter_map(|p| {
+            let i = usize::from(
+                (layer == 2) ^ parents.get(&p.component_id).copied().unwrap_or_default(),
+            );
+            let value = match (&p.faces, paste) {
+                (Some(f), true) if f.no_paste => return None,
+                (Some(f), false) if f.tented[i] => return None,
+                (Some(f), false) => f.solder[i],
+                (_, true) => p.paste_expansion,
+                _ => p.mask_expansion,
+            };
+            Some((p.id, value))
+        })
+        .collect()
+}
 /// The fabrication and inspection views use the same aperture geometry.
 pub fn openings(
     state: &ProjectState,
@@ -10,11 +38,9 @@ pub fn openings(
     expansion: i64,
 ) -> Vec<Copper> {
     let side = usize::from(layer == 2);
-    let lands: HashMap<_, _> = state
-        .pcb
-        .pads
-        .iter()
-        .map(|p| (p.id, p.mask_expansion.unwrap_or(expansion)))
+    let lands: HashMap<_, _> = margins(state, layer, false)
+        .into_iter()
+        .map(|(id, n)| (id, n.unwrap_or(expansion)))
         .chain(
             state
                 .pcb
@@ -101,12 +127,13 @@ pub fn variant_paste_openings(
                 .map(|c| c.id)
         })
         .collect();
+    let margins = margins(state, layer, true);
     let pads: HashMap<_, _> = state
         .pcb
         .pads
         .iter()
         .filter(|p| !omitted.contains(&p.component_id))
-        .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion)))
+        .filter_map(|p| Some((p.id, margins.get(&p.id)?.unwrap_or(expansion))))
         .chain(
             state
                 .pcb

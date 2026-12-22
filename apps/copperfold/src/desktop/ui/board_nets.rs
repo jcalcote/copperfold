@@ -16,9 +16,25 @@ impl DesktopApp {
     pub(super) fn board_nets_panel(&mut self, ui: &mut egui::Ui) {
         self.timing_button(ui);
         self.signal_button(ui, signal_tools::Page::Pairs, "Differential Pairs Editor…");
+        if ui.button("Clear").clicked() {
+            self.clear_filter();
+        }
         let Some(state) = &self.state else {
             return;
         };
+        let class = &mut self.pcb_ui.net_class;
+        egui::ComboBox::from_label("Net Class")
+            .selected_text(if class.is_empty() {
+                "All"
+            } else {
+                class.as_str()
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(class, String::new(), "All");
+                for c in &state.pcb.board.routing.classes {
+                    ui.selectable_value(class, c.name.clone(), &c.name);
+                }
+            });
         ui.strong("Nets");
         ui.add(egui::TextEdit::singleline(&mut self.board_net_search).hint_text("Filter nets"));
         if ui
@@ -29,6 +45,17 @@ impl DesktopApp {
         }
         let query = self.board_net_search.trim().to_lowercase();
         for net in &state.pcb.nets {
+            if !class.is_empty()
+                && !state
+                    .pcb
+                    .board
+                    .routing
+                    .classes
+                    .iter()
+                    .any(|c| c.name == *class && c.nets.contains(&net.id))
+            {
+                continue;
+            }
             if !net.name.to_lowercase().contains(&query) {
                 continue;
             }
@@ -101,6 +128,28 @@ impl DesktopApp {
                 self.reveal(PanelTab::Properties);
                 return;
             }
+            for (label, display) in [
+                ("Zoom", query_panel::Display::Normal),
+                ("Mask", query_panel::Display::Mask),
+            ] {
+                if ui.button(label).clicked() {
+                    let ids =
+                        eda_engine::queries::net_objects(&state.pcb, &HashSet::from([net.id]));
+                    self.apply_results(
+                        ids,
+                        query_panel::Options {
+                            zoom: true,
+                            select: false,
+                            clear: true,
+                            display,
+                            selected: false,
+                        },
+                        None,
+                        None,
+                    );
+                    return;
+                }
+            }
             if !vias.is_empty() {
                 ui.collapsing("Vias on net", |ui| {
                     for via in &vias {
@@ -120,6 +169,9 @@ impl DesktopApp {
                 });
             }
             ui.strong("Nodes on net");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.pcb_ui.terminal).hint_text("Filter terminals"),
+            );
             let mut nodes: Vec<_> = state
                 .pcb
                 .pads
@@ -136,6 +188,12 @@ impl DesktopApp {
                 .collect();
             nodes.sort();
             for (name, id) in nodes {
+                if !name
+                    .to_lowercase()
+                    .contains(&self.pcb_ui.terminal.to_lowercase())
+                {
+                    continue;
+                }
                 if ui
                     .selectable_label(self.selection.contains(id), name)
                     .clicked()

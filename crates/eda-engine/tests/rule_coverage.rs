@@ -315,6 +315,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 });
             } else {
                 s.pcb.pads.push(eda_model::pcb::PcbPad {
+                    faces: None,
                     id,
                     component_id: component,
                     footprint_pad_id: pad.id,

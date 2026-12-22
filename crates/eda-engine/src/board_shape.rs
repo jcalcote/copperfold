@@ -110,13 +110,55 @@ mod polygon_tests {
     }
 }
 
+/// Classify the complete path, including spans between vertices. Touches are
+/// ambiguous (e.g. a trace straddling a cut) and fail closed.
+fn contained(path: &[Point], closed: bool, width: i64, polygon: &[P]) -> Result<bool, EngineError> {
+    let invalid = EngineError::InvalidGeometry;
+    let first = *path.first().ok_or(invalid)?;
+    let inside = geometry::inside_polygon(first.into(), polygon);
+    for (&a, &b) in path
+        .iter()
+        .zip(path.iter().cycle().skip(1))
+        .take(if closed {
+            path.len()
+        } else {
+            path.len().saturating_sub(1).max(1)
+        })
+    {
+        if geometry::board_distance(
+            Shape::Capsule(a.into(), b.into(), width as f64 / 2.),
+            polygon,
+        )
+        .1 <= 0.
+        {
+            return Err(EngineError::Signal(
+                "Object touches or crosses the board perimeter".into(),
+            ));
+        }
+    }
+    if closed
+        && !inside
+        && geometry::inside_polygon(
+            polygon[0],
+            &path.iter().copied().map(P::from).collect::<Vec<_>>(),
+        )
+    {
+        return Err(EngineError::InvalidGeometry);
+    }
+    Ok(inside)
+}
+
+use crate::commands::EngineError;
 pub(crate) fn translate_board(
-    pcb: &mut eda_model::Pcb,
+    state: &mut ProjectState,
     offset: Point,
-) -> Result<Vec<eda_model::Id>, crate::commands::EngineError> {
-    use crate::commands::EngineError;
-    let polygon: Vec<_> = pcb.board.outline.iter().copied().map(Into::into).collect();
-    let inside = |p: Point| crate::geometry::inside_polygon(p.into(), &polygon);
+) -> Result<Vec<eda_model::Id>, EngineError> {
+    // Work on a copy until room membership and all additions have succeeded.
+    let mut pcb = state.pcb.clone();
+    let polygon: Vec<_> = pcb.board.outline.iter().copied().map(P::from).collect();
+    if polygon.len() < 3 {
+        return Err(EngineError::InvalidGeometry);
+    }
     let translate = |p: &mut Point| -> Result<(), EngineError> {
         *p = Point::new(
             p.x.checked_add(offset.x)
@@ -126,68 +168,210 @@ pub(crate) fn translate_board(
         );
         Ok(())
     };
+    pcb.board.outline.iter_mut().try_for_each(translate)?;
+    let target: Vec<_> = pcb.board.outline.iter().copied().map(P::from).collect();
+    let member = |path: &[Point], closed, width| -> Result<bool, EngineError> {
+        let yes = contained(path, closed, width, &polygon)?;
+        if !yes && contained(path, closed, width, &target)? {
+            return Err(EngineError::Signal(
+                "Move would enclose staged objects".into(),
+            ));
+        }
+        Ok(yes)
+    };
     let mut changed = vec![pcb.board.id];
-    for item in &mut pcb.board.primitives {
-        for p in &mut item.points {
-            translate(p)?;
-        }
-        changed.push(item.id);
-    }
-    for item in &mut pcb.board.fixed_copper {
-        for p in &mut item.vertices {
-            translate(p)?;
-        }
-        changed.push(item.id);
-    }
-    for fill in &mut pcb.board.graphics {
-        for p in fill.triangles.iter_mut().flatten() {
-            translate(p)?;
-        }
-    }
-    for line in &mut pcb.board.legend {
-        for p in &mut line.vertices {
-            translate(p)?;
+    let mut parts = std::collections::HashMap::new();
+    for c in &mut pcb.components {
+        let fp = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|fp| fp.id == c.footprint_id)
+            .ok_or(EngineError::UnknownId)?;
+        let [a, b] = geometry::placed_footprint_corners(c, geometry::footprint_bounds(fp));
+        let yes = member(&eda_model::pcb::FixedCopper::rectangle(a, b), true, 0)?;
+        parts.insert(c.id, yes);
+        if yes {
+            translate(&mut c.position)?;
+            changed.push(c.id);
         }
     }
-    for z in &mut pcb.board.pours.polygons {
-        for p in z.outline.iter_mut().chain(z.voids.iter_mut().flatten()) {
-            translate(p)?;
+    let mut rooms = std::collections::HashMap::new();
+    for room in &mut pcb.board.placement.rooms {
+        let yes = member(&room.outline, true, 0)?;
+        if room.members.iter().any(|id| parts.get(id) != Some(&yes)) {
+            return Err(EngineError::Signal(format!(
+                "Room {} and members would separate",
+                room.name
+            )));
+        }
+        rooms.insert(room.name.clone(), yes);
+        if yes {
+            room.outline.iter_mut().try_for_each(translate)?;
         }
     }
-    for p in &mut pcb.board.outline {
-        translate(p)?;
-    }
-    for (id, p) in pcb
-        .components
+    for (id, pos, d) in pcb
+        .vias
         .iter_mut()
-        .map(|c| (c.id, &mut c.position))
-        .chain(pcb.vias.iter_mut().map(|v| (v.id, &mut v.position)))
+        .map(|v| (v.id, &mut v.position, v.diameter))
         .chain(
             pcb.board
                 .mounting_holes
                 .iter_mut()
-                .map(|h| (h.id, &mut h.position)),
+                .map(|h| (h.id, &mut h.position, h.diameter)),
         )
     {
-        if inside(*p) {
-            translate(p)?;
+        if member(&[*pos], false, d)? {
+            translate(pos)?;
             changed.push(id);
         }
     }
-    for t in &mut pcb.tracks {
-        if t.vertices.iter().any(|p| inside(*p)) {
-            if !t.vertices.iter().all(|p| inside(*p)) {
-                return Err(EngineError::InvalidGeometry);
+    for item in &mut pcb.board.primitives {
+        use eda_model::primitive::Kind;
+        let (path, closed, width) = if matches!(item.kind, Kind::Pad | Kind::Mask | Kind::Paste) {
+            let p = item.points[0];
+            let (w, h) = (item.width / 2, item.height / 2);
+            (
+                eda_model::pcb::FixedCopper::rectangle(
+                    Point::new(p.x - w, p.y - h),
+                    Point::new(p.x + w, p.y + h),
+                ),
+                true,
+                0,
+            )
+        } else {
+            (
+                item.path(),
+                item.cut() || item.points.len() > 2 && !item.arc(),
+                if item.cut() { 0 } else { item.width },
+            )
+        };
+        if member(&path, closed, width)? {
+            if item.locked && offset != Point::default() {
+                return Err(crate::copper_lock::LOCKED);
             }
-            for p in &mut t.vertices {
-                translate(p)?;
-            }
-            changed.push(t.id);
+            item.points.iter_mut().try_for_each(translate)?;
+            changed.push(item.id);
         }
     }
+    for (id, points, closed, width) in pcb
+        .tracks
+        .iter_mut()
+        .map(|t| (t.id, &mut t.vertices, false, t.width))
+        .chain(
+            pcb.board
+                .fixed_copper
+                .iter_mut()
+                .map(|f| (f.id, &mut f.vertices, true, 0)),
+        )
+        .chain(
+            pcb.board
+                .legend
+                .iter_mut()
+                .map(|l| (l.id, &mut l.vertices, false, l.width)),
+        )
+    {
+        if member(points, closed, width)? {
+            points.iter_mut().try_for_each(translate)?;
+            changed.push(id);
+        }
+    }
+    for fill in &mut pcb.board.graphics {
+        let mut yes = None;
+        for t in &fill.triangles {
+            let this = member(t, true, 0)?;
+            if yes.replace(this).is_some_and(|old| old != this) {
+                return Err(EngineError::InvalidGeometry);
+            }
+        }
+        if yes == Some(true) {
+            fill.triangles
+                .iter_mut()
+                .flatten()
+                .try_for_each(translate)?;
+            changed.push(fill.id);
+        }
+    }
+    for z in &mut pcb.board.pours.polygons {
+        let yes = member(&z.outline, true, 0)?;
+        for ring in &z.voids {
+            if member(ring, true, 0)? != yes {
+                return Err(EngineError::InvalidGeometry);
+            }
+        }
+        if yes {
+            z.outline
+                .iter_mut()
+                .chain(z.voids.iter_mut().flatten())
+                .try_for_each(translate)?;
+            changed.push(z.id);
+        }
+    }
+    let moved = changed
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+    // Check all plotted land diameters, including the wider annuli on
+    // individual foils. The pad belongs to its footprint even when its
+    // center is outside the package body used in the first pass.
+    let owners = pcb
+        .pads
+        .iter()
+        .map(|p| (p.id, p.component_id))
+        .collect::<std::collections::HashMap<_, _>>();
+    for land in geometry::lands(state) {
+        let owner = owners.get(&land.object_id).unwrap_or(&land.object_id);
+        let inside = moved.contains(owner);
+        let (enclosed, gap) = geometry::board_distance(land.shape, &polygon);
+        if gap <= 0.
+            || inside != enclosed
+            || !inside
+                && (geometry::board_distance(land.shape, &target).1 <= 0.
+                    || geometry::inside_polygon(land.shape.center().into(), &target))
+        {
+            return Err(EngineError::Signal(
+                "A pad or via land crosses the board boundary or would separate from its owner"
+                    .into(),
+            ));
+        }
+    }
+    for group in pcb.board.placement.groups.values() {
+        let mut flags = group.members.iter().map(|id| moved.contains(id)).chain(
+            group
+                .rooms
+                .iter()
+                .filter_map(|name| rooms.get(name).copied()),
+        );
+        if let Some(first) = flags.next()
+            && flags.any(|v| v != first)
+        {
+            return Err(EngineError::Signal(format!(
+                "Move would split group {}",
+                group.name
+            )));
+        }
+    }
+    state.pcb = pcb;
     Ok(changed)
 }
 
+#[test]
+fn board_move_tests_full_span() {
+    let poly = [
+        (0, 0),
+        (10, 0),
+        (10, 10),
+        (6, 10),
+        (6, 5),
+        (4, 5),
+        (4, 10),
+        (0, 10),
+    ]
+    .map(|(x, y)| P::from(Point::new(x, y)));
+    assert!(contained(&[Point::new(2, 8), Point::new(8, 8)], false, 1, &poly).is_err());
+    assert!(contained(&[Point::new(2, 2), Point::new(8, 2)], false, 1, &poly).unwrap());
+    assert!(!contained(&[Point::new(2, 12)], false, 1, &poly).unwrap());
+}
 use crate::geometry::{self, P, Shape};
 use eda_model::{ProjectState, pcb::Board};
 

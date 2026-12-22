@@ -49,6 +49,12 @@ impl DesktopApp {
         id: Id,
         origin: Point,
     ) -> Option<Coordinate> {
+        let reference = if self.tab == Tab::Pcb {
+            self.pcb_ui.origin
+        } else {
+            Point::default()
+        };
+        let origin = Point::new(origin.x - reference.x, origin.y - reference.y);
         let mut apply = None;
         ui.collapsing("Location", |ui| {
             if self
@@ -78,7 +84,14 @@ impl DesktopApp {
                 .add_enabled(changed, egui::Button::new("Apply Location"))
                 .clicked()
             {
-                apply = Some(position);
+                if reference == Point::default() {
+                    apply = Some(position);
+                } else if let Ok(p) = position.to_native()
+                    && let (Some(x), Some(y)) =
+                        (p.x.checked_add(reference.x), p.y.checked_add(reference.y))
+                {
+                    apply = Some(coordinate(Point::new(x, y)));
+                }
             }
         });
         apply

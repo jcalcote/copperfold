@@ -394,6 +394,10 @@ impl DesktopApp {
         self.mechanical.points.clear()
     }
     pub(super) fn mode(&mut self, on: bool) {
+        if self.pcb_ui.outline.planning {
+            self.pcb_ui.outline.planning = false;
+            self.reset_editor_interaction();
+        }
         self.mechanical.active = on;
         if !on {
             self.mechanical.editor = None;
@@ -419,6 +423,17 @@ impl DesktopApp {
         }
         if !self.mechanical.active && self.tool == Tool::Route {
             return false;
+        }
+        if self.tool == Tool::Select
+            && !self.dragging
+            && !self.primitive.placing
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Num1))
+        {
+            self.mode(false);
+            self.pcb_ui.outline.planning = true;
+            self.status =
+                "Board Planning Mode · Design → Edit Board Shape · 2 for 2D Layout".into();
+            return true;
         }
         for (key, on) in [(egui::Key::Num3, true), (egui::Key::Num2, false)] {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {

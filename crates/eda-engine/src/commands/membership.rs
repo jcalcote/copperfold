@@ -673,6 +673,7 @@ impl Command {
             | Self::SetProbeStyle { .. }
             | Self::SetProbeUsage { .. }
             | Self::SetViaTenting { .. }
+            | Self::SetPadFaces { .. }
             | Self::SetPadExpansions { .. }
             | Self::SetDesignatorStroke { .. }
             | Self::SetDesignatorStyle { .. }

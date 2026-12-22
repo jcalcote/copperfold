@@ -169,6 +169,9 @@ pub fn drag_component(
         .iter()
         .position(|c| c.id == component_id)
         .ok_or(EngineError::UnknownId)?;
+    if state.pcb.board.placement.locked.contains(&component_id) {
+        return Err(EngineError::ComponentDragBlocked("Component is locked"));
+    }
     let old = state.pcb.components[idx].position;
     if position == old {
         return Ok(Vec::new());
@@ -240,6 +243,11 @@ pub fn drag_component(
             let start = attached(first, &t.vertices[1])?;
             let end = attached(last, &t.vertices[t.vertices.len() - 2])?;
             if start.is_some() || end.is_some() {
+                if t.locked {
+                    return Err(EngineError::ComponentDragBlocked(
+                        "Connected track is locked",
+                    ));
+                }
                 routes.push((i, candidates(t, start, end, delta)?));
             }
         }

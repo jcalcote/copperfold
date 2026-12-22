@@ -5,6 +5,7 @@ use fixed::dimension;
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) placing: bool,
+    unplated: bool,
     draft: Option<Primitive>,
     original: Option<Primitive>,
     drag: Option<(Point, bool, Option<usize>)>,
@@ -554,7 +555,25 @@ impl DesktopApp {
             self.primitive = Editor::default();
             return false;
         }
-        fields(ui, s, o);
+        if self.primitive.placing && o.kind == Kind::Pad {
+            if o.face == Face::Multi && !o.rectangular {
+                let mut plated = !self.primitive.unplated;
+                if ui.checkbox(&mut plated, "Plated").changed() {
+                    self.primitive.unplated = !plated;
+                }
+            } else {
+                self.primitive.unplated = false;
+            }
+        }
+        if self.primitive.unplated {
+            ui.strong("Multi-Layer · Round · Nonplated");
+            ui.label("Mounting hole only · no copper or pin");
+            length(ui, "Hole Size", &mut o.drill);
+            ui.checkbox(&mut o.tented[0], "Tent top");
+            ui.checkbox(&mut o.tented[1], "Tent bottom");
+        } else {
+            fields(ui, s, o);
+        }
         if o.aperture() {
             let side = usize::from(o.face == Face::Bottom);
             if o.kind == Kind::Mask {
@@ -717,6 +736,26 @@ impl DesktopApp {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                 let mut item = self.primitive.draft.clone().unwrap();
                 item.points.push(at);
+                if self.primitive.unplated {
+                    p.circle_stroke(
+                        v.screen(at),
+                        item.drill as f32 * v.camera.scale / NATIVE_PER_MM / 2.,
+                        Stroke::new(2., Color32::LIGHT_BLUE),
+                    );
+                    if r.clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !ui.ctx().text_edit_focused()
+                    {
+                        self.execute(Command::SetMountingHole {
+                            hole_id: None,
+                            position: coordinate(at),
+                            diameter: selection::width_mm(item.drill),
+                            unit: Unit::Millimeter,
+                            mask_open: Some(item.tented.map(|x| !x)),
+                        });
+                    }
+                    return true;
+                }
                 preview(p, v, &item);
                 if r.clicked()
                     || ui.input(|i| i.key_pressed(egui::Key::Enter))
