@@ -138,9 +138,22 @@ pub enum LoopRemoval {
     WithVias,
 }
 
+pub mod interactive;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    InteractiveDrag {
+        edit: Box<Command>,
+        options: interactive::Drag,
+    },
+    ReviseRouting {
+        ids: Vec<Id>,
+        vias: bool,
+        effort: Option<u8>,
+    },
+    RouteStep {
+        step: Box<interactive::Step>,
+    },
     Hierarchy {
         edit: Box<crate::hierarchy::Edit>,
     },
@@ -1964,6 +1977,7 @@ pub fn edit_routed_copper(
     command: &Command,
 ) -> Result<Vec<Id>, EngineError> {
     match command {
+        Command::InteractiveDrag { edit, options } => options.apply(state, edit),
         Command::DeformRouteCorner {
             track_id,
             vertex_index,
@@ -2013,29 +2027,17 @@ pub fn edit_routed_copper(
             push_first,
         } => {
             if let Some(grab) = hug_at {
-                if *push_first && *push_obstacles {
-                    let mut trial = state.clone();
-                    if let Ok(changed) = crate::route_nodes::slide_tracks_with_miter(
-                        &mut trial,
-                        *track_id,
-                        *segment_index,
-                        offset.to_native()?,
-                        true,
-                        *zero_miter,
-                        *push_vias,
-                    ) {
-                        *state = trial;
-                        return Ok(changed);
-                    }
-                }
                 crate::hug::slide(
                     state,
                     *track_id,
                     *segment_index,
                     offset.to_native()?,
                     grab.to_native()?,
-                    *zero_miter,
-                    *push_vias,
+                    crate::hug::SlideOptions {
+                        zero: *zero_miter,
+                        push_vias: *push_vias,
+                        push_first: *push_first && *push_obstacles,
+                    },
                 )
             } else {
                 crate::route_nodes::slide_tracks_with_miter(
@@ -2725,6 +2727,7 @@ pub fn preview_route_copper(
     command: Command,
 ) -> Result<(crate::shove::Displaced, Vec<Track>), EngineError> {
     let cleanup = match &command {
+        Command::RouteStep { step } => step.loop_removal,
         Command::CommitRoute { loop_removal, .. }
         | Command::CommitRouteWithVias { loop_removal, .. } => *loop_removal,
         _ => return Err(EngineError::InvalidGeometry),
@@ -2737,7 +2740,7 @@ pub fn preview_route_copper(
         .tracks
         .iter()
         .position(|t| Some(&t.id) == ids.first())
-        .ok_or(EngineError::InvalidGeometry)?;
+        .unwrap_or(trial.pcb.tracks.len());
     let mut new = trial.pcb.tracks.split_off(first);
     // Display-only paths for exact circular primitives, with the same chord
     // tolerance as the board renderer. The transaction stores actual arcs.
@@ -2747,7 +2750,7 @@ pub fn preview_route_copper(
         .primitives
         .iter()
         .skip(state.pcb.board.primitives.len())
-        .filter(|o| o.arc())
+        .filter(|o| o.stroke())
     {
         let layer = trial
             .pcb
@@ -2758,7 +2761,7 @@ pub fn preview_route_copper(
             .ok_or(EngineError::InvalidGeometry)?;
         new.push(Track {
             id: arc.id,
-            net_id: arc.net_id.ok_or(EngineError::UnknownId)?,
+            net_id: arc.net_id.unwrap_or_default(),
             width: arc.width,
             layer,
             vertices: arc.path(),
@@ -2777,7 +2780,9 @@ pub fn preview_route_copper(
 pub fn legal_route_completion(state: &ProjectState, command: &Command) -> bool {
     if !matches!(
         command,
-        Command::CommitRoute { .. } | Command::CommitRouteWithVias { .. }
+        Command::RouteStep { .. }
+            | Command::CommitRoute { .. }
+            | Command::CommitRouteWithVias { .. }
     ) {
         return false;
     }
@@ -3337,6 +3342,7 @@ fn apply_with_binding(
             if drill <= 0 || diameter <= drill {
                 return Err(EngineError::InvalidGeometry);
             }
+            let before = state.clone();
             let via = state
                 .pcb
                 .vias
@@ -3348,10 +3354,22 @@ fn apply_with_binding(
             }
             via.diameter = diameter;
             via.drill = drill;
+            crate::checks::via::guard_resize(&before, state, &[via_id])?;
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
         }
         Command::EditPrimitive { object_id, item } => {
+            let before = item
+                .as_ref()
+                .filter(|p| {
+                    state.pcb.vias.iter().any(|v| {
+                        Some(v.id) == object_id && (p.width, p.drill) != (v.diameter, v.drill)
+                    })
+                })
+                .map(|_| state.clone());
             let id = crate::primitive::edit(state, object_id, item)?;
+            if let Some(old) = before {
+                crate::checks::via::guard_resize(&old, state, &[id])?;
+            }
             Ok((vec![id], vec![state.pcb.id], vec![]))
         }
         Command::SetFixedCopper {
@@ -4055,6 +4073,7 @@ fn apply_with_binding(
             if wanted.is_empty() || wanted.len() != via_ids.len() {
                 return Err(EngineError::InvalidGeometry);
             }
+            let before = state.clone();
             let mut count = 0;
             for via in state.pcb.vias.iter_mut().filter(|v| wanted.contains(&v.id)) {
                 if drill <= 0 || drill >= via.diameter {
@@ -4066,6 +4085,7 @@ fn apply_with_binding(
             if count != wanted.len() {
                 return Err(EngineError::UnknownId);
             }
+            crate::checks::via::guard_resize(&before, state, &via_ids)?;
             Ok((via_ids, vec![state.pcb.id], vec![]))
         }
         Command::UnrouteConnection {
@@ -5810,6 +5830,7 @@ fn apply_with_binding(
         Command::DeformRouteCorner { .. }
         | Command::DragRouteJunction { .. }
         | Command::DragVia { .. }
+        | Command::InteractiveDrag { .. }
         | Command::SlideTrackSegment { .. } => {
             let ids = edit_routed_copper(state, &command)?;
             Ok((ids, vec![state.pcb.id], vec![]))
@@ -5837,6 +5858,16 @@ fn apply_with_binding(
             vec![state.pcb.id],
             vec![],
         )),
+        Command::ReviseRouting { ids, vias, effort } => {
+            let changed = interactive::revise(state, &ids, vias, effort)?;
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.pcb.id]
+            };
+            Ok((changed, docs, vec![]))
+        }
+        Command::RouteStep { step } => step.commit(state),
         Command::GlossTracks => Ok((crate::gloss::board(state), vec![state.pcb.id], vec![])),
         Command::CommitRoute {
             push_obstacles,

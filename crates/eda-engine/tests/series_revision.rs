@@ -575,3 +575,19 @@ fn component_unroute_includes_the_last_bend_into_a_pad_without_following_other_a
         assert!(!plan.intervals.iter().any(|e| e.track == t.id));
     }
 }
+
+#[test]
+fn unroute_includes_diagonal_approach_and_rejects_foreign_pad_seed() {
+    let mut s = routed();
+    let id = s.pcb.tracks[0].id;
+    let p = point(3., 12.);
+    s.pcb.tracks[0].vertices = vec![p, point(3.5, 12.5), point(7.5, 12.5), point(8., 12.)];
+    let plan = unroute::connection(&s, id, point(5., 12.5), Layer::TopCopper).unwrap();
+    assert_eq!(plan.intervals.len(), 3);
+    let pad = eda_engine::geometry::lands(&s)
+        .into_iter()
+        .find(|l| l.shape.center() == p)
+        .unwrap();
+    s.pcb.tracks[0].net_id = Id::new_v4();
+    assert!(unroute::connection(&s, pad.object_id, p, Layer::TopCopper).is_none());
+}

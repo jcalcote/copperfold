@@ -140,6 +140,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-10-board.md) and [review](../verification/retro-10-board.md). Baseline b86cf51. Design approved at 31ea5b74 after D1–9 on 72a9c2c8. IR1–7 closed through 1167c694. Combined gates passed. Reconcile unobserved paths at R15. DC-076–084 remain open. Next R11.
 
+## R11 · Route and revise two-layer copper
+
+[Contract](../specs/retro-11-routing.md) and [review](../verification/retro-11-routing.md). Baseline 91b3348. Design approved at 2b017c10 after B1–2 and D3–6 on 4521a5b1. IR1–5 and A1–2 closed through 3bb95e3c. Combined gates passed. Reconcile unobserved paths at R15. DC-085–094 remain open. Next R12.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

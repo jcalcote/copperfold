@@ -596,3 +596,73 @@ fn push_first_uses_grab_to_bend_around_fixed_land() {
     assert!(s.pcb.tracks[0].vertices.len() > 4);
     assert!(checks::drc(&s).is_empty());
 }
+#[test]
+fn regrab_tag_grid_rail_crosses_baseline_then_returns_exactly() {
+    for push in [true, false] {
+        let x = 9_300_000;
+        let mut s = catalog();
+        let original = s.pcb.tracks[0].clone();
+        for (grab, delta) in [(9_842_500, -7), (x, 8), (x, -1)] {
+            let rail = &s.pcb.tracks[0];
+            let i = rail
+                .vertices
+                .windows(2)
+                .position(|e| e[0].y == e[1].y && (e[0].x..=e[1].x).contains(&grab))
+                .unwrap();
+            let mut cmd = slide(
+                rail,
+                i,
+                Point::new(grab, rail.vertices[i].y),
+                Point::new(0, 196_850 * delta),
+            );
+            if let Command::SlideTrackSegment { push_first, .. } = &mut cmd {
+                *push_first = push;
+            }
+            edit_routed_copper(&mut s, &cmd).unwrap();
+            if delta == 8 {
+                assert_eq!(s.pcb.tracks[0].vertices.len(), 4);
+            }
+        }
+        assert_eq!(s.pcb.tracks[0], original);
+        assert!(checks::drc(&s).is_empty());
+    }
+}
+
+#[test]
+fn midpoint_never_retraces_after_crossing_half_span() {
+    let mut state = eda_engine::fixture::empty_project("Midpoint");
+    let mut track = catalog().pcb.tracks[0].clone();
+    for (x, y) in [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ] {
+        let p = |k| Point::new(9_000_000 + x * k, 5_500_000 + y * k);
+        track.vertices = vec![p(-1_000_000), p(1_000_000)];
+        for d in [-1_200_000, 1_200_000] {
+            state.pcb.tracks = vec![track.clone()];
+            let cmd = Command::InteractiveDrag {
+                edit: Box::new(slide(&track, 0, p(0), Point::new(-y * d, x * d))),
+                options: eda_engine::commands::interactive::Drag {
+                    middle: true,
+                    ..Default::default()
+                },
+            };
+            if edit_routed_copper(&mut state, &cmd).is_ok() {
+                assert!(
+                    !state.pcb.tracks[0]
+                        .vertices
+                        .windows(3)
+                        .any(|p| eda_model::primitive::retraces(p[0], p[1], p[2]))
+                );
+            } else {
+                assert_eq!(state.pcb.tracks[0], track);
+            }
+        }
+    }
+}

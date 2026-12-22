@@ -10,7 +10,7 @@ pub(super) struct RouteTarget {
     connection: Option<Connection>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum WidthMode {
     Minimum,
     Preferred,
@@ -166,7 +166,20 @@ impl DesktopApp {
         self.layer = target.layer;
         self.net = Some(target.net);
         self.selection.replace(None);
-        self.route_line = target.connection;
+        self.gesture.revision = self.revision;
+        self.route_line = target.connection.or_else(|| {
+            let start = target.position;
+            let net = target.net;
+            let end = completion_target(
+                self.state.as_ref()?,
+                net,
+                start,
+                target.layer,
+                target.layer,
+                start,
+            )?;
+            Some(Connection { net, start, end })
+        });
         self.set_width_mode(self.width_mode);
         if self.pickup_width
             && let Some(track) = self
@@ -190,7 +203,11 @@ impl DesktopApp {
     }
 
     pub(super) fn change_connection(&mut self, swap: bool) {
-        if self.path.len() != 1 || !self.route_legs.is_empty() {
+        if self.path.len() != 1
+            || !self.gesture.clicks.is_empty()
+            || self.gesture.transition.is_some()
+            || self.gesture.following
+        {
             self.status = "Choose a connection before placing the first segment".into();
             return;
         }
@@ -225,6 +242,10 @@ impl DesktopApp {
         self.layer = anchor.layer;
         self.path[0] = anchor.position;
         self.route_line = Some(line);
+        if swap {
+            self.focused = Some((Tab::Pcb, anchor.position))
+        }
+        self.set_width_mode(self.width_mode);
         self.status = if swap {
             "Routing from the other end"
         } else {
@@ -334,7 +355,6 @@ fn completion_target(
 
 impl DesktopApp {
     pub(super) fn set_width_mode(&mut self, mode: WidthMode) {
-        let previous = self.width.clone();
         self.picked_width = false;
         self.width_mode = mode;
         if mode == WidthMode::User {
@@ -364,7 +384,7 @@ impl DesktopApp {
             };
             self.width = selection::width_mm(width);
         }
-        self.freeze_width(previous);
+
         self.status = format!("{} · {} mm", mode.label(), self.width);
     }
 
@@ -373,13 +393,11 @@ impl DesktopApp {
         else {
             return;
         };
-        let (start, first) = match self.route_legs.first() {
-            Some(leg) => (
-                leg.vertices[0].to_native().expect("native route anchor"),
-                leg.layer,
-            ),
-            None => (self.path[0], self.layer),
-        };
+        let (start, first) = (self.path[0], self.layer);
+        if self.gesture.transition.is_some() || self.gesture.following {
+            self.status = "Finish the pending transition or contour first".into();
+            return;
+        }
         let goal = self
             .route_line
             .filter(|line| line.net == net && line.start == start)
@@ -399,6 +417,7 @@ impl DesktopApp {
             };
             if eda_engine::commands::legal_route_completion(state, &cmd) {
                 if self.execute_result(cmd) {
+                    self.save_sources();
                     self.clear_draft();
                     self.status = "Connection completed".into();
                 }
@@ -418,7 +437,7 @@ impl DesktopApp {
         pointer: Pos2,
     ) -> Option<RouteTarget> {
         let starting = self.path.is_empty();
-        if !starting && !self.snap_to_copper {
+        if self.tool == Tool::Route && !self.snap_to_copper {
             return None;
         }
         let layers: Vec<_> = state
@@ -427,10 +446,12 @@ impl DesktopApp {
             .layers()
             .into_iter()
             .filter(|&l| {
-                state.pcb.board.signal(l) && self.pick_layer(l) && (starting || l == self.layer)
+                state.pcb.board.signal(l)
+                    && self.pick_layer(l)
+                    && ((starting && !self.snap_current) || l == self.layer)
             })
             .collect();
-        let eligible_net = |net| starting || !self.routing_mode.walks() || Some(net) == self.net;
+        let eligible_net = |net| starting || Some(net) == self.net;
         let mut nearest = None;
         let mut consider = |target: RouteTarget, gap: f32| {
             let inactive = target.layer != self.layer;
@@ -459,7 +480,13 @@ impl DesktopApp {
             };
             let position = shape.shape.center();
             let gap = view.screen(position).distance_sq(pointer);
-            if gap > 12.0_f32.powi(2) {
+            if (self.tool == Tool::Route && !self.snap_pads)
+                || (gap > 12.0_f32.powi(2)
+                    && eda_engine::geometry::separation(
+                        eda_engine::geometry::Shape::Circle(view.native(pointer, 0.).into(), 0.),
+                        shape.shape,
+                    ) > 0.)
+            {
                 continue;
             }
             for &layer in &layers {
@@ -485,7 +512,7 @@ impl DesktopApp {
             .pcb
             .tracks
             .iter()
-            .filter(|t| eligible_net(t.net_id))
+            .filter(|t| (self.tool != Tool::Route || self.snap_tracks) && eligible_net(t.net_id))
             .filter(|t| layers.contains(&t.layer))
             .flat_map(|t| {
                 t.vertices.windows(2).filter_map(move |edge| {

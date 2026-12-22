@@ -43,6 +43,18 @@ pub(crate) fn edit(
     let id = object_id.unwrap_or_else(Id::new_v4);
     if let Some(p) = &mut item {
         p.id = id;
+        p.joined_from = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|old| {
+                old.id == id
+                    && old.face == p.face
+                    && old.points.first() == p.points.first()
+                    && p.net_id.is_none()
+            })
+            .and_then(|old| old.joined_from);
         if !p.valid()
             || p.net_id
                 .is_some_and(|n| !s.pcb.nets.iter().any(|net| net.id == n))

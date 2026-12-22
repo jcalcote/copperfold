@@ -839,6 +839,26 @@ mod antennas;
 mod board_rules;
 mod surface;
 
+pub(crate) fn line_joints(state: &ProjectState) -> HashSet<(Id, Id)> {
+    let lines: HashMap<_, _> = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .map(|p| (p.id, p))
+        .collect();
+    let mut joints = HashSet::new();
+    for line in lines.values() {
+        if let Some(previous) = line.joined_from.and_then(|id| lines.get(&id))
+            && line.joined_to(previous)
+        {
+            joints.insert((line.id, previous.id));
+            joints.insert((previous.id, line.id));
+        }
+    }
+    joints
+}
+
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
     if let Err(e) = state.manifest.require(&[eda_model::DocumentKind::Pcb]) {
         return vec![finding("MISSING_DOCUMENT", state.manifest.id, vec![], e)];
@@ -1449,6 +1469,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    let joints = line_joints(state);
     // Avoid executing component and class scope predicates on every distant copper pair.
     let routing = &state.pcb.board.routing;
     let fab_gap = routing
@@ -1458,6 +1479,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         for b in shapes.iter().skip(i + 1) {
             if a.layers & b.layers == 0
                 || a.object_id == b.object_id
+                || (a.net_id.is_none()
+                    && b.net_id.is_none()
+                    && joints.contains(&(a.object_id, b.object_id)))
                 || (a.net_id.is_some() && a.net_id == b.net_id)
             {
                 continue;

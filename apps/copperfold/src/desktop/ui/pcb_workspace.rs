@@ -233,10 +233,11 @@ impl DesktopApp {
             self.pcb_ui.mode = LayerMode::Normal;
         }
         self.set_fixed_layer(layer);
-        if self.layer == layer {
-            return;
-        }
-        if self.path.is_empty() {
+        if self.path.is_empty() || self.layer == layer {
+            if self.gesture.transition.take().is_some() {
+                self.gesture.mask = 0;
+                self.status = "Via canceled".into();
+            }
             self.layer = layer;
         } else {
             self.switch_route_layer(layer);
@@ -391,6 +392,9 @@ impl DesktopApp {
     }
 
     pub(super) fn pcb_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if self.routing_keys(ui) {
+            return;
+        }
         let key = |mods, k| ui.input_mut(|i| i.consume_key(mods, k));
         if key(egui::Modifiers::NONE, egui::Key::Q) {
             if let Some(&(a, b)) = self
@@ -475,8 +479,12 @@ impl DesktopApp {
             self.pcb_ui.layer_list = true;
         } else if key(egui::Modifiers::NONE, egui::Key::L) {
             if self.tool == Tool::Route && !self.path.is_empty() {
-                if self.path.len() == 1 && self.route_legs.is_empty() {
+                if self.path.len() == 1 && self.gesture.clicks.is_empty() {
                     self.activate_layer(self.next_layer());
+                    if self.gesture.transition.take().is_some() {
+                        self.status =
+                            "L requires a spanning pad or via · use Ctrl+L to add a via".into()
+                    }
                 } else {
                     self.status = "Use Ctrl+L or numpad * to change layers with a via".into();
                 }

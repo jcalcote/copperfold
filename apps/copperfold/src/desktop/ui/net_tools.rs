@@ -16,6 +16,67 @@ pub(super) struct Pending {
     total: usize,
 }
 impl DesktopApp {
+    // Pick within each foil first. An inactive pad must not hide the
+    // active track, even where their projected centers coincide.
+    fn removal_hit(
+        &self,
+        s: &ProjectState,
+        v: &View,
+        at: Pos2,
+    ) -> Result<Option<(Id, Id, Point)>, ()> {
+        use eda_engine::geometry::{Shape, separation};
+        let pointer = v.native(at, 0.);
+        let shapes = eda_engine::geometry::copper(s);
+        for side in std::iter::once(self.layer)
+            .chain(s.pcb.board.layers())
+            .filter(|&l| self.pick_layer(l))
+        {
+            let mut hits = Vec::new();
+            for shape in shapes.iter().filter(|p| p.layers & side.bit() != 0) {
+                let gap = separation(shape.shape, Shape::Circle(pointer.into(), 0.)) as f32
+                    * v.camera.scale
+                    / NATIVE_PER_MM;
+                if gap > 4. {
+                    continue;
+                }
+                let id = shape.object_id;
+                let Some(net) = shape.net_id else { continue };
+                let land = s.pcb.terminal_pad_ids().any(|p| p == id)
+                    || s.pcb.vias.iter().any(|v| v.id == id);
+                let pos = if land {
+                    shape.shape.center()
+                } else if s.pcb.tracks.iter().any(|t| t.id == id)
+                    || self.tool == Tool::Unroute
+                        && s.pcb
+                            .board
+                            .primitives
+                            .iter()
+                            .any(|o| o.id == id && o.routed)
+                {
+                    pointer
+                } else {
+                    continue;
+                };
+                hits.push((gap, !land, id, net, pos));
+            }
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            if let Some(&(gap, track, id, net, pos)) = hits.first() {
+                if !self.allows(id)
+                    || hits.iter().any(|&(d, line, other, n, _)| {
+                        d == gap
+                            && id != other
+                            && (net != n
+                                || (self.tool == Tool::UnrouteConnection && (track || !line)))
+                    })
+                {
+                    return Err(());
+                }
+                return Ok(Some((id, net, pos)));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn clean_tracks(&mut self, net_id: Option<Id>) {
         let Some(s) = &self.state else { return };
         let plan = duplicates(&s.pcb, net_id);
@@ -170,6 +231,11 @@ impl DesktopApp {
                 "{} of {} routing objects are locked.",
                 request.locked, request.total
             ));
+            ui.label(format!(
+                "Keep Locked changes {} unlocked objects and preserves {} locked objects.",
+                request.total - request.locked,
+                request.locked
+            ));
             ui.label("Include locked copper in this operation?");
             ui.horizontal(|ui| {
                 if ui.button("Cancel").clicked() {
@@ -231,17 +297,19 @@ impl DesktopApp {
                 name,
             )
         } else {
-            let Some(hit) = self
-                .route_target(s, v, at)
-                .filter(|hit| self.allows(hit.object))
-            else {
-                return;
+            let (id, _, position) = match self.removal_hit(s, v, at) {
+                Ok(Some(hit)) => hit,
+                Ok(None) => return,
+                Err(()) => {
+                    connection_hint(p, r.rect, at, "Ambiguous or filtered copper · pick an arm");
+                    return;
+                }
             };
             (
-                eda_engine::unroute::connection(s, hit.object, hit.position, self.layer),
+                eda_engine::unroute::connection(s, id, position, self.layer),
                 Command::UnrouteConnection {
-                    object_id: hit.object,
-                    position: coordinate(hit.position),
+                    object_id: id,
+                    position: coordinate(position),
                     layer: self.layer,
                     include_locked: Some(false),
                 },
@@ -290,18 +358,27 @@ impl DesktopApp {
         let Some(at) = r.hover_pos() else { return };
         r.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         let accept = r.clicked() || r.ctx.input(|i| i.key_pressed(egui::Key::Enter));
-        let Some(hit) = self
-            .route_target(s, v, at)
-            .filter(|hit| self.allows(hit.object))
-        else {
-            if accept {
-                self.net_name_query = Some(String::new());
+        let (_, net, position) = match self.removal_hit(s, v, at) {
+            Ok(Some(hit)) => hit,
+            Ok(None) => {
+                if accept {
+                    self.net_name_query = Some(String::new())
+                }
+                return;
             }
-            return;
+            Err(()) => {
+                connection_hint(
+                    p,
+                    r.rect,
+                    at,
+                    "Ambiguous or filtered copper · pick a clear point",
+                );
+                return;
+            }
         };
-        let net = Some(hit.net);
+        let net = Some(net);
         let label = name(s, net);
-        p.circle_stroke(v.screen(hit.position), 9., Stroke::new(2., Color32::YELLOW));
+        p.circle_stroke(v.screen(position), 9., Stroke::new(2., Color32::YELLOW));
         let message = if self.tool == Tool::CleanNet {
             let plan = duplicates(&s.pcb, net);
             for piece in &plan.intervals {
@@ -316,6 +393,27 @@ impl DesktopApp {
             format!("Clean {label} · stacked segments {}", plan.intervals.len())
         } else {
             let result = routing(&s.pcb, net, true);
+            for track in s.pcb.tracks.iter().filter(|t| Some(t.net_id) == net) {
+                p.add(egui::Shape::line(
+                    track.vertices.iter().map(|&q| v.screen(q)).collect(),
+                    Stroke::new(3., Color32::YELLOW),
+                ));
+            }
+            for arc in s
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|o| o.routed && o.net_id == net)
+            {
+                p.add(egui::Shape::line(
+                    arc.path().into_iter().map(|q| v.screen(q)).collect(),
+                    Stroke::new(3., Color32::YELLOW),
+                ));
+            }
+            for via in s.pcb.vias.iter().filter(|q| Some(q.net_id) == net) {
+                p.circle_stroke(v.screen(via.position), 6., Stroke::new(2., Color32::YELLOW));
+            }
             if accept {
                 self.request_unroute(net);
             }

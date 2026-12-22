@@ -721,6 +721,9 @@ impl Command {
             | Self::DragVia { .. }
             | Self::SlideTrackSegment { .. }
             | Self::CommitRoute { .. }
+            | Self::InteractiveDrag { .. }
+            | Self::ReviseRouting { .. }
+            | Self::RouteStep { .. }
             | Self::CommitRouteWithVias { .. } => &[Pcb],
             Self::CreateVariant { .. }
             | Self::EditVariant { .. }

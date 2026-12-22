@@ -187,11 +187,33 @@ impl DesktopApp {
                 selection::width_mm(width),
                 self.conflict_mode().label(),
                 if self.route_drag.is_some() {
-                    "Slide".to_string()
+                    if self.drag_free {
+                        "Move · connections may break".to_string()
+                    } else if self.middle {
+                        "Break track".to_string()
+                    } else if matches!(self.route_drag, Some((RouteHandle::Corner(..), _))) {
+                        format!(
+                            "Vertex · {} · Space",
+                            ["Deform", "Scale", "Smooth"][self.vertex_action as usize]
+                        )
+                    } else {
+                        format!(
+                            "Slide · {} hugging",
+                            ["45°", "Mixed", "Rounded"][self.hugging as usize]
+                        )
+                    }
                 } else {
                     format!(
                         "{} · {} · {}",
-                        self.corner_style.label(),
+                        if self.gesture.following {
+                            "Follow".to_string()
+                        } else if let Some(target) = self.gesture.transition {
+                            format!("Via to {}", s.pcb.board.title(target))
+                        } else if self.corner_style.curved() {
+                            format!("{} · {:.3} mm", self.corner_style.label(), self.radius_mm)
+                        } else {
+                            self.corner_style.label().to_string()
+                        },
                         self.via_summary(s),
                         self.loop_label()
                     )
@@ -199,6 +221,9 @@ impl DesktopApp {
             )
         } else {
             match self.tool {
+                Tool::Route if !self.path.is_empty() => {
+                    "No Net · single-layer copper · click to place · Esc finishes".into()
+                }
                 Tool::Probe => {
                     "Cross Probe · click pin or pad or Enter · Ctrl jumps · Esc finishes".into()
                 }
@@ -279,7 +304,13 @@ impl DesktopApp {
                         ]
                     } else {
                         &[
-                            ("Click", "Place route"),
+                            ("Click / Enter", "Place hatched run"),
+                            ("1", "Toggle look-ahead"),
+                            ("2", "Place via in place"),
+                            ("6 / 8", "Cycle / list via types"),
+                            ("Shift+F", "Follow a straight contour"),
+                            ("Shift+E / Ctrl+E", "Cycle / edit snapping"),
+                            (", / .", "Decrease / increase arc radius"),
                             ("Ctrl+click", "Complete connection"),
                             ("Shift+D", "Toggle loop removal"),
                             ("9", "Swap connection ends"),
@@ -294,8 +325,8 @@ impl DesktopApp {
                             ("Space", "Reverse bend"),
                             ("Shift+Space", "Change corner style"),
                             ("Tab", "Edit routing properties"),
-                            ("Backspace", "Remove last point"),
-                            ("Esc", "Cancel route"),
+                            ("Backspace", "Undo last routing click"),
+                            ("Esc", "Keep placed runs and choose a new start"),
                         ]
                     }
                 } else {

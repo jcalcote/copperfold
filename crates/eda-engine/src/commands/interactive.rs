@@ -1,0 +1,514 @@
+//! One click of the PCB router. Only the new run is solved. Prior clicks are
+//! already in the document and serve as anchors, never as replaceable loops.
+use super::*;
+use eda_model::{
+    Layer,
+    primitive::{Face, Kind, Primitive},
+};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub net: Option<Id>,
+    pub layer: Layer,
+    pub vertices: Vec<Coordinate>,
+    pub width: String,
+    pub radius_um: Option<u32>,
+    pub transition: Option<(Layer, RouteVia, u64)>,
+    pub origin: (Point, Layer),
+    pub prior: Vec<Id>,
+    pub loop_removal: LoopRemoval,
+    pub trim: bool,
+    pub walk: bool,
+    pub push: bool,
+    pub push_vias: bool,
+    pub ignore: bool,
+    pub auto_neck: bool,
+    pub gloss: u8,
+    pub neighbor_gloss: u8,
+}
+
+impl Step {
+    pub(super) fn commit(self, s: &mut ProjectState) -> Result<ApplyEffects, EngineError> {
+        let bad = EngineError::InvalidGeometry;
+        let width = parse_length(&self.width, Unit::Millimeter)
+            .map_err(|_| EngineError::InvalidGeometry)?;
+        let points = self
+            .vertices
+            .iter()
+            .map(Coordinate::to_native)
+            .collect::<Result<Vec<_>, _>>()?;
+        let layer = self.layer;
+        if !s.pcb.board.signal(layer)
+            || width <= 0
+            || points.is_empty()
+            || points.windows(2).any(|p| p[0] == p[1])
+            || (points.len() == 1 && self.transition.is_none())
+        {
+            return Err(bad);
+        }
+        let end = *points.last().unwrap();
+        let mut ids = Vec::new();
+        let Some(net) = self.net else {
+            if self.transition.is_some() || self.radius_um.is_some() {
+                return Err(EngineError::SlideBlocked(
+                    "No Net supports single-layer straight tracks only",
+                ));
+            }
+            let face = match layer {
+                Layer::TopCopper => Face::Top,
+                Layer::BottomCopper => Face::Bottom,
+                Layer::Inner(n) => Face::Inner(n),
+                _ => return Err(bad),
+            };
+            let mut previous = s
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .rev()
+                .find(|p| self.prior.contains(&p.id))
+                .cloned();
+            for pair in points.windows(2) {
+                let line = Primitive {
+                    joined_from: previous.as_ref().map(|p| p.id),
+                    id: Id::new_v4(),
+                    points: pair.to_vec(),
+                    kind: Kind::Line,
+                    width,
+                    face,
+                    ..Default::default()
+                };
+                if !line.valid() || previous.as_ref().is_some_and(|p| !line.joined_to(p)) {
+                    return Err(bad);
+                }
+                previous = Some(line.clone());
+                ids.push(line.id);
+                s.pcb.board.primitives.push(line);
+            }
+            crate::route_nodes::validate(s, s, &ids)?;
+            return Ok((ids, vec![s.pcb.id], vec![]));
+        };
+        if !s.pcb.nets.iter().any(|n| n.id == net) {
+            return Err(EngineError::UnknownId);
+        }
+        let mut removed = Vec::new();
+        if self.loop_removal != LoopRemoval::Off && points.len() > 1 {
+            let mut old = s.clone();
+            let prior: HashSet<_> = self.prior.into_iter().collect();
+            old.pcb.tracks.retain(|t| !prior.contains(&t.id));
+            old.pcb.vias.retain(|v| !prior.contains(&v.id));
+            if let Some(plan) = crate::unroute::replacement(
+                &old,
+                net,
+                self.origin,
+                (end, layer),
+                self.loop_removal,
+                self.trim,
+            ) {
+                removed = plan.apply(s);
+            }
+        }
+        if points.len() > 1 {
+            let id = Id::new_v4();
+            s.pcb.tracks.push(Track {
+                id,
+                net_id: net,
+                layer,
+                width,
+                vertices: points,
+                locked: false,
+            });
+            ids.push(id);
+        }
+        if let Some((target, ref via, layer_mask)) = self.transition {
+            if !s.pcb.board.signal(target) {
+                return Err(bad);
+            }
+            let span = s.pcb.board.expand(layer_mask);
+            if (layer_mask != 3 && s.pcb.board.via_type(layer_mask).is_none())
+                || span & layer.bit() == 0
+                || span & target.bit() == 0
+            {
+                return Err(bad);
+            }
+            let (diameter, drill) = via.dimensions()?;
+            let rules = crate::checks::physical::settings(s, net, s.pcb.board.expand(layer_mask));
+            crate::checks::via::validate(&rules, diameter, drill)?;
+            if crate::geometry::lands(s)
+                .iter()
+                .any(|p| p.shape.center() == end)
+            {
+                return Err(EngineError::SlideBlocked(
+                    "A pad or via already occupies this position",
+                ));
+            }
+            let id = Id::new_v4();
+            s.pcb.vias.push(Via {
+                id,
+                position: end,
+                net_id: net,
+                layer_mask,
+                diameter,
+                drill,
+                tented: s.pcb.board.via_tenting,
+                locked: false,
+                micro: None,
+                testpoints: [false; 4],
+            });
+            ids.push(id);
+        }
+        if self.auto_neck {
+            crate::neck::apply(s, &mut ids)?
+        }
+        let created = ids.len();
+        finish_route(s, &mut ids, self.walk, self.push, self.push_vias)?;
+        for (set, effort) in [
+            (&ids[..created], self.gloss),
+            (&ids[created..], self.neighbor_gloss),
+        ] {
+            if effort != 0 {
+                let before = s.clone();
+                let changed = crate::gloss::effort(s, Some(&set.iter().copied().collect()), effort);
+                if !changed.is_empty() {
+                    crate::route_nodes::validate(&before, s, &changed)?
+                }
+            }
+        }
+        if let Some(radius) = self.radius_um {
+            crate::route_edit::round_route(s, &mut ids, created, radius)?
+        }
+        crate::checks::physical::guard(s, &ids)?;
+        if !self.ignore || self.transition.is_some() {
+            crate::route_nodes::validate(s, s, &ids)?
+        }
+        ids.extend(removed);
+        Ok((ids, vec![s.pcb.id], vec![]))
+    }
+}
+
+pub(super) fn revise(
+    s: &mut ProjectState,
+    ids: &[Id],
+    vias: bool,
+    effort: Option<u8>,
+) -> Result<Vec<Id>, EngineError> {
+    let mut trial = s.clone();
+    let mut changed = Vec::new();
+    if let Some(level) = effort {
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        if s.pcb
+            .tracks
+            .iter()
+            .filter(|t| selected.contains(&t.id))
+            .count()
+            != selected.len()
+        {
+            return Err(EngineError::UnknownId);
+        }
+        if level != 0 {
+            changed = crate::gloss::effort(&mut trial, Some(&selected), level)
+        }
+    } else {
+        for &id in ids {
+            if vias {
+                let via = trial
+                    .pcb
+                    .vias
+                    .iter_mut()
+                    .find(|v| v.id == id)
+                    .ok_or(EngineError::UnknownId)?;
+                if via.locked {
+                    return Err(crate::copper_lock::LOCKED);
+                }
+                let rules = crate::checks::physical::settings(
+                    s,
+                    via.net_id,
+                    s.pcb.board.expand(via.layer_mask),
+                );
+                let (d, h) = crate::checks::via::size(
+                    &rules,
+                    rules
+                        .preferred_track_width
+                        .unwrap_or(rules.default_track_width),
+                    crate::checks::via::SizeMode::Preferred,
+                )?;
+                if (d, h) != (via.diameter, via.drill) {
+                    (via.diameter, via.drill) = (d, h);
+                    changed.push(id)
+                }
+            } else {
+                let (net, layer, width, locked) =
+                    if let Some(t) = trial.pcb.tracks.iter_mut().find(|t| t.id == id) {
+                        (t.net_id, t.layer.bit(), &mut t.width, t.locked)
+                    } else if let Some(o) = trial
+                        .pcb
+                        .board
+                        .primitives
+                        .iter_mut()
+                        .find(|o| o.id == id && o.routed && o.arc())
+                    {
+                        (
+                            o.net_id.ok_or(EngineError::UnknownId)?,
+                            o.layers(),
+                            &mut o.width,
+                            o.locked,
+                        )
+                    } else {
+                        return Err(EngineError::UnknownId);
+                    };
+                if locked {
+                    return Err(crate::copper_lock::LOCKED);
+                }
+                let rules = crate::checks::physical::settings(s, net, layer);
+                let w = rules
+                    .preferred_track_width
+                    .unwrap_or(rules.default_track_width)
+                    .max(rules.default_track_width);
+                if w != *width {
+                    *width = w;
+                    changed.push(id)
+                }
+            }
+        }
+    }
+    if !changed.is_empty() {
+        crate::checks::physical::guard(&trial, &changed)?;
+        crate::route_nodes::validate(s, &trial, &changed)?;
+        *s = trial;
+    }
+    Ok(changed)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drag {
+    pub free: bool,
+    pub ignore: bool,
+    pub walk: bool,
+    pub vertex: u8,
+    pub middle: bool,
+    pub hugging: u8,
+    pub neighbor: u8,
+}
+impl Drag {
+    pub(super) fn apply(self, s: &mut ProjectState, cmd: &Command) -> Result<Vec<Id>, EngineError> {
+        let mut trial = s.clone();
+        let bad = EngineError::InvalidGeometry;
+        let id = match cmd {
+            Command::SlideTrackSegment { track_id, .. }
+            | Command::DragRouteJunction { track_id, .. }
+            | Command::DeformRouteCorner { track_id, .. } => *track_id,
+            Command::DragVia { via_id, .. } => *via_id,
+            _ => return Err(bad),
+        };
+        let ids = if self.free {
+            if let Command::DragVia { position, .. } = cmd {
+                trial
+                    .pcb
+                    .vias
+                    .iter_mut()
+                    .find(|v| v.id == id)
+                    .ok_or(EngineError::UnknownId)?
+                    .position = position.to_native()?;
+            } else {
+                let t = trial
+                    .pcb
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .ok_or(EngineError::UnknownId)?;
+                let delta = match cmd {
+                    Command::SlideTrackSegment { offset, .. }
+                    | Command::DeformRouteCorner { offset, .. } => offset.to_native()?,
+                    Command::DragRouteJunction {
+                        position, origin, ..
+                    } => {
+                        let (p, q) = (position.to_native()?, origin.to_native()?);
+                        Point::new(
+                            p.x.checked_sub(q.x).ok_or(EngineError::InvalidGeometry)?,
+                            p.y.checked_sub(q.y).ok_or(EngineError::InvalidGeometry)?,
+                        )
+                    }
+                    _ => return Err(bad),
+                };
+                for p in &mut t.vertices {
+                    p.x =
+                        p.x.checked_add(delta.x)
+                            .ok_or(EngineError::InvalidGeometry)?;
+                    p.y =
+                        p.y.checked_add(delta.y)
+                            .ok_or(EngineError::InvalidGeometry)?;
+                }
+            }
+            crate::route_nodes::validate(&trial, &trial, &[id])?;
+            vec![id]
+        } else if let Command::DeformRouteCorner {
+            vertex_index,
+            offset,
+            ..
+        } = cmd
+            && self.vertex != 0
+        {
+            let delta = offset.to_native()?;
+            if self.vertex == 1 {
+                let t = trial
+                    .pcb
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .ok_or(EngineError::UnknownId)?;
+                if !crate::route_nodes::is_square_corner(t, *vertex_index) {
+                    return Err(bad);
+                }
+                let p = &mut t.vertices[*vertex_index];
+                *p = Point::new(
+                    p.x.checked_add(delta.x)
+                        .ok_or(EngineError::InvalidGeometry)?,
+                    p.y.checked_add(delta.y)
+                        .ok_or(EngineError::InvalidGeometry)?,
+                );
+                if t.vertices.windows(2).any(|p| p[0] == p[1]) {
+                    return Err(bad);
+                }
+                crate::route_nodes::validate(s, &trial, &[id])?;
+                vec![id]
+            } else {
+                let radius = ((delta.x as f64).hypot(delta.y as f64) * 0.00254).round() as u32;
+                if radius == 0 {
+                    return Ok(vec![]);
+                }
+                crate::route_edit::edit(
+                    &mut trial,
+                    vec![id],
+                    crate::RouteAction::Round,
+                    Some(
+                        vertex_index
+                            .checked_sub(1)
+                            .ok_or(EngineError::InvalidGeometry)?,
+                    ),
+                    Some(radius),
+                )?
+            }
+        } else if self.middle
+            && let Command::SlideTrackSegment {
+                segment_index,
+                offset,
+                ..
+            } = cmd
+        {
+            let t = trial
+                .pcb
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == id)
+                .ok_or(EngineError::UnknownId)?;
+            let (a, b) = t
+                .vertices
+                .windows(2)
+                .nth(*segment_index)
+                .map(|p| (p[0], p[1]))
+                .ok_or(EngineError::InvalidGeometry)?;
+            let delta = offset.to_native()?;
+            if delta == Point::default() {
+                return Ok(vec![]);
+            }
+            let mid = Point::new(
+                a.x.midpoint(b.x)
+                    .checked_add(delta.x)
+                    .ok_or(EngineError::InvalidGeometry)?,
+                a.y.midpoint(b.y)
+                    .checked_add(delta.y)
+                    .ok_or(EngineError::InvalidGeometry)?,
+            );
+            let left = crate::gloss::corners(a, mid).ok_or(EngineError::InvalidGeometry)?[0];
+            let right = crate::gloss::corners(mid, b).ok_or(EngineError::InvalidGeometry)?[1];
+            t.vertices
+                .splice(segment_index + 1..segment_index + 1, [left, mid, right]);
+            t.vertices.dedup();
+            if t.vertices
+                .windows(3)
+                .any(|p| eda_model::primitive::retraces(p[0], p[1], p[2]))
+            {
+                return Err(EngineError::SlideBlocked("Midpoint drag would double back"));
+            }
+            crate::route_nodes::validate(s, &trial, &[id])?;
+            vec![id]
+        } else if self.ignore {
+            // Ignore movable and fixed foreign routing. Preserve same-net
+            // connectivity, mechanical limits, lands, keepouts and drills.
+            let net = s
+                .pcb
+                .tracks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.net_id)
+                .or_else(|| s.pcb.vias.iter().find(|v| v.id == id).map(|v| v.net_id))
+                .ok_or(EngineError::UnknownId)?;
+            let mut isolated = s.clone();
+            isolated.pcb.tracks.retain(|t| t.net_id == net);
+            let ids = edit_routed_copper(&mut isolated, cmd)?;
+            for t in isolated.pcb.tracks {
+                if let Some(old) = trial.pcb.tracks.iter_mut().find(|o| o.id == t.id) {
+                    *old = t
+                }
+            }
+            trial.pcb.vias = isolated.pcb.vias;
+            ids
+        } else {
+            let ids = edit_routed_copper(&mut trial, cmd)?;
+            if self.walk
+                && matches!(cmd, Command::SlideTrackSegment { .. })
+                && ids.iter().any(|&i| i != id)
+            {
+                return Err(EngineError::SlideBlocked(
+                    "Walkaround requires displacing nearby routing",
+                ));
+            }
+            if self.neighbor != 0 {
+                let before = trial.clone();
+                let neighbors = ids.iter().copied().filter(|&i| i != id).collect();
+                let changed = crate::gloss::effort(&mut trial, Some(&neighbors), self.neighbor);
+                if !changed.is_empty() {
+                    crate::route_nodes::validate(&before, &trial, &changed)?
+                }
+            }
+            ids
+        };
+        let mut ids = ids;
+        if !self.free
+            && self.hugging != 0
+            && matches!(cmd, Command::SlideTrackSegment { .. })
+            && ids.contains(&id)
+        {
+            let t = trial
+                .pcb
+                .tracks
+                .iter()
+                .find(|t| t.id == id)
+                .ok_or(EngineError::UnknownId)?;
+            let nearby_curve = trial.pcb.vias.iter().any(|v| {
+                v.net_id != t.net_id
+                    && t.vertices.iter().any(|&p| {
+                        crate::geometry::separation(
+                            crate::geometry::Shape::Circle(p.into(), t.width as f64),
+                            crate::geometry::Shape::Circle(v.position.into(), v.diameter as f64),
+                        ) < 1.
+                    })
+            });
+            if self.hugging == 2 || nearby_curve {
+                ids.extend(crate::route_edit::edit(
+                    &mut trial,
+                    vec![id],
+                    crate::RouteAction::Round,
+                    None,
+                    Some(500),
+                )?);
+                ids.sort_unstable();
+                ids.dedup();
+            }
+        }
+        crate::copper_lock::check(&s.pcb, &trial.pcb)?;
+        *s = trial;
+        Ok(ids)
+    }
+}

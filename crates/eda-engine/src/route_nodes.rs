@@ -180,6 +180,7 @@ pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Re
             }
         }
     }
+    let joints = checks::line_joints(trial);
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
         let (inside, gap) = board_distance(a.shape, &outline);
         let gap = gap.min(crate::board_shape::cut_gap(trial, a.shape));
@@ -197,12 +198,14 @@ pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Re
             return Err(blocked("Fixed copper clearance"));
         }
         if shapes.iter().any(|&b| {
-            crate::geometry::touches_other_net(
-                *a,
-                b,
-                crate::checks::physical::between(&trial.pcb, a, &b, rules.copper_clearance) as f64,
-                rules.drill_copper_clearance as f64,
-            )
+            !joints.contains(&(a.object_id, b.object_id))
+                && crate::geometry::touches_other_net(
+                    *a,
+                    b,
+                    crate::checks::physical::between(&trial.pcb, a, &b, rules.copper_clearance)
+                        as f64,
+                    rules.drill_copper_clearance as f64,
+                )
         }) {
             return Err(blocked("Copper or drill clearance"));
         }
@@ -615,6 +618,7 @@ pub fn duplicate_vias(pcb: &eda_model::Pcb) -> Vec<&eda_model::Via> {
                 v.diameter,
                 v.drill,
                 v.layer_mask,
+                v.micro,
                 v.tented,
                 v.testpoints,
             )) && !v.locked

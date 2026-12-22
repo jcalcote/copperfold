@@ -1,7 +1,7 @@
 //! Interactive routing size choices. A via choice belongs to the next transition.
 use super::*;
 use crate::desktop::surface;
-use eda_engine::{RouteVia, checks::via};
+use eda_engine::checks::via;
 use eda_model::units::parse_length;
 use route_pick::WidthMode;
 
@@ -29,32 +29,17 @@ fn dimensions(
 }
 
 impl DesktopApp {
-    pub(super) fn freeze_route_leg(&mut self, width: String, via: Option<RouteVia>) {
-        let last = *self.path.last().expect("started route");
-        self.route_legs.push(RouteLeg {
-            width: Some(width),
-            via,
-            layer: self.layer,
-            vertices: self.route_vertices(&self.path),
-        });
-        self.path = vec![last];
-    }
-
-    pub(super) fn freeze_width(&mut self, previous: String) {
-        if self.tab == Tab::Pcb
-            && self.tool == Tool::Route
-            && self.path.len() >= 2
-            && mm(&previous).is_ok()
-            && mm(&previous) != mm(&self.width)
-        {
-            self.freeze_route_leg(previous, None);
-        }
-    }
-
     pub(super) fn routing_via(&self, state: &ProjectState) -> Result<(i64, i64), String> {
-        self.via_on(state, self.layer.bit())
+        self.via_on(
+            state,
+            if self.gesture.transition.is_some() {
+                state.pcb.board.expand(self.gesture.mask)
+            } else {
+                self.layer.bit()
+            },
+        )
     }
-    fn via_on(&self, state: &ProjectState, mask: u64) -> Result<(i64, i64), String> {
+    pub(super) fn via_on(&self, state: &ProjectState, mask: u64) -> Result<(i64, i64), String> {
         let rules =
             eda_engine::checks::physical::settings(state, self.net.unwrap_or_default(), mask);
         let source = match self.via_mode {
@@ -76,30 +61,6 @@ impl DesktopApp {
             ),
             Err(reason) => reason,
         }
-    }
-
-    pub(super) fn freeze_via(&self, at: Point, target: Layer) -> Result<Option<RouteVia>, String> {
-        let state = self.state.as_ref().ok_or("Open a PCB first")?;
-        if state.pcb.vias.iter().any(|v| {
-            Some(v.net_id) == self.net && v.position == at && {
-                let mask = state.pcb.board.expand(v.layer_mask);
-                mask & self.layer.bit() != 0 && mask & target.bit() != 0
-            }
-        }) {
-            return Ok(None);
-        }
-        let (diameter, drill) = self.via_on(
-            state,
-            state
-                .pcb
-                .board
-                .expand(state.pcb.board.transition(self.layer, target)),
-        )?;
-        Ok(Some(RouteVia {
-            diameter: selection::width_mm(diameter),
-            drill: selection::width_mm(drill),
-            unit: Unit::Millimeter,
-        }))
     }
 
     pub(super) fn cycle_via_mode(&mut self) {
@@ -253,7 +214,11 @@ impl DesktopApp {
         let rules = eda_engine::checks::physical::settings(
             s,
             self.net.unwrap_or_default(),
-            self.layer.bit(),
+            if matches!(picker, Picker::Via(..)) && self.gesture.transition.is_some() {
+                s.pcb.board.expand(self.gesture.mask)
+            } else {
+                self.layer.bit()
+            },
         );
         let mut apply = false;
         let mut cancel = false;
@@ -401,5 +366,6 @@ impl DesktopApp {
                 self.status = self.via_summary(s);
             }
         }
+        self.save_sources();
     }
 }

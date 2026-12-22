@@ -35,7 +35,11 @@ impl DesktopApp {
             plotted: self.plotted_legend,
             assembly_overlay: self.assembly_overlay,
             comments: self.view_comments,
-            highlight: self.highlight_net,
+            highlight: if self.tool == Tool::Route && !self.path.is_empty() {
+                self.net
+            } else {
+                self.highlight_net
+            },
         }
     }
     pub(super) fn paint_sheet(

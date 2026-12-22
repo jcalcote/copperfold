@@ -564,3 +564,55 @@ fn mask_and_paste_process_faults_recover_without_changing_copper() {
     assert_eq!(count(&s, "DRC_PROCESS_OPENING"), 0);
     assert_eq!(count(&s, "DRC_PASTE_BRIDGE"), 0);
 }
+
+#[test]
+fn resize_rejects_new_and_worse_violations_but_accepts_partial_repairs() {
+    use eda_engine::{Command, Engine};
+    use eda_model::Unit;
+    let mut s = board();
+    check_rule(&mut s, "DRC_ANNULAR_RING", "0.10");
+    let id = s.pcb.vias[0].id;
+    let resize = |d: &str, h: &str| Command::SetViaDimensions {
+        via_id: id,
+        diameter: d.into(),
+        drill: h.into(),
+        unit: Unit::Millimeter,
+    };
+    let mut e = Engine::new(s.clone());
+    for cmd in [
+        resize("0.60", "0.50"),
+        resize("6", "0.35"),
+        Command::SetViaDrills {
+            via_ids: vec![id, s.pcb.vias[1].id],
+            drill: "0.50".into(),
+            unit: Unit::Millimeter,
+        },
+    ] {
+        assert!(e.execute(e.revision(), cmd).is_err());
+        assert_eq!(e.snapshot().pcb, s.pcb);
+    }
+    s.pcb.vias[0].drill = 190000;
+    let mut e = Engine::new(s);
+    e.execute(e.revision(), resize("0.60", "0.45")).unwrap();
+    assert!(e.execute(e.revision(), resize("0.60", "0.48")).is_err());
+    e.execute(e.revision(), resize("0.60", "0.30")).unwrap();
+    assert!(checks::drc(e.snapshot()).is_empty());
+}
+
+#[test]
+fn resize_cannot_mask_drill_failure_behind_existing_diameter_limit() {
+    use eda_engine::{Command, Engine};
+    let mut s = board();
+    check_rule(&mut s, "VIA_DIAMETER_MIN", "0.70");
+    check_rule(&mut s, "VIA_DRILL_MAX", "0.35");
+    let via_id = s.pcb.vias[0].id;
+    let mut e = Engine::new(s);
+    let resize = |drill: &str| Command::SetViaDimensions {
+        via_id,
+        diameter: "0.65".into(),
+        drill: drill.into(),
+        unit: eda_model::Unit::Millimeter,
+    };
+    assert!(e.execute(e.revision(), resize("0.40")).is_err());
+    e.execute(e.revision(), resize("0.33")).unwrap();
+}

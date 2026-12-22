@@ -35,6 +35,9 @@ pub enum Face {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    /// Immediate predecessor of an interactively routed No Net line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joined_from: Option<Id>,
     /// An electrical route corner participates in net-wide unroute.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub routed: bool,
@@ -79,7 +82,27 @@ impl Primitive {
             _ => 0,
         }
     }
+    pub fn joined_to(&self, previous: &Self) -> bool {
+        self.joined_from == Some(previous.id)
+            && self.id != previous.id
+            && self.face == previous.face
+            && self.layers() != 0
+            && [self, previous]
+                .iter()
+                .all(|p| p.kind == Kind::Line && p.net_id.is_none() && p.points.len() == 2)
+            && previous.points[1] == self.points[0]
+            && !retraces(previous.points[0], self.points[0], self.points[1])
+    }
     pub fn valid(&self) -> bool {
+        if self.joined_from.is_some_and(|id| {
+            id == self.id
+                || id.is_nil()
+                || self.kind != Kind::Line
+                || self.layers() == 0
+                || self.net_id.is_some()
+        }) {
+            return false;
+        }
         if self.routed
             && (self.kind != Kind::Arc
                 || self.net_id.is_none()
@@ -338,4 +361,17 @@ impl Primitive {
         out.dedup();
         out
     }
+}
+
+/// True for a turn back along the incoming segment.
+pub fn retraces(a: Point, b: Point, c: Point) -> bool {
+    let (x, y) = (
+        i128::from(b.x) - i128::from(a.x),
+        i128::from(b.y) - i128::from(a.y),
+    );
+    let (u, v) = (
+        i128::from(c.x) - i128::from(b.x),
+        i128::from(c.y) - i128::from(b.y),
+    );
+    x.checked_mul(v) == y.checked_mul(u) && (x.signum() == -u.signum() && y.signum() == -v.signum())
 }

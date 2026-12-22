@@ -28,6 +28,7 @@ mod hierarchy;
 mod history;
 mod holes;
 mod import_wizard;
+mod interactive;
 mod jump;
 mod layouts;
 mod library_units;
@@ -149,6 +150,7 @@ fn grid_native_step(grid_mm: f32) -> i64 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConflictMode {
+    Ignore,
     Check,
     Push,
     Walkaround,
@@ -158,18 +160,21 @@ enum ConflictMode {
 impl ConflictMode {
     fn label(self) -> &'static str {
         match self {
-            Self::Check => "Clearance check",
+            Self::Ignore => "Ignore Obstacles",
+            Self::Check => "Stop At First Obstacle",
             Self::Push => "Push Obstacles",
             Self::Walkaround => "Walkaround Obstacles",
             Self::HugNPush => "HugNPush Obstacles",
         }
     }
-    fn choices(routing: bool) -> &'static [Self] {
-        if routing {
-            &[Self::Check, Self::Walkaround, Self::Push, Self::HugNPush]
-        } else {
-            &[Self::Check, Self::Push, Self::HugNPush]
-        }
+    fn choices() -> &'static [Self] {
+        &[
+            Self::Check,
+            Self::Walkaround,
+            Self::HugNPush,
+            Self::Push,
+            Self::Ignore,
+        ]
     }
     fn pushes(self) -> bool {
         matches!(self, Self::Push | Self::HugNPush)
@@ -211,9 +216,10 @@ impl RouteHandle {
         mode: ConflictMode,
         zero_miter: bool,
         push_vias: bool,
+        options: eda_engine::commands::interactive::Drag,
     ) -> Command {
         let delta = Point::new(target.x - grab.x, target.y - grab.y);
-        match self {
+        let edit = match self {
             Self::Corner(track_id, vertex_index) => Command::DeformRouteCorner {
                 track_id,
                 vertex_index,
@@ -225,7 +231,7 @@ impl RouteHandle {
                 offset: coordinate(delta),
                 zero_miter,
                 push_first: mode == ConflictMode::Push,
-                hug_at: mode.pushes().then(|| coordinate(pickup)),
+                hug_at: (mode.pushes() || mode.walks()).then(|| coordinate(pickup)),
                 push_obstacles: mode.pushes(),
                 push_vias,
             },
@@ -242,6 +248,10 @@ impl RouteHandle {
                 via_id,
                 position: coordinate(if target == grab { origin } else { target }),
             },
+        };
+        Command::InteractiveDrag {
+            edit: Box::new(edit),
+            options,
         }
     }
 }
@@ -494,6 +504,10 @@ pub struct DesktopApp {
     dragging: bool,
     wire_vertex_drag: Option<(Id, usize)>,
     wire_segment_drag: Option<(Id, usize)>,
+    drag_free: bool,
+    vertex_action: u8,
+    middle: bool,
+    hugging: u8,
     route_drag: Option<(RouteHandle, Point)>,
     connected_tracks: bool,
     smart_component_snap: bool,
@@ -579,7 +593,12 @@ pub struct DesktopApp {
     board_color: Color32,
     workspace_color: Color32,
     path: Vec<Point>,
-    route_legs: Vec<RouteLeg>,
+    gesture: interactive::Gesture,
+    snap_current: bool,
+    via_list: bool,
+    snap_dialog: bool,
+    snap_tracks: bool,
+    snap_pads: bool,
     corner_style: CornerStyle,
     wire_forward: bool,
     harness_dialog: Option<buses::HarnessDraft>,
@@ -807,6 +826,10 @@ impl DesktopApp {
             wire_vertex_drag: None,
             wire_segment_drag: None,
             route_drag: None,
+            drag_free: false,
+            vertex_action: 0,
+            middle: false,
+            hugging: 0,
             connected_tracks: true,
             smart_component_snap: true,
             drag_offset: Point::new(0, 0),
@@ -852,7 +875,7 @@ impl DesktopApp {
             layer: Layer::TopCopper,
             width: "0.25".into(),
             slide_mode: ConflictMode::Push,
-            routing_mode: ConflictMode::Push,
+            routing_mode: ConflictMode::Walkaround,
             unwind: Default::default(),
             copper_edit: None,
             guided: None,
@@ -891,7 +914,12 @@ impl DesktopApp {
             board_color: Color32::BLACK,
             workspace_color: Color32::from_rgb(224, 226, 228),
             path: Vec::new(),
-            route_legs: Vec::new(),
+            gesture: Default::default(),
+            snap_current: false,
+            via_list: false,
+            snap_dialog: false,
+            snap_tracks: true,
+            snap_pads: true,
             corner_style: CornerStyle::Track45,
             wire_forward: true,
             harness_dialog: None,
@@ -993,6 +1021,11 @@ impl DesktopApp {
             Err(e) => app.status = format!("Could not load layer sets: {e}"),
         }
 
+        let options = &app.preferences.routing;
+        app.width_mode = options.width;
+        app.via_mode = options.via;
+        app.pickup_width = options.pickup;
+        [app.user_width, app.via_diameter, app.via_drill] = options.sizes.clone();
         app.refresh();
         app
     }
@@ -1718,7 +1751,7 @@ impl DesktopApp {
 
     fn clear_draft(&mut self) {
         self.path.clear();
-        self.route_legs.clear();
+        self.gesture = Default::default();
         self.route_line = None;
         self.picked_width = false;
     }
@@ -1793,129 +1826,6 @@ impl DesktopApp {
             route_rounding::vertices(path)
         } else {
             path.iter().copied().map(coordinate).collect()
-        }
-    }
-
-    fn route_command(&self, path: &[Point]) -> Option<Command> {
-        let vertices = self.route_vertices(path);
-        let radius_um = self
-            .corner_style
-            .curved()
-            .then(|| (self.radius_mm * 1000.).round() as u32);
-        self.net.map(|net_id| {
-            if self.route_legs.is_empty() {
-                Command::CommitRoute {
-                    radius_um,
-                    auto_neck: self.auto_neck,
-                    remove_antennas: self.remove_antennas,
-                    loop_removal: self.loop_mode(),
-                    walkaround: self.routing_mode.walks(),
-                    push_obstacles: self.routing_mode.pushes(),
-                    push_vias: self.push_vias,
-                    net_id,
-                    layer: self.layer,
-                    width: self.width.clone(),
-                    width_unit: Unit::Millimeter,
-                    vertices,
-                }
-            } else {
-                let mut legs = self.route_legs.clone();
-                legs.push(RouteLeg {
-                    width: None,
-                    via: None,
-                    layer: self.layer,
-                    vertices,
-                });
-                Command::CommitRouteWithVias {
-                    radius_um,
-                    auto_neck: self.auto_neck,
-                    remove_antennas: self.remove_antennas,
-                    loop_removal: self.loop_mode(),
-                    walkaround: self.routing_mode.walks(),
-                    push_obstacles: self.routing_mode.pushes(),
-                    push_vias: self.push_vias,
-                    net_id,
-                    width: self.width.clone(),
-                    width_unit: Unit::Millimeter,
-                    legs,
-                }
-            }
-        })
-    }
-
-    fn append_path(&mut self, destination: Point) {
-        let Some(start) = self.path.last().copied() else {
-            self.path.push(destination);
-            return;
-        };
-        let style = if self.tab.is_schematic() {
-            CornerStyle::Orthogonal
-        } else {
-            self.corner_style
-        };
-        self.path
-            .extend(corner_path(start, destination, style, self.corner_forward));
-    }
-
-    fn switch_route_layer(&mut self, target: Layer) {
-        if !self
-            .state
-            .as_ref()
-            .is_some_and(|s| s.pcb.board.signal(target))
-        {
-            self.status = "Choose a signal layer for routing".into();
-            return;
-        }
-        let at_width_change = self.path.len() == 1
-            && self
-                .route_legs
-                .last()
-                .is_some_and(|leg| leg.layer == self.layer);
-        if self.path.len() >= 2 || at_width_change {
-            let last = *self.path.last().expect("route path");
-            let via = match self.freeze_via(last, target) {
-                Ok(via) => via,
-                Err(message) => {
-                    self.status = message;
-                    return;
-                }
-            };
-            if at_width_change {
-                self.route_legs.last_mut().expect("width change").via = via;
-            } else {
-                self.freeze_route_leg(self.width.clone(), via);
-            }
-        } else if self.path.len() == 1 {
-            let start = self.path[0];
-            let on_multilayer_copper = self.state.as_ref().is_some_and(|state| {
-                eda_engine::geometry::copper(state)
-                    .into_iter()
-                    .any(|shape| {
-                        shape.net_id == self.net
-                            && shape.layers & target.bit() != 0
-                            && shape.layers & self.layer.bit() != 0
-                            && eda_engine::geometry::separation(
-                                eda_engine::geometry::Shape::Circle(start.into(), 0.0),
-                                shape.shape,
-                            ) == 0.0
-                    })
-            });
-            if !on_multilayer_copper {
-                self.status = "Place a route segment before adding a via".into();
-                return;
-            }
-        } else {
-            self.status = "Click copper or a connection line to begin routing".into();
-            return;
-        }
-        self.layer = target;
-        if !self.picked_width
-            && self
-                .state
-                .as_ref()
-                .is_some_and(|s| !s.pcb.board.routing.empty())
-        {
-            self.set_width_mode(self.width_mode);
         }
     }
 
@@ -2260,7 +2170,7 @@ self.requirement_menu(ui,active);
                         }
                     });
                     if ui.button("Interactive Routing    Ctrl+W").clicked() {
-                        self.tool = Tool::Route;
+                        self.bar_tool(Tool::Route);
                         ui.close();
                     }
                     if ui.button("Review Duplicate Vias…").clicked() {
@@ -3941,7 +3851,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     egui::ComboBox::from_label("Conflict mode (Shift+R)")
                         .selected_text(self.conflict_mode().label())
                         .show_ui(ui, |ui| {
-                            for &mode in ConflictMode::choices(self.tool == Tool::Route) {
+                            for &mode in ConflictMode::choices() {
                                 if ui
                                     .selectable_label(self.conflict_mode() == mode, mode.label())
                                     .clicked()
@@ -3950,6 +3860,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 }
                             }
                         });
+                    self.routing_options(ui);
                     if self.conflict_mode().pushes() {
                         ui.checkbox(&mut self.push_vias, "Allow Via Pushing").on_hover_text("Move obstructing through vias and their connected tracks on both layers. Testpoints stay fixed.");
                     }
@@ -3973,9 +3884,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             self.set_width_mode(mode);
                         }
                         ui.label("Track width mm");
-                        let previous = self.width.clone();
+
                         if ui.text_edit_singleline(&mut self.width).changed() {
-                            self.freeze_width(previous);
                             self.picked_width = false;
                             self.width_mode = route_pick::WidthMode::User;
                             self.user_width.clone_from(&self.width);
@@ -4953,6 +4863,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.slide_mode,
                         self.zero_miter,
                         self.push_vias,
+                        self.drag_options(),
                     ),
                 ) {
                     Ok(ids) => {
@@ -4979,6 +4890,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     self.slide_mode,
                                     self.zero_miter,
                                     self.push_vias,
+                                    self.drag_options(),
                                 ),
                             )
                         {
@@ -5016,33 +4928,53 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             }
         }
+        if self.tool == Tool::Route && self.tab == Tab::Pcb {
+            if self.gesture.revision.is_some() && self.gesture.revision != self.revision {
+                self.clear_draft();
+                self.status = "Board changed · choose routing start again".into()
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair)
+            }
+            if self.gesture.following
+                && self.gesture.contour.is_none()
+                && let Some(at) = preview_pointer
+            {
+                self.capture_contour(&state, &view, at);
+            }
+        }
         let copper_target = preview_pointer
             .filter(|_| self.tab == Tab::Pcb && self.tool == Tool::Route)
-            .and_then(|pointer| self.route_target(&state, &view, pointer));
+            .and_then(|pointer| self.route_target(&state, &view, pointer))
+            .filter(|hit| {
+                !self.gesture.following
+                    && (self.gesture.transition.is_none() || hit.kind == "Via" || hit.kind == "Pad")
+            });
         let mut route_blocked = None;
         let mut planned_tracks = Vec::new();
-        if (self.routing_mode != ConflictMode::Check
-            || self.auto_neck
-            || self.corner_style.curved())
-            && self.tab == Tab::Pcb
+        let mut live = Vec::new();
+        let mut tail = None;
+        let mut via_preview = None;
+        if self.tab == Tab::Pcb
             && self.tool == Tool::Route
             && let Some(&last) = self.path.last()
         {
             let target = copper_target.map_or_else(
-                || preview_pointer.map_or(last, |pointer| view.native(pointer, self.snap_step())),
+                || preview_pointer.map_or(last, |p| view.native(p, self.snap_step())),
                 |t| t.position,
             );
-            let mut path = self.path.clone();
-            path.extend(corner_path(
-                last,
-                target,
-                self.corner_style,
-                self.corner_forward,
-            ));
-            path.dedup();
-            if path.len() >= 2
-                && let Some(command) = self.route_command(&path)
+            (live, tail) = self.live_path(last, target, copper_target.is_some());
+            if self.gesture.following && self.gesture.contour.is_none() {
+                route_blocked = Some("Point at a track or board edge to follow".into())
+            } else if (live.len() > 1 || self.gesture.transition.is_some())
+                && let Some(command) = self.route_command(&live)
             {
+                if let Command::RouteStep { step } = &command
+                    && let Some((_, via, _)) = &step.transition
+                    && let Ok(size) = via.dimensions()
+                {
+                    via_preview = live.last().map(|&end| (end, size))
+                }
                 match eda_engine::commands::preview_route_copper(&state, command) {
                     Ok((edits, new_tracks)) => {
                         planned_tracks = new_tracks;
@@ -5287,15 +5219,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && (track.layer == self.layer || self.pcb_ui.mode != LayerMode::Hide)
             {
                 for pair in track.vertices.windows(2) {
-                    draw_track_segment(
+                    interactive::draw_run(
                         &painter,
                         [view.screen(pair[0]), view.screen(pair[1])],
-                        (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0),
-                        if track.layer == self.layer {
-                            Color32::YELLOW
-                        } else {
-                            self.pcb_ui.mode.color(pcb_copper_color(track.layer))
-                        },
+                        (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.),
+                        false,
                     );
                 }
             }
@@ -5308,40 +5236,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 painter.line_segment(segment, Stroke::new(2.0, Color32::from_rgb(203, 92, 0)));
             }
         }
-        for leg in &self.route_legs {
-            let points: Vec<_> = leg
-                .vertices
-                .iter()
-                .filter_map(|coordinate| coordinate.to_native().ok())
-                .collect();
-            if self.layer_shown(leg.layer)
-                && (leg.layer == self.layer || self.pcb_ui.mode != LayerMode::Hide)
-            {
-                let color = pcb_copper_color(leg.layer);
-                let color = if leg.layer == self.layer {
-                    color
-                } else {
-                    self.pcb_ui.mode.color(color)
-                };
-                for pair in points.windows(2).filter(|_| planned_tracks.is_empty()) {
-                    draw_track_segment(
-                        &painter,
-                        [view.screen(pair[0]), view.screen(pair[1])],
-                        leg.width
-                            .as_deref()
-                            .and_then(|w| w.parse::<f32>().ok())
-                            .map_or(draft_width, |w| (w * view.camera.scale).max(1.0)),
-                        color,
-                    );
-                }
-            }
-            if let (Some(at), Some(via)) = (points.last(), &leg.via)
-                && let Ok((diameter, drill)) = via.dimensions()
-            {
-                let radius = |n: i64| 0.5 * n as f32 / NATIVE_PER_MM * view.camera.scale;
-                painter.circle_filled(view.screen(*at), radius(diameter).max(2.), Color32::YELLOW);
-                painter.circle_filled(view.screen(*at), radius(drill).max(1.), Color32::BLACK);
-            }
+        if let (Some(a), Some(b)) = (live.last(), tail) {
+            interactive::draw_run(
+                &painter,
+                [view.screen(*a), view.screen(b)],
+                draft_width,
+                true,
+            )
+        }
+        if let Some((at, (d, h))) = via_preview {
+            let radius = |n: i64| 0.5 * n as f32 / NATIVE_PER_MM * view.camera.scale;
+            painter.circle_filled(view.screen(at), radius(d).max(2.), Color32::YELLOW);
+            painter.circle_filled(view.screen(at), radius(h).max(1.), Color32::BLACK);
         }
         let mut route_warning = None;
         let paused = self.placement_paused;
@@ -5502,21 +5408,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 let mut warning = None;
                 let mut thickness = 1.5;
                 if self.tab == Tab::Pcb
-                    && let Some(net) = self.net
                     && let Ok(width) = eda_model::units::parse_length(&self.width, Unit::Millimeter)
                     && width > 0
                 {
                     thickness = (width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.5);
-                    warning = if self.routing_mode != ConflictMode::Check
-                        || self.auto_neck
-                        || self.corner_style.curved()
-                    {
-                        route_blocked.as_deref()
-                    } else {
-                        eda_engine::checks::route_preview_warning(
-                            &state, net, self.layer, width, *last, &bends,
-                        )
-                    };
+                    warning = route_blocked.as_deref();
                 }
                 let color = if warning.is_some() {
                     Color32::LIGHT_RED
@@ -5712,6 +5608,27 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && self.tool == Tool::Select
             && let Some(pos) = response.hover_pos()
         {
+            if !self.dragging
+                && let Some(track) = state.pcb.tracks.iter().find(|t| {
+                    Some(t.id) == self.selection.single() && !t.locked && self.pick_layer(t.layer)
+                })
+            {
+                for edge in track.vertices.windows(2) {
+                    let a = view.screen(edge[0]);
+                    let b = view.screen(edge[1]);
+                    if a.distance(b) > 20. {
+                        let center = a.lerp(b, 0.5);
+                        painter.rect_filled(
+                            Rect::from_center_size(center, Vec2::splat(6.)),
+                            0.,
+                            Color32::YELLOW,
+                        );
+                        if center.distance(pos) < 4. {
+                            connection_hint(&painter, rect, pos, "Drag center to break segment")
+                        }
+                    }
+                }
+            }
             let handle = self.route_drag.map(|(handle, _)| handle).or_else(|| {
                 route_handle_at(
                     &state,
@@ -5906,7 +5823,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.unroute_canvas(&response, &painter, &view, &state);
             return;
         }
-        if paused || self.command_help {
+        if paused || self.command_help || self.via_list || self.size_picker.is_some() {
             return;
         }
         if self.tab == Tab::Pcb
@@ -5981,6 +5898,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         && i.consume_key(egui::Modifiers::NONE, egui::Key::Insert))
             });
         let wire_enter = wire_enter
+            || self.tab == Tab::Pcb
+                && self.tool == Tool::Route
+                && preview_pointer.is_some()
+                && !ui.ctx().egui_wants_keyboard_input()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
             || self.tab == Tab::Pcb
                 && self.dragging
                 && self.route_drag.is_none()
@@ -6073,12 +5996,31 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     if !self.allows(handle.id()) {
                         return;
                     }
+                    self.middle = if let RouteHandle::Segment(id, index, ..) = handle
+                        && self.selection.single() == Some(id)
+                        && let Some(edge) = state
+                            .pcb
+                            .tracks
+                            .iter()
+                            .find(|t| t.id == id)
+                            .and_then(|t| t.vertices.windows(2).nth(index))
+                    {
+                        view.screen(edge[0])
+                            .lerp(view.screen(edge[1]), 0.5)
+                            .distance(origin)
+                            < 4.
+                    } else {
+                        false
+                    };
                     self.selection.replace(Some(handle.id()));
                     if self.confirm_locked_drag(&state, handle.id()) {
                         return;
                     }
                     self.dragging = true;
                     self.last_legal_slide = None;
+                    self.drag_free =
+                        self.preferences.routing.move_free ^ ui.input(|i| i.modifiers.ctrl);
+                    self.vertex_action = 0;
                     self.route_drag = Some((handle, view.native(origin, self.grid)));
                     self.drag_offset = Point::default();
                     self.status = format!(
@@ -6270,23 +6212,24 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             self.status = error.clone();
                             return;
                         }
-                        if let Some(target) = copper_target {
-                            let (target_net, target_point) = (target.net, target.position);
-                            if self.path.is_empty() {
-                                self.start_route_at(target);
-                            } else if self.net == Some(target_net)
-                                && self.path.first() != Some(&target_point)
-                            {
-                                self.append_path(target_point);
-                                self.commit_path();
-                            } else if self.net != Some(target_net) {
-                                self.status = "Copper belongs to a different net".into();
+                        if self.path.is_empty() {
+                            if let Some(target) = copper_target {
+                                self.start_route_at(target)
+                            } else {
+                                self.net = None;
+                                self.selection.replace(None);
+                                self.path.push(view.native(pointer, self.snap_step()));
+                                self.gesture.revision = self.revision;
+                                self.set_width_mode(self.width_mode);
+                                self.status = "No Net · single-layer copper".into()
                             }
-                        } else if self.path.is_empty() {
-                            self.status =
-                                "Click copper or a connection line to begin routing".into();
+                        } else if copper_target.is_some_and(|t| Some(t.net) != self.net) {
+                            self.status = "Copper belongs to a different net".into()
                         } else {
-                            self.append_path(point);
+                            self.place_run(
+                                &live,
+                                copper_target.is_some() && self.gesture.transition.is_none(),
+                            );
                         }
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Select) => {
@@ -6485,6 +6428,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 self.slide_mode,
                                 self.zero_miter,
                                 self.push_vias,
+                                self.drag_options(),
                             ))
                         {
                             self.status = format!("Placed at last clear position · {reason}");
@@ -6497,6 +6441,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.slide_mode,
                         self.zero_miter,
                         self.push_vias,
+                        self.drag_options(),
                     )) {
                         self.status = format!("{} placed", handle.name());
                     }
@@ -6601,12 +6546,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
 impl DesktopApp {
     fn cycle_conflict_mode(&mut self) {
-        let modes = ConflictMode::choices(self.tool == Tool::Route);
+        let modes = ConflictMode::choices();
         let index = modes
             .iter()
             .position(|&m| m == self.conflict_mode())
             .unwrap_or(0);
-        self.set_conflict_mode(modes[(index + 1) % modes.len()]);
+        if let Some(mode) = (1..=modes.len())
+            .map(|n| modes[(index + n) % modes.len()])
+            .find(|m| self.preferences.routing.enabled[*m as usize])
+        {
+            self.set_conflict_mode(mode);
+        }
         self.last_legal_slide = None;
         self.status = self.conflict_mode().label().into();
     }
@@ -6620,22 +6570,8 @@ impl DesktopApp {
         self.status = self.corner_style.label().into();
     }
     fn retract_route_point(&mut self) {
-        if self.path.len() == 1
-            && let Some(leg) = self.route_legs.pop()
-        {
-            self.layer = leg.layer;
-            if let Some(width) = leg.width
-                && width != self.width
-            {
-                self.width = width;
-                self.user_width.clone_from(&self.width);
-                self.width_mode = route_pick::WidthMode::User;
-            }
-            self.path = leg
-                .vertices
-                .iter()
-                .filter_map(|coordinate| coordinate.to_native().ok())
-                .collect();
+        if self.tool == Tool::Route {
+            self.retract_run()
         } else {
             self.path.pop();
             if self.path.is_empty() {
@@ -6684,8 +6620,9 @@ impl DesktopApp {
         if self.tool == Tool::Wire {
             self.commit_path();
         } else {
+            self.save_sources();
             self.clear_draft();
-            self.status = "Connection dropped · choose another start point".into();
+            self.status = "Placed copper kept · choose another start point".into();
         }
         true
     }
@@ -6718,6 +6655,7 @@ impl DesktopApp {
             return self.stack_keys(ui);
         }
         if self.size_picker.is_some()
+            || self.via_list
             || self.copper_edit.is_some()
             || self.preflight.is_some()
             || self.speed.is_some()
@@ -7268,12 +7206,6 @@ impl DesktopApp {
             self.selection.replace(None);
             self.component_draft = None;
         }
-        if self.tool == Tool::Route
-            && !ui.ctx().egui_wants_keyboard_input()
-            && ui.input(|input| input.key_pressed(egui::Key::Enter))
-        {
-            self.commit_path();
-        }
     }
 }
 
@@ -7654,6 +7586,7 @@ impl eframe::App for DesktopApp {
         self.package_dialog(ui.ctx());
         self.footprint_batch_dialog(ui.ctx());
         self.route_edit_dialog(ui.ctx());
+        self.via_types_dialog(ui.ctx());
         self.size_dialog(ui.ctx());
         self.unlock_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());

@@ -2089,3 +2089,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Tagged Power IO edge edit plotted at 55 mm. Connected TP4 drag survived save and reopen. Locked overlay and oversized layer land refused unsafe board moves. Checked plated and unplated drills on the isolated straight KiCad control. The original Dual arc comparison remains open.
 - Interaction. Linux X11 board planning, edge slide, mid-drag break, Choose Component pickup, pad overrides, dual-unit measurement and clipboard, Messages recall and single-layer switching exercised. See R10 for unverified alternatives and DC-076–084.
+
+### 2026-12-21 · W08 · Manual routing and revision
+
+[Contract and dated sources](retro-11-routing.md) · [Checks and remaining gaps](../verification/retro-11-routing.md) · [Routing history](../adr/0125-routing-clicks.md)
+
+- Design result. Tagged Power IO and Catalog Power IO. Verified electrical repair and removal of VIN12, via drill and mask readback, annular and foreign-net refusal, exact rail restoration, retained No Net joints and blocked reversal. Independent KiCad comparison on an isolated routed arc measured 1.18 µm maximum deviation.
+- Interaction. Linux X11 menu and Ctrl+W routing, Enter, per-click Backspace, Escape, layer selection, Shift+R over TP1–C1, two slide pickup locations, branch and junction, save and reopen. See R11 for limitations and DC-084–094. Direct numeric keypad layer selection unavailable. Use Ctrl+L.

@@ -277,3 +277,140 @@ fn trim_one_ended_rejoin_but_keep_via_branch_lock_and_possible_pour_contact() {
         ));
     assert_eq!(clean(&s), s.pcb.tracks);
 }
+
+#[test]
+fn interactive_rejoin_keeps_prior_click_width_and_backspace_restores_original_span() {
+    use eda_engine::commands::interactive::Step;
+    let s = board();
+    let mut e = Engine::new(s.clone());
+    let run = |vertices: &[Point], prior: Vec<Id>, width: &str| Command::RouteStep {
+        step: Box::new(Step {
+            net: Some(s.pcb.nets[0].id),
+            layer: TopCopper,
+            width: width.into(),
+            vertices: vertices
+                .iter()
+                .map(|p| Coordinate {
+                    x: p.x.to_string(),
+                    y: p.y.to_string(),
+                    unit: Unit::Native,
+                })
+                .collect(),
+            radius_um: None,
+            transition: None,
+            origin: (point(8, 10), TopCopper),
+            prior,
+            loop_removal: LoopRemoval::Tracks,
+            trim: false,
+            walk: false,
+            push: false,
+            push_vias: false,
+            ignore: false,
+            auto_neck: false,
+            gloss: 0,
+            neighbor_gloss: 0,
+        }),
+    };
+    e.execute(
+        e.revision(),
+        run(&[point(8, 10), point(10, 12)], vec![], "0.30"),
+    )
+    .unwrap();
+    let first = e.snapshot().pcb.tracks.clone();
+    let tx = e
+        .execute(
+            e.revision(),
+            run(
+                &[point(10, 12), point(20, 12), point(22, 10)],
+                vec![first[1].id],
+                "0.40",
+            ),
+        )
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let tracks = &e.snapshot().pcb.tracks;
+    assert_eq!(tracks[0].vertices, [point(5, 10), point(8, 10)]);
+    assert_eq!(tracks[1].vertices, [point(22, 10), point(25, 10)]);
+    assert_eq!(tracks[2], first[1]);
+    assert_ne!(tracks[2].width, tracks[3].width);
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, first);
+}
+
+#[test]
+fn no_net_only_exempts_exact_authored_joints_across_save_and_delete() {
+    use eda_engine::commands::interactive::Step;
+    let s = board();
+    let mut e = Engine::new(s.clone());
+    let run = |vertices: &[Point], prior: Vec<Id>, width: &str| Command::RouteStep {
+        step: Box::new(Step {
+            net: None,
+            layer: TopCopper,
+            width: width.into(),
+            vertices: vertices
+                .iter()
+                .map(|p| Coordinate {
+                    x: p.x.to_string(),
+                    y: p.y.to_string(),
+                    unit: Unit::Native,
+                })
+                .collect(),
+            radius_um: None,
+            transition: None,
+            origin: (point(8, 10), TopCopper),
+            prior,
+            loop_removal: LoopRemoval::Tracks,
+            trim: false,
+            walk: false,
+            push: false,
+            push_vias: false,
+            ignore: false,
+            auto_neck: false,
+            gloss: 0,
+            neighbor_gloss: 0,
+        }),
+    };
+
+    let first = run(&[point(8, 15), point(12, 15)], vec![], "0.30");
+    e.execute(e.revision(), first).unwrap();
+    let id = e.snapshot().pcb.board.primitives[0].id;
+    let back = run(&[point(12, 15), point(10, 15)], vec![id], "0.30");
+    assert!(preview_route_copper(e.snapshot(), back).is_err());
+    let second = run(&[point(12, 15), point(12, 18)], vec![id], "0.30");
+    preview_route_copper(e.snapshot(), second.clone()).unwrap();
+    e.execute(e.revision(), second).unwrap();
+    let mut saved = e.snapshot().clone();
+    saved.pcb.nets.clear();
+    saved.pcb.tracks.clear();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.edaproj");
+    eda_format::project_io::save_all(&path, &saved).unwrap();
+    let reopened = eda_format::project_io::load_project(&path).unwrap();
+    let clear = |s: &ProjectState| {
+        !eda_engine::checks::drc(s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE")
+    };
+    assert!(clear(&reopened));
+    let mut other = reopened.pcb.board.primitives[0].clone();
+    let mut e = Engine::new(reopened);
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(id),
+            item: None,
+        },
+    )
+    .unwrap();
+    eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
+    let mut reopened = eda_format::project_io::load_project(&path).unwrap();
+    assert_eq!(reopened.pcb.board.primitives.len(), 1);
+    assert!(clear(&reopened));
+    other.id = Id::new_v4();
+    reopened.pcb.board.primitives.push(other);
+    assert!(!clear(&reopened));
+    let crossing = run(&[point(12, 18), point(12, 15)], vec![], "0.30");
+    assert!(preview_route_copper(&reopened, crossing).is_err());
+}

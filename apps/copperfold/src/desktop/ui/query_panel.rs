@@ -447,6 +447,8 @@ impl DesktopApp {
         }
         use Command::*;
         match command {
+            InteractiveDrag { edit, .. } => self.edit_targets_allowed(edit),
+            ReviseRouting { ids, .. } => self.targets_allowed(ids.iter().copied()),
             SetWireVertices { wire_id, .. }
             | MoveSchematicWireSegment { wire_id, .. }
             | SetWireWidth { wire_id, .. }

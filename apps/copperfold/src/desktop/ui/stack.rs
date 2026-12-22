@@ -69,7 +69,8 @@ impl DesktopApp {
         if reverse {
             layers.reverse();
         }
-        let i = layers.iter().position(|l| *l == self.layer).unwrap_or(0);
+        let current = self.gesture.transition.unwrap_or(self.layer);
+        let i = layers.iter().position(|l| *l == current).unwrap_or(0);
         layers
             .iter()
             .cycle()

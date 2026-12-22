@@ -169,6 +169,13 @@ pub(crate) fn selected(
     state: &mut ProjectState,
     ids: Option<&std::collections::HashSet<Id>>,
 ) -> Vec<Id> {
+    effort(state, ids, 2)
+}
+pub(crate) fn effort(
+    state: &mut ProjectState,
+    ids: Option<&std::collections::HashSet<Id>>,
+    level: u8,
+) -> Vec<Id> {
     let rules = crate::checks::constraints(state);
     let holes = crate::geometry::bore_obstacles(state, rules.drill_copper_clearance);
     let outline: Vec<_> = state
@@ -211,10 +218,13 @@ pub(crate) fn selected(
                 if !changed.contains(&track.id) {
                     changed.push(track.id);
                 }
+                if level == 1 {
+                    break;
+                }
             }
             state.pcb.tracks[index].vertices = vertices;
         }
-        if !progress {
+        if !progress || level == 1 {
             return changed;
         }
     }

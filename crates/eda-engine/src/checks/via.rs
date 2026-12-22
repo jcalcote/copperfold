@@ -112,3 +112,77 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
         }
     }
 }
+
+// Check each bound independently. The routing style DRC reports only the
+// first failure per via, which could otherwise mask a new drill violation.
+pub(crate) fn guard_resize(
+    before: &ProjectState,
+    after: &ProjectState,
+    ids: &[Id],
+) -> Result<(), EngineError> {
+    let bad =
+        EngineError::SlideBlocked("Via resize would introduce or worsen a design rule violation");
+    let old_rules = constraints(before);
+    let rules = constraints(after);
+    let deficits = |s: &ProjectState, v: &eda_model::Via, base: &RuleSettings| {
+        let r = physical::resolve_process(
+            s,
+            v.net_id,
+            s.pcb.board.expand(v.layer_mask),
+            base,
+            s.pcb.board.laser(v),
+        )
+        .settings;
+        let low =
+            |value: i64, bound: Option<i64>| bound.map_or(0, |n| n.saturating_sub(value).max(0));
+        let high =
+            |value: i64, bound: Option<i64>| bound.map_or(0, |n| value.saturating_sub(n).max(0));
+        [
+            low(v.diameter, r.via_diameter[0]),
+            high(v.diameter, r.via_diameter[2]),
+            low(v.drill, r.via_drill[0]),
+            high(v.drill, r.via_drill[2]),
+            low(v.drill, r.minimum_hole),
+            high(v.drill, r.maximum_hole),
+            low((v.diameter - v.drill) / 2, r.annular_ring),
+        ]
+    };
+    for v in after.pcb.vias.iter().filter(|v| ids.contains(&v.id)) {
+        let old = before
+            .pcb
+            .vias
+            .iter()
+            .find(|o| o.id == v.id)
+            .ok_or(EngineError::UnknownId)?;
+        if deficits(before, old, &old_rules)
+            .into_iter()
+            .zip(deficits(after, v, &rules))
+            .any(|(a, b)| b > a)
+        {
+            return Err(bad);
+        }
+    }
+    crate::route_edit::preserve(before, after, ids, &HashMap::new())?;
+    let affected = |f: &Finding| {
+        f.rule_id != "DRC_ROUTING_VIA_STYLE" && f.object_ids.iter().any(|id| ids.contains(id))
+    };
+    let deficit = |f: &Finding| f.measured.zip(f.required).map(|(x, y)| x.abs_diff(y));
+    let mut existing: Vec<_> = drc(before).into_iter().filter(affected).collect();
+    for hit in drc(after).into_iter().filter(affected) {
+        let Some((i, _)) = existing
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                f.rule_id == hit.rule_id
+                    && f.object_ids == hit.object_ids
+                    && f.required == hit.required
+                    && deficit(f) >= deficit(&hit)
+            })
+            .min_by_key(|(_, f)| deficit(f))
+        else {
+            return Err(bad);
+        };
+        existing.swap_remove(i);
+    }
+    Ok(())
+}

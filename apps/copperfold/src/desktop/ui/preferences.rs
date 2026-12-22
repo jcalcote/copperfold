@@ -30,6 +30,7 @@ pub(super) struct Preferences {
     pub document_path: String,
     pub routing_strategies:
         std::collections::BTreeMap<String, eda_engine::planning::batch::Request>,
+    pub routing: interactive::Options,
     pub route_favorites: Vec<[String; 3]>,
     pub palette: Palette,
     pub reset_designators_on_paste: bool,
@@ -74,6 +75,7 @@ impl Default for Preferences {
             document_path: String::new(),
             routing_strategies: Default::default(),
             route_favorites: vec![],
+            routing: Default::default(),
             palette: Palette::default(),
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,

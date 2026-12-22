@@ -1121,7 +1121,10 @@ impl DesktopApp {
                     self.finish_route_selection(state, &HashSet::from([id]), layer);
                     return;
                 }
-                self.selection.ids = eda_engine::geometry::connected_copper(state, id);
+                self.selection.ids = eda_engine::geometry::connected_copper(state, id)
+                    .into_iter()
+                    .filter(|&id| self.allowed_copper(state, id))
+                    .collect();
                 self.tool = Tool::Select;
                 self.status = format!(
                     "Selected {} connected copper objects",

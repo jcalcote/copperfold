@@ -38,25 +38,40 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
     }
     let lands = lands(state);
     let land = lands.iter().find(|p| p.object_id == seed);
-    // Pad seeds prefer the active layer. A pad may have just changed nets in
-    // an ECO, so choose by actual contact and follow the picked track's net.
-    let track = state.pcb.tracks.iter().find(|t| t.id == seed).or_else(|| {
-        let land = land?;
-        state
-            .pcb
-            .tracks
-            .iter()
-            .filter(|t| {
-                land.layers & layer_bit(t.layer) != 0
+    // On a branch the picked layer must identify a unique arm. Never
+    // follow a foreign trace left on a pad by a connectivity change.
+    let track = if let Some(land) = land {
+        let net = land.net_id?;
+        let mut chosen = None;
+        for side in std::iter::once(layer).chain(state.pcb.board.layers()) {
+            if land.layers & side.bit() == 0 {
+                continue;
+            }
+            let mut hits = state.pcb.tracks.iter().filter(|t| {
+                t.layer == side
                     && t.vertices.windows(2).any(|v| {
                         separation(
                             land.shape,
                             Shape::Capsule(v[0].into(), v[1].into(), t.width as f64 / 2.),
                         ) == 0.
                     })
-            })
-            .min_by_key(|t| (t.layer != layer, t.layer != Layer::TopCopper, t.id))
-    })?;
+            });
+            if let Some(t) = hits.next() {
+                if t.net_id != net
+                    || hits.any(|other| {
+                        other.net_id != net || state.pcb.vias.iter().any(|v| v.id == seed)
+                    })
+                {
+                    return None;
+                }
+                chosen = Some(t);
+                break;
+            }
+        }
+        chosen?
+    } else {
+        state.pcb.tracks.iter().find(|t| t.id == seed)?
+    };
     let pick = land.map_or(pick, |p| p.shape.center());
     trace(state, track, pick, None, false)
 }
@@ -310,6 +325,21 @@ fn trace(
         vias.iter().map(|v| (v.position, v.layer_mask)).collect(),
         terminals,
     );
+    if terminals.is_none()
+        && graph
+            .neighbors
+            .get(&graph.site(pick, track.layer))
+            .is_some_and(|arms| {
+                arms.len() > 2
+                    && arms
+                        .iter()
+                        .filter(|&&i| graph.pieces[i].track == track.id)
+                        .count()
+                        > 1
+            })
+    {
+        return None;
+    }
     let pieces = &graph.pieces;
     let neighbors = &graph.neighbors;
     let node = |p, layer| graph.site(p, layer);
@@ -373,7 +403,19 @@ fn trace(
             for p in e.ends {
                 let key = node(p, e.layer);
                 let arms = &neighbors[&key];
-                if arms.len() == 2 && !is_pad(key) {
+                // A bend already inside the destination pad is still part
+                // of the approach when the next interval runs to its center.
+                let entry = arms.iter().any(|&j| {
+                    pieces[j].ends.iter().any(|&q| {
+                        q != p
+                            && pads.iter().any(|pad| {
+                                pad.layers & key.1 != 0
+                                    && pad.shape.center() == q
+                                    && separation(point_shape(p), pad.shape) == 0.
+                            })
+                    })
+                });
+                if arms.len() == 2 && (!is_pad(key) || entry) {
                     stack.push(if arms[0] == i { arms[1] } else { arms[0] });
                 }
             }
@@ -403,6 +445,12 @@ fn trace(
         if copper.iter().any(|other| {
             if other.object_id == e.track || other.layers & layer_bit(e.layer) == 0 {
                 return false;
+            }
+            if !land_ids.contains(&other.object_id)
+                && other.net_id != Some(track.net_id)
+                && separation(shape, other.shape) == 0.
+            {
+                return true;
             }
             match other.shape {
                 Shape::Capsule(a, b, _) if other.net_id == Some(track.net_id) => {

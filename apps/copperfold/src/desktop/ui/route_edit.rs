@@ -10,6 +10,9 @@ pub(super) struct Edit {
     action: RouteAction,
 }
 impl DesktopApp {
+    pub(super) fn gloss_selection(&mut self) {
+        self.change_routes(self.selected_routes(), Gloss, None, None)
+    }
     fn selected_routes(&self) -> Vec<Id> {
         self.state
             .as_ref()
@@ -35,12 +38,27 @@ impl DesktopApp {
             return;
         }
         let before = self.revision;
-        if self.execute_result(Command::EditRoutes {
-            track_ids: ids,
-            action,
-            segment_index: segment,
-            radius_um,
-        }) {
+        let cmd = if action == Gloss {
+            Command::ReviseRouting {
+                ids,
+                vias: false,
+                effort: Some(self.preferences.routing.gloss.max(1)),
+            }
+        } else if action == Retrace && segment.is_none() {
+            Command::ReviseRouting {
+                ids,
+                vias: false,
+                effort: None,
+            }
+        } else {
+            Command::EditRoutes {
+                track_ids: ids,
+                action,
+                segment_index: segment,
+                radius_um,
+            }
+        };
+        if self.execute_result(cmd) {
             self.status = if before == self.revision {
                 "No eligible changes on the selected routing"
             } else {
@@ -63,6 +81,29 @@ impl DesktopApp {
         }
         self.pair_action(ui, &ids);
         let segment = hit.map(|(_, j)| j);
+        if hit.is_none()
+            && let Some(s) = &self.state
+        {
+            let vias: Vec<_> = s
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| self.selection.contains(v.id))
+                .map(|v| v.id)
+                .collect();
+            if ui
+                .add_enabled(!vias.is_empty(), egui::Button::new("Retrace Selected Vias"))
+                .clicked()
+            {
+                self.execute(Command::ReviseRouting {
+                    ids: vias,
+                    vias: true,
+                    effort: None,
+                });
+                ui.close();
+                return;
+            }
+        }
         for (label, action) in [
             (
                 if hit.is_some() {
@@ -92,6 +133,24 @@ impl DesktopApp {
         ] {
             if action == UnrouteSegment && hit.is_none() {
                 continue;
+            }
+            let mut ids = ids.clone();
+            if action == Retrace
+                && hit.is_none()
+                && let Some(s) = &self.state
+            {
+                ids.extend(
+                    s.pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .filter(|o| {
+                            o.routed
+                                && (self.selection.contains(o.id)
+                                    || self.primitive.selected_arc() == Some(o.id))
+                        })
+                        .map(|o| o.id),
+                );
             }
             let enabled = !ids.is_empty()
                 && (action != Round

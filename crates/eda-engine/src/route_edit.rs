@@ -164,7 +164,7 @@ fn drop_at(t: &Track, a: Point, b: Point, lands: &[geometry::Copper]) -> Option<
 
 // Track splits change object IDs. Map all children back to their parent for
 // the contact guard so a tee, pad or fixed area cannot be silently abandoned.
-fn preserve(
+pub(crate) fn preserve(
     before: &ProjectState,
     after: &ProjectState,
     ids: &[Id],

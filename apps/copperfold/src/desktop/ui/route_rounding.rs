@@ -4,7 +4,7 @@ use super::{Coordinate, Point, coordinate};
 // Half a micron. Never move either endpoint or approximate an intersection.
 const TOLERANCE: u64 = 196;
 
-fn close(a: Point, b: Point) -> bool {
+pub(super) fn close(a: Point, b: Point) -> bool {
     a.x.abs_diff(b.x).max(a.y.abs_diff(b.y)) <= TOLERANCE
 }
 

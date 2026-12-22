@@ -447,14 +447,22 @@ pub(super) fn route(
     Ok(path)
 }
 
+pub(super) struct SlideOptions {
+    pub zero: bool,
+    pub push_vias: bool,
+    pub push_first: bool,
+}
 pub(super) fn slide(
     state: &mut ProjectState,
     id: Id,
     index: usize,
     offset: Point,
     grab: Point,
-    zero: bool,
-    push_vias: bool,
+    SlideOptions {
+        zero,
+        push_vias,
+        push_first,
+    }: SlideOptions,
 ) -> Result<Vec<Id>> {
     let track = state
         .pcb
@@ -507,12 +515,13 @@ pub(super) fn slide(
         }
     }
     // Retain the ordinary corner, junction and miter behavior when the
-    // selected segment can slide freely without displacing anything.
+    // selected segment can slide freely. Push may displace neighbors,
+    // but only after checking for a previously hugged span above.
     if frame.a == local.a && frame.len == local.len {
         let mut trial = state.clone();
         if let Ok(changed) = crate::route_nodes::slide_tracks_with_miter(
             &mut trial, id, index, offset, true, zero, push_vias,
-        ) && changed.iter().all(|&other| other == id)
+        ) && (push_first || changed.iter().all(|&other| other == id))
         {
             *state = trial;
             return Ok(changed);

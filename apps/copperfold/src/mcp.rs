@@ -90,7 +90,29 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("segment_index".into(),json!({"type":"integer","minimum":0,"description":"Zero-based edge index on a single track. For round this selects the corner following that edge."}));
         properties.insert("radius_um".into(),json!({"type":"integer","minimum":1,"description":"Required tangent radius in micrometers for round."}));
     }
+    if matches!(
+        tool,
+        "eda.pcb_drag_route_junction" | "eda.pcb_drag_via" | "eda.pcb_unroute_connection"
+    ) {
+        properties.insert(
+            "position".into(),
+            coordinate_schema("PCB position with decimal x and y"),
+        );
+        if tool == "eda.pcb_drag_route_junction" {
+            properties.insert(
+                "origin".into(),
+                coordinate_schema("Initial junction position"),
+            );
+        }
+        if tool == "eda.pcb_unroute_connection" {
+            properties.insert("layer".into(), layer.clone());
+        }
+    }
     if tool == "eda.pcb_commit_route" {
+        properties.insert(
+            "vertices".into(),
+            json!({"type":"array","minItems":2,"items":coordinate_schema("Route point")}),
+        );
         properties.insert("layer".into(), layer.clone());
     }
     if tool == "eda.pcb_resolve_rules" {
@@ -524,6 +546,15 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
                 }}
             }
         }}));
+    }
+    if matches!(
+        tool,
+        "eda.pcb_slide_track_segment" | "eda.pcb_deform_route_corner"
+    ) {
+        properties.insert(
+            "offset".into(),
+            coordinate_schema("Signed relative displacement with decimal x and y"),
+        );
     }
     if tool == "eda.pcb_slide_track_segment" {
         properties.insert("push_first".into(),json!({"type":"boolean","default":false,"description":"With push_obstacles and hug_at, try a direct shove before bending around fixed objects."}));
