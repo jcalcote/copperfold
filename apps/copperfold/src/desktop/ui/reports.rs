@@ -168,7 +168,7 @@ impl Draft {
             "{}",
             response.error_message.unwrap_or("Generation failed".into())
         );
-        app.status = format!("Generated · {}", self.destination);
+        app.status = format!("Generated · not_checked · {}", self.destination);
         if let Err(e) = temp.persist(file) {
             app.status
                 .push_str(&format!(" · could not remember settings: {e}"))
@@ -308,6 +308,10 @@ impl Draft {
         });
         let s = self.settings.snapshot(&self.project)?;
         let review = assembly::review(&s, g)?;
+        ui.label(format!("Population · {}", review.name));
+        if g == G::PickPlace {
+            ui.weak("Absolute board coordinates · independent of plot registration and PCB editor origin");
+        }
         if !review.warnings.is_empty() {
             ui.label(format!("{} sourcing warnings", review.warnings.len()))
                 .on_hover_text(review.warnings.join("\n"));

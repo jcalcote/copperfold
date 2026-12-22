@@ -228,6 +228,7 @@ impl DesktopApp {
         if self.documents.tabs.is_empty() {
             return;
         }
+        self.variant_keys(ui);
         if free::exact_key(ui, egui::Key::S, |m| m.ctrl && !m.alt && !m.shift) {
             if self.tab == Tab::Stackup {
                 if !ui.ctx().text_edit_focused() {

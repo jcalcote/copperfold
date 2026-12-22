@@ -148,6 +148,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-12-checks.md) and [review](../verification/retro-12-checks.md). Baseline 4d16b73. Design approved at 17f3e139 after B1–2 and D1–5 on 9a8426c7. IR1–5 and A1 closed on fb35bb64. Combined gates passed. Reconcile unobserved paths at R15. DC-095–100 remain open. Next R13.
 
+## R13 · Local outputs and populations
+
+[Contract](../specs/retro-13-outputs.md) and [review](../verification/retro-13-outputs.md). Baseline f638fef. Design approved at 9b4e1025 after B1–3 and D1–4 on 83a1f760. IR1–2 closed on 8f88f5a6. Combined gates passed on e68320fd. Reconcile unobserved paths at R15. DC-101–105 remain open. Next R14.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

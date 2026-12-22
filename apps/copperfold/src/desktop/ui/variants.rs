@@ -8,6 +8,7 @@ pub(super) const BASE: &str = "[No Variations]";
 #[derive(Default)]
 pub(super) struct Manager {
     pub open: bool,
+    project_key: Option<f64>,
     pub active: Option<Id>,
     comparison: Option<Id>,
     differences: bool,
@@ -114,6 +115,37 @@ pub(super) fn mark_absent(
 }
 
 impl DesktopApp {
+    pub(super) fn variant_keys(&mut self, ui: &egui::Ui) {
+        let prefix = &mut self.variants.project_key;
+        if ui.ctx().egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ui.ctx())
+            || self.tool != Tool::Select
+            || !(self.tab.is_design() || self.tab == Tab::OutputJob)
+            || self.variants.open
+        {
+            *prefix = None;
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        if free::exact_key(ui, egui::Key::C, |m| m.is_none()) {
+            *prefix = Some(now);
+        }
+        if prefix.is_some_and(|t| now - t < 2.) {
+            if free::exact_key(ui, egui::Key::V, |m| m.is_none()) {
+                *prefix = None;
+                self.variants.open_all();
+                self.show_owner();
+            } else if ui.input(|i| {
+                i.pointer.any_pressed()
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+            }) {
+                *prefix = None;
+            }
+        }
+    }
+
     pub(super) fn component_variant_menu(&mut self, ui: &mut egui::Ui) {
         let Some(s) = self.state.as_ref() else {
             return;
@@ -172,10 +204,25 @@ impl DesktopApp {
         let mut raise = false;
         egui::CollapsingHeader::new("Variants").show(ui, |ui| {
             let previous = self.variants.active;
-            ui.selectable_value(&mut self.variants.active, None, BASE);
+            let mut entry = |id, label: &str, description: &str| {
+                let current = previous == id;
+                let text = egui::RichText::new(label);
+                let r = ui
+                    .selectable_label(current, if current { text.strong() } else { text })
+                    .on_hover_text(description);
+                if r.clicked() || r.double_clicked() {
+                    self.variants.active = id;
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Set as current").clicked() {
+                        self.variants.active = id;
+                        ui.close();
+                    }
+                });
+            };
+            entry(None, BASE, "Base design");
             for (id, v) in sorted(s) {
-                ui.selectable_value(&mut self.variants.active, Some(id), &v.name)
-                    .on_hover_text(&v.description);
+                entry(Some(id), &v.name, &v.description);
             }
             if previous != self.variants.active {
                 self.variants.form = None;
@@ -329,6 +376,7 @@ impl DesktopApp {
                     }
                     return;
                 }
+                ui.weak("Component and paste edits apply immediately · Ctrl+S saves the project");
                 let current = m.active.and_then(|id| s.manifest.variants.get(&id));
                 if let Some(v) = current
                     && !v.description.is_empty()
@@ -375,7 +423,7 @@ impl DesktopApp {
                 let alternate=|v:Option<&AssemblyVariant>,id:Id|v.and_then(|v|v.parts.get(&id)).and_then(|p|p.alternate.clone());
                 if let (Some(variant_id),Some(v))=(m.active,current){
                     for (&id,part) in &v.parts{
-                        if let Some(a)=&part.alternate && !s.schematic.components.iter().any(|c|c.physical_id()==id) && ui.button(format!("{} · missing source · Reset to Base",a.source)).clicked(){
+                        if !s.schematic.components.iter().any(|c|c.physical_id()==id) && ui.button(format!("{} · missing source · Reset to Base",part.alternate.as_ref().map_or_else(||id.to_string(), |a|a.source.clone()))).clicked(){
                             command=Some(Command::VaryComponents{variant_id,component_ids:vec![id],change:VariationEdit::Reset});
                         }
                     }
@@ -470,8 +518,9 @@ impl DesktopApp {
                                     ui.label(comment);
                                     let a=alternate(current,p.physical_id());
                                     let choices=eda_engine::variants::alternatives(s,current,p);
+                                    let active = m.active;
                                     let picker=|ui:&mut egui::Ui,command:&mut Option<Command>|{
-                                        if let Some(variant_id)=m.active{
+                                        if let Some(variant_id)=active{
                                         let mut set=|choice|*command=Some(Command::VaryComponents{variant_id,component_ids:vec![p.id],change:VariationEdit::Alternate(choice)});
                                         for c in &choices{
                                             if ui.button(format!("Approved · {} {}",c.manufacturer,c.mpn)).clicked(){set(Some(c.clone()));ui.close();}
@@ -480,7 +529,31 @@ impl DesktopApp {
                                         if ui.button("Clear alternate").clicked(){set(None);ui.close();}
                                         }
                                     };
-                                    response.context_menu(|ui|picker(ui,&mut command));
+                                    if response.double_clicked() {
+                                        locate=Some((Tab::Schematic,p.id,p.position));
+                                    }
+                                    response.context_menu(|ui| {
+                                        if ui.button("Cross Probe").clicked(){
+                                            locate=Some((Tab::Schematic,p.id,p.position));
+                                            ui.close();
+                                        }
+                                        if let Some(variant_id)=m.active {
+                                            if ui.button("Edit Component Variation…").clicked(){
+                                                m.selected=HashSet::from([p.id]);
+                                                m.load_comment(s);
+                                                ui.close();
+                                            }
+                                            for (label,change) in [("Fitted",VariationEdit::NotFitted(false)),("Not Fitted",VariationEdit::NotFitted(true)),("Reset to Base",VariationEdit::Reset)] {
+                                                if ui.button(label).clicked(){
+                                                    command=Some(Command::VaryComponents{variant_id,component_ids:vec![p.id],change});
+                                                    ui.close();
+                                                }
+                                            }
+                                            ui.separator();
+                                            picker(ui,&mut command);
+                                        }
+                                    });
+
                                     let label=if let Some(a)=a{
                                         format!("{} · {} {}",eda_engine::variants::alternate_status(s,current,p,&a),a.manufacturer,a.mpn)
                                     }else{choices.first().map_or_else(||"Base · unassigned".into(),|a|format!("Base · {} {}",a.manufacturer,a.mpn))};
@@ -562,6 +635,9 @@ impl DesktopApp {
                 }
             });
         self.variants.open = open;
+        if !open {
+            self.variants.form = None;
+        }
         if let Some(command) = command {
             if self.execute_result(command) {
                 self.variants.form = None;

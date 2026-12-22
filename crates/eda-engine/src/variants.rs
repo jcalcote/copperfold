@@ -133,7 +133,7 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
         "Designators",
         "Base design",
     ];
-    header.extend(variants.iter().map(|(_, v)| v.name.as_str()));
+    let first_quantity = header.len();
     let mut out = String::new();
     let imported = crate::assembly::bom_for(s, None, true)
         .iter()
@@ -162,6 +162,31 @@ pub fn consolidated_bom(s: &ProjectState) -> String {
     if ids {
         header.extend(["Symbol ID", "Footprint ID"]);
     }
+    // Reserve metadata and every original name first, so a generated label
+    // never takes another population's name. Give formula-like names a safe
+    // prefix before CSV escaping can conflate e.g. =123 with '=123.
+    let metadata: HashSet<_> = header.iter().map(|s| s.to_lowercase()).collect();
+    let mut reserved = metadata.clone();
+    reserved.extend(variants.iter().map(|(_, v)| v.name.to_lowercase()));
+    let labels: Vec<_> = variants
+        .iter()
+        .map(|(_, v)| {
+            let mut label = v.name.clone();
+            if crate::assembly::formula(&label) || metadata.contains(&label.to_lowercase()) {
+                loop {
+                    label.insert_str(0, "Variant · ");
+                    if reserved.insert(label.to_lowercase()) {
+                        break;
+                    }
+                }
+            }
+            label
+        })
+        .collect();
+    header.splice(
+        first_quantity..first_quantity,
+        labels.iter().map(String::as_str),
+    );
     crate::assembly::csv_row(&mut out, &header);
     let mut groups = BTreeMap::new();
     for (col, variant) in std::iter::once(None)
@@ -446,15 +471,21 @@ pub fn alternate_status(
 }
 pub fn check_alternates(s: &ProjectState, v: &AssemblyVariant) -> Result<(), String> {
     for (&id, part) in &v.parts {
-        let Some(a) = &part.alternate else { continue };
         let Some(c) = s
             .schematic
             .components
             .iter()
             .find(|c| c.physical_id() == id)
         else {
-            return Err(format!("{}: missing source for {}", a.source, a.mpn));
+            return Err(match &part.alternate {
+                Some(a) => format!("{}: missing source for {}", a.source, a.mpn),
+                None => format!(
+                    "{}: missing source {id}. Reset to Base in Variant Management",
+                    v.name
+                ),
+            });
         };
+        let Some(a) = &part.alternate else { continue };
         if !part.not_fitted
             && !c.part_options.dnp
             && !alternatives(s, Some(v), c).iter().any(|other| {

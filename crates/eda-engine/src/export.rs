@@ -70,6 +70,9 @@ pub struct OutputManifest {
     pub job_settings_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly_variant: Option<ReleasedVariant>,
+    /// Only checks actually run on this snapshot. Older manifests lack this detail.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, String>,
     pub validation_status: String,
     pub files: Vec<GeneratedFile>,
 }
@@ -1043,6 +1046,18 @@ impl DirectReport {
         generate_set(&s, revision, destination, Some(self.generator), None)
     }
 }
+fn validation_status(checks: &BTreeMap<String, String>) -> &'static str {
+    if checks.values().any(|s| s == "failed") {
+        "validation_failed"
+    } else if checks.values().any(|s| s == "warnings") {
+        "warnings"
+    } else if checks.get("drc").is_some_and(|s| s == "passed") {
+        "passed"
+    } else {
+        "not_checked"
+    }
+}
+
 pub(crate) fn generate_set(
     state: &ProjectState,
     revision: ProjectRevision,
@@ -1050,8 +1065,21 @@ pub(crate) fn generate_set(
     direct: Option<G>,
     copies: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<OutputManifest, ExportError> {
+    stage_set(state, revision, destination, direct, copies, || Ok(()))
+}
+
+fn stage_set(
+    state: &ProjectState,
+    revision: ProjectRevision,
+    destination: &Path,
+    direct: Option<G>,
+    copies: Option<&BTreeMap<String, Vec<u8>>>,
+    before_publish: impl FnOnce() -> std::io::Result<()>,
+) -> Result<OutputManifest, ExportError> {
     use eda_model::DocumentKind;
-    use eda_model::project::AssemblyOutput;
+    if destination.as_os_str().is_empty() {
+        return Err(ExportError::Layout("Choose a destination root"));
+    }
     if direct.is_none() {
         state
             .manifest
@@ -1145,8 +1173,11 @@ pub(crate) fn generate_set(
     let destination = &actual;
     reject_links(destination)?;
     let variant = crate::assembly::job_variant(state);
-    if order.contains(&G::Pdf)
-        && job.layout.is_some()
+    let shared_population = !job
+        .layout
+        .as_ref()
+        .is_some_and(|l| l.active.publication.separate);
+    if (shared_population || order.contains(&G::Pdf) && job.layout.is_some())
         && job.variant_id.is_some()
         && variant.is_none()
     {
@@ -1195,6 +1226,16 @@ pub(crate) fn generate_set(
             (state.symbols.id.to_string(), state.symbols.revision),
             (state.footprints.id.to_string(), state.footprints.revision),
         ]);
+        // The loaded schematic includes secondary files. Repeated instances
+        // share the source file's identity and revision, independent of the root.
+        document_revisions.extend(
+            state
+                .schematic
+                .sheets
+                .iter()
+                .filter_map(|sheet| sheet.file)
+                .map(|(id, revision)| (id.to_string(), revision)),
+        );
         if state.manifest.has(DocumentKind::OutputJob) {
             document_revisions.insert(state.output_job.id.to_string(), state.output_job.revision);
         }
@@ -1214,9 +1255,7 @@ pub(crate) fn generate_set(
         // A consolidated base-job BOM also consumes all manifest-owned populations.
         if populations.iter().any(|p| p.requested.is_some())
             || order.contains(&G::Consolidated)
-                && state
-                    .output_job
-                    .assembly_enabled(AssemblyOutput::ConsolidatedBom)
+            || shared_population && variant.is_some()
         {
             document_revisions.insert(state.manifest.id.to_string(), state.manifest.revision);
         }
@@ -1234,7 +1273,7 @@ pub(crate) fn generate_set(
                 );
             }
         }
-        let mut passed = true;
+        let mut checks = BTreeMap::new();
         if is_pdf {
             for (name, bytes) in crate::publishing::pdf_files(state, f, &profile)
                 .map_err(|e| ExportError::Documentation(e.to_string()))?
@@ -1482,7 +1521,10 @@ pub(crate) fn generate_set(
                         crate::checks::erc(state)
                     };
                     let status = crate::release::status(&findings);
-                    passed &= findings.is_empty();
+                    checks.insert(
+                        if generator == G::Drc { "drc" } else { "erc" }.to_owned(),
+                        status.to_owned(),
+                    );
                     let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings,"status":status });
                     add(
                         if generator == G::Drc {
@@ -1501,13 +1543,6 @@ pub(crate) fn generate_set(
             ));
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        let validation_status = if !order.contains(&G::Drc) && !order.contains(&G::Erc) {
-            "not_checked"
-        } else if passed {
-            "passed"
-        } else {
-            "validation_failed"
-        };
         let manifest = OutputManifest {
             fabrication: cam.0.map(|registration| Fabrication {
                 registration,
@@ -1530,18 +1565,15 @@ pub(crate) fn generate_set(
                 .output_job
                 .variant_id
                 .zip(variant)
-                .filter(|_| {
-                    !job.layout
-                        .as_ref()
-                        .is_some_and(|l| l.active.publication.separate)
-                })
+                .filter(|_| shared_population)
                 .map(|(id, v)| ReleasedVariant {
                     id,
                     name: v.name.clone(),
                     manifest_revision: state.manifest.revision,
                 }),
             job_settings_sha256: hash(&serde_json::to_vec(&state.output_job)?),
-            validation_status: validation_status.into(),
+            validation_status: validation_status(&checks).into(),
+            checks,
             files,
         };
         add_manifest(&temp, &manifest)?;
@@ -1550,6 +1582,7 @@ pub(crate) fn generate_set(
     match operation {
         Ok(manifest) => {
             let publish = || -> Result<(), ExportError> {
+                before_publish()?;
                 reject_links(destination)?;
                 if destination.exists() {
                     fs::remove_dir(destination)?;
@@ -1592,4 +1625,37 @@ fn grid_retraces_cancel_without_repairing_invalid_copper() {
         cancel_retraces(&mut bad);
         assert!(!crate::board_shape::valid_outline(&bad));
     }
+}
+
+#[test]
+fn validation_requires_board_check_and_distinguishes_warnings() {
+    let mut checks = BTreeMap::from([("erc".into(), "passed".into())]);
+    assert_eq!(validation_status(&checks), "not_checked");
+    checks.insert("drc".into(), "warnings".into());
+    assert_eq!(validation_status(&checks), "warnings");
+    checks.insert("erc".into(), "failed".into());
+    assert_eq!(validation_status(&checks), "validation_failed");
+}
+
+#[test]
+fn interruption_after_manifest_preserves_empty_destination_and_allows_retry() {
+    let s = crate::fixture::power_io();
+    let rev = ProjectRevision::new_session();
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("empty");
+    fs::create_dir(&dest).unwrap();
+    let error = stage_set(&s, rev, &dest, None, None, || {
+        assert!(
+            root.path()
+                .read_dir()?
+                .flatten()
+                .any(|d| d.path().join("output_manifest.json").is_file())
+        );
+        Err(std::io::ErrorKind::Interrupted.into())
+    })
+    .unwrap_err();
+    assert!(matches!(error,ExportError::Io(e) if e.kind()==std::io::ErrorKind::Interrupted));
+    assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    assert_eq!(dest.read_dir().unwrap().count(), 0);
+    generate(&s, rev, &dest).unwrap();
 }

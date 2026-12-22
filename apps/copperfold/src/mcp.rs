@@ -405,10 +405,14 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     }
     if tool == "eda.outputs_edit" {
         let generator = json!({"enum":eda_model::outputs::Generator::ALL});
+        let removable: Vec<_> = eda_model::outputs::Generator::ALL
+            .into_iter()
+            .filter(|g| g.removable())
+            .collect();
         properties.insert("edit".into(),json!({"type":"object","oneOf":[
  {"required":["action","release_managed"],"properties":{"action":{"const":"manage_folder"},"release_managed":{"type":"boolean"}}},
  {"required":["action","files"],"properties":{"action":{"const":"configure_copies"},"files":{"type":"array","items":{"type":"string"}}}},
- {"required":["action","generator"],"properties":{"action":{"const":"remove"},"generator":{"enum":["drc","erc","copy_files"]}}},
+ {"required":["action","generator"],"properties":{"action":{"const":"remove"},"generator":{"enum":removable}}},
  {"required":["action","name"],"properties":{"action":{"enum":["add_job","duplicate_job","rename_job"]},"name":{"type":"string"}}},
  {"required":["action","id"],"properties":{"action":{"enum":["select_job","delete_job","select_folder","delete_folder"]},"id":{"type":"string","format":"uuid"}}},
  {"required":["action","name","child","settings"],"properties":{"action":{"enum":["add_pdf","duplicate_pdf","change_pdf"]},"name":{"type":"string"},"child":{"type":"string","description":"One portable directory or empty. {ProjectName}, {ContainerName}, and for separate uniform output {VariantName}."},"settings":{"type":"object","required":["filename","separate","release_managed"],"properties":{"filename":{"type":"string","description":"Collated file, e.g. {ContainerName}.pdf"},"separate":{"type":"boolean"},"release_managed":{"type":"boolean"}}}}},

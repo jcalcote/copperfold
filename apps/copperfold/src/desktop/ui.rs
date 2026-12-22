@@ -2032,7 +2032,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if active && self.tab.is_design(){ self.release_button(ui); }
                 self.add_child_button(ui);
                 if self.state.is_some() && ui.button("ActiveBOM…").clicked(){self.open_bom();ui.close();}
-                if ui.button("Variants…").clicked(){
+                if ui.add(egui::Button::new("Variants…").shortcut_text("C, V")).clicked(){
                     self.variants.open_all();
                     ui.close();
                 }
@@ -3960,6 +3960,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 "Revision {} · validation {}",
                 result.project_revision.sequence, result.validation_status
             ));
+            for key in ["drc", "erc"] {
+                let status = result.checks.get(key).map_or("not_checked", String::as_str);
+                ui.label(format!("{} · {status}", key.to_uppercase()));
+            }
+            if result.validation_status != "passed" {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "For inspection only · review checks before release",
+                );
+            }
             if self.revision != Some(result.project_revision) {
                 ui.colored_label(
                     Color32::YELLOW,

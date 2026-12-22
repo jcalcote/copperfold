@@ -2103,3 +2103,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Tagged Power IO. Two probe-rule changes yielded one usage error, assigning another +5V site restored eight fabrication and six assembly contacts. Prohibiting +5V on both stages retained three diagnostic entries and excluded them from contact CSVs. Confirmed release failure and clean control. Group drill change retained lands and undo restored all eight vias.
 - Interaction. Linux X11 Tools → Design Rule Check, capped report and link, Testpoint Manager, scoped clearing, unit conversion, copied J2-1 and located Bottom, Hole Size Editor, OutJob F9 and attached export comparison. See R12 review for specific unobserved paths and DC-095–100.
+
+### 2026-12-21 · W10 · Verify population-specific output and registration
+
+[Contract and sources](retro-13-outputs.md) · [Checks and limits](../verification/retro-13-outputs.md) · [Validation](../adr/0126-output-validation.md)
+
+- Design result. Economy and dim generated 15 and 17 placements, 20 and 24 Top Paste openings, otherwise identical Gerbers. Unique consolidated headings and physical child revision vectors verified. Independent registration and fabrication readback covered both faces, drill hits and ten negative controls.
+- Interaction. Linux X11 C then V, component context and checkboxes, comparison copy, independent job population, Gerber remove/undo, folder context and F9, Generated Output recheck, replacement and reopen. See R13 for unverified alternatives and DC-101–105.

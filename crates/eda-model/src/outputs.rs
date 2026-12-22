@@ -25,6 +25,10 @@ pub enum Generator {
     Draftsman,
 }
 impl Generator {
+    pub fn removable(self) -> bool {
+        self != Self::Pdf && !self.print()
+    }
+
     pub fn assembly(self) -> Option<crate::project::AssemblyOutput> {
         use crate::project::AssemblyOutput as A;
         Some(match self {

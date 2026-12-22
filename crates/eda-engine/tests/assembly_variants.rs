@@ -504,3 +504,68 @@ fn placement_requires_complete_unambiguous_pad_links_after_reopen() {
         assert!(!output.exists());
     }
 }
+
+#[test]
+fn dangling_comment_or_fit_requires_explicit_reset_before_dependent_report() {
+    use eda_model::outputs::Generator as G;
+    let mut e = Engine::new(board());
+    let variant = create(&mut e, "economy", None);
+    let source = part_id(e.snapshot(), "D2");
+    change(&mut e, variant, &[source], VariationEdit::NotFitted(true));
+    let mut s = e.snapshot().clone();
+    s.output_job.variant_id = Some(variant);
+    s.schematic.components.retain(|p| p.id != source);
+    assert!(
+        assembly::review(&s, G::Bom)
+            .unwrap_err()
+            .contains("missing source")
+    );
+    assert!(assembly::review(&s, G::Consolidated).is_err());
+    let mut e = Engine::new(s);
+    change(&mut e, variant, &[source], VariationEdit::Reset);
+    assembly::review(e.snapshot(), G::Bom).unwrap();
+    assembly::review(e.snapshot(), G::Consolidated).unwrap();
+    assert!(assembly::review(e.snapshot(), G::PickPlace).is_err());
+}
+
+#[test]
+fn consolidated_quantity_headers_remain_distinct_after_csv_protection() {
+    let mut e = Engine::new(board());
+    let d2 = part_id(e.snapshot(), "D2");
+    for name in [
+        "Comment",
+        "Variant · Comment",
+        "=123",
+        "'=123",
+        "Variant · =123",
+        "Economy",
+    ] {
+        let id = create(&mut e, name, None);
+        if matches!(name, "Comment" | "=123") {
+            change(&mut e, id, &[d2], VariationEdit::NotFitted(true));
+        }
+    }
+    let csv = eda_engine::variants::consolidated_bom(e.snapshot());
+    let labels: Vec<_> = csv.lines().next().unwrap().split(',').collect();
+    assert_eq!(
+        labels
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        labels.len()
+    );
+    let row: Vec<_> = csv
+        .lines()
+        .find(|line| line.contains(",D2,"))
+        .unwrap()
+        .split(',')
+        .collect();
+    let cell = |label: &str| row[labels.iter().position(|v| *v == label).unwrap()];
+    assert_eq!(cell("Comment"), "LED");
+    for name in ["Variant · Variant · Comment", "Variant · Variant · =123"] {
+        assert_eq!(cell(name), "0");
+    }
+    for name in ["Variant · Comment", "Variant · =123", "'=123", "Economy"] {
+        assert_eq!(cell(name), "1");
+    }
+}

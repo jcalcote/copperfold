@@ -526,20 +526,24 @@ impl DesktopApp {
                     if r.clicked() || r.secondary_clicked() {
                         self.output_ui.selected = Some(g);
                     }
-                    if options(g) {
-                        if r.double_clicked() || ui.small_button("Configure…").clicked() {
-                            self.output_ui.selected = Some(g);
-                            self.output_ui.configure = Some(g);
-                        }
-                        r.context_menu(|ui| {
-                            if ui.button("Configure…").clicked() {
-                                self.output_ui.configure = Some(g);
-                                ui.close();
-                            }
-                        });
+                    if options(g)
+                        && (r.double_clicked() || ui.small_button("Configure…").clicked())
+                    {
+                        self.output_ui.selected = Some(g);
+                        self.output_ui.configure = Some(g);
                     }
-                    if matches!(g, G::CopyFiles | G::Erc | G::Drc)
-                        && ui.small_button("Remove").clicked()
+                    r.context_menu(|ui| {
+                        if options(g) && ui.button("Configure…").clicked() {
+                            self.output_ui.configure = Some(g);
+                            ui.close();
+                        }
+                        if g.removable() && ui.button("Remove Output").clicked() {
+                            self.apply_output(Remove { generator:g });
+                            ui.close();
+                        }
+                    });
+                    if g.removable()
+                        && ui.small_button("Remove").on_hover_text("Delete this output and all its mappings in this job. Clear Enabled to disconnect only this container.").clicked()
                     {
                         self.apply_output(Remove { generator: g });
                     }
@@ -578,10 +582,12 @@ impl DesktopApp {
                         }
                     }
                     if let Some(v) = eda_engine::assembly::population(s, g) {
-                        if g == G::Gerber && !v.vary_paste {
+                        if g == G::Gerber && !j.gerber_layers.iter().any(|l| l.ends_with("_paste"))
+                        {
+                            ui.label("No paste layers · base artwork");
+                        } else if g == G::Gerber && !v.vary_paste {
                             ui.label("Paste variation disabled · base stencil");
-                        }
-                        if let Err(e) = eda_engine::variants::check_alternates(s, v) {
+                        } else if let Err(e) = eda_engine::variants::check_alternates(s, v) {
                             ui.colored_label(Color32::DARK_RED, e);
                         }
                     }
@@ -620,7 +626,7 @@ impl DesktopApp {
                             self.output_ui.configure = None;
                         }
                         match g {
-                            G::Erc|G::Drc=>{ui.label(if g==G::Drc{"Whole board · saved design rules"}else{"Whole project · saved electrical rules"});ui.label("Release always runs this check. Enable to also write a JSON report.");}
+                            G::Erc|G::Drc=>{ui.label(if g==G::Drc{"Whole board · current design rules"}else{"Whole project · current electrical rules"});ui.label("Enable for this container to run the check and write JSON. ERC alone cannot pass board validation.");}
                             G::Fabrication => self.fabrication_controls(ui, s),
                             G::Pdf => self.documentation_job(ui, s),
                             _ => (),

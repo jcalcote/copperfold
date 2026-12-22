@@ -35,7 +35,7 @@ impl Draft {
         }
         Ok(r)
     }
-    fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+    fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState, origin: Point) {
         let b = &s.pcb.board;
         let r = &mut self.choices.registration;
         let scope = if self.direct.is_some() {
@@ -61,6 +61,21 @@ impl Draft {
                     ui.add(egui::TextEdit::singleline(t).desired_width(80.));
                 }
             });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let coords = [origin.x, origin.y].map(|v| format!("{:.6}", v as f64 * 0.00000254));
+            ui.label(format!(
+                "PCB editor origin ({}, {}) mm · independent of output",
+                coords[0], coords[1]
+            ));
+            if ui
+                .button("Copy PCB origin")
+                .on_hover_text("Copy once to output origin, rounded to nm")
+                .clicked()
+            {
+                r.absolute = false;
+                self.origin = coords;
+            }
         });
         let (i, d) = r.format.digits();
         ui.label(format!(
@@ -130,6 +145,7 @@ impl Draft {
                     let mut snapshot = s.clone();
                     if self.direct.is_some() {
                         snapshot.output_job.variant_id = None;
+                        snapshot.output_job.layout = None;
                     }
                     match Self::settings(*r, &self.origin) {
                         Ok(registration) => snapshot.output_job.registration = Some(registration),
@@ -429,7 +445,7 @@ impl DesktopApp {
                 }
             } else {
                 if let Some(s) = &self.state {
-                    d.controls(ui, s);
+                    d.controls(ui, s, self.pcb_ui.origin);
                 }
                 ui.horizontal(|ui| {
                     if ui

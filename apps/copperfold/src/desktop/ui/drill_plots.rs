@@ -72,6 +72,15 @@ impl DesktopApp {
                     ui.selectable_value(&mut preview.bottom, true, "Bottom view");
                     ui.checkbox(&mut preview.guide, "Drill guide");
                 });
+                ui.weak("Hit list and drawing use board coordinates restored from the NC grid.");
+                if preview.tool.as_ref().is_some_and(|(name, diameter)| {
+                    !plot
+                        .tools
+                        .iter()
+                        .any(|t| &t.program == name && t.diameter == *diameter)
+                }) {
+                    preview.tool = None;
+                }
                 let (rect, _) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width().max(120.), 200.),
                     Sense::hover(),

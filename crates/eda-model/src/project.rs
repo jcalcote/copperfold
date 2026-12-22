@@ -210,6 +210,16 @@ impl OutputJob {
             .insert(output.key().into(), "1".into());
     }
 
+    pub fn remove_job_output(&mut self, output: AssemblyOutput) {
+        self.set_assembly_enabled(output, false);
+        if let Some(section) = self.extensions.get_mut("extension.outputs") {
+            section.remove(output.key());
+            if section.is_empty() {
+                self.extensions.remove("extension.outputs");
+            }
+        }
+    }
+
     pub fn assembly_enabled(&self, output: AssemblyOutput) -> bool {
         self.extensions
             .get("extension.assembly")

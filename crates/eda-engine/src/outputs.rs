@@ -379,9 +379,25 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             p.copies = files;
         }
         Remove { generator } => {
-            if !matches!(generator, G::Drc | G::Erc | G::CopyFiles) || !p.rows.contains(&generator)
-            {
-                return Err("Select a validation or copy output".into());
+            if !generator.removable() || !p.rows.contains(&generator) {
+                return Err("Select an existing folder output".into());
+            }
+            // Delete the row from this logical job, including mappings into other
+            // containers. Keep shared plot/drill registration and layer settings.
+            p.publication.variants.remove(&generator);
+            p.publication.reports.remove(&generator);
+            if let Some(a) = generator.assembly() {
+                j.remove_job_output(a);
+            }
+            if matches!(generator, G::Bom | G::PickPlace) {
+                for &flag in crate::assembly::flags(generator) {
+                    j.set_assembly_enabled(flag, false);
+                }
+            }
+            if generator == G::Fabrication {
+                for flag in FAB {
+                    j.set_fabrication_enabled(flag, false);
+                }
             }
             if generator == G::CopyFiles {
                 p.copies.clear()

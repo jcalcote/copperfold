@@ -1030,3 +1030,190 @@ fn publication_requires_supported_glyphs_and_actual_marks() {
             .contains("U+6D4B")
     );
 }
+
+#[test]
+fn removing_a_row_clears_every_mapping_and_population_but_disabling_retains_them() {
+    let mut e = fixture();
+    e.execute(
+        e.revision(),
+        Command::CreateVariant {
+            name: "Economy".into(),
+            description: String::new(),
+            copy_from: None,
+        },
+    )
+    .unwrap();
+    let id = *e.snapshot().manifest.variants.keys().next().unwrap();
+    apply(&mut e, SetSeparate { separate: true });
+    apply(
+        &mut e,
+        SetPopulation {
+            generator: Gerber,
+            variant_id: Some(id),
+        },
+    );
+    apply(
+        &mut e,
+        DuplicateFolder {
+            name: "Copy".into(),
+            child: "copy".into(),
+        },
+    );
+    apply(&mut e, SetLinks { links: vec![Drill] });
+    assert!(
+        e.execute(e.revision(), Command::DeleteVariant { variant_id: id })
+            .is_err()
+    );
+    apply(&mut e, Remove { generator: Gerber });
+    let p = profile(e.snapshot());
+    assert!(!p.rows.contains(&Gerber));
+    assert!(p.folders.iter().all(|f| !f.links.contains(&Gerber)));
+    assert!(!p.publication.variants.contains_key(&Gerber));
+    e.execute(e.revision(), Command::DeleteVariant { variant_id: id })
+        .unwrap();
+    apply(&mut e, Add { generator: Gerber });
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Gerber],
+        },
+    );
+    assert_eq!(e.snapshot().output_job.population(Gerber), None);
+}
+
+#[test]
+fn no_stencil_still_records_requested_variant_and_rejects_missing_choice() {
+    let mut e = fixture();
+    e.execute(
+        e.revision(),
+        Command::CreateVariant {
+            name: "dim".into(),
+            description: String::new(),
+            copy_from: None,
+        },
+    )
+    .unwrap();
+    let id = *e.snapshot().manifest.variants.keys().next().unwrap();
+    apply(&mut e, SetSeparate { separate: true });
+    apply(
+        &mut e,
+        SetPopulation {
+            generator: Gerber,
+            variant_id: Some(id),
+        },
+    );
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Gerber],
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = e.snapshot().clone();
+    let result = generate(&s, e.revision(), &dir.path().join("plots")).unwrap();
+    assert_eq!(result.populations[0].requested, Some(id));
+    assert_eq!(result.populations[0].applied, None);
+    s.manifest.variants.clear();
+    assert!(
+        generate(&s, e.revision(), &dir.path().join("bad"))
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+}
+
+#[test]
+fn erc_only_does_not_grant_board_validation() {
+    let mut e = fixture();
+    apply(&mut e, Add { generator: Erc });
+    apply(&mut e, SetLinks { links: vec![Erc] });
+    let dir = tempfile::tempdir().unwrap();
+    let result = generate(e.snapshot(), e.revision(), dir.path()).unwrap();
+    assert_eq!(result.checks["erc"], "passed");
+    assert!(!result.checks.contains_key("drc"));
+    assert_eq!(result.validation_status, "not_checked");
+    let mut old = serde_json::to_value(result).unwrap();
+    old.as_object_mut().unwrap().remove("checks");
+    assert!(
+        serde_json::from_value::<eda_engine::export::OutputManifest>(old)
+            .unwrap()
+            .checks
+            .is_empty()
+    );
+}
+
+#[test]
+fn child_only_edits_pin_each_physical_file_once_in_reports_and_manifest() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let mut e = Engine::new(load_project(&source).unwrap());
+    for generator in [Bom, Erc] {
+        apply(&mut e, Add { generator });
+    }
+    apply(
+        &mut e,
+        SetLinks {
+            links: vec![Bom, Drc, Erc],
+        },
+    );
+    let sch = &e.snapshot().schematic;
+    let root = sch.sheets.iter().find(|s| s.file.is_none()).unwrap();
+    let parent = root.id;
+    let child = root.symbols[0].child;
+    let (file, rev) = sch
+        .sheets
+        .iter()
+        .find(|s| s.id == child)
+        .unwrap()
+        .file
+        .unwrap();
+    let tp4 = sch
+        .components
+        .iter()
+        .find(|c| c.designator == "TP4")
+        .unwrap()
+        .id;
+    let tmp = tempfile::tempdir().unwrap();
+    let inspect = |e: &Engine, folder: &str| {
+        let dir = tmp.path().join(folder);
+        let m = generate(e.snapshot(), e.revision(), &dir).unwrap();
+        for name in ["output_manifest.json", "drc.json", "erc.json"] {
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+            assert_eq!(
+                report["document_revisions"],
+                serde_json::json!(m.document_revisions)
+            );
+        }
+        m.document_revisions
+    };
+    let mut expected = inspect(&e, "original");
+    assert_eq!(expected[&file.to_string()], rev);
+    let edit = e
+        .execute(
+            e.revision(),
+            Command::DeleteSchematicComponent { component_id: tp4 },
+        )
+        .unwrap();
+    assert_eq!(edit.changed_document_ids, [file]);
+    expected.insert(file.to_string(), rev + 1);
+    assert_eq!(inspect(&e, "child"), expected);
+    e.execute(
+        e.revision(),
+        Command::PlaceSheetInstance {
+            parent,
+            child,
+            name: "Zone1".into(),
+            position: eda_engine::Coordinate {
+                x: "36".into(),
+                y: "205".into(),
+                unit: eda_model::Unit::Millimeter,
+            },
+        },
+    )
+    .unwrap();
+    let root = &e.snapshot().schematic;
+    assert_eq!(root.instances(child).count(), 2);
+    expected.insert(root.id.to_string(), root.revision);
+    assert_eq!(inspect(&e, "reused"), expected);
+}

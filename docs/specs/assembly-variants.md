@@ -48,3 +48,15 @@ The shared command and MCP interfaces accept the same edits. For example, supply
 ```
 
 Submit each edit separately with the current revision. Report edits replace the row settings, including flags. Empty columns select all enabled fields. Supply coordinate names without unit suffixes when ordering fields. Explicit Center and Pad columns require placement_centers and placement_pad_one respectively.
+
+### Inspect and revise a population · 2026-12-21
+
+[R13](retro-13-outputs.md) · [Variant Management](https://www.altium.com/documentation/altium-designer/variant-management-dialog) · [Design views](https://www.altium.com/documentation/altium-designer/variants-in-design)
+
+From an idle design or Output Job editor press **C** then **V** within two seconds. In Projects, double-click a variant or right-click **Set as current**. Single click also activates it in Copperfold. Right-click a designator in Variant Management for fitting, reset, selection for comment editing and **Cross Probe**. Double-click the designator to locate the source. The current editor population and output choices remain independent.
+
+Identity forms commit on **Save Variant** or confirmed deletion. Cancel discards the form. Fitting, comment, reset and paste-policy commands take effect immediately in project history. Closing the manager keeps committed changes. Ctrl+S with the manager open saves the project manifest. Job report settings apply on **OK** and are persisted with the Output Job. Cancel discards the draft. Direct reports start from the inspection population and a local choice only affects that report.
+
+A variation whose physical source disappeared blocks dependent reports until the missing row is reset or the source restored. An unlinked row retains its population reference until removed or reassigned. The manifest preserves the requested population on a Gerber row even when the applied population is base because the stencil is disabled or no paste layer was selected.
+
+The consolidated CSV preserves ordinary variant names. If a name conflicts with an emitted metadata column or would trigger spreadsheet formula protection, the quantity header gains a `Variant · ` prefix. Repeat the prefix until the label is distinct from all original names and other headers, ignoring case. The stored variant name, quantity order and reporting identity remain unchanged.

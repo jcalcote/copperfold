@@ -62,7 +62,7 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
 pub(crate) fn csv_row(out: &mut String, fields: &[&str]) {
     separated(out, fields, ',')
 }
-fn formula(value: &str) -> bool {
+pub(crate) fn formula(value: &str) -> bool {
     let trimmed = value.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
     let numeric = trimmed.strip_suffix('V').unwrap_or(trimmed);
     let numeric = numeric
@@ -821,7 +821,7 @@ pub struct Population {
 pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
     use crate::active_bom::*;
     let j = &s.output_job;
-    let mut requested = j.population(g);
+    let requested = j.population(g);
     let mut warnings = vec![];
     let mut check = |v: Option<&AssemblyVariant>| -> Result<(), String> {
         if let Some(v) = v {
@@ -849,16 +849,13 @@ pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
             warnings,
         });
     }
-    if g == G::Gerber && !j.gerber_layers.iter().any(|l| l.ends_with("_paste")) {
-        requested = None
-    }
     let v = population(s, g);
     if requested.is_some() && v.is_none() {
         return Err("Selected variant missing".into());
     }
-    if matches!(g, G::PickPlace | G::Drawings)
-        || g == G::Gerber && requested.is_some() && v.is_some_and(|v| v.vary_paste)
-    {
+    let paste = g == G::Gerber && j.gerber_layers.iter().any(|l| l.ends_with("_paste"));
+    let varied_paste = paste && v.is_some_and(|v| v.vary_paste);
+    if matches!(g, G::PickPlace | G::Drawings) || varied_paste {
         crate::export::checked_footprints(s).map_err(|e| e.to_string())?;
         let problems = crate::variants::physical_problems(s, v, g != G::PickPlace);
         if !problems.is_empty() {
@@ -877,14 +874,17 @@ pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
             }
         }
     }
-    if g != G::Gerber || requested.is_some() && v.is_some_and(|v| v.vary_paste) {
+    if g != G::Gerber || varied_paste {
         check(v)?
     }
-    let mut applied = requested;
-    if g == G::Gerber && requested.is_some() && v.is_some_and(|v| !v.vary_paste) {
+    if paste && v.is_some_and(|v| !v.vary_paste) {
         warnings.push("Paste variation disabled. Using base stencil".into());
-        applied = None;
     }
+    let applied = if g == G::Gerber && !varied_paste {
+        None
+    } else {
+        requested
+    };
     Ok(Population {
         generator: g,
         requested,
