@@ -186,7 +186,7 @@ fn number(ui: &mut egui::Ui, name: &str, v: &mut f64) {
     }
 }
 fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
-    ui.label("Forward diode estimate at 27 °C · two points from the same temperature curve");
+    ui.label("Forward diode estimate at 27 °C · two points on one curve · zero series resistance");
     let old = f.clone();
     ui.horizontal(|ui| {
         ui.label("Source / figure");
@@ -511,7 +511,6 @@ impl Dashboard {
                             "{name}    {} · needs two connected pins",
                             part.value
                         ));
-                        continue;
                     }
                     let mut use_part = self.setup.parts.iter().any(|b| &b.reference == name);
                     if ui
@@ -632,6 +631,9 @@ impl Dashboard {
         analysis::settings(ui, &mut self.setup);
         if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
+            if self.setup.analysis != Analysis::OperatingPoint {
+                ui.label("Inactive · select DC Operating Point to compare these traces.");
+            }
             self.setup.dc_checks.retain_mut(|check| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(&check.trace);
@@ -913,6 +915,9 @@ impl Dashboard {
                 self.measured.clear();
             }
         });
+        if p.analysis != Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
+            ui.weak("DC reference checks inactive during this analysis.");
+        }
         for result in &p.comparisons {
             let c = &result.check;
             ui.label(format!(

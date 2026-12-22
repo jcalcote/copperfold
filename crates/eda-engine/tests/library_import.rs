@@ -566,6 +566,27 @@ fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
         model
     );
     assert!(state.footprints.footprints.contains(&part.footprint));
+    let mut doc = eda_format::model_codec::encode_symbols(&state.symbols).unwrap();
+    let field = doc
+        .streams
+        .get_mut("Symbols/Data")
+        .unwrap()
+        .iter_mut()
+        .find(|row| row.id == part.symbol.id)
+        .unwrap()
+        .fields
+        .iter_mut()
+        .find(|field| field.id == 17)
+        .unwrap();
+    let mut models = part.simulation_models().to_vec();
+    models[0].contents.push(' ');
+    field.bytes = serde_json::to_vec(&models).unwrap();
+    assert!(
+        eda_format::model_codec::decode_symbols(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("digest")
+    );
 }
 
 #[test]
@@ -1654,4 +1675,141 @@ fn quad_nor_filled_arcs_close_through_their_centers_without_radial_strokes() {
             && g.vertices == sector.vertices[..sector.vertices.len() - 1]));
     }
     assert!(part.symbol.pins.iter().any(|p| p.inversion.is_some()));
+}
+
+#[test]
+fn kicad_model_associations_preserve_valid_siblings_and_diagnose_invalid_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("models");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &source,
+    );
+    let sym = source.join("CF-D2.kicad_sym");
+    let template = fs::read_to_string(&sym).unwrap();
+    let resolve = |props: &str| {
+        fs::write(
+            &sym,
+            template.replace("(property \"MP\"", &format!("{props} (property \"MP\"")),
+        )
+        .unwrap();
+        open_source("kicad", source.to_str().unwrap())
+            .unwrap()
+            .resolve("CF-D2")
+            .unwrap()
+    };
+    let missing = resolve(r#"(property "Sim.Name" "missing")"#);
+    assert!(missing.notices.iter().any(|n| n.contains("Missing model")));
+    let text = "* Complete source\r\n.model ONE D\r\n.model TWO D(IS=1n)\r\n";
+    fs::write(source.join("CF-D2.lib"), text).unwrap();
+    fs::write(source.join("CF-D2.spi"), [255, 254]).unwrap();
+    fs::write(source.join("CF-D2.mod"), ".model GOOD D\n.include bad.lib").unwrap();
+    fs::write(source.join("CF-D2.sub"), vec![b'*'; 256 * 1024 + 1]).unwrap();
+    let mixed = resolve("");
+    assert_eq!(mixed.simulation_models().len(), 2);
+    for issue in ["UTF-8", "line 2", "256 KiB"] {
+        assert!(
+            mixed.notices.iter().any(|n| n.contains(issue)),
+            "{:?}",
+            mixed.notices
+        );
+    }
+    fs::create_dir(source.join("nested")).unwrap();
+    fs::write(source.join("nested/CF-D2.lib"), ".model OTHER D").unwrap();
+    for (file, name) in [
+        ("Sim.Library", "Sim.Name"),
+        ("Spice_Lib_File", "Spice_Model"),
+    ] {
+        let picked = resolve(&format!(
+            r#"(property "{file}" "CF-D2.lib") (property "{name}" "two") (property "Sim.Pins" "K=1 A=K")"#
+        ));
+        let [model] = picked.simulation_models() else {
+            panic!()
+        };
+        assert_eq!(model.contents, text);
+        assert_eq!(model.definition, "TWO");
+        assert_eq!(model.pin_hints["A"], "K");
+        for bad in [
+            "../CF-D2.lib",
+            "CF-D2.spi",
+            "absent.lib",
+            "elsewhere/CF-D2.lib",
+        ] {
+            assert!(
+                resolve(&format!(r#"(property "{file}" "{bad}")"#))
+                    .simulation_models()
+                    .is_empty()
+            );
+        }
+    }
+    for bad in ["A=A K=1", "A=A A=K", "A=Z", "A"] {
+        assert!(
+            resolve(&format!(
+                r#"(property "Sim.Library" "CF-D2.lib") (property "Sim.Pins" "{bad}")"#
+            ))
+            .simulation_models()
+            .is_empty()
+        );
+    }
+}
+
+#[test]
+fn kicad_simulation_aliases_respect_lineage_and_numeric_terminal_names() {
+    use eda_engine::simulation::{Part, spice};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("pkg");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &source,
+    );
+    fs::write(source.join("foo.lib"), ".subckt foo A 1\nR1 A 1 1k\n.ends").unwrap();
+    fs::write(source.join("bar.lib"), ".model bar D").unwrap();
+    let sym = source.join("CF-D2.kicad_sym");
+    let template = fs::read_to_string(&sym).unwrap();
+    let resolve = |props: &str, name: &str| {
+        fs::write(
+            &sym,
+            template.replace("(property \"MP\"", &format!("{props} (property \"MP\"")),
+        )
+        .unwrap();
+        open_source("kicad", source.to_str().unwrap())
+            .unwrap()
+            .resolve(name)
+            .unwrap()
+    };
+    for props in [
+        r#"(property "Sim.Library" "foo.lib")(property "Sim.Library" "bar.lib")"#,
+        r#"(property "Spice_Lib_File" "foo.lib")(property "Sim.Library" "bar.lib")"#,
+        r#"(property "Sim.Library" "foo.lib")(property "Sim.Name" "foo")(property "Spice_Model" "bar")"#,
+        r#"(property "Sim.Library" "foo.lib")(property "Sim.Pins" "K=1")(property "Sim.Pins" "A=1")"#,
+    ] {
+        let cad = resolve(props, "CF-D2");
+        assert!(cad.simulation_models().is_empty(), "{props}");
+        assert!(
+            cad.notices.iter().any(|s| s.contains("Conflicting")),
+            "{:?}",
+            cad.notices
+        );
+    }
+    fs::write(source.join("child.kicad_sym"), r#"(kicad_symbol_lib (symbol "Child" (extends "CF-D2") (property "Spice_Lib_File" "foo.lib")(property "Spice_Model" "foo")(property "Sim.Pins" "K=1")))"#).unwrap();
+    let cad = resolve(
+        r#"(property "Sim.Library" "bar.lib")(property "Sim.Name" "bar")(property "Sim.Pins" "A=A K=K")"#,
+        "Child",
+    );
+    let asset = &cad.simulation_models()[0];
+    let def = spice::definition(asset).unwrap();
+    let mut a = spice::Assignment::suggest(
+        asset.clone(),
+        &Part {
+            value: "x".into(),
+            pins: [("A".into(), "a".into()), ("K".into(), "k".into())].into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(a.pins, ["A", "K"]);
+    assert!(a.mapping_warnings(&def).is_empty());
+    a.pins.swap(0, 1);
+    let warnings = a.mapping_warnings(&def);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("1 maps to pin A"));
 }

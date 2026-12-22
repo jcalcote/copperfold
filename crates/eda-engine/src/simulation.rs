@@ -101,10 +101,27 @@ impl Targets {
 pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
     let mut targets = Targets::default();
     let physical = crate::channels::expanded(s);
+    // Unwired electrical parts can have models. Exclude pinless hardware,
+    // but retain every unit of a package if any placed unit has pins.
+    let pinned: BTreeSet<_> = physical
+        .symbols
+        .symbols
+        .iter()
+        .filter(|sym| !sym.pins.is_empty())
+        .map(|sym| sym.id)
+        .collect();
+    let electrical: BTreeSet<_> = physical
+        .schematic
+        .components
+        .iter()
+        .filter(|c| pinned.contains(&c.symbol_id))
+        .map(|c| c.physical_id())
+        .collect();
     let refs: BTreeMap<_, _> = physical
         .schematic
         .components
         .iter()
+        .filter(|c| electrical.contains(&c.physical_id()))
         .map(|c| (c.id, c))
         .collect();
     let mut parts = Catalog::new();
@@ -142,6 +159,12 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             continue;
         }
         targets.references.insert(c.id, c.designator.clone());
+        // A newly placed part can already expose a model. Only compiled nets
+        // below make pins available for simulation.
+        parts.entry(c.designator.clone()).or_insert_with(|| Part {
+            value: c.value.clone(),
+            pins: BTreeMap::new(),
+        });
         if let Some(models) = assets.get(&c.symbol_id) {
             targets
                 .models
@@ -191,11 +214,11 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             if let Some(c) = refs.get(&p.component_id)
                 && targets.references.contains_key(&p.component_id)
             {
-                let part = parts.entry(c.designator.clone()).or_insert_with(|| Part {
-                    value: c.value.clone(),
-                    pins: BTreeMap::new(),
-                });
-                part.pins.insert(p.number, name.clone());
+                parts
+                    .get_mut(&c.designator)
+                    .unwrap()
+                    .pins
+                    .insert(p.number, name.clone());
             }
         }
     }
@@ -216,7 +239,12 @@ impl Fit {
         let [v, w] = self.volts;
         let [i, j] = self.amps;
         ensure!(
-            !self.source.trim().is_empty() && v > 0. && w > v && j > i && i > 0.,
+            !self.source.trim().is_empty()
+                && [v, w, i, j].iter().all(|x| x.is_finite())
+                && v > 0.
+                && w > v
+                && j > i
+                && i > 0.,
             "Enter a source and two increasing positive V/I pairs"
         );
         let slope = (w - v) / (j / i).ln();
@@ -545,9 +573,12 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         };
         let nets = b.pins().into_iter().map(pin).collect::<Result<Vec<_>>>()?;
         let def = if let Model::Spice(m) = &b.model {
-            let d = m
-                .validate()
-                .with_context(|| format!("{} · {}", b.reference, m.asset.definition))?;
+            let d = m.validate().with_context(|| {
+                format!(
+                    "{} · {} · {}",
+                    b.reference, m.asset.definition, m.asset.source
+                )
+            })?;
             for (i, j) in d.dc_paths() {
                 dc_paths.push((nets[i], j.map_or(&s.ground, |idx| nets[idx])));
             }

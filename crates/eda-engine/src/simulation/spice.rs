@@ -55,11 +55,8 @@ pub fn read(path: &Path) -> Result<Vec<SpiceAsset>> {
 }
 
 pub fn discover(source: &str, text: &str) -> Result<Vec<SpiceAsset>> {
-    let defs = parse(text)?;
-    ensure!(
-        defs.len() <= 64 && defs.len() * text.len() <= 2 * 1024 * 1024,
-        "Split this model library into smaller files"
-    );
+    ensure!(!source.trim().is_empty(), "Missing SPICE source");
+    let defs = parse(text).with_context(|| format!("Cannot parse {source}"))?;
     let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
     Ok(defs
         .into_iter()
@@ -81,26 +78,38 @@ pub fn definition(asset: &SpiceAsset) -> Result<Definition> {
         asset.sha256 == format!("{:x}", Sha256::digest(asset.contents.as_bytes())),
         "SPICE source digest mismatch"
     );
-    parse(&asset.contents)?
-        .into_iter()
+    let defs = parse(&asset.contents)?;
+
+    defs.into_iter()
         .find(|d| d.name == asset.definition)
         .context("Model definition missing")
 }
 
+impl Definition {
+    // Current KiCad imports store terminal names. Older experiments may
+    // store one-based positions. A numeric name always wins over a position.
+    fn hint<'a>(&self, asset: &'a SpiceAsset, i: usize) -> Option<&'a String> {
+        asset.pin_hints.get(&self.terminals[i]).or_else(|| {
+            let number = (i + 1).to_string();
+            if self.terminals.contains(&number) {
+                None
+            } else {
+                asset.pin_hints.get(&number)
+            }
+        })
+    }
+}
 impl Assignment {
     pub fn suggest(asset: SpiceAsset, part: &Part) -> Result<Self> {
         let d = definition(&asset)?;
-        let pins = d
+        let mut used = BTreeSet::new();
+        let mut pins: Vec<_> = d
             .terminals
             .iter()
             .enumerate()
             .map(|(i, name)| {
                 let number = (i + 1).to_string();
-                if let Some(hint) = asset
-                    .pin_hints
-                    .get(name)
-                    .or_else(|| asset.pin_hints.get(&number))
-                {
+                if let Some(hint) = d.hint(&asset, i) {
                     hint.clone()
                 } else if part.pins.contains_key(name) {
                     name.clone()
@@ -111,6 +120,23 @@ impl Assignment {
                 }
             })
             .collect();
+        // Hints and named pins take precedence. A positional fallback must
+        // never silently introduce a second target or a MOS body tie.
+        for priority in 0..3 {
+            for (i, (terminal, pin)) in d.terminals.iter().zip(&mut pins).enumerate() {
+                let hinted = d.hint(&asset, i).is_some();
+                let rank = if hinted {
+                    0
+                } else if terminal == pin {
+                    1
+                } else {
+                    2
+                };
+                if rank == priority && !used.insert(pin.clone()) {
+                    pin.clear();
+                }
+            }
+        }
         Ok(Self {
             asset,
             pins,
@@ -125,11 +151,7 @@ impl Assignment {
             .zip(&self.pins)
             .enumerate()
             .filter_map(|(index, (terminal, actual))| {
-                let suggested = self
-                    .asset
-                    .pin_hints
-                    .get(terminal)
-                    .or_else(|| self.asset.pin_hints.get(&(index + 1).to_string()))?;
+                let suggested = def.hint(&self.asset, index)?;
                 (actual != suggested).then(|| {
                     format!(
                         "{terminal} maps to pin {actual}. Library mapping specifies {suggested}."
@@ -253,7 +275,12 @@ fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
 fn parse(text: &str) -> Result<Vec<Definition>> {
     ensure!(text.len() <= LIMIT, "Model exceeds 256 KiB");
     let mut lines: Vec<String> = vec![];
-    for line in text.trim_start_matches('\u{feff}').lines() {
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        ensure!(
+            !line.contains('\0'),
+            "Expected UTF-8 text at line {}",
+            index + 1
+        );
         let line = line.split(';').next().unwrap_or_default().trim();
         if line.is_empty() || line.starts_with('*') {
             continue;
@@ -263,6 +290,17 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
             prev.push(' ');
             prev.push_str(rest);
         } else {
+            let cmd = line.split_whitespace().next().unwrap();
+            if cmd.starts_with('.') {
+                ensure!(
+                    matches!(
+                        cmd.to_ascii_uppercase().as_str(),
+                        ".MODEL" | ".SUBCKT" | ".ENDS" | ".PARAM"
+                    ),
+                    "Unsupported {cmd} at line {}",
+                    index + 1
+                );
+            }
             lines.push(line.into())
         }
     }
@@ -288,12 +326,31 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                         "Unbalanced .MODEL parameter list"
                     );
                 }
-                let body = raw.replace(['(', ')', ',', '='], " ");
-                let parts = body.split_whitespace().collect::<Vec<_>>();
+                if let Some((header, _)) = raw.split_once('(') {
+                    ensure!(
+                        header.split_whitespace().count() == 2,
+                        "Expected .MODEL name and type before '('"
+                    );
+                }
+                let body = raw.replace(['(', ')', ','], " ").replace('=', " = ");
+                let tokens = body.split_whitespace().collect::<Vec<_>>();
                 ensure!(
-                    parts.len() >= 2 && parts.len() == 2 + 2 * raw.matches('=').count(),
+                    tokens.len() >= 2
+                        && (tokens.len() - 2).is_multiple_of(3)
+                        && tokens[2..]
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .all(|pair| pair[1] == "="),
                     "Expected .MODEL name, type and parameter=value pairs"
                 );
+                let parts = &tokens[..2];
+                let attrs = tokens[2..]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .flat_map(|pair| [pair[0], pair[2]])
+                    .collect::<Vec<_>>();
                 ident(parts[0])?;
                 let local = current.is_some();
                 let models = if let Some(d) = &mut current {
@@ -305,7 +362,10 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                     (local || names.insert(parts[0].to_owned())) && !models.contains_key(parts[0]),
                     "Duplicate model name"
                 );
-                models.insert(parts[0].to_owned(), primitive(parts[1], &parts[2..])?);
+                models.insert(
+                    parts[0].to_owned(),
+                    primitive(parts[1], &attrs).with_context(|| format!(".MODEL {}", parts[0]))?,
+                );
             }
             ".SUBCKT" => {
                 ensure!(
@@ -438,6 +498,10 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
         });
     }
     ensure!(!subs.is_empty(), "No SPICE model definitions found");
+    ensure!(
+        subs.len() <= 64 && subs.len() * text.len() <= 2 * 1024 * 1024,
+        "Split this model library into smaller files (64 definitions or 2 MiB maximum)"
+    );
     Ok(subs)
 }
 
@@ -551,7 +615,7 @@ pub fn fitted_diode(fit: &Fit) -> Result<SpiceAsset> {
     let (is, n) = fit.parameters()?;
     let source = fit.source.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = format!(
-        "* Copperfold forward estimate at 27 C. Review required.\n* {source}\n* Points (V, A): {:?} and {:?}\n.model CF_ESTIMATE D(IS={is:e} N={n:e})\n",
+        "* Copperfold forward estimate at 27 C, zero series resistance. Review required.\n* {source}\n* Points (V, A): {:?} and {:?}\n.model CF_ESTIMATE D(IS={is:e} N={n:e})\n",
         (fit.volts[0], fit.amps[0]),
         (fit.volts[1], fit.amps[1])
     );

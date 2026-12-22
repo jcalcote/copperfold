@@ -1287,7 +1287,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 let fit:eda_engine::simulation::Fit=serde_json::from_value(args.remove("fit").ok_or("missing fit")?).map_err(|e|e.to_string())?;
                 let (sat,n)=fit.parameters().map_err(|e|e.to_string())?;
                 let candidate=eda_engine::simulation::spice::fitted_diode(&fit).map_err(|e|e.to_string())?;
-                return Ok(CallToolResult::structured(json!({"spice_asset":candidate,"source":fit.source,"is_amps":sat,"n":n,"confidence":"two-point approximation, forward region only","reviewed":false})));
+                return Ok(CallToolResult::structured(json!({"spice_asset":candidate,"source":fit.source,"is_amps":sat,"n":n,"confidence":"two-point approximation at 27 °C, forward region only, zero series resistance","reviewed":false})));
             }
             "eda.simulation_parts"|"eda.simulation_models"|"eda.simulation_run" => {
                 let project=self.client.snapshot().map_err(|e|e.to_string())?;
@@ -1305,7 +1305,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     for asset in targets.models.get(reference).into_iter().flat_map(|a|a.iter()){
                         let terminals=spice::definition(asset).map_err(|e|e.to_string())?.terminals;
                         let proposed=spice::Assignment::suggest(asset.clone(),part).map_err(|e|e.to_string())?;
-                        models.push(json!({"terminals":terminals,"assignment":proposed}));
+                        models.push(json!({"terminals":terminals,"assignment":proposed,"connected_pins":part.pins}));
                     }
                     return Ok(CallToolResult::structured(json!({"reference":reference,"models":models})));
                 }

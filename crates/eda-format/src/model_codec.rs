@@ -938,6 +938,30 @@ pub fn editable_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatErr
     }
     Ok(lib)
 }
+fn validate_spice(models: &[eda_model::schematic::SpiceAsset]) -> Result<(), FormatError> {
+    use sha2::{Digest, Sha256};
+    if models.len() > 64 || models.iter().map(|m| m.contents.len()).sum::<usize>() > 2 * 1024 * 1024
+    {
+        return Err(FormatError::Invalid(
+            "SPICE library exceeds 64 definitions or 2 MiB per part".into(),
+        ));
+    }
+    for model in models {
+        if model.source.trim().is_empty()
+            || model.definition.trim().is_empty()
+            || model.contents.trim().is_empty()
+            || model.contents.len() > 256 * 1024
+            || model.sha256 != format!("{:x}", Sha256::digest(&model.contents))
+        {
+            return Err(FormatError::Invalid(format!(
+                "Invalid SPICE source or digest for {} · {}",
+                model.source, model.definition
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatError> {
     let mut doc = NativeDocument::new(3, model.id)?;
     doc.revision = model.revision;
@@ -1023,6 +1047,7 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 field.required = false;
                 fields.push(field);
             }
+            validate_spice(&origin.spice_models)?;
             if !origin.spice_models.is_empty() {
                 let mut field = text(
                     17,
@@ -1184,6 +1209,11 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
             })
         })
         .collect::<Result<_, FormatError>>()?;
+    for symbol in &symbols {
+        if let Some(origin) = &symbol.import {
+            validate_spice(&origin.spice_models)?;
+        }
+    }
     let by_id: HashMap<Id, usize> = symbols
         .iter()
         .enumerate()

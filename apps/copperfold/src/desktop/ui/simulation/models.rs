@@ -33,7 +33,14 @@ impl Dashboard {
                 None => "Not selected".into(),
             };
             ui.label(name);
-            if ui.button("Edit Model…").clicked() {
+            if ui
+                .button(if assigned.is_some() {
+                    "Edit Model…"
+                } else {
+                    "Add Model…"
+                })
+                .clicked()
+            {
                 self.open = true;
                 self.reveal = true;
                 self.focus_part = Some(reference.to_owned());
@@ -47,7 +54,7 @@ impl Dashboard {
             self.message = if self.parts.get(&name).is_some_and(|p| p.pins.len() >= 2) {
                 "Check the part to include it, then review its model below.".into()
             } else {
-                "Requires at least two compiled pins. For repeated sheets choose a physical reference.".into()
+                "Connect two or more pins before verification. For repeated sheets choose a physical reference.".into()
             };
         }
     }
@@ -56,8 +63,8 @@ impl Dashboard {
 pub(super) fn suggested(name: &str, part: &Part, assets: &[SpiceAsset]) -> Binding {
     let mut b = Binding::suggest(name, part).unwrap_or_else(|| Binding {
         reference: name.into(),
-        positive: part.pins.keys().next().unwrap().clone(),
-        negative: part.pins.keys().nth(1).unwrap().clone(),
+        positive: part.pins.keys().next().cloned().unwrap_or_default(),
+        negative: part.pins.keys().nth(1).cloned().unwrap_or_default(),
         model: empty_diode(),
     });
     if let [asset] = assets
@@ -76,6 +83,20 @@ pub(super) fn editor(
     files: &mut Vec<SpiceAsset>,
     message: &mut String,
 ) {
+    // On reopen the experiment retains the full source, even if the
+    // original file or supplier link no longer exists.
+    if files.is_empty()
+        && let Model::Spice(m) = &b.model
+        && spice::definition(&m.asset).is_ok()
+        && let Ok(mut definitions) = spice::discover(&m.asset.source, &m.asset.contents)
+    {
+        for asset in &mut definitions {
+            if asset.definition == m.asset.definition {
+                asset.pin_hints.clone_from(&m.asset.pin_hints);
+            }
+        }
+        *files = definitions;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.menu_button("Generic model…", |ui| {
             for t in sim::generic::LIBRARY {
@@ -123,7 +144,7 @@ pub(super) fn editor(
                         *message = "Choose a definition from the file".into()
                     }
                 }
-                Err(e) => *message = format!("Cannot import model · {e:#}"),
+                Err(e) => *message = format!("Cannot import {} · {e:#}",path.display()),
             }
         }
         for (label, choices) in [("From part", assets), ("From file", files.as_slice())] {
@@ -184,10 +205,16 @@ pub(super) fn editor(
     }
     let def = match spice::definition(&m.asset) {
         Ok(d) if d.terminals.len() == m.pins.len() => d,
-        _ => {
+        invalid => {
+            let error = invalid
+                .err()
+                .map_or_else(|| "Wrong terminal count".into(), |e| format!("{e:#}"));
             ui.colored_label(
                 Color32::YELLOW,
-                "Invalid model or pin count · reload the source",
+                format!(
+                    "{} · {} · {error} · reload the source",
+                    m.asset.definition, m.asset.source
+                ),
             );
             return;
         }
@@ -215,7 +242,11 @@ pub(super) fn editor(
             if old != *pin {
                 m.reviewed = false
             }
-            ui.label(part.pins.get(pin).map_or("Unassigned", String::as_str));
+            ui.label(
+                part.pins
+                    .get(pin)
+                    .map_or("Unassigned or disconnected", String::as_str),
+            );
             ui.end_row();
         }
     });
@@ -232,7 +263,6 @@ pub(super) fn editor(
             "I reviewed the model, pin mapping and operating range",
         );
     } else {
-        m.reviewed = false;
         ui.colored_label(
             Color32::YELLOW,
             "Map every terminal to a different connected pin.",

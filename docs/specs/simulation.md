@@ -93,3 +93,7 @@ An independent source used by a DC check, limit, sweep or selected waveform must
 ### Solver distribution · 2026-12-22
 
 Native packaging checks the ngspice 47 executable and pinned source, notices and recipe. When packaging for a different target, pass `--solver-sha256` from the independently tested target solver. The package builder checks that digest and executable format. A native run of the extracted archive is still required to verify runtime dependencies.
+
+### Model assignment review · 2026-12-22
+
+[Original workflow and checks](retro-t01-assets.md). Add Model from Properties on an unassigned component. Use Edit Model to repair an incomplete assignment. Unconnected parts can expose candidates before they have usable simulation nets. A numeric terminal name takes precedence over a positional hint. Review mismatches against the package pinout. New assignments and edits require a fresh review. A two-point diode estimate assumes zero series resistance and covers forward operation only. DC checks are inactive in other analyses.

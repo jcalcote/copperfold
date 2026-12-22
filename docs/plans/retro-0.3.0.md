@@ -1,0 +1,24 @@
+# Requalifying 0.3.0
+
+[Review policy](retrospective.md) · [Original workflows](../releases/0.3.0.md) · [Historical evidence](../verification/0.3.0/README.md) · [Previous exit](../verification/retro-q09-exit.md)
+
+Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially from a27c39a on current main. Disposable public or synthetic fixtures. No publication. Recheck affected 0.1 and 0.2 controls. Review historical products against the tagged workflow where later features have replaced entry paths. Record deferred adjacent workflows in the [register](deferred-capabilities.md).
+
+| ID | Original tasks, controls and source | Stage |
+| --- | --- | --- |
+| T01 | 4715a7b. Acquire, review, assign and retain SPICE assets. Diode fit and operating-point reference. DC-133. | Accepted locally |
+| T02 | 9c7e721. Generic and hierarchical analog devices, repeated drivers, switched loads and instance parameters, terminal semantics. | After T01 |
+| T03 | cc9bd3b. Parameter and temperature sweeps, tolerance passes, waveform comparison and operating limits. | After T02 |
+| T04 | 5e4d054. Digital stimuli, synchronized buses and mixed-signal behavior. Recheck DC-136 on original bus editor. | After T03 |
+| T05 | 01c90d9, 5b61766. Local Git initiation, project scope, state, compare, restore, branch and tagged manufacturing. | After T04 |
+| T06 | 3cae5d5. Diagonal thermal and engineering readiness, native and source-control round trips. | After T05 |
+| T07 | 6b1db37, db2e0ea. Author and edit a symbol, footprint, body and SPICE model, reuse, links and ECO. DC-015, 016, 018, 051. | After T06 |
+| T08 | 76f5030. Inspect, associate, align and export mechanical assembly. DC-041 and 080. | After T07 |
+| T09 | e09ead7, 3e32312. 3D navigation, rendering, orbit performance, views and projections. | After T08 |
+| T10 | 3956f4e, 43a1c54, eafc268. KiCad reference orientation, polygon import, editable board artwork, mask and copper output. | After T09 |
+| T11 | 9b8410f, c9db2a3. ERC/DRC coverage, rule inventory, batch verification and preview fixture. | After T10 |
+| T12 | 8c348c5, eebd17e. Reconcile delta, compatibility, linked models and extracted package rehearsal. | After T11 |
+
+## T01 · Model acquisition and verification
+
+Baseline a27c39a. [Contract](../specs/retro-t01-assets.md) · SIM-001–003. Design approved at 4f141776. [Evidence](../verification/retro-t01-assets.md). Accepted 9f97397d after independent retest. Continue to T02.

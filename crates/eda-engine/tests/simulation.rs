@@ -932,3 +932,84 @@ fn duplicate_designators_cannot_redirect_a_pin_sensor() {
     assert_eq!(parts["C?"].pins["1"], "+5V");
     assert!(targets.current_at(&setup, &pin, anchor));
 }
+
+#[test]
+fn model_scope_and_partial_mappings_require_connected_unique_pins() {
+    let (mut c, mut s) = divider();
+    let Model::Spice(a) = &mut s.parts[0].model else {
+        panic!()
+    };
+    a.asset.pin_hints.insert("HI".into(), "2".into());
+    let part = c.get_mut("U1").unwrap();
+    let mut m = spice::Assignment::suggest(a.asset.clone(), part).unwrap();
+    assert_eq!(m.pins, ["2", "", "3"]);
+    m.pins.swap(0, 1);
+    m.pins[0] = "1".into();
+    let def = spice::definition(&m.asset).unwrap();
+    assert_eq!(m.mapping_warnings(&def).len(), 1);
+    let mut asset = m.asset.clone();
+    asset.contents.push(' ');
+    assert!(spice::definition(&asset).is_err());
+    part.pins.remove("2");
+    assert!(
+        prepare(&c, &s)
+            .unwrap_err()
+            .to_string()
+            .contains("no compiled net")
+    );
+    for source in [
+        ".model A D\n.model a D".to_string(),
+        (0..65).map(|i| format!(".model D{i} D\n")).collect(),
+        format!("*{}\n.model D D", " ".repeat(spice::LIMIT)),
+        format!(
+            "*{}\n{}",
+            " ".repeat(40000),
+            (0..64)
+                .map(|i| format!(".model D{i} D\n"))
+                .collect::<String>()
+        ),
+    ] {
+        assert!(spice::discover("bad.lib", &source).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn dc_reference_identity_and_boundary() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let state =
+        eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+            .unwrap();
+    let parts = catalog(&state);
+    let mut s = load(&root.join("simulation/power-io-divider.edasim")).unwrap();
+    s.dc_checks[0].expected = 1.5;
+    s.dc_checks[0].tolerance = 0.25;
+    s.dc_checks.push(DcCheck {
+        trace: "I(J3-2) [A]".into(),
+        expected: -0.00125,
+        tolerance: 1e-9,
+        source: "5 V / 4 kΩ return".into(),
+    });
+    let run = |s: &Setup| prepare(&parts, s).unwrap().run().unwrap();
+    let result = run(&s);
+    assert_eq!(result.comparisons.len(), 2);
+    assert!(result.comparisons.iter().all(|x| x.passed));
+    s.dc_checks[0].tolerance = 0.249;
+    assert!(!run(&s).comparisons[0].passed);
+    s.analysis = Analysis::Transient;
+    assert!(run(&s).comparisons.is_empty());
+    s.analysis = Analysis::OperatingPoint;
+    s.disabled_probes.insert("IO_IN [V]".into());
+    assert!(prepare(&parts, &s).is_err());
+    s.disabled_probes.clear();
+    s.currents.clear();
+    assert!(prepare(&parts, &s).is_err());
+    s.dc_checks.pop();
+    for bad in [f64::NAN, -1., f64::INFINITY] {
+        s.dc_checks[0].tolerance = bad;
+        assert!(prepare(&parts, &s).is_err());
+    }
+    s.dc_checks[0].tolerance = 1.;
+    s.dc_checks.resize(33, s.dc_checks[0].clone());
+    assert!(prepare(&parts, &s).is_err());
+}

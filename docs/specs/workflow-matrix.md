@@ -2164,3 +2164,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Reconciliation](../verification/retro-q09-exit.md). Tagged fixtures, four published example copies and both current examples retained expected ERC, DRC and ECO through two saves. Offline simulation survived upgrade. [Register](../plans/deferred-capabilities.md) DC-139 records the outside-pad reporting gap.
 - Interaction. [Distribution contract](retro-q09-exit.md). Linux X11 packaged Power IO F9 → sample 30 → Phase → Show on schematic → tag return. Recovered from missing runtime. Copperfold-specific archive and notification controls exercised offline. No native Windows or macOS run or external notification.
+
+### T01 · SIM-001–003 model links and assignment · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-t01-assets.md). ZIP/folder association, saved source integrity, unconnected placement, signed DC reference, offline reuse, fit and partial assignment controls.
+- Interaction. [Reference and scope](retro-t01-assets.md). X11 Components import, preview save, placement, Properties → Edit Model, From part, file chooser and From file, manual A/K correction, verification and F9. Untested alternative entries and other platforms remain unverified.
