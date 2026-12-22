@@ -1253,7 +1253,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
         let step=include_step.then(||m.package_step(&fp.name)).transpose().map_err(|e|e.to_string())?;
         Some(json!({"bounds_mm":m.bounds(),"solids":m.solids.len(),"step":step}))
     }else if include_step{return Err("Enable spec.physical.body for STEP generation".into())}else{None};
-    return Ok(CallToolResult::structured(json!({"generated_model":model,"review":review,"symbol":eda_engine::generic::display_symbol(&part.symbol,spec.mode.iec(false)),"footprint":fp})));
+    return Ok(CallToolResult::structured(json!({"array_mark_warning":eda_engine::generic::array_mark_warning(&fp),"generated_model":model,"review":review,"symbol":eda_engine::generic::display_symbol(&part.symbol,spec.mode.iec(false)),"footprint":fp})));
  },
  "eda.generic_search"=>{let query=args["query"].as_str().ok_or("Expected query string")?;
  let parts:Vec<_>=eda_engine::generic::search(query).into_iter().map(|spec|{let f=eda_engine::generic::family(&spec.family).unwrap();json!({"spec":spec,"physical_presets":f.physical_presets(),"calculation_example":eda_engine::generic::physical::calculation_example(f),"guided_presets":eda_engine::generic::guides(f,&spec.package),"array_preset":eda_engine::generic::array_preset(&spec.package).ok(),"alternate_modes":eda_engine::generic::has_modes(f),"name":f.name,"group":f.group,"pins":f.pins,"packages":f.packages,"prefix":f.prefix})}).collect();

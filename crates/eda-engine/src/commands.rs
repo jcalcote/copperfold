@@ -1292,11 +1292,12 @@ impl Engine {
             let mut next = base.clone();
             copy_documents(source, &mut next, &[id]);
             if self.check_terminals(&next, &[id], false).is_err()
-                || next
-                    .schematic
-                    .components
-                    .iter()
-                    .any(|c| !next.symbols.symbols.iter().any(|s| s.id == c.symbol_id))
+                || next.schematic.components.iter().any(|c| {
+                    !next.symbols.symbols.iter().any(|s| s.id == c.symbol_id)
+                        || c.footprint_id.is_some_and(|id| {
+                            !next.footprints.footprints.iter().any(|f| f.id == id)
+                        })
+                })
                 || next.pcb.components.iter().any(|c| {
                     !next
                         .footprints
@@ -1405,7 +1406,29 @@ impl Engine {
                 }
             }
         }
-        if symbols.is_empty() && footprints.is_empty() {
+        // A new alternate can reference a footprint already in the project.
+        // Keep the binding with its placement even when both IDs still resolve.
+        let bindings = |state: &ProjectState| {
+            let mut pairs = HashSet::new();
+            for sym in &state.symbols.symbols {
+                if let Some(origin) = &sym.import {
+                    pairs.insert((sym.id, origin.footprint_id));
+                    pairs.extend(
+                        origin
+                            .alternate_footprint_ids
+                            .iter()
+                            .map(|&fp| (sym.id, fp)),
+                    );
+                }
+            }
+            pairs
+        };
+        let mut removed_bindings = bindings(&self.state);
+        removed_bindings.extend(bindings(&self.saved));
+        for pair in bindings(next) {
+            removed_bindings.remove(&pair);
+        }
+        if symbols.is_empty() && footprints.is_empty() && removed_bindings.is_empty() {
             return Ok(());
         }
         // Check only instances sourced from the generation opposite the model.
@@ -1415,7 +1438,10 @@ impl Engine {
                 return true;
             };
             let file = next.schematic.file_id(sheet);
-            (opposite(file, next.symbols.id) && symbols.contains(&c.symbol_id))
+            (opposite(file, next.symbols.id)
+                && (symbols.contains(&c.symbol_id)
+                    || c.footprint_id
+                        .is_some_and(|fp| removed_bindings.contains(&(c.symbol_id, fp)))))
                 || (opposite(file, next.footprints.id)
                     && c.footprint_id.is_some_and(|f| footprints.contains(&f)))
         }) || (opposite(next.pcb.id, next.footprints.id)

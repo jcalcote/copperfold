@@ -941,6 +941,33 @@ fn array_connector_survives_eco_edit_and_reopen() {
     let old = e.snapshot().pcb.clone();
     s.arrays[0].pitch_x_um = 2000;
     edit(&mut e, s.clone(), id);
+    let tx = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().schematic.components[0], original);
+    let revision = e.revision();
+    for (pitch, names) in [(1270, ""), (2000, "2 1 3 4 5 6 7 8")] {
+        let mut bad = s.clone();
+        bad.arrays[0].pitch_x_um = pitch;
+        bad.arrays[0].names = names.into();
+        assert!(
+            e.execute(
+                revision,
+                Command::PutGeneric {
+                    spec: Box::new(bad),
+                    target: Target::Edit {
+                        component_id: id,
+                        reselected_order: false
+                    }
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(revision, e.revision());
+        assert_eq!(Some(tx), e.redo_tip());
+    }
+    e.execute(revision, Command::Redo { transaction_id: tx })
+        .unwrap();
     assert_eq!(old, e.snapshot().pcb);
     assert_eq!(
         original.symbol_id,
@@ -3146,5 +3173,179 @@ fn automatic_comment_avoids_downward_lead_in_print() {
             .parse()
             .unwrap();
         assert!(x > at.x as f64 * 0.00000254 + 0.4);
+    }
+}
+
+#[test]
+fn array_terminal_mark_follows_identity_and_clear_side() {
+    use generic::{ArrayOrder, PadArray, array_mark_warning, array_pattern};
+    let mut a = PadArray {
+        columns: 2,
+        names: "2 1".into(),
+        ..Default::default()
+    };
+    for names in ["2 1", "A2 A1", "A1 1"] {
+        a.names = names.into();
+        let fp = array_pattern(&[a.clone()]).unwrap();
+        assert_eq!(fp.pads[0].shape, eda_model::PadShape::Rectangle);
+        let line = &fp.legend[0].vertices;
+        assert_eq!(line[0].x + line[1].x, 2 * fp.pads[1].position.x);
+    }
+    a.names.clear();
+    a.columns = 3;
+    a.rows = 2;
+    a.numbering = ArrayOrder::Counterclockwise;
+    a.mirror = true;
+    let fp = array_pattern(&[a.clone()]).unwrap();
+    let first = fp.pads[0].position;
+    assert!(first.x > 0 && first.y < 0);
+    assert!(fp.legend[0].vertices[0].y < first.y);
+    a.rotation = 180;
+    let fp = array_pattern(&[a]).unwrap();
+    assert!(fp.legend[0].vertices[0].y > fp.pads[0].position.y);
+    let center = PadArray {
+        columns: 3,
+        rows: 3,
+        names: "2 3 4 5 1 6 7 8 9".into(),
+        ..Default::default()
+    };
+    let fp = array_pattern(&[center]).unwrap();
+    assert!(fp.legend.is_empty() && array_mark_warning(&fp).is_some());
+    let banks = [
+        PadArray {
+            first: "2".into(),
+            ..Default::default()
+        },
+        PadArray {
+            y_um: -3000,
+            slot_um: 1300,
+            ..Default::default()
+        },
+    ];
+    let fp = array_pattern(&banks).unwrap();
+    assert_eq!(fp.details.slots[0].pad, fp.pads[1].id);
+    assert!(fp.legend[0].vertices[0].y < fp.pads[1].position.y);
+    let mut e = Engine::new(fixture::empty_project("mark"));
+    let mut s = generic::family("header").unwrap().draft();
+    s.arrays = banks.into();
+    add(&mut e, s, "J1");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mark.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    assert!(
+        load_project(&path)
+            .unwrap()
+            .footprints
+            .footprints
+            .contains(&fp)
+    );
+}
+
+#[test]
+fn array_omission_rotation_and_numbering() {
+    use eda_engine::library::authoring::mm;
+    use generic::{ArrayOrder, PadArray, array_pattern};
+    let mut a = PadArray {
+        columns: 8,
+        ring_um: 5000,
+        rotate_items: true,
+        omit: "1".into(),
+        ..Default::default()
+    };
+    let run = |a: &PadArray| array_pattern(std::slice::from_ref(a));
+    assert!(run(&a).unwrap_err().to_string().contains("Site 2"));
+    a.square_first = false;
+    assert!(run(&a).is_ok());
+    a.slot_um = 1300;
+    assert!(run(&a).is_err());
+    a.omit = "2 4 6 8".into();
+    assert_eq!(run(&a).unwrap().details.slots[1].width, mm(1.3));
+    a.rotate_items = false;
+    a.first = "001".into();
+    for bad in ["0", "9", "1,1", "+2", "3.1", "1 2 3 4 5 6 7 8"] {
+        a.omit = bad.into();
+        assert!(run(&a).is_err());
+    }
+    a.omit = "3".into();
+    let fp = run(&a).unwrap();
+    assert_eq!(
+        fp.pads
+            .iter()
+            .map(|p| p.number.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2", "4", "5", "6", "7", "8"]
+    );
+    assert_eq!(fp.pads[3].position, Point::new(mm(-5.), 0));
+    a.step = 3;
+    a.first = "P007".into();
+    assert_eq!(run(&a).unwrap().pads[2].number, "P16");
+    a.first = "4294967295".into();
+    assert!(run(&a).is_err());
+    a.first = "0".into();
+    assert!(run(&a).is_err());
+    a.first = "1".into();
+    a.step = 0;
+    assert!(run(&a).is_err());
+    a.names = "A B C D E F G".into();
+    assert_eq!(run(&a).unwrap().pads[2].number, "C");
+    let mut grid = PadArray {
+        rows: 2,
+        columns: 2,
+        numbering: ArrayOrder::Counterclockwise,
+        mirror: true,
+        pitch_x_um: 2541,
+        ..Default::default()
+    };
+    let fp = run(&grid).unwrap();
+    assert_eq!(fp.pads[1].position, Point::new(mm(1.2705), mm(-1.27)));
+    grid.columns = 1025;
+    grid.rows = 1;
+    assert!(run(&grid).unwrap_err().to_string().contains("1024"));
+}
+
+#[test]
+fn array_reopened_edit_reviews_sheet_and_both_libraries() {
+    use eda_format::project_io::save_documents;
+    let mut e = Engine::new(fixture::empty_project("linked"));
+    let mut s = generic::family("header").unwrap().draft();
+    s.arrays = vec![generic::PadArray {
+        columns: 5,
+        rows: 2,
+        numbering: generic::ArrayOrder::Columns,
+        ..Default::default()
+    }];
+    s.ratings.reviewed = true;
+    let id = add(&mut e, s.clone(), "J1");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    for (pitch, width) in [(2000, 1750), (2000, 1600)] {
+        let mut e = Engine::new(load_project(&path).unwrap());
+        s.arrays[0].pitch_x_um = pitch;
+        s.arrays[0].width_um = width;
+        s.arrays[0].height_um = width;
+        edit(&mut e, s.clone(), id);
+        let state = e.snapshot();
+        let sheet = state.schematic.id;
+        let mut expected = vec![sheet, state.footprints.id, state.symbols.id];
+        expected.sort();
+        for &doc in &expected {
+            assert_eq!(e.save_dependencies(&[doc]), expected);
+        }
+        assert!(e.validate_library_save(&[sheet]).is_err());
+        assert!(
+            e.validate_library_save(&[sheet, state.footprints.id])
+                .is_err()
+        );
+        assert!(e.prepare_discard(&[state.symbols.id]).is_err());
+        e.validate_library_save(&expected).unwrap();
+        save_documents(&path, state, Some(&expected)).unwrap();
+        let next = load_project(&path).unwrap();
+        assert_eq!(
+            Spec::from_component(&next, &next.schematic.components[0])
+                .unwrap()
+                .arrays,
+            s.arrays
+        );
     }
 }

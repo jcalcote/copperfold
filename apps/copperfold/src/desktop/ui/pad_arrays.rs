@@ -47,6 +47,16 @@ fn choices<T: Copy + PartialEq>(ui: &mut Ui, key: &str, value: &mut T, options: 
             }
         });
 }
+// First is a UTF-8 byte-limited recipe field. An invalid draft must not
+// block another naming mode after the sequential controls disappear.
+fn repair_hidden_first(a: &mut PadArray) {
+    if (a.mount == ArrayMount::NonPlated || a.bga || !a.names.trim().is_empty())
+        && a.first.len() > 18
+    {
+        a.first = "1".into();
+    }
+}
+
 pub(super) fn editor(
     ui: &mut Ui,
     arrays: &mut Vec<PadArray>,
@@ -135,11 +145,16 @@ pub(super) fn editor(
         ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(a.ring_um == 0, "Grid").clicked() {
                 a.ring_um = 0;
+                a.start_mdeg = 0;
+                a.spacing_mdeg = 0;
+                a.rotate_items = false;
             }
             if ui.selectable_label(a.ring_um != 0, "Circular").clicked() && a.ring_um == 0 {
                 a.ring_um = 5000;
                 a.columns = a.columns.saturating_mul(a.rows);
                 a.rows = 1;
+                a.pitch_x_um = a.pitch_x_um.min(500000);
+                a.pitch_y_um = a.pitch_y_um.min(500000);
                 a.numbering = Rows;
                 a.bga = false;
                 a.stagger_x_um = 0;
@@ -193,9 +208,11 @@ pub(super) fn editor(
                 if a.mount == NonPlated {
                     a.names.clear();
                     a.bga = false;
+                    a.numbering = Rows;
                 }
                 a.drill_um = if a.mount == Smd { 0 } else { 1000 };
                 a.slot_um = 0;
+                a.horizontal_slot = false;
             }
             if a.mount != NonPlated {
                 choices(
@@ -262,9 +279,9 @@ pub(super) fn editor(
                 });
             }
         });
-        if a.mount != NonPlated {
+        if a.mount != NonPlated || a.numbering != Rows {
             ui.horizontal_wrapped(|ui| {
-                if !a.bga && a.names.trim().is_empty() {
+                if a.mount != NonPlated && !a.bga && a.names.trim().is_empty() {
                     ui.label("First");
                     ui.add(
                         egui::TextEdit::singleline(&mut a.first)
@@ -288,7 +305,9 @@ pub(super) fn editor(
                         ],
                     );
                 }
-                ui.checkbox(&mut a.square_first, "Rectangular first pad");
+                if a.mount != NonPlated {
+                    ui.checkbox(&mut a.square_first, "Rectangular first pad");
+                }
             });
         }
         ui.horizontal_wrapped(|ui| {
@@ -304,6 +323,7 @@ pub(super) fn editor(
         });
     });
 
+    repair_hidden_first(a);
     artwork(ui, &mut arrays[0].body, false);
 }
 
@@ -403,4 +423,37 @@ fn guided(ui: &mut Ui, g: generic::PackageGuide, a: &mut PadArray, dynamic: bool
     });
     generic::follow_pitch(&before, a);
     artwork(ui, &mut a.body, true);
+}
+
+#[test]
+fn switching_numbering_recovers_from_multibyte_first() {
+    let mut a = PadArray {
+        first: "あいうえおかき".into(),
+        ..Default::default()
+    };
+    repair_hidden_first(&mut a);
+    assert!(generic::array_pattern(std::slice::from_ref(&a)).is_err());
+    for mut alternate in [
+        PadArray {
+            bga: true,
+            ..a.clone()
+        },
+        PadArray {
+            names: "K".into(),
+            ..a.clone()
+        },
+        PadArray {
+            mount: ArrayMount::NonPlated,
+            x_um: 3000,
+            ..a
+        },
+    ] {
+        repair_hidden_first(&mut alternate);
+        assert_eq!(alternate.first, "1");
+        if alternate.mount == ArrayMount::NonPlated {
+            generic::array_pattern(&[PadArray::default(), alternate]).unwrap();
+        } else {
+            generic::array_pattern(&[alternate]).unwrap();
+        }
+    }
 }

@@ -99,6 +99,17 @@ function nominal(a){
  const dims={header:[w,a.rows*a.pitch_y_um],socket:[w,span+3000],terminal:[w,0],sip:[w,0],dip:[0,span+2540],soic:[0,span+1200],sop:[0,span+1400],tssop:[0,span+1100]};
  return (dims[a.guide]||[0,0]).map(x=>Math.min(500000,x));
 }
+function syncNumbering(a){
+ const hidden=a.mount==='non_plated'||a.bga||a.names.trim()!=='';
+ if(hidden){
+   if(new TextEncoder().encode(a.first).length>18)a.first='1';
+   if(!Number.isInteger(a.step)||a.step<1||a.step>65535)a.step=1;
+ }
+ for(const k of ['first','step']){
+   const el=$('array-'+k);
+   if(el){el.disabled=hidden;if(hidden)el.value=a[k]}
+ }
+}
 function controls(){
  const a=arrays[index];
  for(const [k,v] of Object.entries({ring_um:0,start_mdeg:0,spacing_mdeg:0,rotate_items:false,stagger_x_um:0,stagger_y_um:0,bga:false,names:'',omit:''}))a[k]??=v;
@@ -149,9 +160,14 @@ function controls(){
        if(k==='round')controls();else draw();
        return;
      }
-     if(k==='mount'){if(a.mount==='non_plated'){a.names='';a.bga=false}a.drill_um=a[k]==='smd'?0:1000;a.slot_um=0}
+     if(k==='mount'){if(a.mount==='non_plated'){a.names='';a.bga=false;a.numbering='rows'}a.horizontal_slot=false;a.drill_um=a[k]==='smd'?0:1000;a.slot_um=0}
      if(a.shape==='circle')a.height_um=a.width_um;
      if(k==='bga')a.names='';
+     if(k==='mount'&&a.mount==='non_plated'){
+       for(const n of ['width_um','height_um'])if(!(a[n]>=50&&a[n]<=50000))a[n]=1750;
+     }
+     if((a.mount==='non_plated'||a.shape!=='rounded_rectangle')&&!(a.radius_um>=0&&a.radius_um<=25000))a.radius_um=0;
+     if(!a.guide)syncNumbering(a);
      if(k==='shape'||k==='mount'||k==='bga')controls();else draw();
    };
  }
@@ -172,8 +188,8 @@ function controls(){
    else{field('width_um','Pad diameter');field('drill_um','Drill')}
  }else{
  const ring=a.ring_um>0;
- button('tabs','Grid',()=>{a.ring_um=0;controls()},!ring);
- button('tabs','Circular',()=>{if(!ring)Object.assign(a,{ring_um:5000,columns:a.rows*a.columns,rows:1,numbering:'rows',bga:false,stagger_x_um:0,stagger_y_um:0});controls()},ring);
+ button('tabs','Grid',()=>{Object.assign(a,{ring_um:0,start_mdeg:0,spacing_mdeg:0,rotate_items:false});controls()},!ring);
+ button('tabs','Circular',()=>{if(!ring)Object.assign(a,{ring_um:5000,pitch_x_um:Math.max(0,Math.min(500000,a.pitch_x_um)),pitch_y_um:Math.max(0,Math.min(500000,a.pitch_y_um)),columns:a.rows*a.columns,rows:1,numbering:'rows',bga:false,stagger_x_um:0,stagger_y_um:0});controls()},ring);
  if(ring){
    field('columns','Count'); field('ring_um','Radius');
    field('start_mdeg','Start °');field('spacing_mdeg','Step ° (0 auto, − CW)');field('rotate_items','Rotate items');
@@ -196,7 +212,7 @@ function controls(){
    if(!ring&&a.mount!=='non_plated')field('bga','BGA names');
    if(!a.bga)field('names','Pad names (A, K, …)');
    if(!ring)field('numbering','Numbering',{rows:'By row',columns:'By column',snake_rows:'Snake rows',snake_columns:'Snake columns',counterclockwise:'Counterclockwise'});
-   field('first','First designator');field('step','Increment');field('square_first','Rectangular first pad');
+   field('first','First designator');field('step','Increment');field('square_first','Rectangular first pad');syncNumbering(a);
  }
  field('x_um','Center X');field('y_um','Center Y');
  field('rotation','Rotation',{0:'0°',90:'90°',180:'180°',270:'270°'});field('mirror','Mirror X');
@@ -248,8 +264,8 @@ function layout(list){
    const step=a.spacing_mdeg||360000/c;
    check(Math.abs(a.start_mdeg||0)<=360000&&Math.abs(a.spacing_mdeg||0)<=360000,'Angles must be within ±360°.');
    check(!a.ring_um||(a.ring_um>0&&a.ring_um<=500000&&Math.abs(step)<=360000&&Math.abs(a.start_mdeg||0)<=360000),'Check radius and angles.');
-   check(!a.ring_um||!a.rotate_items||step%90000===0||((hole||a.shape==='circle')&&slot===d),'Rotate items requires round pads without slots or 90° steps.');
    check(Math.max(Math.abs(a.stagger_x_um||0),Math.abs(a.stagger_y_um||0))<=500000,'Stagger exceeds 500 mm.');
+   check(new TextEncoder().encode(a.first).length<=18,'First designator too long.');
    const first=/^([A-Za-z]{0,8})([0-9]+)$/.exec(a.first);
    check(hole||names.length||a.bga||(first&&+first[2]>0&&Number.isInteger(a.step)&&a.step>=1&&a.step<=65535),'Use a starting number such as 1 or A1 and a positive integer step.');
    let filled=0;
@@ -266,14 +282,17 @@ function layout(list){
      if(a.ring_um){
        const rad=((a.start_mdeg||0)+i*step)*Math.PI/180000;
        x=a.ring_um*Math.cos(rad);y=a.ring_um*Math.sin(rad);
-       if(a.rotate_items&&Math.round(i*step/90000)%2){[w,h]=[h,w];[dw,dh]=[dh,dw]}
+       const quarter=a.spacing_mdeg?i*a.spacing_mdeg/90000:4*i/c;
+       check(!a.rotate_items||Number.isInteger(quarter)||hole||(a.shape==='circle'&&!(a.square_first&&!filled)&&slot===d),
+             'Site '+(i+1)+' needs a round unslotted pad. Disable Rotate items or use quarter turns.');
+       if(a.rotate_items&&Number.isInteger(quarter)&&quarter%2){[w,h]=[h,w];[dw,dh]=[dh,dw]}
      }
      if(a.mirror)x=-x;
      for(let angle=0;angle<t;angle+=90)[x,y]=[-y,x];
      x+=a.x_um;y+=a.y_um;
      check(Math.abs(x)+w/2<=500000&&Math.abs(y)+h/2<=500000,'Array extends beyond ±500 mm.');
      check(result.every(p=>Math.abs(p.x-x)*2>w+p.w||Math.abs(p.y-y)*2>h+p.h),'Pad or hole envelopes touch or overlap. Check pitch and offsets.');
-     const num=hole||a.bga||names.length?0:+first[2]+filled*a.step;
+     const num=hole||a.bga||names.length?0:+first[2]+i*a.step;
      check(hole||num<=4294967295,'Pad number overflow.');
      const name=hole?'':a.bga?label(row)+(col+1):names[filled]||first[1]+num;
      if(!hole){check(!seen.has(name),'Duplicate pad '+name);seen.add(name)}
@@ -284,6 +303,17 @@ function layout(list){
  }
  check(seen.size,'Include at least one electrical pad.');
  return result;
+}
+function terminalMark(pads){
+ const p=pads.find(p=>p.name==='1')||pads.find(p=>p.name==='A1')||pads.find(p=>p.name);
+ for(const [dx,dy] of [[0,1],[0,-1],[-1,0],[1,0]]){
+   const edge=(dx?p.w:p.h)/2;
+   if(pads.some(q=>q!==p&&(dx?q.w:q.h)/2+(q.x-p.x)*dx+(q.y-p.y)*dy>=edge&&
+      Math.abs((q.x-p.x)*dy-(q.y-p.y)*dx)<=(dx?q.h:q.w)/2+580))continue;
+   const x=p.x+dx*(edge+420),y=p.y+dy*(edge+420);
+   if(Math.max(Math.abs(x)+280*Math.abs(dy),Math.abs(y)+280*Math.abs(dx))+75<=500000)
+     return {x1:x-280*dy,x2:x+280*dy,y1:-y+280*dx,y2:-y-280*dx};
+ }
 }
 function artwork(pads,b){
  const {x_um:x,y_um:y,width_um:width,height_um:height,courtyard_um:m,clearance_um:c}=b;
@@ -355,12 +385,13 @@ function draw(){
     if(d)shape('rect',{x:x-dw/2,y:-y-dh/2,width:dw,height:dh,rx:d/2,fill:'#0a1521',stroke:name?'none':'white','stroke-width':35});
     if(name)shape('text',{x,y:-y,'font-size':Math.min((d ? .40 : .65)*Math.min(w,h),1.2*w/name.length),fill:d?'white':'#172c43','text-anchor':'middle','dominant-baseline':'central'},name);
   }
-  const first=pads.find(p=>p.name);
+  const mark=terminalMark(pads);
   if(art){
     const path=(points,stroke,width)=>shape('polyline',{points:points.map(([x,y])=>[x,-y].join(',')).join(' '),stroke,'stroke-width':width,fill:'none','stroke-linecap':'round'});
     path(art.courtyard,'#89ea96',65);path(art.assembly,'#85cafa',70);
     for(const line of art.silk)path(line,'white',150);
-  }else shape('line',{x1:first.x-280,x2:first.x+280,y1:-maxY-420,y2:-maxY-420,stroke:'white','stroke-width':150});
+  }else if(mark)shape('line',{...mark,stroke:'white','stroke-width':150});
+  else $('error').textContent='Terminal mark omitted. No clear path to the edge. Verify orientation by pad number.';
   const span=k=>((Math.max(...pads.map(p=>p[k]))-Math.min(...pads.map(p=>p[k])))/1000).toFixed(3);
   $('summary').textContent=pads.filter(p=>p.name).length+' pads · '+pads.filter(p=>!p.name).length+' mounting holes · center span '+span('x')+' × '+span('y')+' mm'+(art?' · Blue assembly · Green courtyard · White silk':'');
   $('recipe').value=JSON.stringify(arrays,null,2);

@@ -135,3 +135,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0130](0130-manual-caption-rotation.md) | Retain upright legacy captions and store newly authored orientations with each instance. |
 | [0131](0131-generic-review-intent.md) | Require fresh confirmation when revising approved generic requirements. |
 | [0132](0132-schematic-print-modes.md) | Resolve inherited presentation on the desktop print snapshot while keeping output jobs reproducible. |
+| [0133](0133-manual-terminal-marks.md) | Preserve existing placements when correcting terminal marks on manual arrays. |

@@ -2273,3 +2273,10 @@ CMP-011 · [Dated Altium references and scope](retro-u06-generics.md) · [Linux 
 
 - Design result. Compared 60 pairs of alternate previews for electrical identity, inspected 32 printed parts and measured clearance at R1, R3 and Q1. Compared desktop and unattended output. Verified per-instance override after Undo, Redo and fresh open.
 - Interaction. P P and direct Place, Tab, resume and repeat, double-click and context Properties, profile preference, direct PDF export, zoom, drag and Undo. Generic alternate modes and profile default are Copperfold extensions. DC-192 and DC-193 retain alternate authoring and multipart presentation.
+
+## 2026-12-22 · U08 manual footprint arrays
+
+[Contract and dated public sources](retro-u08-arrays.md) · [Linux evidence](../verification/retro-u08-arrays.md) · CMP-012.
+
+- Design. By-column 2×5, integer coordinates, bank edits, missing sites, ring rotation refusal, orientation on reordered pins, raw footprint history, native reopen and ECO. Checked actual copper and legend on both sides with slots and a separate non-plated bore. Stock package artwork and guided bodies continue in U09.
+- Interaction. Components → Pin header → Footprint Wizard, count and pitch, pad highlight, invalid pattern recovery, review, placement and Properties → Configure Generic. Copperfold uses an integrated metric editor. General replication, standalone wizard and oblique lands remain DC-194–196. No licensed comparison.

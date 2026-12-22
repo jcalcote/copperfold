@@ -13,7 +13,7 @@ Baseline 472fc88. 33 commits and 149 paths from eebd17e through 13a3817. Test or
 | U05 | 1779ebc, 90ef21d, 4d70868. Wire placement, junction editing, normalization and port transformations, preserving later bus behavior. | Accepted |
 | U06 | 3579b4b, 84fabf0. Generic component sourcing, placement, mapping, verification and transfer through output. | Accepted |
 | U07 | 3981e7e, 735949d, 0f4f328, 5d2d859, eaad00d, a396f5d, 995c4dd. ANSI and IEC modes, artwork, overrides and pin clearances. | Accepted |
-| U08 | 54613d9, 94b7e9a, f42e05a. Pad arrays, numbering, omitted positions and editable templates. | After U07 |
+| U08 | 54613d9, 94b7e9a, f42e05a. Pad arrays, numbering, omitted positions and editable templates. | Accepted |
 | U09 | 864c1d5, 2184e79, 9a06917. Package wizard families, clipped silk, assembly, courtyard and generated presets. DC-017. | After U08 |
 | U10 | 3875014, 0b2a5c5, 13a3817. Generic RC tutorial, offline atlas, preset links, release package, upgrade and reconciliation. | After U09 |
 
@@ -44,3 +44,7 @@ Baseline 9496d4f. [Contract](../specs/retro-u06-generics.md) · [Evidence](../ve
 ## U07 · Display modes and symbol artwork
 
 Baseline 10e6a55. [Contract](../specs/retro-u07-artwork.md) · [Evidence](../verification/retro-u07-artwork.md). Design returned 0f3f73a3, approved 45a5b301 after D1–6. Accepted 596b2362 after origin, style, comment and catalog fixes. Proceed to U08.
+
+## U08 · Pad arrays
+
+Baseline a5c76e4. [Contract](../specs/retro-u08-arrays.md) · [Evidence](../verification/retro-u08-arrays.md). Design returned d58277fd, approved 6b6e621f after D1–5. Returned bf06407f for linked save and inactive input checks. Accepted 1b8d13ea. Proceed to U09.

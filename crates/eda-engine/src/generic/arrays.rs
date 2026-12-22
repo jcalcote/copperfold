@@ -42,7 +42,7 @@ fn grid(a: &PadArray, index: i64) -> (i64, i64) {
         ArrayOrder::Counterclockwise => (if y == 0 { x } else { cols - 1 - x }, 1 - y),
     }
 }
-fn position(a: &PadArray, col: i64, row: i64) -> (Point, bool) {
+fn position(a: &PadArray, col: i64, row: i64) -> (Point, Option<bool>) {
     let (cols, rows) = (i64::from(a.columns), i64::from(a.rows));
     let (mut x, y, swap) = if a.ring_um > 0 {
         let step = if a.spacing_mdeg == 0 {
@@ -56,14 +56,24 @@ fn position(a: &PadArray, col: i64, row: i64) -> (Point, bool) {
         (
             radius * cos,
             radius * sin,
-            a.rotate_items && (angle / 90.).round() as i32 % 2 != 0,
+            if !a.rotate_items {
+                Some(false)
+            } else {
+                // Use exact fractions of a turn, including automatic spacing.
+                let (num, den) = if a.spacing_mdeg == 0 {
+                    (4 * col, cols)
+                } else {
+                    (i64::from(a.spacing_mdeg) * col, 90000)
+                };
+                (num % den == 0).then_some(num / den % 2 != 0)
+            },
         )
     } else {
         let x = (2 * col + 1 - cols) * i64::from(a.pitch_x_um)
             + 2 * (row % 2) * i64::from(a.stagger_x_um);
         let y = (rows - 1 - 2 * row) * i64::from(a.pitch_y_um)
             + 2 * (col % 2) * i64::from(a.stagger_y_um);
-        (x as f64 / 2., y as f64 / 2., false)
+        (x as f64 / 2., y as f64 / 2., Some(false))
     };
     if a.mirror {
         x = -x;
@@ -116,7 +126,7 @@ pub(super) fn materialize_keyed(
     let mut fp = crate::fixture::two_pad("", "1", ("1", "1"), "0", PadShape::Rectangle);
     let proto = fp.pads.pop().unwrap();
     fp.pads.clear();
-    let key = if let Some(name) = stock {
+    let mut key = if let Some(name) = stock {
         fp.name = format!("CF_{name}");
         fp.id = packages::pattern_id(name);
         if packages::dual_row(name) {
@@ -223,20 +233,13 @@ pub(super) fn materialize_keyed(
                     && a.stagger_y_um == 0,
                 "Circular placement uses one row in sequence"
             );
-            let quarter = if a.spacing_mdeg == 0 {
-                4 % n == 0
-            } else {
-                a.spacing_mdeg % 90000 == 0
-            };
-            ensure!(
-                !a.rotate_items
-                    || quarter
-                    || ((hole || a.shape == PadShape::Circle) && drill == slot),
-                "Rotate items requires round pads without slots or 90° steps"
-            );
         }
         let mut omitted = HashSet::new();
         for word in words(&a.omit) {
+            ensure!(
+                word.bytes().all(|b| b.is_ascii_digit()),
+                "Omit by site number, e.g. 1,6"
+            );
             let site = word
                 .parse::<usize>()
                 .context("Omit by site number, e.g. 1,6")?;
@@ -274,7 +277,21 @@ pub(super) fn materialize_keyed(
                 continue;
             }
             let (pos, swap) = position(a, col, row);
-            let (w, h, dw, dh) = if swap { (h, w, dh, dw) } else { (w, h, dw, dh) };
+            let shape = if a.square_first && populated == 0 {
+                PadShape::Rectangle
+            } else {
+                a.shape
+            };
+            ensure!(
+                swap.is_some() || hole || (shape == PadShape::Circle && drill == slot),
+                "Site {} needs a round unslotted pad. Disable Rotate items or use quarter turns.",
+                i + 1
+            );
+            let (w, h, dw, dh) = if swap.unwrap_or(false) {
+                (h, w, dh, dw)
+            } else {
+                (w, h, dw, dh)
+            };
             ensure!(
                 pos.x.abs() + w / 2 <= mm(500.) && pos.y.abs() + h / 2 <= mm(500.),
                 "Array extends beyond ±500 mm"
@@ -317,11 +334,7 @@ pub(super) fn materialize_keyed(
             p.height = h;
             p.drill = um(drill.into());
             p.layer_mask = if drill == 0 { 1 } else { 3 };
-            p.shape = if a.square_first && populated == 1 {
-                PadShape::Rectangle
-            } else {
-                a.shape
-            };
+            p.shape = shape;
             if p.shape == PadShape::RoundedRectangle && a.radius_um > 0 {
                 p.corner_radius = Some(um(a.radius_um.into()).min(w.min(h) / 2));
             }
@@ -354,14 +367,36 @@ pub(super) fn materialize_keyed(
         });
         vec![Point::new(mm(cx - 0.28), y), Point::new(mm(cx + 0.28), y)]
     } else {
-        vec![Point::new(x - mm(0.28), y), Point::new(x + mm(0.28), y)]
+        let legacy = vec![Point::new(x - mm(0.28), y), Point::new(x + mm(0.28), y)];
+        if arrays[0].body.is_some() {
+            legacy // Replaced by package artwork below.
+        } else {
+            let mark = terminal_mark(&fp, &bounds);
+            if mark != legacy {
+                // Never overwrite an older project's materialized definition.
+                key = format!("array-v2-{:x}", Sha256::digest(&key));
+                fp.id = id("fp", &key, 0);
+                let mut slots = fp.details.slots.iter_mut().peekable();
+                for (i, pad) in fp.pads.iter_mut().enumerate() {
+                    let new_id = id("pad", &key, i);
+                    if let Some(slot) = slots.next_if(|s| s.pad == pad.id) {
+                        slot.pad = new_id;
+                    }
+                    pad.id = new_id;
+                }
+            }
+            mark
+        }
     };
-    fp.legend = vec![LegendLine {
-        id: id("mark", &key, 0),
-        bottom: false,
-        width: mm(0.15),
-        vertices,
-    }];
+    fp.legend.clear();
+    if !vertices.is_empty() {
+        fp.legend.push(LegendLine {
+            id: id("mark", &key, 0),
+            bottom: false,
+            width: mm(0.15),
+            vertices,
+        });
+    }
     ensure!(
         arrays[1..].iter().all(|a| a.body.is_none()),
         "Set the common package body on the first array only"
@@ -373,4 +408,50 @@ pub(super) fn materialize_keyed(
         fp.name = format!("CF_Array_{}P_{}", fp.pads.len(), &key[9..21]);
     }
     Ok(fp)
+}
+
+/// Look outward from the intended pad. Require a clear corridor to the
+/// exterior and keep even the stroke caps inside the coordinate limit.
+fn terminal_mark(fp: &Footprint, bounds: &[(Point, i64, i64)]) -> Vec<Point> {
+    let target = ["1", "A1"]
+        .into_iter()
+        .find_map(|n| fp.pads.iter().find(|p| p.number == n))
+        .unwrap_or(&fp.pads[0]);
+    let center = target.position;
+    let half = mm(0.28);
+    for (dx, dy) in [(0, 1), (0, -1), (-1, 0), (1, 0)] {
+        let along = |w: i64, h: i64| if dx == 0 { (h, w) } else { (w, h) };
+        let edge = along(target.width, target.height).0 / 2;
+        if bounds.iter().any(|&(pos, w, h)| {
+            let x = pos.x - center.x;
+            let y = pos.y - center.y;
+            let (depth, width) = along(w, h);
+            pos != center
+                && depth / 2 + x * dx + y * dy >= edge
+                && (x * dy - y * dx).abs() <= width / 2 + half + mm(0.30)
+        }) {
+            continue;
+        }
+        let d = edge + mm(0.42);
+        let endpoints = [-half, half]
+            .map(|t| Point::new(center.x + d * dx + t * dy, center.y + d * dy + t * dx));
+        if endpoints
+            .iter()
+            .all(|p| p.x.abs().max(p.y.abs()) + mm(0.075) <= mm(500.))
+        {
+            return endpoints.to_vec();
+        }
+    }
+    vec![]
+}
+
+pub fn array_mark_warning(fp: &Footprint) -> Option<&'static str> {
+    (fp.details
+        .pad_arrays
+        .first()
+        .is_some_and(|a| a.body.is_none())
+        && fp.legend.is_empty())
+    .then_some(
+        "Terminal mark omitted. No clear path to the edge. Verify orientation by pad number.",
+    )
 }

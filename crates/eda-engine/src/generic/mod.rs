@@ -7,7 +7,7 @@ mod guides;
 pub use eda_model::schematic::PackageGuide;
 pub use guides::{follow_pitch, guide_examples, guide_name, guides};
 mod artwork;
-pub use arrays::{MAX_ARRAYS, MAX_PADS, array_pattern};
+pub use arrays::{MAX_ARRAYS, MAX_PADS, array_mark_warning, array_pattern};
 pub use eda_model::schematic::{ArrayMount, ArrayOrder, PadArray};
 pub use eda_model::schematic::{PackageBody, PackageMark};
 mod catalog;
@@ -235,8 +235,11 @@ impl Spec {
         // Old development patterns are retained on disk. Editing to the
         // corrected top view requires a fresh review and supplier selection.
         if spec.physical.is_none()
-            && spec.arrays.is_empty()
-            && packages::pattern_id(&spec.package) != footprint
+            && (if spec.arrays.is_empty() {
+                packages::pattern_id(&spec.package) != footprint
+            } else {
+                !spec.footprint().is_ok_and(|fp| fp.id == footprint)
+            })
         {
             spec.ratings.invalidate();
         }

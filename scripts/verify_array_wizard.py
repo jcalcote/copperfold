@@ -117,6 +117,35 @@ def main():
     document.querySelectorAll('#templates button')[6].click();
     input('spacing_mdeg',-45);
     check(Math.abs(layout(arrays)[2].y+5000)<0.001,'clockwise');
+    const recipe=document.getElementById('recipe'),failure=document.getElementById('error');
+    const toggle=(k,value)=>{const el=document.getElementById('array-'+k);el.checked=value;el.oninput()};
+    toggle('rotate_items',true);
+    input('omit','1');
+    check(!recipe.value&&failure.textContent.includes('Site 2'),'rotated rectangular first');
+    toggle('rotate_items',false);
+    input('omit','9');
+    check(!recipe.value&&failure.textContent.includes('omitted'),'invalid omission');
+    input('omit','3');
+    const exported=layout(JSON.parse(recipe.value));
+    check(exported.map(p=>p.name).join()==='1,2,4,5,6,7,8'&&exported[3].x===-5000,'ring recovery');
+    input('names','A B C D E F G');
+    check(layout(JSON.parse(recipe.value))[2].name==='C','populated rank');
+    load([{...stock.Row2[0],names:'2 1'}]);
+    const line=document.querySelector('#board line');
+    check((+line.getAttribute('x1') + +line.getAttribute('x2'))/2===1270,'renamed terminal');
+    load([{...stock.Row2[0],columns:3,rows:3,names:'2 3 4 5 1 6 7 8 9'}]);
+    check(!document.querySelector('#board line')&&failure.textContent.includes('omitted')&&recipe.value,'interior warning');
+    for(const mode of ['bga','names','non_plated']){
+        load([{...stock.Row2[0]},{...stock.Row2[0],y_um:3000,first:'3'}]);
+        input('first','あいうえおかき');
+        input('step',-1);
+        check(!recipe.value,'invalid automatic numbering');
+        if(mode==='bga')toggle('bga',true);
+        else if(mode==='names')input('names','A B');
+        else input('mount',mode);
+        const repaired=JSON.parse(recipe.value)[0];
+        check(repaired.step===1&&repaired.first==='1',mode+' numbering recovery');
+    }
     document.querySelectorAll('#templates button')[7].click();
     const stagger=layout(arrays);
     check(stagger.length===10&&stagger[0].name==='A2'&&stagger[3].name==='B1'&&stagger[3].x===-2540,'stagger');

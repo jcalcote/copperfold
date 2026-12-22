@@ -340,6 +340,7 @@ impl DesktopApp {
                 if !self.offline.model.show(ui, &fp, true) {
                     super::super::library::preview_models(ui, &display, &fp, &mut self.offline.pin);
                 }
+                if let Some(msg) = generic::array_mark_warning(&fp) { ui.colored_label(Color32::YELLOW,msg); }
                 let pad = &fp.pads[0];
                 let mm = authoring::length;
                 ui.small(format!(
