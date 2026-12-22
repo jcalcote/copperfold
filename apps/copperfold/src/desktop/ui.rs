@@ -1394,6 +1394,7 @@ impl DesktopApp {
     }
 
     fn reset_editor_interaction(&mut self) {
+        self.sch_nets.interactive = false;
         self.navigation = Default::default();
         self.zoom_open = false;
         self.zoom_request = None;
@@ -1728,7 +1729,13 @@ impl DesktopApp {
                     } else {
                         let sheet_id = sheet.id;
                         let vertices = self.path.iter().copied().map(coordinate).collect();
-                        if self.preferences.wiring.split {
+                        if self.preferences.wiring.automatic_entries && !sheet.symbols.is_empty() {
+                            Command::PlaceInterfaceWire {
+                                sheet_id,
+                                vertices,
+                                split: self.preferences.wiring.split,
+                            }
+                        } else if self.preferences.wiring.split {
                             Command::PlaceBranchedWire { sheet_id, vertices }
                         } else {
                             Command::PlaceWire { sheet_id, vertices }
@@ -2259,7 +2266,8 @@ self.requirement_menu(ui,active);
                 });
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
-            ui.menu_button("Tools", |ui| {if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui));return;}
+            ui.menu_button("Tools", |ui| {if active&&self.tab.is_schematic()&&ui.button("Up/Down Hierarchy").clicked(){self.begin_hierarchy_navigation();ui.close();}
+                if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui));return;}
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
@@ -4452,6 +4460,28 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.paint_net_tool(ui, &response, &state, &view, color);
                 return;
             }
+            if self.sch_nets.interactive || self.documents.hierarchy.navigate {
+                if response.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.sch_nets.interactive = false;
+                    self.documents.hierarchy.navigate = false;
+                    self.status = "Navigation ended".into();
+                    return;
+                }
+                if self.sch_nets.interactive
+                    && response.clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    if ui.input(|i| i.modifiers.alt) {
+                        self.probe_at(&state, &view, pos, true);
+                    } else if let Some(id) = wire_at(&state, &view, pos) {
+                        self.navigate_wire(&state, id);
+                    } else if let Some(id) = schematic_component_at(&state, &view, pos, 8.) {
+                        self.selection.replace(Some(id));
+                        self.reveal(PanelTab::Navigator);
+                    }
+                    return;
+                }
+            }
             if self.documents.hierarchy.compiled.is_none()
                 && self.drawing_canvas(ui, &response, &view, &mut state)
             {
@@ -4464,7 +4494,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     state.schematic = view;
                 }
                 if response.clicked()
-                    && ui.input(|i| i.modifiers.ctrl)
+                    && (ui.input(|i| i.modifiers.ctrl) || self.documents.hierarchy.navigate)
                     && self.sheet_drag_canvas(ui, &response, &view, &state)
                 {
                     return;
@@ -4506,6 +4536,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if self.tool == Tool::Select
                 && !self.dragging
+                && !self.documents.hierarchy.gesture()
                 && !self.block_editor.busy()
                 && self.caption_drag.is_none()
                 && !self.simulation.is_placing()
@@ -4543,8 +4574,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.reveal(PanelTab::Reuse);
                         ui.close();
                     }
+                    self.hierarchy_context(ui, &state, &view);
+                    self.refactor_menu(ui);
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
                     ui.menu_button("Place", |ui| {
+                        self.terminal_menu(ui);
                         if ui.button("Part    P, P").clicked() {
                             self.open_parts();
                             ui.close();
@@ -5321,6 +5355,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         );
                     }
                     let path = path.unwrap_or_default();
+                    if self.tool == Tool::Wire
+                        && self.bus.is_none()
+                        && self.preferences.wiring.automatic_entries
+                        && !path.is_empty()
+                        && let Some(text) = self.wire_entry_preview(&state, &path)
+                    {
+                        connection_hint(&painter, view.rect, pointer, &text);
+                    }
                     lookahead = self.wire_mode.lookahead()
                         && path.len() == 2
                         && self.wire_hotspot(&state, &view, pointer).is_none();
@@ -5994,9 +6036,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             self.status = "Auto Wire blocked · choose another waypoint".into();
                             return;
                         };
+                        let anchored = self.path.len();
                         self.path.extend(leg);
                         if finish {
                             self.commit_path();
+                            if self.preferences.wiring.automatic_entries && self.bus.is_none() {
+                                self.path.truncate(anchored);
+                            }
                         }
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Junction) => {

@@ -13,6 +13,42 @@ impl DesktopApp {
         if self.tool != Tool::Select || self.block_editor.busy() {
             return false;
         }
+        if let Some((t, mut name, start)) = self.documents.hierarchy.inline.take() {
+            self.paint_sheet(&painter, state, view, &self.selection);
+            if !sheet
+                .ports
+                .iter()
+                .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
+                .any(|peer| peer == &t)
+            {
+                self.status = "Interface changed · edit canceled".into();
+                return true;
+            }
+            let edit = egui::Area::new(egui::Id::unique(("inline interface", t.id)))
+                .fixed_pos(view.screen(t.position))
+                .show(ui.ctx(), |ui| ui.text_edit_singleline(&mut name))
+                .inner;
+            if start {
+                edit.request_focus();
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                edit.surrender_focus();
+                return true;
+            }
+            if !start && (edit.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                if name != t.name {
+                    self.execute(Command::EditSheetTerminal {
+                        terminal: t.id,
+                        name,
+                        io: t.io,
+                        facing: None,
+                    });
+                }
+            } else {
+                self.documents.hierarchy.inline = Some((t, name, false));
+            }
+            return true;
+        }
         if self.documents.hierarchy.drag.is_none() {
             let Some(cursor) = response
                 .interact_pointer_pos()
@@ -26,6 +62,15 @@ impl DesktopApp {
                 cursor
             };
             let mut hit = None;
+            let length = sheet.ports.iter().find(|p| {
+                Some(p.id) == self.selection.single() && {
+                    let r = port_rect(&painter, view, state, p);
+                    (r.center() + (r.center() - view.screen(p.position))).distance(origin) < 6.
+                }
+            });
+            if let Some(t) = length {
+                hit = Some((t.id, t.position, None));
+            }
             for sym in &sheet.symbols {
                 let rect = symbol_rect(view, sym);
                 if self.selection.single() == Some(sym.id) {
@@ -44,14 +89,13 @@ impl DesktopApp {
                 if hit.is_some() {
                     break;
                 }
-                if let Some(t) = sym.entries.iter().find(|t| {
-                    let at = view.screen(t.position);
-                    let (offset, align) = entry_text(rect, at);
-                    let size =
-                        sheet_text(&painter, &t.name, view.camera.scale * 1.9, Color32::BLACK).size;
-                    at.distance(origin) <= 5.
-                        || align.anchor_size(at + offset, size).contains(origin)
-                }) {
+                if let Some(t) = navigate::entry_hit(
+                    &painter,
+                    view,
+                    sym,
+                    origin,
+                    self.preferences.wiring.entry_direction,
+                ) {
                     hit = Some((t.id, t.position, None));
                     break;
                 }
@@ -73,61 +117,46 @@ impl DesktopApp {
             let Some((id, position, corner)) = hit else {
                 return false;
             };
-            if response.clicked() && ui.input(|i| i.modifiers.ctrl) {
-                if let Some((sym, entry)) = sheet
-                    .symbols
+            if response.clicked()
+                && (ui.input(|i| i.modifiers.ctrl) || self.documents.hierarchy.navigate)
+            {
+                if !(response.double_clicked() && self.documents.hierarchy.suppress_double) {
+                    self.jump_interface(id);
+                }
+                self.documents.hierarchy.navigate = false;
+                self.documents.hierarchy.suppress_double = true;
+                return true;
+            }
+            if response.clicked()
+                && !response.double_clicked()
+                && self.preferences.wiring.in_place
+                && self.selection.single() == Some(id)
+                && !ui.input(|i| i.modifiers.shift)
+                && let Some(t) = sheet
+                    .ports
                     .iter()
-                    .find_map(|s| s.entries.iter().find(|t| t.id == id).map(|t| (s, t)))
-                {
-                    return self.follow_terminal(sym, entry, true);
-                }
-                if let Some(port) = sheet.ports.iter().find(|t| t.id == id)
-                    && let Some(sym) = self
-                        .documents
-                        .full_schematic
-                        .as_ref()
-                        .and_then(|s| {
-                            s.sheets.iter().flat_map(|p| &p.symbols).find(|sym| {
-                                sym.child == sheet.id
-                                    && self
-                                        .documents
-                                        .hierarchy
-                                        .compiled
-                                        .is_none_or(|instance| instance == sym.id)
-                            })
-                        })
-                        .cloned()
-                {
-                    return self.follow_terminal(&sym, port, false);
-                }
-                if let Some(tab) = self.documents.full_schematic.as_ref().and_then(|s| {
-                    let child = sheet.symbols.iter().find(|sym| sym.id == id)?.child;
-                    s.sheets.iter().find(|p| p.id == child)?.file
-                }) {
-                    let repeated = self.documents.full_schematic.as_ref().is_some_and(|s| {
-                        sheet
-                            .symbols
-                            .iter()
-                            .any(|sym| sym.id == id && s.repeated(sym.child))
-                    });
-                    self.select_tab(Tab::Child(tab.0));
-                    if repeated {
-                        self.documents.hierarchy.compiled = Some(id);
-                    }
-                    return true;
-                }
+                    .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
+                    .find(|t| t.id == id)
+            {
+                self.documents.hierarchy.inline = Some((t.clone(), t.name.clone(), true));
             }
             if response.clicked() || response.drag_started_by(egui::PointerButton::Primary) {
                 if response.drag_started_by(egui::PointerButton::Primary)
                     && self.selection.ids.len() > 1
                     && self.selection.contains(id)
+                    && !sheet
+                        .symbols
+                        .iter()
+                        .any(|s| s.entries.iter().any(|e| e.id == id))
                 {
                     return false;
                 }
-                self.selection.pick(
-                    Some(id),
-                    response.clicked() && ui.input(|i| i.modifiers.shift),
-                );
+                if !(response.drag_started() && self.selection.contains(id)) {
+                    self.selection.pick(
+                        Some(id),
+                        response.clicked() && ui.input(|i| i.modifiers.shift),
+                    );
+                }
                 if response.double_clicked() {
                     self.reveal(PanelTab::Properties);
                 }
@@ -135,6 +164,11 @@ impl DesktopApp {
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.documents.hierarchy.drag = Some(SheetDrag {
                     id,
+                    keys: [false; 3],
+                    turns: 0,
+                    flip: [false; 2],
+                    length: length.is_some(),
+                    facing: None,
                     origin: position,
                     pointer: view.native(origin, self.grid),
                     corner,
@@ -147,7 +181,36 @@ impl DesktopApp {
                 return false;
             }
         }
-        let drag = self.documents.hierarchy.drag.unwrap();
+        let mut drag = self.documents.hierarchy.drag.unwrap();
+        for (i, k) in [egui::Key::S, egui::Key::V, egui::Key::T]
+            .into_iter()
+            .enumerate()
+        {
+            if ui.input(|input| input.key_pressed(k)) {
+                drag.keys[i] = !drag.keys[i];
+            }
+        }
+        if let Some(t) = sheet.ports.iter().find(|t| t.id == drag.id) {
+            if let Some(f) = face_key(ui, drag.facing.unwrap_or_else(|| resolve(state, t))) {
+                drag.facing = Some(f);
+            }
+        } else if drag.corner.is_none() {
+            if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+                drag.turns = (drag.turns
+                    + if ui.input(|i| i.modifiers.shift) {
+                        90
+                    } else {
+                        270
+                    })
+                    % 360;
+            }
+            for (i, key) in [egui::Key::X, egui::Key::Y].into_iter().enumerate() {
+                if ui.input(|input| input.key_pressed(key)) {
+                    drag.flip[i] = !drag.flip[i];
+                }
+            }
+        }
+        self.documents.hierarchy.drag = Some(drag);
         if drag.revision != self.revision
             || ui.input(|i| i.key_pressed(egui::Key::Escape))
             || response.secondary_clicked()
@@ -180,13 +243,79 @@ impl DesktopApp {
             (Point::new(drag.origin.x + dx, drag.origin.y + dy), None)
         };
         let mut preview = state.clone();
-        let result = eda_engine::hierarchy::set_geometry_with_options(
-            &mut preview,
-            drag.id,
-            at,
-            size,
-            self.preferences.optimize_wires,
-        );
+        let group = sheet
+            .symbols
+            .iter()
+            .find(|s| s.entries.iter().any(|e| e.id == drag.id))
+            .map(|src| {
+                let owner = if ui.input(|i| i.modifiers.ctrl) {
+                    sheet
+                        .symbols
+                        .iter()
+                        .find(|s| symbol_rect(view, s).expand(6.).contains(cursor))
+                        .map_or(Id::nil(), |s| s.id)
+                } else {
+                    src.id
+                };
+                Edit::Entries {
+                    ids: self.selection.ids.clone(),
+                    owner,
+                    offset: Point::new(dx, dy),
+                    opposite: drag.keys[0],
+                    reverse: drag.keys[1],
+                    toggle: drag.keys[2],
+                }
+            });
+        let group = group
+            .or_else(|| {
+                sheet.ports.iter().find(|p| p.id == drag.id).map(|t| {
+                    let length = if drag.length {
+                        Some(
+                            if matches!(
+                                drag.facing.unwrap_or_else(|| resolve(state, t)),
+                                PortFacing::Left | PortFacing::Right
+                            ) {
+                                (p.x - t.position.x).abs()
+                            } else {
+                                (p.y - t.position.y).abs()
+                            },
+                        )
+                    } else {
+                        t.length
+                    };
+                    Edit::Terminal {
+                        id: t.id,
+                        name: t.name.clone(),
+                        io: t.io,
+                        facing: drag.facing,
+                        length,
+                        at: if drag.length { t.position } else { at },
+                    }
+                })
+            })
+            .or_else(|| {
+                (drag.turns != 0 || drag.flip != [false; 2] || drag.keys[2]).then_some(
+                    Edit::Transform {
+                        symbol: drag.id,
+                        at,
+                        turns: drag.turns,
+                        flip: drag.flip,
+                        toggle: drag.keys[2],
+                        size,
+                    },
+                )
+            });
+        let result = if let Some(edit) = group.clone() {
+            edit.apply(&mut preview, self.preferences.optimize_wires)
+        } else {
+            eda_engine::hierarchy::set_geometry_with_options(
+                &mut preview,
+                drag.id,
+                at,
+                size,
+                self.preferences.optimize_wires,
+            )
+        };
         self.paint_sheet(
             &painter,
             if result.is_ok() { &preview } else { state },
@@ -199,6 +328,7 @@ impl DesktopApp {
         if response.drag_stopped_by(egui::PointerButton::Primary) {
             self.documents.hierarchy.drag = None;
             match result {
+                Ok(_) if let Some(edit) = group => self.execute(action(edit)),
                 Ok(_) if dx != 0 || dy != 0 => self.execute(Command::SetSheetGeometry {
                     object: drag.id,
                     position: coordinate(at),
@@ -226,22 +356,49 @@ impl DesktopApp {
                     .full_schematic
                     .as_ref()
                     .and_then(|s| s.sheets.iter().find(|p| p.id == sym.child))
+                    .cloned()
                 {
-                    ui.label(format!(
-                        "Designator   {}",
-                        sym.channel.as_ref().unwrap_or(&child.name)
-                    ));
+                    let d = sym.dimensions();
+                    let draft = &mut self.documents.hierarchy.symbol_draft;
+                    if draft.as_ref().is_none_or(|(old, _, _)| old != sym) {
+                        *draft = Some((
+                            sym.clone(),
+                            sym.channel.as_ref().unwrap_or(&child.name).clone(),
+                            [sym.position.x, sym.position.y, d.x, d.y].map(selection::width_mm),
+                        ));
+                    }
+                    let (_, name, numbers) = draft.as_mut().unwrap();
+                    ui.label("Designator");
+                    ui.text_edit_singleline(name);
+                    let parsed = dimensions(ui, numbers, &["X", "Y", "Width", "Height"]);
+                    if ui.button("Apply").clicked()
+                        && let Some(v) = parsed
+                    {
+                        let edit = Edit::Symbol {
+                            symbol: id,
+                            designator: name.clone(),
+                            at: Point::new(v[0], v[1]),
+                            size: Point::new(v[2], v[3]),
+                        };
+                        self.execute(action(edit));
+                        self.documents.hierarchy.symbol_draft = None;
+                    }
+                    ui.strong("Sheet Entries");
+                    for entry in &sym.entries {
+                        if ui
+                            .link(format!("{} · {:?}", entry.name, entry.io))
+                            .clicked()
+                        {
+                            self.selection.replace(Some(entry.id));
+                        }
+                    }
                     if let Some((file, _)) = child.file {
                         ui.label(format!(
                             "File Name   {}",
                             self.document_name(Tab::Child(file))
                         ));
                     }
-                    if ui.button("Open Child Sheet").clicked()
-                        && let Some(f) = child.file
-                    {
-                        self.select_tab(Tab::Child(f.0));
-                    }
+                    self.symbol_actions(ui, Some(sym.id));
                 }
                 let d = sym.dimensions();
                 ui.label(format!(
@@ -265,6 +422,11 @@ impl DesktopApp {
                 });
                 let draft = &mut self.documents.hierarchy.property;
                 if draft.as_ref().is_none_or(|d| &d.0 != t) {
+                    self.documents.hierarchy.numbers = [
+                        selection::width_mm(t.position.x),
+                        selection::width_mm(t.position.y),
+                        t.length.map(selection::width_mm).unwrap_or_default(),
+                    ];
                     *draft = Some((t.clone(), t.name.clone(), t.io, t.facing));
                 }
                 let (_, name, io, facing) = draft.as_mut().unwrap();
@@ -294,15 +456,36 @@ impl DesktopApp {
                         });
                     ui.weak("X/Y flip · Space rotates around the wire end");
                 }
+                let nums = &mut self.documents.hierarchy.numbers;
+                let at = dimensions(ui, &mut nums[..2], &["X", "Y"]);
+                if port {
+                    ui.label("Length (mm) · blank fits text");
+                    ui.text_edit_singleline(&mut nums[2]);
+                }
                 if ui.button("Apply").clicked()
                     || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 {
-                    let c = Command::EditSheetTerminal {
-                        facing: port.then_some(*facing),
-                        terminal: id,
+                    let Some(v) = at else {
+                        self.status = "Invalid position".into();
+                        return true;
+                    };
+                    let length = if !port || nums[2].trim().is_empty() {
+                        None
+                    } else if let Ok(n) = eda_model::units::parse_length(&nums[2], Unit::Millimeter)
+                    {
+                        Some(n)
+                    } else {
+                        self.status = "Invalid length".into();
+                        return true;
+                    };
+                    let c = action(Edit::Terminal {
+                        id,
                         name: name.clone(),
                         io: *io,
-                    };
+                        facing: port.then_some(*facing),
+                        at: Point::new(v[0], v[1]),
+                        length,
+                    });
                     self.execute(c);
                     self.documents.hierarchy.property = None;
                 }
@@ -312,4 +495,17 @@ impl DesktopApp {
         self.documents.hierarchy.property = None;
         false
     }
+}
+
+fn dimensions(ui: &mut egui::Ui, fields: &mut [String], labels: &[&str]) -> Option<Vec<i64>> {
+    for (label, text) in labels.iter().zip(fields.iter_mut()) {
+        ui.horizontal(|ui| {
+            ui.label(format!("{label} (mm)"));
+            ui.add(egui::TextEdit::singleline(text).desired_width(110.));
+        });
+    }
+    fields
+        .iter()
+        .map(|s| eda_model::units::parse_length(s, Unit::Millimeter).ok())
+        .collect()
 }

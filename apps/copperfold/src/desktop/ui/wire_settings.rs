@@ -3,6 +3,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Settings {
+    pub automatic_entries: bool,
+    pub entry_direction: bool,
+    pub permanent: bool,
+    pub interface_names: [String; 3],
+    pub interface_io: [eda_model::schematic::PortDirection; 2],
+    pub port_facing: eda_model::schematic::PortFacing,
     pub snap: bool,
     pub electrical: bool,
     pub radius: u16,
@@ -24,6 +30,12 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            automatic_entries: false,
+            entry_direction: true,
+            permanent: false,
+            interface_names: ["Port1".into(), "Entry1".into(), "Sheet1".into()],
+            interface_io: Default::default(),
+            port_facing: Default::default(),
             snap: true,
             electrical: true,
             radius: 12,
@@ -87,9 +99,18 @@ impl Settings {
         ui.weak("Zero follows the snap interval");
     }
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(
+            &mut self.automatic_entries,
+            "Place Sheet Entries automatically",
+        );
+        ui.checkbox(&mut self.entry_direction, "Sheet Entry Direction");
         ui.checkbox(&mut self.dots, "Show automatic junctions");
         ui.checkbox(&mut self.split, "Break wires at automatic junctions");
         ui.checkbox(&mut self.crossover, "Show wire crossovers");
+        ui.checkbox(
+            &mut self.permanent,
+            "Permanent · preserve sheet symbol, entry and port defaults",
+        );
         ui.checkbox(&mut self.in_place, "Enable in-place editing");
         ui.add(
             egui::DragValue::new(&mut self.increment)

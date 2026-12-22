@@ -200,6 +200,7 @@ impl DesktopApp {
             }
             let sheet = self.tab.is_schematic();
             if sheet {
+                ui.menu_button("Sheets", |ui| self.terminal_menu(ui));
                 ui.menu_button("Move", |ui| {
                     for (name, keep) in [("Move", false), ("Drag", true)] {
                         if ui.button(name).clicked() {

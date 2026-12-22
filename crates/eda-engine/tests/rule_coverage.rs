@@ -212,6 +212,7 @@ fn annotation_mapping_package_and_interface_defects_are_located() {
     s.schematic.components[0].package_id = None;
     for name in ["A", "a"] {
         s.schematic.sheets[0].ports.push(SheetTerminal {
+            length: None,
             facing: Default::default(),
             id: Id::new_v4(),
             name: name.into(),
@@ -617,6 +618,7 @@ fn separate_port_nets_and_power_scope_are_independent() {
     s.schematic.wires.clear();
     for c in &s.schematic.components {
         s.schematic.sheets[0].ports.push(SheetTerminal {
+            length: None,
             facing: Default::default(),
             id: Id::new_v4(),
             name: "VCC".into(),

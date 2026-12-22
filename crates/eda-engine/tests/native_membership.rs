@@ -28,6 +28,7 @@ fn sheet(p: &Path, name: &str, port: bool) -> Result<(Addition, Id)> {
     page.name = name.into();
     if port {
         page.ports.push(SheetTerminal {
+            length: None,
             id: Id::new_v4(),
             name: "SENSE".into(),
             position: Point::new(500, 500),
@@ -489,5 +490,95 @@ fn embedded_gates_use_complete_project_package_then_detach_and_rejoin() -> Resul
         }
         fs::copy(dir.path().join("Logic.edasch"), &file)?;
     }
+    Ok(())
+}
+
+#[test]
+fn automatic_first_link_partitions_sibling_ports_until_wired() -> Result<()> {
+    use eda_engine::hierarchy::Edit;
+    let (_dir, path, mut e) = setup()?;
+    for name in ["Top", "Left", "Right"] {
+        let d = e.add_document(&path, DocumentKind::Schematic, Some(name), None)?;
+        e.resolve_pending(&path, &[d.id], &[], &Default::default())?;
+    }
+    let pages = e.snapshot().schematic.sheets.clone();
+    let parent = pages[0].id;
+    let coord = |x: i64, y: i64| Coordinate {
+        x: x.to_string(),
+        y: y.to_string(),
+        unit: Unit::Native,
+    };
+    let mut ports = vec![];
+    for p in &pages[1..] {
+        ports.push(
+            e.execute(
+                e.revision(),
+                Command::PlaceSheetTerminal {
+                    owner: p.id,
+                    position: coord(500, 500),
+                    name: "Signal".into(),
+                    io: eda_model::schematic::PortDirection::Input,
+                    facing: None,
+                },
+            )?
+            .changed_object_ids[0],
+        );
+    }
+    let joined = |s: &eda_model::ProjectState| {
+        compile(s)
+            .iter()
+            .any(|n| ports.iter().all(|id| n.drawing_ids.contains(id)))
+    };
+    assert!(joined(e.snapshot()));
+    let mut entries = vec![];
+    for (i, page) in pages[1..].iter().enumerate() {
+        let edit = Edit::Link {
+            parent,
+            child: page.id,
+            at: Point::new(i as i64 * 20_000_000, 0),
+        };
+        let cmd = Command::Hierarchy {
+            edit: Box::new(edit),
+        };
+        let id = e.execute(e.revision(), cmd.clone())?.changed_object_ids[0];
+        assert!(e.execute(e.revision(), cmd).is_err());
+        let entry = &e.snapshot().schematic.sheets[0]
+            .symbols
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .entries[0];
+        assert_eq!(entry.io, eda_model::schematic::PortDirection::Input);
+        entries.push(entry.id);
+        assert!(!joined(e.snapshot()));
+    }
+    let undo = |e: &mut Engine| {
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )
+    };
+    e.execute(
+        e.revision(),
+        Command::PlaceWire {
+            sheet_id: parent,
+            vertices: vec![coord(0, 2_000_000), coord(20_000_000, 2_000_000)],
+        },
+    )?;
+    assert!(joined(e.snapshot()));
+    undo(&mut e)?;
+    e.execute(
+        e.revision(),
+        Command::DeleteSchematicSelection {
+            object_ids: entries,
+        },
+    )?;
+    assert!(joined(e.snapshot()));
+    undo(&mut e)?;
+    assert!(!joined(e.snapshot()));
+    save_all(&path, e.snapshot())?;
+    assert!(!joined(&load_project(&path)?));
     Ok(())
 }

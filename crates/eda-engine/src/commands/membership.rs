@@ -249,6 +249,11 @@ impl Engine {
                 if next.schematic.id.is_nil() {
                     next.schematic = seed.schematic;
                 } else {
+                    anyhow::ensure!(
+                        next.manifest.automatic_root().is_some()
+                            || next.schematic.sheets.iter().all(|p| p.symbols.is_empty()),
+                        "Cannot convert an existing explicit hierarchy to Automatic scope"
+                    );
                     next.manifest.set_automatic(Some(next.schematic.id));
                     seed.schematic.sheets[0].file = Some((doc.id, seed.schematic.revision));
                     if name.is_none() {
@@ -596,6 +601,7 @@ impl Command {
             Self::SignalTools {
                 spec: crate::signals::Action::Directives { .. },
             }
+            | Self::Hierarchy { .. }
             | Self::PlaceSheetInstance { .. }
             | Self::AddChildSheet { .. }
             | Self::AddFormattedChildSheet { .. }
@@ -642,6 +648,7 @@ impl Command {
             | Self::DeleteSchematicComponent { .. }
             | Self::PlaceSignalHarness { .. }
             | Self::SetSchematicBus { .. }
+            | Self::PlaceInterfaceWire { .. }
             | Self::PlaceBranchedWire { .. }
             | Self::PlaceWire { .. }
             | Self::SetWireVertices { .. }

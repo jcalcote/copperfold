@@ -169,6 +169,12 @@ pub(crate) fn use_local_labels(m: &mut eda_model::Manifest) {
         .insert("mode".into(), "1".into());
 }
 
+pub fn automatic_hierarchy(state: &ProjectState) -> bool {
+    state.schematic.sheets.iter().any(|sheet| {
+        sheet.symbols.iter().any(|sym| !sym.entries.is_empty())
+            && state.schematic.instances(sheet.id).next().is_none()
+    })
+}
 pub fn local_labels(state: &ProjectState) -> bool {
     state
         .manifest
@@ -366,7 +372,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         ));
     }
     let automatic = state.manifest.automatic_root().is_some();
-    let flat = automatic && state.schematic.sheets.iter().any(|p| !p.ports.is_empty());
+    let hierarchical = automatic && automatic_hierarchy(state);
+    let flat =
+        automatic && !hierarchical && state.schematic.sheets.iter().any(|p| !p.ports.is_empty());
     let mut horizontal = HashMap::new();
     let mut terminal_pairs = Vec::new();
     let mut terminals = Vec::new();
@@ -376,7 +384,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                 continue;
             }
             let node = add(sheet.id, port.position);
-            terminals.push((node, port));
+            terminals.push((node, port, true));
             if flat && let Some(previous) = horizontal.insert(port.name.to_lowercase(), node) {
                 terminal_pairs.push((node, previous));
             }
@@ -395,13 +403,18 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                     continue;
                 }
                 let node = add(sheet.id, entry.position);
-                terminals.push((node, entry));
-                if let Some((child, port)) = child.and_then(|c| {
-                    c.ports
-                        .iter()
-                        .find(|p| p.name.eq_ignore_ascii_case(&entry.name))
-                        .map(|p| (c, p))
-                }) {
+                // In Flat and Global scope the physical contact remains, but the
+                // inactive entry cannot supply or disambiguate a PCB net name.
+                let active = !automatic || hierarchical;
+                terminals.push((node, entry, active));
+                if active
+                    && let Some((child, port)) = child.and_then(|c| {
+                        c.ports
+                            .iter()
+                            .find(|p| p.named(&entry.name))
+                            .map(|p| (c, p))
+                    })
+                {
                     terminal_pairs.push((node, add(child.id, port.position)));
                 }
             }
@@ -501,7 +514,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
             if let Some(first) = name_anchor.insert(
                 (
-                    if automatic && !flat {
+                    if automatic && !flat && !hierarchical {
                         Id::nil()
                     } else {
                         *sheet
@@ -601,10 +614,10 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             net.drawing_ids.push(j.id);
         }
     }
-    for (node, term) in terminals {
+    for (node, term, active) in terminals {
         let net = by_root.entry(groups.root(node)).or_default();
         net.drawing_ids.push(term.id);
-        if net.names.is_empty() {
+        if active && net.names.is_empty() {
             net.names.push(term.name.clone());
         }
     }

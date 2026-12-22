@@ -299,6 +299,7 @@ impl DesktopApp {
         self.begin_block(Action::Move { keep });
     }
     fn block_move_menu(&mut self, ui: &mut egui::Ui) {
+        self.entry_actions(ui);
         ui.add_enabled_ui(!self.selection.ids.is_empty(), |ui| {
             for (label, keep) in [("Move Selection", false), ("Drag Selection", true)] {
                 if ui.button(label).clicked() {

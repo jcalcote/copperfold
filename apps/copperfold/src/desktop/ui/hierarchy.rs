@@ -1,5 +1,16 @@
 use crate::desktop::surface;
+mod compare;
 mod editing;
+mod navigate;
+mod placement;
+use compare::Comparison;
+use eda_engine::hierarchy::Edit;
+use placement::Placement;
+fn action(edit: Edit) -> Command {
+    Command::Hierarchy {
+        edit: Box::new(edit),
+    }
+}
 use super::*;
 use eda_engine::hierarchy::{ENTRY_PITCH, SYMBOL_WIDTH};
 use eda_model::schematic::PortFacing;
@@ -7,8 +18,14 @@ use eda_model::schematic::{PortDirection, SheetSymbol, SheetTerminal};
 
 #[derive(Default)]
 pub(super) struct HierarchyUi {
+    placement: Placement,
+    pub(super) navigate: bool,
+    suppress_double: bool,
+    inline: Option<(SheetTerminal, String, bool)>,
+    symbol_draft: Option<(SheetSymbol, String, [String; 4])>,
+    numbers: [String; 3],
     pub last_sheet: Option<Tab>,
-    terminal_name: Option<(bool, String)>,
+
     terminal: Option<(bool, String)>,
     facing: PortFacing,
     new_name: Option<String>,
@@ -26,7 +43,8 @@ pub(super) struct HierarchyUi {
 }
 impl HierarchyUi {
     pub(super) fn gesture(&self) -> bool {
-        self.transfer.is_some()
+        self.placement.symbol
+            || self.transfer.is_some()
             || self.drag.is_some()
             || self.sync_placement.is_some()
             || self.placing.is_some()
@@ -34,6 +52,10 @@ impl HierarchyUi {
     }
 
     pub(super) fn cancel_placement(&mut self) {
+        self.inline = None;
+        self.symbol_draft = None;
+        self.placement = Default::default();
+        self.navigate = false;
         self.transfer = None;
         self.drag = None;
         self.sync_placement = None;
@@ -48,6 +70,7 @@ struct SyncPlacement {
     owner: Id,
     io: PortDirection,
     review: Comparison,
+    remaining: Vec<SheetTerminal>,
     revision: Option<ProjectRevision>,
 }
 struct Transfer {
@@ -56,7 +79,7 @@ struct Transfer {
     origin: Tab,
     source_camera: Option<Camera>,
     objects: Vec<Id>,
-    block: eda_engine::schematic_selection::Block,
+    block: Result<eda_engine::schematic_selection::Block, SheetSymbol>,
     revision: Option<ProjectRevision>,
 }
 #[derive(Clone, Copy)]
@@ -64,17 +87,14 @@ struct SheetDrag {
     id: Id,
     origin: Point,
     pointer: Point,
+    keys: [bool; 3],
+    flip: [bool; 2],
+    turns: u16,
+    length: bool,
+    facing: Option<PortFacing>,
     corner: Option<(bool, bool, Point)>,
     revision: Option<ProjectRevision>,
 }
-#[derive(Default)]
-struct Comparison {
-    instance: Option<Id>,
-    entry: Option<Id>,
-    port: Option<Id>,
-    draft: Option<(Id, String, PortDirection)>,
-}
-
 impl DesktopApp {
     pub(super) fn sheet_pane_tab(&self) -> Tab {
         self.documents
@@ -211,7 +231,17 @@ impl DesktopApp {
         if let Some((target, tab)) = place {
             self.documents.hierarchy.choose_destination = false;
             let objects = self.selection.ids.clone();
-            match eda_engine::schematic_selection::Block::capture(state, &objects) {
+            let captured = if let [id] = objects.as_slice()
+                && let Some(sym) = state.schematic.sheets[0]
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == *id)
+            {
+                Ok(Err(sym.clone()))
+            } else {
+                eda_engine::schematic_selection::Block::capture(state, &objects).map(Ok)
+            };
+            match captured {
                 Ok(block) => {
                     let transfer = Transfer {
                         source,
@@ -242,7 +272,12 @@ impl DesktopApp {
         };
         full.sheets
             .iter()
-            .filter(|c| page.symbols.iter().any(|s| s.child == c.id))
+            .filter(|c| {
+                page.symbols.iter().any(|s| s.child == c.id)
+                    || (eda_engine::hierarchy::can_link(full, page.id, c.id)
+                        && c.file
+                            .is_some_and(|(file, _)| !self.documents.pending.contains_key(&file)))
+            })
             .map(|c| {
                 (
                     c.id,
@@ -262,7 +297,7 @@ impl DesktopApp {
                 !choices.is_empty(),
                 egui::Button::new("Create Sheet Symbol From Sheet…"),
             )
-            .on_disabled_hover_text("Open a parent sheet with a child")
+            .on_disabled_hover_text("Open a parent or save a separate sheet with ports")
             .clicked()
         {
             let (id, name, _, count) = &choices[0];
@@ -283,18 +318,35 @@ impl DesktopApp {
             surface::title(ui, "Choose Document to Place", surface::Size::Form);
             for (id, title, ports, count) in &choices {
                 if ui
-                    .selectable_value(&mut child, *id, format!("{title}   ·   {ports} ports"))
+                    .selectable_value(
+                        &mut child,
+                        *id,
+                        format!(
+                            "{title} · {ports} ports · {}",
+                            if *count == 0 {
+                                "First link"
+                            } else {
+                                "Another channel"
+                            }
+                        ),
+                    )
                     .changed()
                 {
                     name = format!("{}{}", title.trim_end_matches(".edasch"), count + 1);
                 }
             }
-            ui.label("Designator");
-            ui.text_edit_singleline(&mut name);
+            let first = choices.iter().any(|c| c.0 == child && c.3 == 0);
+            if first {
+                ui.label("First link · keeps the source designator and contents");
+            } else {
+                ui.label("Designator");
+                ui.text_edit_singleline(&mut name);
+            }
             let error = self
                 .documents
                 .full_schematic
                 .as_ref()
+                .filter(|_| !first)
                 .and_then(|s| s.channel_designator_error(&name));
             if let Some(message) = error {
                 ui.label(message);
@@ -314,9 +366,14 @@ impl DesktopApp {
         if place {
             self.reset_editor_interaction();
             self.tool = Tool::Select;
-            self.documents.hierarchy.placing = Some((name, Some(child)));
+            let title = if choices.iter().any(|c| c.0 == child && c.3 == 0) {
+                String::new()
+            } else {
+                name
+            };
+            self.documents.hierarchy.placing = Some((title, Some(child)));
             self.status =
-                "Click to place the channel with matching sheet entries · Esc cancels".into();
+                "Click to place the sheet symbol with matching sheet entries · Esc cancels".into();
         } else if !popup.should_close() {
             self.documents.hierarchy.choose_instance = Some((child, name));
         }
@@ -372,6 +429,7 @@ impl DesktopApp {
     pub(super) fn hierarchy_menu(&mut self, ui: &mut egui::Ui) {
         if self.tab.is_schematic() {
             self.instance_menu(ui);
+            self.symbol_actions(ui, None);
         }
         let Some(full) = &self.documents.full_schematic else {
             return;
@@ -394,7 +452,10 @@ impl DesktopApp {
             ui.close();
         }
         if ui.button("Synchronize Sheet Entries and Ports…").clicked() {
-            self.documents.hierarchy.comparison = Some(Comparison::default());
+            self.documents.hierarchy.comparison = Some(Comparison {
+                filter: true,
+                ..Default::default()
+            });
             ui.close();
         }
     }
@@ -402,12 +463,16 @@ impl DesktopApp {
         let Some(page) = self.state.as_ref().and_then(|s| s.schematic.sheets.first()) else {
             return;
         };
-        for (entry, label, available) in [
-            (true, "Sheet Entry…", !page.symbols.is_empty()),
-            (false, "Port…", true),
-        ] {
+        let has_symbols = !page.symbols.is_empty();
+        if ui.button("Sheet Symbol").clicked() {
+            self.start_interface(2);
+            ui.close();
+            return;
+        }
+        for (entry, label, available) in [(true, "Sheet Entry", has_symbols), (false, "Port", true)]
+        {
             if available && ui.button(label).clicked() {
-                self.documents.hierarchy.terminal_name = Some((entry, String::new()));
+                self.start_interface(usize::from(entry));
                 ui.close();
             }
         }
@@ -416,37 +481,7 @@ impl DesktopApp {
     pub(super) fn hierarchy_dialog(&mut self, ctx: &egui::Context) {
         self.instance_dialog(ctx);
         self.destination_dialog(ctx);
-        if let Some((entry, mut name)) = self.documents.hierarchy.terminal_name.take() {
-            let mut place = false;
-            let r = surface::dialog(ctx, "sheet terminal name").show(ctx, |ui| {
-                ui.heading(if entry {
-                    "Place Sheet Entry"
-                } else {
-                    "Place Port"
-                });
-                ui.label("Net name");
-                ui.text_edit_singleline(&mut name);
-                place = ui
-                    .add_enabled(!name.trim().is_empty(), egui::Button::new("Place"))
-                    .clicked();
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
-            });
-            if place {
-                self.reset_editor_interaction();
-                self.documents.hierarchy.facing = PortFacing::Auto;
-                self.documents.hierarchy.terminal = Some((entry, name));
-                self.status = if entry {
-                    "Click the destination sheet symbol"
-                } else {
-                    "Click the port connection point"
-                }
-                .into();
-            } else if !r.should_close() {
-                self.documents.hierarchy.terminal_name = Some((entry, name));
-            }
-        }
+        self.interface_dialog(ctx);
         if let Some(mut name) = self.documents.hierarchy.new_name.take() {
             let mut place = false;
             let r = surface::dialog(ctx, "new child document").show(ctx, |ui| {
@@ -474,204 +509,7 @@ impl DesktopApp {
                 self.documents.hierarchy.new_name = Some(name);
             }
         }
-        let Some(mut review) = self.documents.hierarchy.comparison.take() else {
-            return;
-        };
-        let Some(full) = self.documents.full_schematic.as_ref() else {
-            return;
-        };
-        let pairs: Vec<_> = full
-            .sheets
-            .iter()
-            .flat_map(|p| {
-                p.symbols.iter().filter_map(move |sym| {
-                    full.sheets
-                        .iter()
-                        .find(|c| c.id == sym.child)
-                        .map(|c| (p, sym, c))
-                })
-            })
-            .collect();
-        let Some((mut parent, mut sym, mut child)) = pairs
-            .iter()
-            .copied()
-            .find(|(_, s, _)| Some(s.id) == review.instance)
-            .or_else(|| pairs.first().copied())
-        else {
-            return;
-        };
-        let mut command = None;
-        let mut create = None;
-        let mut locate = None;
-        let mut open = true;
-        surface::tool("Synchronize Sheet Entries and Ports")
-            .open(&mut open)
-            .resizable(true)
-            .show(ctx, |ui| {
-                egui::ComboBox::from_id_salt("hierarchy instance")
-                    .selected_text(sym.channel.as_ref().unwrap_or(&child.name))
-                    .show_ui(ui, |ui| {
-                        for &(p, s, c) in &pairs {
-                            if ui
-                                .selectable_label(
-                                    s.id == sym.id,
-                                    s.channel.as_ref().unwrap_or(&c.name),
-                                )
-                                .clicked()
-                            {
-                                (parent, sym, child) = (p, s, c);
-                                review = Comparison {
-                                    instance: Some(s.id),
-                                    ..Default::default()
-                                };
-                            }
-                        }
-                    });
-                ui.columns(2, |cols| {
-                    terminal_list(
-                        &mut cols[0],
-                        "Sheet entries",
-                        &parent.name,
-                        &sym.entries,
-                        &child.ports,
-                        &mut review.entry,
-                        &mut review.draft,
-                    );
-                    terminal_list(
-                        &mut cols[1],
-                        "Child ports",
-                        &child.name,
-                        &child.ports,
-                        &sym.entries,
-                        &mut review.port,
-                        &mut review.draft,
-                    );
-                });
-                for (list, opposite, selected, entry, owner, sheet, caption) in [
-                    (
-                        &sym.entries,
-                        &child.ports,
-                        review.entry,
-                        false,
-                        child.id,
-                        child,
-                        "Add Port",
-                    ),
-                    (
-                        &child.ports,
-                        &sym.entries,
-                        review.port,
-                        true,
-                        sym.id,
-                        parent,
-                        "Add Sheet Entry",
-                    ),
-                ] {
-                    if let Some(term) = list.iter().find(|t| Some(t.id) == selected)
-                        && !opposite
-                            .iter()
-                            .any(|t| t.name.eq_ignore_ascii_case(&term.name))
-                        && ui.button(caption).clicked()
-                    {
-                        create = Some((
-                            entry,
-                            owner,
-                            sheet.file.map_or(Tab::Schematic, |f| Tab::Child(f.0)),
-                            term.clone(),
-                        ));
-                    }
-                }
-                if let (Some(entry), Some(port)) = (review.entry, review.port) {
-                    ui.horizontal(|ui| {
-                        if ui.button("Apply Entry to Port").clicked() {
-                            command = Some(Command::SynchronizeSheetTerminals {
-                                source: entry,
-                                target: port,
-                            });
-                            review.draft = None;
-                        }
-                        if let Ok(ids) = eda_engine::hierarchy::matching_entries(full, port, entry)
-                            && ids.len() > 1
-                            && ui
-                                .button(format!("Apply Port to All {} Entries", ids.len()))
-                                .clicked()
-                        {
-                            command = Some(Command::SynchronizeChannelEntries {
-                                source: port,
-                                target: entry,
-                            });
-                            review.draft = None;
-                        }
-                        if ui.button("Apply Port to Entry").clicked() {
-                            command = Some(Command::SynchronizeSheetTerminals {
-                                source: port,
-                                target: entry,
-                            });
-                            review.draft = None;
-                        }
-                    });
-                }
-                if let Some((id, name, io)) = &mut review.draft {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(name);
-                        egui::ComboBox::from_id_salt("terminal direction")
-                            .selected_text(format!("{io:?}"))
-                            .show_ui(ui, |ui| {
-                                for value in [
-                                    PortDirection::Unspecified,
-                                    PortDirection::Input,
-                                    PortDirection::Output,
-                                    PortDirection::Bidirectional,
-                                ] {
-                                    ui.selectable_value(io, value, format!("{value:?}"));
-                                }
-                            });
-                    });
-                    if ui.button("Apply Properties").clicked() {
-                        command = Some(Command::EditSheetTerminal {
-                            facing: None,
-                            terminal: *id,
-                            name: name.clone(),
-                            io: *io,
-                        });
-                    }
-                    if ui.button("Show on Sheet").clicked() {
-                        locate = sym
-                            .entries
-                            .iter()
-                            .chain(&child.ports)
-                            .find(|t| t.id == *id)
-                            .map(|t| (self.tab_for_object(t.id), t.position));
-                    }
-                }
-            });
-        let instance_id = sym.id;
-        if let Some(c) = command {
-            self.execute(c);
-        }
-        if let Some((entry, owner, tab, term)) = create {
-            review.instance = Some(instance_id);
-            self.select_tab(tab);
-            self.documents.hierarchy.sync_placement = Some(SyncPlacement {
-                owner,
-                io: term.io,
-                review,
-                revision: self.revision,
-            });
-            self.documents.hierarchy.facing = PortFacing::Auto;
-            self.documents.hierarchy.terminal = Some((entry, term.name));
-            self.status =
-                "Click or press Enter to place the matching terminal · Esc returns to comparison"
-                    .into();
-        } else if let Some((tab, p)) = locate {
-            self.select_tab(tab);
-            self.focused = Some((tab, p));
-            self.jump_marker = self.focused;
-        } else if open {
-            self.documents.hierarchy.comparison = Some(review);
-        }
+        self.compare_dialog(ctx);
     }
     pub(super) fn hierarchy_canvas(
         &mut self,
@@ -684,7 +522,8 @@ impl DesktopApp {
             return false;
         };
         let painter = ui.painter_at(view.rect);
-        if self.documents.hierarchy.transfer.is_some()
+        if self.documents.hierarchy.placement.symbol
+            || self.documents.hierarchy.transfer.is_some()
             || self.documents.hierarchy.terminal.is_some()
             || self.documents.hierarchy.drag.is_some()
             || self.documents.hierarchy.placing.is_some()
@@ -704,8 +543,13 @@ impl DesktopApp {
                 let mut preview = state.clone();
                 if let Some(cursor) = response.hover_pos() {
                     let destination = view.native(cursor, self.grid);
-                    let mut block = t.block.clone();
-                    if let Some(anchor) = block.anchor()
+                    if let Err(sym) = &t.block
+                        && let Ok(ghost) = eda_engine::hierarchy::relocate_symbol(sym, destination)
+                    {
+                        preview.schematic.sheets[0].symbols.push(ghost);
+                    }
+                    if let Ok(mut block) = t.block.clone()
+                        && let Some(anchor) = block.anchor()
                         && block
                             .transform(
                                 eda_engine::schematic_selection::Transform {
@@ -740,105 +584,9 @@ impl DesktopApp {
             }
             return true;
         }
-        if let Some((entry, name)) = self.documents.hierarchy.terminal.clone() {
-            self.paint_sheet(&ui.painter_at(view.rect), state, view, &self.selection);
-            if response.secondary_clicked()
-                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                || self
-                    .documents
-                    .hierarchy
-                    .sync_placement
-                    .as_ref()
-                    .is_some_and(|p| p.revision != self.revision)
-            {
-                self.end_terminal_placement();
-            } else if let Some(cursor) = response.hover_pos() {
-                let point = schematic_hotspot_at(state, view, cursor, self.grid)
-                    .unwrap_or_else(|| view.native(cursor, self.grid));
-                let owner = if entry {
-                    sheet
-                        .symbols
-                        .iter()
-                        .find(|s| symbol_rect(view, s).expand(6.).contains(cursor))
-                        .map(|s| s.id)
-                } else {
-                    Some(sheet.id)
-                };
-                let point = sheet
-                    .symbols
-                    .iter()
-                    .find(|s| Some(s.id) == owner)
-                    .and_then(|s| eda_engine::hierarchy::edge_point(s, point).ok())
-                    .unwrap_or(point);
-                ui.painter().circle_stroke(
-                    view.screen(point),
-                    4.,
-                    Stroke::new(1.5, Color32::DARK_GREEN),
-                );
-                if entry {
-                    ui.painter().text(
-                        view.screen(point) + Vec2::new(8., -4.),
-                        egui::Align2::LEFT_BOTTOM,
-                        &name,
-                        egui::FontId::proportional(14.),
-                        Color32::DARK_GREEN,
-                    );
-                } else {
-                    let mut term = SheetTerminal {
-                        id: Id::nil(),
-                        position: point,
-                        io: Default::default(),
-                        name: name.clone(),
-                        facing: self.documents.hierarchy.facing,
-                    };
-                    if let Some(f) = face_key(ui, resolve(state, &term)) {
-                        term.facing = f;
-                        self.documents.hierarchy.facing = f;
-                    }
-                    paint_port(ui.painter(), view, state, &term, true);
-                    self.status =
-                        "Port · X/Y flip · Space rotates · Shift+Space reverses · click to place"
-                            .into();
-                }
-                let sync = self.documents.hierarchy.sync_placement.as_ref();
-                if (response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                    && let Some(owner) = owner
-                    && sync.is_none_or(|op| op.owner == owner)
-                    && self.execute_result(Command::PlaceSheetTerminal {
-                        facing: (!entry).then_some(self.documents.hierarchy.facing),
-                        owner,
-                        position: coordinate(point),
-                        name: name.clone(),
-                        io: sync.map_or(PortDirection::Unspecified, |op| op.io),
-                    })
-                {
-                    // Select the pair just created when returning to comparison.
-                    if let Some(pending) = &mut self.documents.hierarchy.sync_placement
-                        && let Some(full) = &self.documents.full_schematic
-                    {
-                        let terminals = if entry {
-                            full.sheets
-                                .iter()
-                                .flat_map(|p| &p.symbols)
-                                .find(|sym| sym.id == owner)
-                                .map(|sym| &sym.entries)
-                        } else {
-                            full.sheets.iter().find(|p| p.id == owner).map(|p| &p.ports)
-                        };
-                        if let Some(t) =
-                            terminals.and_then(|list| list.iter().find(|t| t.name == name))
-                        {
-                            if entry {
-                                pending.review.entry = Some(t.id);
-                            } else {
-                                pending.review.port = Some(t.id);
-                            }
-                            pending.review.draft = Some((t.id, t.name.clone(), t.io));
-                        }
-                    }
-                    self.end_terminal_placement();
-                }
-            }
+        if self.documents.hierarchy.terminal.is_some() || self.documents.hierarchy.placement.symbol
+        {
+            self.interface_canvas(ui, response, view, state);
             return true;
         }
         if let Some((name, child)) = self.documents.hierarchy.placing.clone() {
@@ -847,9 +595,17 @@ impl DesktopApp {
                 self.status = "Sheet placement canceled".into();
             } else if let Some(cursor) = response.hover_pos() {
                 let position = view.native(cursor, self.grid);
-                if response.clicked() {
+                if response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.documents.hierarchy.placing = None;
                     if let Some(child) = child {
+                        if name.is_empty() {
+                            self.execute(action(Edit::Link {
+                                parent: sheet.id,
+                                child,
+                                at: position,
+                            }));
+                            return true;
+                        }
                         if self.execute_result(Command::PlaceSheetInstance {
                             parent: sheet.id,
                             child,
@@ -862,7 +618,11 @@ impl DesktopApp {
                         }
                         return true;
                     }
-                    self.create_sheet(Some((sheet.id, name, position)));
+                    if self.child_filename_available(&name) {
+                        self.create_sheet(Some((sheet.id, name, position)));
+                    } else {
+                        self.documents.hierarchy.new_name = Some(name);
+                    }
                 } else {
                     let painter = ui.painter_at(view.rect);
                     self.paint_sheet(&painter, state, view, &self.selection);
@@ -894,6 +654,7 @@ impl DesktopApp {
     }
     fn end_terminal_placement(&mut self) {
         self.documents.hierarchy.terminal = None;
+        self.documents.hierarchy.placement = Default::default();
         if let Some(pending) = self.documents.hierarchy.sync_placement.take() {
             self.documents.hierarchy.comparison = Some(pending.review);
         }
@@ -910,12 +671,8 @@ impl DesktopApp {
         } else {
             Some(&sym.entries)
         };
-        if let Some(t) = terms.and_then(|terms| {
-            terms
-                .iter()
-                .find(|t| t.name.eq_ignore_ascii_case(&source.name))
-        }) {
-            let (tab, at) = (self.tab_for_object(t.id), t.position);
+        if let Some(t) = terms.and_then(|terms| terms.iter().find(|t| t.named(&source.name))) {
+            let (tab, at, target_id) = (self.tab_for_object(t.id), t.position, t.id);
             let channel = down
                 .then(|| {
                     let views = eda_engine::channels::views(full, sym.child);
@@ -936,6 +693,7 @@ impl DesktopApp {
                 .flatten();
             self.select_tab(tab);
             self.documents.hierarchy.compiled = channel;
+            self.selection.replace(Some(target_id));
             self.focused = Some((tab, at));
             self.jump_marker = self.focused;
         } else {
@@ -974,11 +732,6 @@ impl DesktopApp {
                 font.clone(),
                 ink,
             );
-            if self
-                .documents
-                .full_schematic
-                .as_ref()
-                .is_some_and(|s| s.repeated(sym.child))
             {
                 p.text(
                     rect.left_bottom(),
@@ -1005,21 +758,20 @@ impl DesktopApp {
                     );
                 }
             }
-            for t in &sym.entries {
+            for (t, text, bounds) in
+                entry_labels(p, view, sym, self.preferences.wiring.entry_direction, ink)
+            {
                 let at = view.screen(t.position);
                 p.circle_filled(
                     at,
-                    if self.selection.single() == Some(t.id) {
+                    if self.selection.contains(t.id) {
                         4.
                     } else {
                         2.5
                     },
                     ink,
                 );
-                let (offset, align) = entry_text(rect, at);
-                let text = sheet_text(p, &t.name, view.camera.scale * 1.9, ink);
-                let origin = align.anchor_size(at + offset, text.size).min;
-                text.paint(p, origin, 0.);
+                text.paint(p, bounds.min, 0.);
             }
         }
         for t in &sheet.ports {
@@ -1035,7 +787,7 @@ impl DesktopApp {
         {
             return false;
         }
-        if self.documents.hierarchy.terminal.is_some() {
+        if self.documents.hierarchy.gesture() || self.documents.hierarchy.navigate {
             return true;
         }
         let Some(state) = &self.state else {
@@ -1152,13 +904,28 @@ pub(super) fn port_rect(
     t: &SheetTerminal,
 ) -> Rect {
     let scale = view.camera.scale;
-    layout(
+    let size = sheet_text(p, &placement::caption(t), scale * 1.9, Color32::BLACK).size;
+    let dir = resolve(state, t);
+    let body = layout(
         view.screen(t.position),
-        resolve(state, t),
-        sheet_text(p, &t.name, scale * 1.9, Color32::BLACK).size,
+        dir,
+        port_size(t, size, scale),
         scale,
     )
-    .0
+    .0;
+    // A fixed-length port can have a caption wider than its body.
+    let visible = if matches!(dir, PortFacing::Up | PortFacing::Down) {
+        Vec2::new(size.y, size.x)
+    } else {
+        size
+    };
+    body.union(Rect::from_center_size(body.center(), visible))
+}
+fn port_size(t: &SheetTerminal, mut size: Vec2, scale: f32) -> Vec2 {
+    if let Some(length) = t.length {
+        size.x = (length as f32 * 0.00000254 - 2.5).max(0.1) * scale;
+    }
+    size
 }
 fn paint_port(
     p: &egui::Painter,
@@ -1169,10 +936,10 @@ fn paint_port(
 ) {
     let scale = view.camera.scale;
     let ink = Color32::from_rgb(45, 74, 39);
-    let text = sheet_text(p, &t.name, scale * 1.9, ink);
+    let text = sheet_text(p, &placement::caption(t), scale * 1.9, ink);
     let dir = resolve(state, t);
     let at = view.screen(t.position);
-    let (r, points) = layout(at, dir, text.size, scale);
+    let (r, points) = layout(at, dir, port_size(t, text.size, scale), scale);
     p.add(egui::Shape::convex_polygon(
         points,
         Color32::from_rgb(255, 223, 148),
@@ -1186,6 +953,11 @@ fn paint_port(
             egui::StrokeKind::Outside,
         );
         p.circle_filled(at, 3., Color32::DARK_BLUE);
+        p.rect_filled(
+            Rect::from_center_size(r.center() + (r.center() - at), Vec2::splat(6.)),
+            0.,
+            Color32::DARK_BLUE,
+        );
     }
     let angle = if matches!(dir, PortFacing::Up | PortFacing::Down) {
         -std::f32::consts::FRAC_PI_2
@@ -1206,8 +978,61 @@ pub(super) fn symbol_rect(view: &View, s: &SheetSymbol) -> Rect {
         )),
     )
 }
-fn entry_text(r: Rect, at: Pos2) -> (Vec2, egui::Align2) {
-    if (at.x - r.left()).abs() < 1. {
+// Lay out the whole symbol in spatial order. Paint, editing and context
+// menus use the same measured captions, even after a drag changes entry order.
+fn entry_labels<'a>(
+    p: &egui::Painter,
+    view: &View,
+    sym: &'a SheetSymbol,
+    direction: bool,
+    ink: Color32,
+) -> Vec<(&'a SheetTerminal, SheetText, Rect)> {
+    let rect = symbol_rect(view, sym);
+    let mut entries: Vec<_> = sym.entries.iter().collect();
+    entries.sort_by_key(|t| (t.position.y, t.position.x));
+    let mut labels: Vec<(&SheetTerminal, SheetText, Rect)> = Vec::with_capacity(entries.len());
+    for t in entries {
+        let caption = placement::entry_caption(t, direction);
+        let text = sheet_text(p, &caption, view.camera.scale * 1.9, ink);
+        let mut bounds = entry_bounds(rect, view.screen(t.position), text.size);
+        let clear = |r: Rect| {
+            !labels
+                .iter()
+                .any(|(_, _, prior)| prior.expand(1.).intersects(r))
+        };
+        if !clear(bounds) {
+            // Stagger crowded captions inward first, keeping the anchor's column.
+            // If every row is occupied, extend horizontally clear of the last label.
+            let step = text.size.y + 2.;
+            let sign = if bounds.center().y <= rect.center().y {
+                1.
+            } else {
+                -1.
+            };
+            bounds = (1..=labels.len())
+                .flat_map(|i| [sign * i as f32, -sign * i as f32])
+                .map(|row| bounds.translate(Vec2::new(0., step * row)))
+                .find(|r| {
+                    r.top() >= rect.top() + 1. && r.bottom() <= rect.bottom() - 1. && clear(*r)
+                })
+                .unwrap_or_else(|| {
+                    let right = labels
+                        .iter()
+                        .filter(|(_, _, prior)| {
+                            prior.bottom() + 1. >= bounds.top()
+                                && prior.top() - 1. <= bounds.bottom()
+                        })
+                        .map(|(_, _, r)| r.right())
+                        .fold(bounds.left(), f32::max);
+                    bounds.translate(Vec2::new(right + 2. - bounds.left(), 0.))
+                });
+        }
+        labels.push((t, text, bounds));
+    }
+    labels
+}
+fn entry_bounds(r: Rect, at: Pos2, size: Vec2) -> Rect {
+    let (offset, align) = if (at.x - r.left()).abs() < 1. {
         (Vec2::new(3., 0.), egui::Align2::LEFT_CENTER)
     } else if (at.x - r.right()).abs() < 1. {
         (Vec2::new(-3., 0.), egui::Align2::RIGHT_CENTER)
@@ -1215,6 +1040,28 @@ fn entry_text(r: Rect, at: Pos2) -> (Vec2, egui::Align2) {
         (Vec2::new(0., 3.), egui::Align2::CENTER_TOP)
     } else {
         (Vec2::new(0., -3.), egui::Align2::CENTER_BOTTOM)
+    };
+    // Keep corner entries clear of the designator above and filename below.
+    let mut origin = align.anchor_size(at + offset, size).min;
+    let margin = 3.0_f32.min(((r.height() - size.y) * 0.5).max(0.));
+    origin.y = origin.y.clamp(
+        r.top() + margin,
+        (r.bottom() - margin - size.y).max(r.top() + margin),
+    );
+    Rect::from_min_size(origin, size)
+}
+
+#[test]
+fn wire_entry_corner_caption_clears_external_sheet_text() {
+    let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(150., 90.));
+    for at in [
+        r.left_top(),
+        r.right_top(),
+        r.left_bottom(),
+        r.right_bottom(),
+    ] {
+        let caption = entry_bounds(r, at, Vec2::new(64., 18.));
+        assert!(caption.top() > r.top() && caption.bottom() < r.bottom());
     }
 }
 fn sheet_symbol_rect(view: &View, at: Point, count: usize) -> Rect {
@@ -1226,30 +1073,54 @@ fn sheet_symbol_rect(view: &View, at: Point, count: usize) -> Rect {
         )),
     )
 }
-fn terminal_list(
-    ui: &mut egui::Ui,
-    title: &str,
-    sheet: &str,
-    terms: &[SheetTerminal],
-    others: &[SheetTerminal],
-    selected: &mut Option<Id>,
-    draft: &mut Option<(Id, String, PortDirection)>,
-) {
-    ui.strong(title);
-    ui.label(sheet);
-    for t in terms {
-        let matched = others
-            .iter()
-            .any(|o| o.name.eq_ignore_ascii_case(&t.name) && o.io == t.io);
-        let text = format!(
-            "{} · {:?}{}",
-            t.name,
-            t.io,
-            if matched { "" } else { " · unmatched" }
-        );
-        if ui.selectable_label(*selected == Some(t.id), text).clicked() {
-            *selected = Some(t.id);
-            *draft = Some((t.id, t.name.clone(), t.io));
+
+#[test]
+fn wire_entry_adjacent_top_captions_after_left_expansion() {
+    let at = |x: f32| Point::new((x * NATIVE_PER_MM) as i64, (130. * NATIVE_PER_MM) as i64);
+    let sym = SheetSymbol {
+        id: Id::new_v4(),
+        child: Id::new_v4(),
+        channel: None,
+        annotations: Default::default(),
+        position: at(46.),
+        size: Some(Point::new(8_000_000 + at(55.).x - at(46.).x, 4_000_000)),
+        entries: [("LEFT2", 54.), ("LEFT1", 46.)]
+            .into_iter()
+            .map(|(name, x)| SheetTerminal {
+                id: Id::new_v4(),
+                name: name.into(),
+                io: PortDirection::Input,
+                position: at(x),
+                length: None,
+                facing: PortFacing::Auto,
+            })
+            .collect(),
+    };
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        for scale in [4., 16., 50.] {
+            let view = View {
+                rect: ui.max_rect(),
+                camera: Camera {
+                    scale,
+                    vertical: 1.,
+                    center: Vec2::new(55., 130.),
+                },
+            };
+            for show in [true, false] {
+                let labels = entry_labels(ui.painter(), &view, &sym, show, Color32::BLACK);
+                assert_eq!(labels.len(), 2);
+                assert!(!labels[0].2.intersects(labels[1].2));
+                for (t, _, rect) in labels {
+                    assert!(rect.top() > symbol_rect(&view, &sym).top());
+                    assert_eq!(
+                        navigate::entry_hit(ui.painter(), &view, &sym, rect.center(), show),
+                        Some(t)
+                    );
+                }
+            }
         }
-    }
+    })
+    .textures_delta
+    .clear();
 }

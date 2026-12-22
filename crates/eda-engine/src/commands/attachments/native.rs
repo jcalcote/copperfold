@@ -205,6 +205,11 @@ fn adopt_sheet(
     if s.schematic.id.is_nil() {
         s.schematic = sch;
     } else {
+        anyhow::ensure!(
+            s.manifest.automatic_root().is_some()
+                || s.schematic.sheets.iter().all(|p| p.symbols.is_empty()),
+            "Cannot convert an existing explicit hierarchy to Automatic scope"
+        );
         s.manifest.set_automatic(Some(s.schematic.id));
         sch.sheets[0].file = Some((doc.id, doc.revision));
         s.schematic.replace_document(doc.id, Some(sch));
@@ -542,6 +547,8 @@ pub(super) fn dependencies(
         for (label, state) in [("Before", old), ("After", s)] {
             let scope = if state.manifest.automatic_root().is_none() {
                 "Original"
+            } else if crate::connectivity::automatic_hierarchy(state) {
+                "Automatic · Hierarchical"
             } else if state.schematic.sheets.iter().any(|p| !p.ports.is_empty()) {
                 "Automatic · Flat"
             } else {

@@ -964,3 +964,472 @@ fn rename_child_keeps_wiring_dirty_edits_and_history() {
         eda_format::manifest::write_project(&reopened.manifest).unwrap()
     );
 }
+
+#[test]
+fn paired_population_group_edit_and_subtree_transfer() {
+    use eda_engine::hierarchy::Edit;
+    use eda_model::{Point, schematic::PortFacing};
+    let mut e = Engine::new(eda_engine::fixture::empty_project("Hierarchy"));
+    let root = e.snapshot().schematic.sheets[0].id;
+    let mut add = |parent, name: &str, x| {
+        run(
+            &mut e,
+            Command::AddChildSheet {
+                parent,
+                name: name.into(),
+                position: mm(x, 40),
+            },
+        )
+        .changed_object_ids[0]
+    };
+    let left = add(root, "Left", 25);
+    let right = add(root, "Right", 90);
+    let nested = add(left, "Grandchild", 60);
+    let symbol = e.snapshot().schematic.instances(left).next().unwrap().id;
+    let edit = |edit| Command::Hierarchy {
+        edit: Box::new(edit),
+    };
+    let mut ids = vec![];
+    for (i, name) in ["A", "B"].iter().enumerate() {
+        ids.push(
+            run(
+                &mut e,
+                Command::PlaceSheetTerminal {
+                    owner: symbol,
+                    name: name.to_string(),
+                    io: PortDirection::Input,
+                    facing: None,
+                    position: mm(25, 42 + 4 * i as i32),
+                },
+            )
+            .changed_object_ids[0],
+        );
+    }
+    let existing = run(
+        &mut e,
+        edit(Edit::Port {
+            owner: left,
+            at: Point::new(900, 700),
+            name: "Existing".into(),
+            io: PortDirection::Output,
+            facing: PortFacing::Down,
+            length: Some(6_000_000),
+        }),
+    )
+    .changed_object_ids[0];
+    let populate = edit(Edit::Populate { symbol });
+    let added = run(&mut e, populate.clone()).changed_object_ids;
+    assert_eq!(added.len(), 2);
+    assert!(e.execute(e.revision(), populate).is_err());
+    let page = |s: &eda_model::ProjectState| {
+        s.schematic
+            .sheets
+            .iter()
+            .find(|p| p.id == left)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(page(e.snapshot()).ports[0].id, existing);
+    assert_eq!(page(e.snapshot()).ports[0].length, Some(6_000_000));
+    run(
+        &mut e,
+        edit(Edit::Entries {
+            owner: symbol,
+            ids: ids.clone(),
+            offset: Point::default(),
+            reverse: true,
+            opposite: true,
+            toggle: true,
+        }),
+    );
+    assert_eq!(
+        eda_engine::hierarchy::interface_findings(e.snapshot()).len(),
+        5
+    );
+    let pairs = ids.into_iter().zip(added).collect();
+    run(&mut e, edit(Edit::Pair { pairs }));
+    assert_eq!(
+        eda_engine::hierarchy::interface_findings(e.snapshot()).len(),
+        1
+    );
+    let transfer = |target| Command::RefactorToSheet {
+        source: root,
+        target,
+        position: mm(100, 100),
+        objects: vec![symbol],
+    };
+    let rev = e.revision();
+    assert!(e.execute(rev, transfer(nested)).is_err());
+    assert_eq!(e.revision(), rev);
+    run(&mut e, transfer(right));
+    assert!(
+        e.snapshot()
+            .schematic
+            .sheets
+            .iter()
+            .find(|p| p.id == right)
+            .unwrap()
+            .symbols
+            .iter()
+            .any(|s| s.id == symbol)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let saved = load_project(&path).unwrap();
+    assert_eq!(page(&saved), page(e.snapshot()));
+    let transaction_id = e.undo_tip().unwrap();
+    run(&mut e, Command::Undo { transaction_id });
+    assert_eq!(e.snapshot().schematic.sheets[0].symbols[0].id, symbol);
+}
+
+#[test]
+fn reparent_routed_child_without_touching_board_or_descendant_file() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_hierarchical/power_io.edaproj");
+    let original = load_project(&src).unwrap();
+    let mut e = Engine::new(original.clone());
+    let top = &original.schematic.sheets[0];
+    let old = &top.symbols[0];
+    let target = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent: top.id,
+            name: "Middle".into(),
+            position: mm(170, 85),
+        },
+    )
+    .changed_object_ids[0];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    e.mark_saved(&e.dirty_documents().iter().copied().collect::<Vec<_>>());
+    let pcb = dir.path().join("power_io.edapcb");
+    let bytes = std::fs::read(&pcb).unwrap();
+    let tx = run(
+        &mut e,
+        Command::RefactorToSheet {
+            source: top.id,
+            target,
+            objects: vec![old.id],
+            position: mm(85, 85),
+        },
+    );
+    let group = e.related_documents(&[original.schematic.id]);
+    assert_eq!(group.len(), 2);
+    assert_eq!(tx.changed_document_ids.len(), 2);
+    save_documents(&path, e.snapshot(), Some(&group)).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(std::fs::read(pcb).unwrap(), bytes);
+    assert_eq!(
+        original.schematic.sheets[1],
+        reopened
+            .schematic
+            .sheets
+            .iter()
+            .find(|p| p.id == old.child)
+            .unwrap()
+            .clone()
+    );
+    assert!(
+        checks::erc(&reopened).is_empty(),
+        "{:?}",
+        checks::erc(&reopened)
+    );
+    assert!(eco::propose(&reopened, e.revision()).rows.is_empty());
+}
+
+#[test]
+fn unicode_terminal_names_match_the_native_validator() {
+    let mut e = Engine::new(eda_engine::fixture::empty_project("Unicode"));
+    let parent = e.snapshot().schematic.sheets[0].id;
+    let child = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent,
+            name: "IO".into(),
+            position: mm(20, 20),
+        },
+    )
+    .changed_object_ids[0];
+    let symbol = e.snapshot().schematic.instances(child).next().unwrap().id;
+    let terminal = |owner, name: &str, y| Command::PlaceSheetTerminal {
+        owner,
+        position: mm(20, y),
+        name: name.into(),
+        io: PortDirection::Input,
+        facing: None,
+    };
+    let first = run(&mut e, terminal(child, "Ä", 20)).changed_object_ids[0];
+    let entry = run(&mut e, terminal(symbol, "ä", 21)).changed_object_ids[0];
+    assert!(eda_engine::hierarchy::interface_findings(e.snapshot()).is_empty());
+    assert!(
+        connectivity::compile(e.snapshot())
+            .iter()
+            .any(|n| n.drawing_ids.contains(&first) && n.drawing_ids.contains(&entry))
+    );
+    let other = run(&mut e, terminal(child, "Other", 40)).changed_object_ids[0];
+    let rename = |name: &str| Command::EditSheetTerminal {
+        terminal: other,
+        name: name.into(),
+        io: PortDirection::Output,
+        facing: None,
+    };
+    let before = e.snapshot().clone();
+    let rev = e.revision();
+    for cmd in [
+        terminal(child, "ä", 30),
+        terminal(symbol, "Ä", 24),
+        rename("ä"),
+        rename(" "),
+        Command::SynchronizeSheetTerminals {
+            source: entry,
+            target: other,
+        },
+    ] {
+        assert!(e.execute(rev, cmd).is_err());
+        assert_eq!(e.revision(), rev);
+        assert_eq!(e.snapshot(), &before);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Unicode.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    assert_eq!(load_project(&path).unwrap().schematic, before.schematic);
+}
+
+#[test]
+fn nested_entries_do_not_short_flat_siblings() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let original = load_project(&src).unwrap();
+    let root = original.schematic.sheets[0].id;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    save_all(&path, &original).unwrap();
+    let mut e = Engine::new(original);
+    let other = e
+        .add_document(
+            &path,
+            eda_model::DocumentKind::Schematic,
+            Some("Other"),
+            None,
+        )
+        .unwrap();
+    e.resolve_pending(&path, &[other.id], &[], &Default::default())
+        .unwrap();
+    let mut child = |parent, name: &str, y| {
+        run(
+            &mut e,
+            Command::AddChildSheet {
+                parent,
+                name: name.into(),
+                position: mm(30, y),
+            },
+        )
+        .changed_object_ids[0]
+    };
+    let mid = child(root, "MID", 125);
+    let leaf = child(mid, "LEAF", 30);
+    let sym = e.snapshot().schematic.instances(leaf).next().unwrap().id;
+    let coord = |x: i64, y: i64| Coordinate {
+        x: x.to_string(),
+        y: y.to_string(),
+        unit: Unit::Native,
+    };
+    let port = |owner, name: &str, position| Command::PlaceSheetTerminal {
+        owner,
+        position,
+        name: name.into(),
+        io: PortDirection::Input,
+        facing: None,
+    };
+    run(&mut e, port(root, "IO_IN", coord(31102362, 49212598)));
+    run(&mut e, port(root, "IO_OUT", coord(47244094, 49212598)));
+    run(&mut e, port(leaf, "IO_OUT", mm(10, 10)));
+    let entry = run(&mut e, port(sym, "IO_OUT", mm(30, 32))).changed_object_ids[0];
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    assert!(
+        connectivity::compile(e.snapshot())
+            .iter()
+            .any(|n| n.drawing_ids.contains(&entry) && n.names.is_empty())
+    );
+    let at = e
+        .snapshot()
+        .schematic
+        .instances(leaf)
+        .next()
+        .unwrap()
+        .entries[0]
+        .position;
+    let added = run(&mut e, port(mid, "IO_IN", coord(at.x, at.y))).changed_object_ids[0];
+    assert!(
+        connectivity::compile(e.snapshot())
+            .iter()
+            .any(|n| n.drawing_ids.contains(&entry)
+                && n.drawing_ids.contains(&added)
+                && n.names == ["IO_IN"]
+                && !n.pins.is_empty())
+    );
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    assert!(!checks::erc(e.snapshot()).iter().any(|f| matches!(
+        f.rule_id.as_str(),
+        "ERC_MULTIPLE_ROOTS" | "ERC_MULTIPLE_NET_NAMES"
+    )));
+}
+
+#[test]
+fn wire_entry_nested_named_occupied_and_unnamed() {
+    let mut e = Engine::new(eda_engine::fixture::empty_project("Test"));
+    let root = e.snapshot().schematic.sheets[0].id;
+    let add = |parent, name: &str| Command::AddChildSheet {
+        parent,
+        name: name.into(),
+        position: mm(60, 40),
+    };
+    let mid = run(&mut e, add(root, "MID")).changed_object_ids[0];
+    let leaf = run(&mut e, add(mid, "LEAF")).changed_object_ids[0];
+    run(
+        &mut e,
+        Command::PlaceSheetTerminal {
+            owner: leaf,
+            position: mm(30, 20),
+            name: "SIGNAL".into(),
+            io: PortDirection::Input,
+            facing: None,
+        },
+    );
+    run(
+        &mut e,
+        Command::PlaceNetLabel {
+            sheet_id: mid,
+            name: "SIGNAL".into(),
+            position: mm(20, 42),
+        },
+    );
+    let wire = |x, y| Command::PlaceInterfaceWire {
+        sheet_id: mid,
+        vertices: vec![mm(x, y), mm(60, y)],
+        split: true,
+    };
+    let before = e.snapshot().schematic.clone();
+    let changes = run(&mut e, wire(20, 42));
+    assert_eq!(changes.changed_document_ids.len(), 1);
+    let sheet = &e.snapshot().schematic.sheets;
+    assert!(sheet[0].symbols[0].entries.is_empty());
+    let t = &sheet[1].symbols[0].entries[0];
+    assert_eq!(t.name, "SIGNAL");
+    assert_eq!(t.io, PortDirection::Input);
+    assert_eq!(t.position, mm(60, 42).to_native().unwrap());
+    let transaction_id = e.undo_tip().unwrap();
+    run(&mut e, Command::Undo { transaction_id });
+    assert_eq!(e.snapshot().schematic.wires, before.wires);
+    assert_eq!(
+        e.snapshot().schematic.sheets[1].symbols,
+        before.sheets[1].symbols
+    );
+    run(&mut e, Command::Redo { transaction_id });
+    run(&mut e, wire(10, 42));
+    assert_eq!(e.snapshot().schematic.sheets[1].symbols[0].entries.len(), 1);
+    run(&mut e, wire(20, 43));
+    assert_eq!(
+        e.snapshot().schematic.sheets[1].symbols[0].entries[1].name,
+        "Net1"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("Test.edaproj");
+    save_all(&manifest, e.snapshot()).unwrap();
+    let reopened = load_project(&manifest).unwrap();
+    for sheet in &e.snapshot().schematic.sheets {
+        assert!(reopened.schematic.sheets.contains(sheet));
+    }
+    run(
+        &mut e,
+        Command::PlaceNetLabel {
+            sheet_id: mid,
+            name: "SIGNAL".into(),
+            position: mm(10, 41),
+        },
+    );
+    let before = e.snapshot().schematic.clone();
+    assert!(e.execute(e.revision(), wire(10, 41)).is_err());
+    assert_eq!(e.snapshot().schematic, before);
+    run(
+        &mut e,
+        Command::PlaceNetLabel {
+            sheet_id: mid,
+            name: "SECOND".into(),
+            position: mm(20, 41),
+        },
+    );
+    let before = e.snapshot().schematic.clone();
+    assert!(
+        e.execute(e.revision(), wire(10, 41))
+            .unwrap_err()
+            .to_string()
+            .contains("unambiguous")
+    );
+    assert_eq!(e.snapshot().schematic, before);
+    run(&mut e, add(mid, "OTHER"));
+    let before = e.snapshot().schematic.clone();
+    assert!(e.execute(e.revision(), wire(10, 41)).is_err());
+    assert_eq!(e.snapshot().schematic, before);
+}
+
+#[test]
+fn entry_drag_expands_top_and_left_but_never_detaches_another_entry() {
+    use eda_engine::hierarchy::Edit;
+    use eda_model::Point;
+    for top in [true, false] {
+        let mut e = Engine::new(eda_engine::fixture::empty_project("Expand"));
+        let parent = e.snapshot().schematic.sheets[0].id;
+        run(
+            &mut e,
+            Command::AddChildSheet {
+                parent,
+                name: "Child".into(),
+                position: mm(40, 40),
+            },
+        );
+        let owner = e.snapshot().schematic.sheets[0].symbols[0].id;
+        let axis = |along, across| {
+            if top {
+                mm(across, along)
+            } else {
+                mm(along, across)
+            }
+        };
+        let place = |name: &str, position| Command::PlaceSheetTerminal {
+            owner,
+            position,
+            name: name.into(),
+            io: PortDirection::Input,
+            facing: None,
+        };
+        let id = run(&mut e, place("A", axis(42, 40))).changed_object_ids[0];
+        let drag = Command::Hierarchy {
+            edit: Box::new(Edit::Entries {
+                owner,
+                ids: vec![id],
+                offset: if top {
+                    Point::new(0, -2_000_000)
+                } else {
+                    Point::new(-2_000_000, 0)
+                },
+                reverse: false,
+                opposite: false,
+                toggle: false,
+            }),
+        };
+        let original = e.snapshot().schematic.sheets[0].symbols[0].clone();
+        run(&mut e, drag.clone());
+        let grown = &e.snapshot().schematic.sheets[0].symbols[0];
+        assert_eq!(grown.position, grown.entries[0].position);
+        assert!(grown.position.x < original.position.x || grown.position.y < original.position.y);
+        let transaction_id = e.undo_tip().unwrap();
+        run(&mut e, Command::Undo { transaction_id });
+        run(&mut e, place("BLOCK", axis(40, 42)));
+        let before = e.snapshot().schematic.clone();
+        assert!(e.execute(e.revision(), drag).is_err());
+        assert_eq!(before, e.snapshot().schematic);
+    }
+}

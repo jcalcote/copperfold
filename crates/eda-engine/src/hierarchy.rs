@@ -8,6 +8,8 @@ use eda_model::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod actions;
+pub use actions::{Edit, can_link, relocate_symbol};
 mod geometry;
 use geometry::add;
 pub use geometry::{edge_point, set_geometry, set_geometry_with_options};
@@ -35,6 +37,7 @@ pub(crate) fn add_child_document(
     position: Point,
     path: String,
 ) -> Result<Id, EngineError> {
+    add(position, Point::new(SYMBOL_WIDTH, 2 * ENTRY_PITCH))?;
     let name = name.trim();
     if let Some(error) = s.schematic.channel_designator_error(name) {
         return Err(invalid(error));
@@ -111,6 +114,7 @@ pub(crate) fn place_instance(
         .enumerate()
         .map(|(i, t)| {
             Ok(SheetTerminal {
+                length: None,
                 facing: Default::default(),
                 id: Id::new_v4(),
                 position: add(position, Point::new(0, (i as i64 + 1) * ENTRY_PITCH))?,
@@ -146,6 +150,94 @@ pub(crate) fn place_instance(
     Ok(id)
 }
 
+/// The candidate wire is already in the project, so names propagate from
+/// remote labels and from ports on other sheets using normal compilation.
+pub type WireEntry = (Id, Point, String, PortDirection);
+pub fn wire_entries(state: &ProjectState, wire: &Wire) -> Result<Vec<WireEntry>, EngineError> {
+    let sheet = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.id == wire.sheet_id)
+        .ok_or(EngineError::UnknownId)?;
+    let mut targets = vec![];
+    for &point in [wire.vertices.first(), wire.vertices.last()]
+        .into_iter()
+        .flatten()
+    {
+        let mut owners = sheet
+            .symbols
+            .iter()
+            .filter(|sym| edge_point(sym, point).ok() == Some(point));
+        let Some(sym) = owners.next() else { continue };
+        if owners.next().is_some() {
+            return Err(invalid(
+                "Overlapping sheet symbols · choose a single sheet edge",
+            ));
+        }
+        if !sym.entries.iter().any(|t| t.position == point) {
+            if targets.iter().any(|&(id, _)| id == sym.id) {
+                return Err(invalid(
+                    "A wire cannot create two identical entries on one symbol",
+                ));
+            }
+            targets.push((sym.id, point));
+        }
+    }
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let nets = compile(state);
+    let net = nets
+        .iter()
+        .find(|n| n.drawing_ids.contains(&wire.id))
+        .ok_or(EngineError::UnknownId)?;
+    let name = match net.names.as_slice() {
+        [name] if !name.trim().is_empty() && !crate::bus::indexed(name) => name.clone(),
+        [] => {
+            let mut taken: HashSet<_> = nets
+                .iter()
+                .flat_map(|n| &n.names)
+                .map(|n| n.to_lowercase())
+                .collect();
+            for s in &state.schematic.sheets {
+                taken.extend(
+                    s.ports
+                        .iter()
+                        .chain(s.symbols.iter().flat_map(|sym| &sym.entries))
+                        .map(|t| t.name.to_lowercase()),
+                );
+            }
+            (1u64..)
+                .map(|i| format!("Net{i}"))
+                .find(|name| !taken.contains(&name.to_lowercase()))
+                .unwrap()
+        }
+        _ => {
+            return Err(invalid(
+                "A sheet entry needs one unambiguous scalar net name",
+            ));
+        }
+    };
+    targets
+        .into_iter()
+        .map(|(id, point)| {
+            let sym = sheet.symbols.iter().find(|s| s.id == id).unwrap();
+            if sym.entries.iter().any(|t| t.named(&name)) {
+                return Err(invalid("Wire to the existing sheet entry with that name"));
+            }
+            let io = state
+                .schematic
+                .sheets
+                .iter()
+                .find(|p| p.id == sym.child)
+                .and_then(|p| p.ports.iter().find(|t| t.named(&name)))
+                .map_or(PortDirection::Unspecified, |t| t.io);
+            Ok((id, point, name.clone(), io))
+        })
+        .collect()
+}
+
 pub(crate) fn place_terminal(
     s: &mut ProjectState,
     owner: Id,
@@ -155,6 +247,7 @@ pub(crate) fn place_terminal(
 ) -> Result<Id, EngineError> {
     let id = Id::new_v4();
     let mut term = SheetTerminal {
+        length: None,
         facing: Default::default(),
         id,
         position,
@@ -181,6 +274,9 @@ pub(crate) fn place_terminal(
             .iter_mut()
             .find(|s| s.id == owner)
             .ok_or(EngineError::UnknownId)?;
+        if page.ports.iter().any(|p| p.position == position) {
+            return Err(invalid("A port already occupies this position"));
+        }
         page.ports.push(term);
     }
     edit_terminal(s, id, name, io)?;
@@ -224,10 +320,7 @@ pub(crate) fn edit_terminal(
     let group = terminal_groups(s)
         .find(|g| g.iter().any(|t| t.id == id))
         .ok_or(EngineError::UnknownId)?;
-    if group
-        .iter()
-        .any(|t| t.id != id && t.name.eq_ignore_ascii_case(name))
-    {
+    if group.iter().any(|t| t.id != id && t.named(name)) {
         return Err(invalid(
             "This interface already has a terminal with that name",
         ));
@@ -258,7 +351,7 @@ pub fn matching_entries(
         .map(|p| {
             p.entries
                 .iter()
-                .find(|t| t.name.eq_ignore_ascii_case(&entry.name))
+                .find(|t| t.named(&entry.name))
                 .map(|t| t.id)
                 .ok_or_else(|| {
                     invalid("A channel has no matching entry. Synchronize it individually first.")
@@ -308,11 +401,7 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                 (child, &child.ports, &sym.entries),
             ] {
                 for t in items {
-                    let named = || {
-                        others
-                            .iter()
-                            .filter(|o| o.name.eq_ignore_ascii_case(&t.name))
-                    };
+                    let named = || others.iter().filter(|o| o.named(&t.name));
                     if !named().any(|o| o.io == t.io) {
                         let peer = if sheet.id == parent.id {
                             &child.name
@@ -470,40 +559,71 @@ pub(crate) fn refactor(
         .flat_map(|n| n.drawing_ids.iter().copied())
         .collect();
     let expected = membership(&before, &originals);
-    let mut block = Block::capture(s, objects)?;
-    if !block.buses.is_empty() || block.labels.iter().any(|l| crate::bus::indexed(&l.name)) {
-        return Err(invalid(
-            "Place a matching bus on the destination sheet before transferring scalar objects",
-        ));
+    let mut selected: HashSet<_> = objects.iter().copied().collect();
+    if selected.len() != objects.len() {
+        return Err(invalid("Duplicate selection"));
     }
-    let anchor = block.anchor().ok_or(EngineError::UnknownId)?;
-    block.transform(
-        Transform {
-            anchor,
-            destination: position.unwrap_or(anchor),
-            rotation: 0,
-        },
-        s,
-    )?;
-    macro_rules! move_items {
-        ($field:ident) => {
-            for mut item in block.$field {
-                if item.sheet_id != source {
-                    return Err(invalid("Selection belongs to a different sheet"));
-                }
-                item.sheet_id = target;
-                let id = item.id;
-                *s.schematic.$field.iter_mut().find(|o| o.id == id).unwrap() = item;
+    if let [id] = objects
+        && let Some(sym) = s
+            .schematic
+            .sheets
+            .iter()
+            .find(|p| p.id == source)
+            .and_then(|p| p.symbols.iter().find(|sym| sym.id == *id))
+            .cloned()
+    {
+        if s.schematic.repeated(sym.child)
+            || sym.entries.iter().any(|e| crate::bus::indexed(&e.name))
+        {
+            return Err(invalid("Cannot transfer repeated or bus sheet symbols"));
+        }
+        let moved = relocate_symbol(&sym, position.unwrap_or(sym.position))?;
+        selected.extend(sym.entries.iter().map(|t| t.id));
+        for sheet in &mut s.schematic.sheets {
+            if sheet.id == source {
+                sheet.symbols.retain(|o| o.id != *id);
             }
-        };
+            if sheet.id == target {
+                sheet.symbols.push(moved.clone());
+            }
+        }
+        sheet_path(&s.schematic, source, target)?;
+    } else {
+        let mut block = Block::capture(s, objects)?;
+        if !block.buses.is_empty() || block.labels.iter().any(|l| crate::bus::indexed(&l.name)) {
+            return Err(invalid(
+                "Place a matching bus on the destination sheet before transferring scalar objects",
+            ));
+        }
+        let anchor = block.anchor().ok_or(EngineError::UnknownId)?;
+        block.transform(
+            Transform {
+                anchor,
+                destination: position.unwrap_or(anchor),
+                rotation: 0,
+            },
+            s,
+        )?;
+        macro_rules! move_items {
+            ($field:ident) => {
+                for mut item in block.$field {
+                    if item.sheet_id != source {
+                        return Err(invalid("Selection belongs to a different sheet"));
+                    }
+                    item.sheet_id = target;
+                    let id = item.id;
+                    *s.schematic.$field.iter_mut().find(|o| o.id == id).unwrap() = item;
+                }
+            };
+        }
+        move_items!(components);
+        move_items!(wires);
+        move_items!(labels);
+        move_items!(junctions);
     }
-    move_items!(components);
-    move_items!(wires);
-    move_items!(labels);
-    move_items!(junctions);
     let after = compile(s);
     let pieces = compile_islands(s, false);
-    let selected: HashSet<_> = objects.iter().copied().collect();
+
     for n in &before {
         if !n.pins.iter().any(|p| selected.contains(&p.component_id))
             && !n.drawing_ids.iter().any(|id| selected.contains(id))
@@ -542,6 +662,11 @@ pub(crate) fn refactor(
             let Some((sheet, at)) = island_anchor(s, island) else {
                 continue;
             };
+            // Other branches remain connected through their existing interfaces.
+            // A moved symbol must not rewrite the source file of its child.
+            if !path.iter().any(|&(p, c)| sheet == p || sheet == c) {
+                continue;
+            }
             anchors.entry(sheet).or_insert(at);
             if island.pins.is_empty() && !island.wired {
                 s.schematic.wires.push(Wire {
@@ -584,11 +709,7 @@ pub(crate) fn refactor(
                 .iter_mut()
                 .find(|s| s.child == child)
                 .unwrap();
-            if sym
-                .entries
-                .iter()
-                .any(|t| t.name.eq_ignore_ascii_case(name))
-            {
+            if sym.entries.iter().any(|t| t.named(name)) {
                 continue;
             }
             let mut y = ENTRY_PITCH;
@@ -608,6 +729,7 @@ pub(crate) fn refactor(
             }
             let stub = add(entry, Point::new(-2 * ENTRY_PITCH, 0))?;
             sym.entries.push(SheetTerminal {
+                length: None,
                 facing: Default::default(),
                 id: Id::new_v4(),
                 name: name.clone(),
@@ -644,8 +766,9 @@ pub(crate) fn refactor(
                 .iter_mut()
                 .find(|s| s.id == child)
                 .unwrap();
-            if !page.ports.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+            if !page.ports.iter().any(|p| p.named(name)) {
                 page.ports.push(SheetTerminal {
+                    length: None,
                     facing: Default::default(),
                     id: Id::new_v4(),
                     name: name.clone(),
@@ -773,6 +896,11 @@ pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id
             .chain(s.wires.iter().map(|o| (o.id, o.sheet_id)))
             .chain(s.labels.iter().map(|o| (o.id, o.sheet_id)))
             .chain(s.junctions.iter().map(|o| (o.id, o.sheet_id)))
+            .chain(
+                s.sheets
+                    .iter()
+                    .flat_map(|p| p.symbols.iter().map(move |sym| (sym.id, p.id))),
+            )
             .filter_map(|(id, sheet)| Some((id, *sheets.get(&sheet)?)))
             .collect()
     }

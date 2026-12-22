@@ -163,14 +163,56 @@ impl DesktopApp {
         {
             return buses::snap(s, v, p, self.grid);
         }
-        schematic_hotspot_radius(
-            s,
-            v,
-            p,
-            self.snap_step(),
-            None,
-            f32::from(self.preferences.wiring.radius.clamp(1, 64)),
-        )
+        let radius = f32::from(self.preferences.wiring.radius.clamp(1, 64));
+        schematic_hotspot_radius(s, v, p, self.snap_step(), None, radius).or_else(|| {
+            if self.tool != Tool::Wire
+                || self.bus.is_some()
+                || !self.preferences.wiring.automatic_entries
+            {
+                return None;
+            }
+            let grid = v.native(p, self.snap_step());
+            s.schematic
+                .sheets
+                .first()?
+                .symbols
+                .iter()
+                .filter_map(|sym| eda_engine::hierarchy::edge_point(sym, grid).ok())
+                .map(|q| (v.screen(q).distance(p), q))
+                .filter(|(dist, _)| *dist <= radius)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, q)| q)
+        })
+    }
+    pub(super) fn wire_entry_preview(&self, s: &ProjectState, tail: &[Point]) -> Option<String> {
+        let sheet = s.schematic.sheets.first()?;
+        let start = *self.path.first()?;
+        let end = *tail.last()?;
+        if ![start, end].into_iter().any(|p| {
+            sheet
+                .symbols
+                .iter()
+                .any(|sym| eda_engine::hierarchy::edge_point(sym, p).ok() == Some(p))
+        }) {
+            return None;
+        }
+        let mut preview = s.clone();
+        if let Some(full) = &self.documents.full_schematic {
+            preview.schematic = full.clone();
+        }
+        preview.schematic.wires.push(eda_model::Wire {
+            id: Id::new_v4(),
+            sheet_id: sheet.id,
+            vertices: self.path.iter().chain(tail).copied().collect(),
+            width_um: None,
+            color: Default::default(),
+        });
+        match eda_engine::hierarchy::wire_entries(&preview, preview.schematic.wires.last()?) {
+            Ok(entries) => entries
+                .first()
+                .map(|(_, _, name, _)| format!("Sheet Entry · {name}")),
+            Err(e) => Some(e.to_string()),
+        }
     }
 }
 
@@ -193,6 +235,73 @@ pub(super) fn project(a: Point, b: Point, fraction: f64) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wire_entry_snap_preview_cancel_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Wires.edaproj");
+        let state = eda_engine::fixture::empty_project("Wires");
+        let parent = state.schematic.sheets[0].id;
+        let mut engine = eda_engine::Engine::new(state);
+        engine
+            .execute(
+                engine.revision(),
+                Command::AddChildSheet {
+                    parent,
+                    name: "MID".into(),
+                    position: coordinate(Point::new(60_000_000, 40_000_000)),
+                },
+            )
+            .unwrap();
+        eda_format::project_io::save_all(&file, engine.snapshot()).unwrap();
+        let host = Host::start(&file, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&file).unwrap(), Some(host));
+        app.select_tab(Tab::Schematic);
+        app.bar_tool(Tool::Wire);
+        app.grid = 1.;
+        app.preferences.wiring = wire_settings::Settings::default();
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1400.)),
+            camera: Camera {
+                scale: 10.,
+                vertical: 1.,
+                center: Vec2::ZERO,
+            },
+        };
+        let snapped = view.native(
+            view.screen(Point::new(60_000_000, 42_000_000)),
+            app.snap_step(),
+        );
+        let to = Point::new(60_000_000, snapped.y);
+        let near = view.screen(to) - Vec2::new(6., 0.);
+        assert_eq!(
+            app.wire_hotspot(app.state.as_ref().unwrap(), &view, near),
+            None
+        );
+        app.preferences.wiring.automatic_entries = true;
+        assert_eq!(
+            app.wire_hotspot(app.state.as_ref().unwrap(), &view, near),
+            Some(to)
+        );
+        app.path.push(to);
+        app.commit_path();
+        assert!(
+            app.state.as_ref().unwrap().schematic.sheets[0].symbols[0]
+                .entries
+                .is_empty()
+        );
+        app.path.push(Point::new(20_000_000, 42_000_000));
+        assert_eq!(
+            app.wire_entry_preview(app.state.as_ref().unwrap(), &[to])
+                .as_deref(),
+            Some("Sheet Entry · Net1")
+        );
+        app.path.push(to);
+        app.commit_path();
+        assert_eq!(
+            app.state.as_ref().unwrap().schematic.sheets[0].symbols[0].entries[0].name,
+            "Net1"
+        );
+    }
     #[test]
     fn mode_cycle_and_exact_projection() {
         let mut mode = Square;

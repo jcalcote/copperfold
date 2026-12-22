@@ -2061,3 +2061,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. On tagged copies the IO_IN cut changed 28 wires to 29 and undo restored the original objects. Four +5V branches followed the rail. R2 and U3 cut two contacts each. The two-sheet PDF preserved separate sheet sizes. New local AGND and agnd joined each other while isolated analog ground stayed separate. Reloading the original native file preserved its earlier grouping. Unsafe cuts at bare crossings failed atomically. All 13 original wiring MCP commands exercised.
 - Interaction. Linux X11 desktop, Properties A4 portrait, Save All, G, Shift+E, Ctrl+W, Shift+Space, P N, Tab, resume, repeated D01/D02, inline rename, held Insert and Delete, Edit → Break Wire with grid, fixed and segment previews, Enter, click, Escape, blocked drag and undo. Remaining unobserved paths are listed in the review. Separate goals DC-052 through DC-058 remain open.
+
+### 2026-12-21 · W03 · Relocate a sub-circuit and maintain sheet links
+
+[Hierarchy contract and dated references](retro-07-hierarchy.md) · [Desktop and API checks](../verification/retro-07-hierarchy.md) · [Automatic scope](../adr/0121-automatic-hierarchy.md)
+
+- Design result. Tagged Power IO transferred TP4 and U2, retaining all 17 component identities, 35 bindings and PCB bytes. Parent and child reopened after interface repair and rename with clean ERC, DRC and empty ECO. First link to a saved independent sheet preserved its bytes. A standalone port caused one interface error and a matching entry cleared it. Two undos restored the prior drawings. All seven original hierarchy MCP operations exercised.
+- Interaction. Linux X11. Project child creation, Edit → Refactor, destination placement, child save confirmation, Active Bar two-corner symbol, Tab and repeat entries, Design population, Sheet Symbol Actions comparison, unmatched filter, Ctrl/Shift pairing, Enter and Escape, navigation, reciprocal pin focus and child rename. New paired symbols have an immediate native child. See DC-009, DC-025 and DC-059–065 for separate capabilities. DC-055 remains partial for compiled multi-channel focus.

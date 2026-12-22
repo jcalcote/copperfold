@@ -31,6 +31,7 @@ pub fn build() -> ProjectState {
     sch.components[1].sheet_id = child;
     let point = |x, y| Point::new(u(x), u(y));
     let terminal = || SheetTerminal {
+        length: None,
         id: Id::new_v4(),
         position: point(125000, 78000),
         name: "D[0..3]".into(),

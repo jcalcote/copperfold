@@ -207,7 +207,7 @@ Schematic Main component record field 9 stores a Boolean local-X reflection appl
 
 The original schematic keeps its document identity. Every child is an additional manifest member of kind `schematic` with its own document ID, revision and CFB file. Sheet record field 19, a UUID, identifies the owning child file when present. The root file omits it. A loader verifies ownership and parent references before opening the tree. Existing single-sheet projects need no rewrite.
 
-The schematic `Main` stream uses three additional required record tags. Tag 7 represents a sheet symbol with fields 1–4 for parent sheet UUID, child sheet UUID, X and Y. Fields 5 and 6 store explicit width and height together in positive native lengths. Both fields are required when present. Older symbols use a width of 8,000,000 native units and a height of `(entry_count + 2) × 2,000,000` native units. Additional sibling instances carry required UTF-8 field 7 with their unique channel designator. The original symbol omits field 7. A repeated child must be a leaf with an owning symbol on that same parent. Only the parent file changes when adding an instance. Compiled objects are transient. An entry occupies a distinct point on its symbol perimeter. Tags 8 and 9 represent a sheet entry and a port, respectively. Fields 1–5 hold owner UUID, X, Y, UTF-8 name and I/O type. The owner is the sheet symbol for an entry and the child sheet for a port. The u16 I/O codes are 0 unspecified, 1 input, 2 output and 3 bidirectional. Coordinates use the usual native lengths. Components and their pin-binding records travel together. Unknown optional fields on a moved record follow its UUID to its new file. [Storage decision](../adr/0012-hierarchical-schematic-documents.md)
+The schematic `Main` stream uses three additional required record tags. Tag 7 represents a sheet symbol with fields 1–4 for parent sheet UUID, child sheet UUID, X and Y. Fields 5 and 6 store explicit width and height together in positive native lengths. Both fields are required when present. Older symbols use a width of 8,000,000 native units and a height of `(entry_count + 2) × 2,000,000` native units. Additional sibling instances carry required UTF-8 field 7 with their unique channel designator. The original symbol omits field 7. A repeated child must be a leaf with an owning symbol on that same parent. Only the parent file changes when adding an instance. Compiled objects are transient. An entry occupies a distinct point on its symbol perimeter. Tags 8 and 9 represent a sheet entry and a port, respectively. Fields 1–5 hold owner UUID, X, Y, UTF-8 name and I/O type. The owner is the sheet symbol for an entry and the child sheet for a port. Port record 9 can carry optional positive native length field 7. Omission fits text. The u16 I/O codes are 0 unspecified, 1 input, 2 output and 3 bidirectional. Coordinates use the usual native lengths. Components and their pin-binding records travel together. Unknown optional fields on a moved record follow its UUID to its new file. [Storage decision](../adr/0012-hierarchical-schematic-documents.md)
 
 Imported symbols may carry a STEP model associated with their default footprint. Symbols/Data tag 20 field 8 stores UTF-8 JSON containing the package-relative filename, STEP text and placement specification. Footprint Pads/Data tag 31 field 10 stores a signed mask expansion in native lengths. Absence inherits the board rule. The import transaction and native history include these fields.
 
@@ -365,11 +365,16 @@ On load, the engine assigns secondary document IDs and revisions to their
 in-memory pages for editing and per-file saves. It strips those assignments
 when encoding standalone pages. Display order has no electrical meaning.
 Excluding the primary promotes a surviving page without rewriting its file.
-Automatic recomputes at compile time. A port selects Flat and equal ports
+Automatic recomputes at compile time. An entry on a top sheet selects
+Hierarchical. Ports then connect only through corresponding entries, and
+ordinary labels stay local. Otherwise a port selects Flat and equal ports
 join while ordinary labels stay local. Without ports, equal labels join
 under Global. Conflicting local PCB names use a label identity suffix.
 Legacy and hierarchical projects without this section keep existing scope.
-Automatic rejects hierarchy, imported scope flags, local power and buses.
+Automatic rejects imported scope flags, local power and buses.
+A first link to a saved secondary document adds the owning symbol to the
+parent without changing the independent encoding. Additional instances
+still use channels. See [ADR 0121](../adr/0121-automatic-hierarchy.md).
 
 The project validates free symbol streams with the free editor decoder.
 A new library pair contains the adopted symbols directly. For an existing

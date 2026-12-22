@@ -6,6 +6,9 @@ pub(super) struct NetNavigator {
     revision: Option<ProjectRevision>,
     nets: Vec<CompiledNet>,
     selected: Option<Id>,
+    scope: u8,
+    pub(super) page: Option<Id>,
+    pub(super) interactive: bool,
 }
 impl NetNavigator {
     fn update(
@@ -54,8 +57,107 @@ impl DesktopApp {
         };
         self.sch_nets
             .update(state, self.documents.full_schematic.as_ref(), self.revision);
+        let full = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let mut open = None;
+        ui.strong("Compiled Documents");
+        ui.add_enabled(
+            self.tool == Tool::Select
+                && !self.documents.hierarchy.gesture()
+                && !self.documents.hierarchy.navigate
+                && !self.block_editor.busy()
+                && !self.dragging,
+            egui::Checkbox::new(&mut self.sch_nets.interactive, "Interactive Navigation"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for (i, name) in ["Full Tree", "Flattened", "Individual"].iter().enumerate() {
+                if ui
+                    .selectable_value(&mut self.sch_nets.scope, i as u8, *name)
+                    .clicked()
+                {
+                    self.sch_nets.page = None;
+                }
+            }
+        });
+        let mut pages = Vec::new();
+        let mut stack: Vec<_> = full
+            .sheets
+            .iter()
+            .filter(|p| full.instances(p.id).next().is_none())
+            .map(|p| (p, 0usize))
+            .collect();
+        while let Some((page, depth)) = stack.pop() {
+            pages.push((page, depth));
+            for child in page
+                .symbols
+                .iter()
+                .filter(|sym| sym.channel.is_none())
+                .rev()
+            {
+                if let Some(peer) = full.sheets.iter().find(|p| p.id == child.child) {
+                    stack.push((peer, depth + 1));
+                }
+            }
+        }
+        for (page, depth) in pages {
+            let tab = page.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
+            let pad = if self.sch_nets.scope == 0 {
+                "   ".repeat(depth)
+            } else {
+                String::new()
+            };
+            let row = ui
+                .selectable_label(
+                    self.sch_nets.page == Some(page.id),
+                    format!("{pad}{}", page.name),
+                )
+                .on_hover_text("Click to filter compiled objects · double-click for source");
+            if row.clicked() {
+                self.sch_nets.page = Some(page.id);
+                self.sch_nets.selected = None;
+            }
+            if row.double_clicked() {
+                open = Some((tab, None));
+            }
+            if self.sch_nets.scope == 0 && full.repeated(page.id) {
+                for (id, name) in eda_engine::channels::views(full, page.id) {
+                    if ui.link(format!("{pad}   {name} · compiled")).clicked() {
+                        open = Some((tab, Some(id)));
+                    }
+                }
+            }
+        }
+        if let Some((tab, compiled)) = open {
+            self.select_tab(tab);
+            self.documents.hierarchy.compiled = compiled;
+            return;
+        }
+        if self.sch_nets.scope == 2 && self.sch_nets.page.is_none() {
+            self.sch_nets.page = state.schematic.sheets.first().map(|p| p.id);
+        }
+        if self.sch_nets.scope != 2 && ui.link("All documents").clicked() {
+            self.sch_nets.page = None;
+        }
         ui.strong("Nets");
         for net in &self.sch_nets.nets {
+            if let Some(page) = self.sch_nets.page
+                && !net.pins.iter().any(|pin| {
+                    eda_engine::channels::locate(full, pin.component_id)
+                        .is_some_and(|(c, _, _)| c.sheet_id == page)
+                })
+                && !net.drawing_ids.iter().any(|id| {
+                    full.sheets.iter().any(|p| {
+                        p.id == page
+                            && self.tab_for_object(*id)
+                                == p.file.map_or(Tab::Schematic, |f| Tab::Child(f.0))
+                    })
+                })
+            {
+                continue;
+            }
             let Some(&id) = net.drawing_ids.first() else {
                 continue;
             };

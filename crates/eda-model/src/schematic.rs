@@ -103,12 +103,22 @@ impl SheetSymbol {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetTerminal {
+    /// Overall port length in native units. Absent means fit the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<i64>,
     #[serde(default)]
     pub facing: PortFacing,
     pub id: Id,
     pub position: Point,
     pub name: String,
     pub io: PortDirection,
+}
+
+impl SheetTerminal {
+    /// Match the key used by native interface name validation.
+    pub fn named(&self, name: &str) -> bool {
+        self.name.to_lowercase() == name.to_lowercase()
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -95,6 +95,7 @@ fn direction(name: &str) -> Result<PortDirection> {
 }
 fn terminal(node: &Node, kind: &str) -> Result<SheetTerminal> {
     Ok(SheetTerminal {
+        length: None,
         facing: Default::default(),
         id: Id::new_v4(),
         name: node.atom(1)?.into(),
@@ -1028,8 +1029,10 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
                 .context("Missing child document")?;
             for entry in &link.entries {
                 ensure!(
-                    !child.ports.iter().any(|port| port.name != entry.name
-                        && port.name.eq_ignore_ascii_case(&entry.name)),
+                    !child
+                        .ports
+                        .iter()
+                        .any(|port| port.name != entry.name && port.named(&entry.name)),
                     "Sheet entry {} differs from a port on {} only by case",
                     entry.name,
                     child.name

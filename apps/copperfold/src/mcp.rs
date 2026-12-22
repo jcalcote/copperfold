@@ -345,7 +345,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("facing".into(),json!({"description":"Child port tip direction. Omit for sheet entries.","enum":["Auto","Right","Down","Left","Up"]}));
     }
     if tool == "eda.schematic_set_sheet_geometry" {
-        properties.insert("size".into(), json!({"type":"object"}));
+        properties.insert(
+            "size".into(),
+            coordinate_schema("Sheet symbol width and height"),
+        );
     }
     if tool == "eda.library_search" {
         properties.insert("offset".into(), json!({"type":"integer","minimum":0}));

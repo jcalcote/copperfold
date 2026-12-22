@@ -134,7 +134,10 @@ pub(super) fn source(s: &ProjectState) -> Vec<Finding> {
         .filter(|p| !children.contains(&p.id))
         .map(|p| p.id)
         .collect();
-    if !children.is_empty() && roots.len() > 1 {
+    if !children.is_empty()
+        && roots.len() > 1
+        && (s.manifest.automatic_root().is_none() || crate::connectivity::automatic_hierarchy(s))
+    {
         out.push(finding(
             "ERC_MULTIPLE_ROOTS",
             sch.id,

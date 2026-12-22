@@ -30,6 +30,7 @@ pub struct HistoryAction {
 impl Command {
     pub(crate) fn history_label(&self) -> &'static str {
         match self {
+            Self::Hierarchy { .. } => "Edit sheet interface",
             Self::PlaceSheetInstance { .. } => "Create Sheet Symbol From Sheet",
             Self::AddChildSheet { .. } | Self::AddFormattedChildSheet { .. } => {
                 "Add child schematic"
@@ -145,7 +146,9 @@ impl Command {
             Self::DeleteSchematicComponent { .. } => "Delete schematic component",
             Self::PlaceSignalHarness { .. } => "Place signal harness",
             Self::SetSchematicBus { .. } => "Edit bus",
-            Self::PlaceBranchedWire { .. } | Self::PlaceWire { .. } => "Place wire",
+            Self::PlaceInterfaceWire { .. }
+            | Self::PlaceBranchedWire { .. }
+            | Self::PlaceWire { .. } => "Place wire",
             Self::SetWireVertices { .. } => "Set wire vertices",
             Self::MoveSchematicWireSegment { .. } => "Move schematic wire segment",
             Self::DeleteWireSegments { .. } => "Delete wire segments",

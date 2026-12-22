@@ -335,6 +335,21 @@ fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
     }
 }
 
+pub fn validate_interface_names(sheet: &eda_model::schematic::Sheet) -> Result<(), FormatError> {
+    for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
+        let mut names = HashSet::new();
+        if group
+            .iter()
+            .any(|t| t.name.trim().is_empty() || !names.insert(t.name.to_lowercase()))
+        {
+            return Err(FormatError::Invalid(
+                "empty or duplicate interface terminal name".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
     if !state
         .manifest
@@ -347,8 +362,7 @@ pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
     if state.manifest.automatic_root() != Some(sch.id)
         || sch.sheets.iter().filter(|p| p.file.is_none()).count() != 1
         || sch.sheets.iter().any(|p| {
-            !p.symbols.is_empty()
-                || p.auto_net_names
+            p.auto_net_names
                 || p.port_label_links
                 || !p.buses.is_empty()
                 || p.ports.iter().any(|t| t.name.contains(['[', ']']))
@@ -358,8 +372,7 @@ pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
         })
     {
         return Err(FormatError::Invalid(
-            "Automatic independent sheets cannot mix hierarchy, imports, buses or local power"
-                .into(),
+            "Automatic sheets cannot mix imports, buses or local power".into(),
         ));
     }
     Ok(())
@@ -599,17 +612,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             }
             id = *parent;
         }
-        for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
-            let mut names = HashSet::new();
-            if group
-                .iter()
-                .any(|t| t.name.trim().is_empty() || !names.insert(t.name.to_lowercase()))
-            {
-                return Err(FormatError::Invalid(
-                    "empty or duplicate interface terminal name".into(),
-                ));
-            }
-        }
+        validate_interface_names(sheet)?;
     }
     let listed: HashSet<_> = state
         .manifest

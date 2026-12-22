@@ -329,10 +329,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         if let Some(child) = sch.sheets.iter().find(|s| s.id == sym.child) {
             for t in &sym.entries {
                 if let Some(&i) = ports.get(&t.id)
-                    && let Some(port) = child
-                        .ports
-                        .iter()
-                        .find(|p| p.name.eq_ignore_ascii_case(&t.name))
+                    && let Some(port) = child.ports.iter().find(|p| p.named(&t.name))
                     && let Some(&j) = ports.get(&port.id)
                 {
                     graph.join(i, j);

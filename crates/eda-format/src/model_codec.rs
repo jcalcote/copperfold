@@ -229,7 +229,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
             25, 26, 27,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
-        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6]),
+        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
         (1, "Main", 3) => Some(&[1, 2, 3, 4]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
@@ -360,6 +360,11 @@ fn terminal_record(tag: u16, owner: Id, t: &SheetTerminal) -> Record {
             small(5, io),
         ],
     );
+    if let Some(length) = t.length {
+        let mut field = number(7, length);
+        field.required = false;
+        result.fields.push(field);
+    }
     if t.facing != Default::default() {
         let mut field = small(6, t.facing as u16);
         field.required = false;
@@ -835,6 +840,12 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             _ => return Err(FormatError::Invalid("terminal I/O type".into())),
         };
         terms.push(SheetTerminal {
+            length: match read_optional_number(row, 7)? {
+                Some(n) if row.tag != 9 || n <= 0 => {
+                    return Err(FormatError::Invalid("port length".into()));
+                }
+                value => value,
+            },
             facing: if row.fields.iter().any(|f| f.id == 6) {
                 use eda_model::schematic::PortFacing::*;
                 match read_small(row, 6)? {

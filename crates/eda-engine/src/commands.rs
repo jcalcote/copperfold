@@ -141,6 +141,9 @@ pub enum LoopRemoval {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    Hierarchy {
+        edit: Box<crate::hierarchy::Edit>,
+    },
     PlaceSheetInstance {
         parent: Id,
         child: Id,
@@ -674,6 +677,11 @@ pub enum Command {
         width_um: u32,
         color: Option<[u8; 3]>,
         vertices: Vec<Coordinate>,
+    },
+    PlaceInterfaceWire {
+        sheet_id: Id,
+        vertices: Vec<Coordinate>,
+        split: bool,
     },
     PlaceBranchedWire {
         sheet_id: Id,
@@ -1597,7 +1605,11 @@ impl Engine {
                 .reverses(prior)
                 .then_some((&tip.state.schematic, changed))
         });
-        let prior_nodes = matches!(command, Command::PlaceBranchedWire { .. }).then(|| {
+        let prior_nodes = matches!(
+            command,
+            Command::PlaceBranchedWire { .. } | Command::PlaceInterfaceWire { split: true, .. }
+        )
+        .then(|| {
             crate::connectivity::schematic_junctions(&self.state)
                 .into_iter()
                 .collect()
@@ -1616,6 +1628,7 @@ impl Engine {
                 | Command::DeleteSchematicWire { .. }
                 | Command::DeleteJunction { .. }
                 | Command::SetSchematicBus { .. }
+                | Command::PlaceInterfaceWire { .. }
                 | Command::PlaceBranchedWire { .. }
                 | Command::PlaceWire { .. }
                 | Command::SetWireVertices { .. }
@@ -1691,6 +1704,12 @@ impl Engine {
                         "Ambiguous crossing. Use Place → Junction before attaching a label or move the label away from the crossing.",
                     ));
                 }
+            }
+        }
+        if documents.contains(&next.schematic.id) {
+            for sheet in &next.schematic.sheets {
+                eda_format::project_io::validate_interface_names(sheet)
+                    .map_err(|e| EngineError::Hierarchy(e.to_string()))?;
             }
         }
         eda_format::project_io::validate_automatic(&next)
@@ -2930,6 +2949,15 @@ fn apply_with_binding(
             opts.hide_comment = hide_comment;
             opts.comment = comment;
             Ok(effects)
+        }
+        Command::Hierarchy { edit } => {
+            let old = state.manifest.documents.len();
+            let ids = edit.apply(state, optimize_wires)?;
+            let mut docs = vec![state.schematic.id];
+            if state.manifest.documents.len() != old {
+                docs.push(state.manifest.id);
+            }
+            Ok((ids, docs, vec![]))
         }
         Command::PlaceSheetInstance {
             parent,
@@ -5057,9 +5085,11 @@ fn apply_with_binding(
         }
         Command::DeleteSchematicSelection { mut object_ids } => {
             let mut drawings = object_ids.clone();
-            if state.manifest.automatic_root().is_some() {
-                for sheet in &mut state.schematic.sheets {
-                    sheet.ports.retain(|p| {
+            for sheet in &mut state.schematic.sheets {
+                for group in std::iter::once(&mut sheet.ports)
+                    .chain(sheet.symbols.iter_mut().map(|s| &mut s.entries))
+                {
+                    group.retain(|p| {
                         !object_ids.contains(&p.id) || {
                             drawings.retain(|id| *id != p.id);
                             false
@@ -5191,6 +5221,23 @@ fn apply_with_binding(
                 page.buses.push(bus);
             }
             Ok((vec![id], vec![state.schematic.id], vec![]))
+        }
+        Command::PlaceInterfaceWire {
+            sheet_id, vertices, ..
+        } => {
+            let (mut ids, docs, eco) = apply_with_binding(
+                state,
+                Command::PlaceWire { sheet_id, vertices },
+                optimize_wires,
+                bind,
+            )?;
+            let wire = state.schematic.wires.last().ok_or(EngineError::UnknownId)?;
+            for (owner, point, name, io) in crate::hierarchy::wire_entries(state, wire)? {
+                ids.push(crate::hierarchy::place_terminal(
+                    state, owner, point, &name, io,
+                )?);
+            }
+            Ok((ids, docs, eco))
         }
         Command::PlaceBranchedWire { sheet_id, vertices }
         | Command::PlaceWire { sheet_id, vertices } => {

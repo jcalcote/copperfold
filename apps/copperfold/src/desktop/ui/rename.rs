@@ -199,6 +199,46 @@ impl DesktopApp {
         };
         self.documents.rename = Some(edit);
     }
+    pub(super) fn rename_child(&mut self, file: Id) {
+        let Some(state) = &self.state else { return };
+        let Some(doc) = state.manifest.documents.iter().find(|d| d.id == file) else {
+            return;
+        };
+        let path = self.client.record.manifest_path.with_file_name(&doc.path);
+        if self.documents.pending.contains_key(&file) || !path.is_file() {
+            self.status = "Save the child first or restore its missing file.".into();
+            return;
+        }
+        let Some(full) = &self.documents.full_schematic else {
+            return;
+        };
+        let Some(child) = full
+            .sheets
+            .iter()
+            .find(|p| p.file.is_some_and(|f| f.0 == file))
+        else {
+            return;
+        };
+        let refs = full
+            .sheets
+            .iter()
+            .filter(|p| p.symbols.iter().any(|sym| sym.child == child.id))
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>();
+        let mut dialog = Dialog::new(
+            path,
+            Target::Member(file),
+            self.revision,
+            format!(
+                "Rename Child Sheet · {} · referenced by {}",
+                state.manifest.name,
+                refs.join(", ")
+            ),
+        );
+        dialog.stem.push_str(&dialog.suffix);
+        dialog.suffix.clear();
+        self.documents.rename = Some(dialog);
+    }
     pub(super) fn rename_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut edit) = self.documents.rename.take() else {
             return;
@@ -229,7 +269,14 @@ impl DesktopApp {
                     let response = a.client.request(Operation::RenameDocument {
                         document_id: *document_id,
                         expected_revision: rev,
-                        stem: d.stem.clone(),
+                        stem: if d.suffix.is_empty() {
+                            d.stem
+                                .strip_suffix(".edasch")
+                                .context("Include the .edasch extension")?
+                                .into()
+                        } else {
+                            d.stem.clone()
+                        },
                     })?;
                     if let Some(e) = response.error_message {
                         anyhow::bail!(e)

@@ -124,6 +124,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-06-wiring.md) and [review](../verification/retro-06-wiring.md). Baseline b5b4caf. Design approved at 54124fca after D1–8 on 21e40940. IR1–6 independently closed at a0587cac and IR7 at e44168f4. Combined gates passed. DC-052–058 registered. Reconcile remaining interactions at R15. Next R07.
 
+## R07 · Hierarchy, interfaces and transfer
+
+[Contract](../specs/retro-07-hierarchy.md) and [review](../verification/retro-07-hierarchy.md). Baseline d6e2991. Design approved at 9a59c60d after D1–6 on d249fe2b. IR1–8 closed on independent retests through b4742b61. Combined gates passed. Reconcile unobserved interactions at R15. DC-055 transferred to 0.2.0 for physical channels. Next R08.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

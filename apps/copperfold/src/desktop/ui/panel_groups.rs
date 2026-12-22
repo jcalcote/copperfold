@@ -563,7 +563,11 @@ impl DesktopApp {
                         .as_ref()
                         .unwrap_or(&state.schematic);
                     let mut chosen = None;
-                    for c in &sch.components {
+                    for c in sch
+                        .components
+                        .iter()
+                        .filter(|c| self.sch_nets.page.is_none_or(|p| p == c.sheet_id))
+                    {
                         if ui
                             .selectable_label(self.selection.ids.contains(&c.id), &c.designator)
                             .clicked()

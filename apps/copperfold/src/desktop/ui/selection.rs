@@ -364,6 +364,15 @@ impl DesktopApp {
                 }
                 for symbol in &page.symbols {
                     geom.add(symbol.id, rect_shape(hierarchy::symbol_rect(view, symbol)));
+                    for t in &symbol.entries {
+                        geom.add(
+                            t.id,
+                            rect_shape(Rect::from_center_size(
+                                view.screen(t.position),
+                                Vec2::splat(6.),
+                            )),
+                        );
+                    }
                 }
             }
             if f.wires {
