@@ -71,7 +71,14 @@ fn ngspice_rc_dc_ac_and_step_response() {
     s.analysis = Analysis::Ac;
     s.start_hz = 1. / (std::f64::consts::TAU * 0.001);
     s.end_hz = s.start_hz * 10.;
+    s.differential = vec![["IN".into(), "OUT".into()], ["OUT".into(), "IN".into()]];
     let ac = run(&s);
+    // At the pole the two node phasors are 1 and 0.5 - 0.5j.
+    for (name, phase) in [("IN − OUT [V]", 45.), ("OUT − IN [V]", -135.)] {
+        let t = ac.traces.iter().find(|t| t.label == name).unwrap();
+        assert!((t.values[0] - 0.5f64.sqrt()).abs() < 1e-6);
+        assert!((t.phase_deg[0] - phase).abs() < 1e-5);
+    }
     assert!((ac.traces[out(&ac)].values[0] - 0.5f64.sqrt()).abs() < 1e-6);
     assert!((ac.traces[out(&ac)].phase_deg[0] + 45.).abs() < 1e-5);
     s.analysis = Analysis::Transient;
@@ -418,26 +425,78 @@ fn generic_models_and_hierarchy_are_bounded() {
 #[ignore = "requires ngspice"]
 fn hierarchical_parameters_are_instance_local() {
     let (p, mut s) = divider();
-    let Model::Spice(m) = &mut s.parts[0].model else {
-        panic!()
-    };
-    m.asset = spice::discover(
-        "nested.lib",
-        ".subckt CELL A B PARAMS: R=1K
- R1 A X {R/2}
- R2 X B {R/2}
- .ends
- .subckt TOP H T L
- X1 H T CELL R=3K
- X2 T L CELL
- .ends",
+    s.sources[0].dc = 5.;
+    s.dc_checks[0].expected = 1.25;
+    for calls in [
+        "X1 H T CELL R=3K\nX2 T L CELL",
+        "X2 T L CELL\nX1 H T CELL R=3K",
+    ] {
+        let Model::Spice(m) = &mut s.parts[0].model else {
+            panic!()
+        };
+        m.asset = spice::discover(
+            "nested.lib",
+            &format!("{CELL}\n.subckt TOP H T L\n{calls}\n.ends"),
+        )
+        .unwrap()
+        .into_iter()
+        .find(|m| m.definition == "TOP")
+        .unwrap();
+        let plot = prepare(&p, &s).unwrap().run().unwrap();
+        assert!(plot.comparisons[0].passed);
+    }
+}
+
+const CELL: &str = ".subckt CELL A B PARAMS: R=1K HALF={R/2}
+R1 A X {HALF}
+R2 X B {HALF}
+.ends";
+
+#[test]
+fn nested_and_behavioral_verification() {
+    for body in [
+        "X1 P N CELL R=2K r=3K",
+        "X1 P N CELL Z=2K",
+        "X1 P N CELL UNKNOWN=2K",
+        "X1 P N O CELL",
+        "B1 P N V=1+",
+        "B1 P N V=1 2",
+        "B1 P N V=V(P N)\nR1 PN N 1K",
+        ".param A=2\nB1 P N V={A}2",
+        ".param A=2\nR1 P N {A}2",
+        ".param A=2\nR1 P N 1{A}",
+        "B1 P N V=V(X)",
+        "S1 P N CTRL N M\n.model M SW(RON=1 ROFF=1G VT=2)",
+        "B1 P N V=V(X)\nE1 P N X N 1",
+        "B1 P N V=sin(1,2)",
+        "B1 P N I=min(1)",
+        "B1 P N I=V(P,N)/(2-2)",
+        "B1 P N V=sqrt(-1)",
+        "B1 P N V=V(P,,N)",
+        "S1 P N P N M\n.model M CSW",
+        "W1 P N V1 M\nV1 P N 0\n.model M SW",
+        "W1 P N V1 M\n.model M CSW",
+        "R1 P N 1K\n.model M AKO:OTHER D",
+        ".param A=1 A=2\nR1 P N {A}",
+        "X1 P N ACTIVE",
+    ] {
+        let text = format!(
+            ".param Z=1\n{CELL}\n.subckt ACTIVE A B\nB1 A B V=1\n.ends\n.subckt TOP P N\n{body}\n.ends"
+        );
+        assert!(spice::discover("invalid", &text).is_err(), "{body}");
+    }
+    let text = ".subckt GOOD P N\n.param A=1 B={A+1}\nB1 P N I=max(0,V(P,N))/{B}\n.ends";
+    assert!(spice::discover("valid", text).is_ok());
+    spice::discover(
+        "spaced",
+        ".subckt GOOD P N\nB1 P N V = max ( 0 , V ( X , N ) ) + 2 * 3\nR1 X N 1K\n.ends",
     )
-    .unwrap()
-    .into_iter()
-    .find(|m| m.definition == "TOP")
     .unwrap();
-    let plot = prepare(&p, &s).unwrap().run().unwrap();
-    assert!(plot.comparisons[0].passed);
+    spice::discover(
+        "switch",
+        ".subckt GOOD P N\nS1 P N X N M\nR1 P X 1K\n.model M SW\n.ends",
+    )
+    .unwrap();
 }
 
 fn template(name: &str, reference: &str, pins: &str) -> Binding {
@@ -472,7 +531,7 @@ fn switched_load_releases_and_shared_pin_measures_both_channels() {
     let parts: Catalog = [
         (
             "U".into(),
-            numbered(&["EN", "OUT", "GND", "VCC", "EN", "OUT2"]),
+            numbered(&["EN", "OUT", "GND", "VCC", "EN2", "OUT2"]),
         ),
         ("K".into(), numbered(&["VCC", "OUT", "LINE", "LOAD"])),
         ("J".into(), numbered(&["LOAD", "GND"])),
@@ -496,6 +555,11 @@ fn switched_load_releases_and_shared_pin_measures_both_channels() {
             Source {
                 positive: "EN".into(),
                 pattern: "01110".into(),
+                ..Default::default()
+            },
+            Source {
+                positive: "EN2".into(),
+                pattern: "00110".into(),
                 ..Default::default()
             },
             Source {
@@ -528,7 +592,25 @@ fn switched_load_releases_and_shared_pin_measures_both_channels() {
     assert!(value("LOAD − GND [V]", 0.021) > 33.);
     assert!(value("LOAD − GND [V]", 0.051).abs() < 0.001);
     assert!((value("I(U-3) [A]", 0.03) + 5. / 73. + 5. / 250. + 6.6 / 2700.).abs() < 1e-5);
-    s.parts.push(s.parts[0].clone());
+    // Disable each input separately, allowing the coil to settle.
+    for (i, current) in [(1, 5. / 250.), (2, 5. / 73.)] {
+        let mut one = s.clone();
+        one.sources[i].pattern = "0".into();
+        let plot = prepare(&parts, &one).unwrap().run().unwrap();
+        let trace = plot
+            .traces
+            .iter()
+            .find(|t| t.label == "I(U-3) [A]")
+            .unwrap();
+        let measured = trace.values[plot.axis.partition_point(|t| *t < 0.03)];
+        assert!((measured + current + 3.3 / 2700.).abs() < 1e-5);
+    }
+    let mut copy = s.parts[0].clone();
+    let Model::Spice(m) = &mut copy.model else {
+        panic!()
+    };
+    m.pins.swap(0, 1);
+    s.parts.push(copy);
     assert!(prepare(&parts, &s).is_err());
 }
 #[test]
@@ -1012,4 +1094,191 @@ fn dc_reference_identity_and_boundary() {
     s.dc_checks[0].tolerance = 1.;
     s.dc_checks.resize(33, s.dc_checks[0].clone());
     assert!(prepare(&parts, &s).is_err());
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn analog_template_operating_points() {
+    // The remaining analog templates are exercised by the switched-load
+    // and current-switch tests. Drive high into a 1k test load or pull-up.
+    for (model, terminals, nets, bias, input, expected) in [
+        (
+            "Analog switch",
+            "A B CTRL REF",
+            "VCC OUT IN GND",
+            "GND",
+            3.3,
+            5. / 1.001,
+        ),
+        (
+            "Optocoupler",
+            "A K C E",
+            "IN GND OUT GND",
+            "VCC",
+            -0.002,
+            4.,
+        ),
+        (
+            "Op amp",
+            "PLUS MINUS OUT REF",
+            "IN GND OUT GND",
+            "GND",
+            1.,
+            12. / 1.01,
+        ),
+        (
+            "Linear regulator",
+            "IN OUT REF",
+            "IN OUT GND",
+            "GND",
+            5.,
+            3.3,
+        ),
+        ("Transformer", "P N S T", "IN GND OUT GND", "GND", 1., 2.),
+        ("NMOS", "D G S", "OUT IN GND", "VCC", 5., 0.014),
+        ("PMOS", "D G S", "OUT IN VCC", "GND", 0., 4.986),
+    ] {
+        let nodes = nets.split_whitespace().collect::<Vec<_>>();
+        let parts: Catalog = [
+            ("U".into(), numbered(&nodes)),
+            (
+                "R".into(),
+                Part {
+                    value: "1k".into(),
+                    ..numbered(&[bias, "OUT"])
+                },
+            ),
+        ]
+        .into();
+        let pins = (1..=nodes.len())
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let b = template(model, "U", &pins);
+        let Model::Spice(m) = &b.model else { panic!() };
+        assert_eq!(
+            spice::definition(&m.asset).unwrap().terminals.join(" "),
+            terminals
+        );
+        let mut s = Setup {
+            parts: vec![b, Binding::suggest("R", &parts["R"]).unwrap()],
+            sources: vec![Source {
+                positive: "IN".into(),
+                dc: input,
+                current: model == "Optocoupler",
+                ..Default::default()
+            }],
+            probes: vec!["OUT".into()],
+            ..Default::default()
+        };
+        if bias == "VCC" || nodes.contains(&"VCC") {
+            s.sources.push(Source {
+                positive: "VCC".into(),
+                dc: 5.,
+                ..Default::default()
+            });
+        }
+        let plot = prepare(&parts, &s)
+            .and_then(|deck| deck.run())
+            .unwrap_or_else(|e| panic!("{model}: {e:#}"));
+        let v = plot
+            .traces
+            .iter()
+            .find(|t| t.label == "OUT [V]")
+            .unwrap()
+            .values[0];
+        assert!((v - expected).abs() < 0.01, "{model} {v}");
+    }
+}
+
+#[test]
+fn pattern_ranges_and_transition() {
+    let (c, mut s) = rc();
+    s.analysis = Analysis::Transient;
+    s.sources[0].dc = 0.;
+    for bits in ["0", "1", &"1".repeat(256)] {
+        s.sources[0].pattern = bits.into();
+        prepare(&c, &s).unwrap();
+    }
+    for bits in ["10x", &"1".repeat(257)] {
+        s.sources[0].pattern = bits.into();
+        assert!(prepare(&c, &s).is_err());
+    }
+    s.sources[0].pattern = "01".into();
+    s.sources[0].period = 1.;
+    let deck = prepare(&c, &s).unwrap();
+    assert!(
+        deck.text.contains("PWL( 0e0 0e0 9.99e-1 0e0 1e0 1e0"),
+        "{}",
+        deck.text
+    );
+    s.sources[0].pulse = true;
+    assert!(prepare(&c, &s).is_err());
+    s.sources[0].pulse = false;
+    s.sources[0].sine = true;
+    assert!(prepare(&c, &s).is_err());
+    s.sources[0].pattern.clear();
+    s.sources[0].dc = f64::MAX;
+    s.sources[0].high = f64::MAX;
+    assert!(prepare(&c, &s).is_err());
+}
+
+#[test]
+fn subcircuit_expansion_limits() {
+    let hierarchy = |depth: usize| {
+        let mut text = String::from(".subckt S0 A B\nR1 A B 1k\n.ends\n");
+        for i in 1..=depth {
+            text += &format!(".subckt S{i} A B\nX1 A B S{}\n.ends\n", i - 1);
+        }
+        text
+    };
+    spice::discover("depth", &hierarchy(12)).unwrap();
+    assert!(spice::discover("depth", &hierarchy(13)).is_err());
+    let parallel = |n: usize| {
+        let mut text = format!("{CELL}\n.subckt TOP A B\n");
+        for i in 0..n {
+            text += &format!("X{i} A B CELL\n");
+        }
+        text + ".ends"
+    };
+    spice::discover("count", &parallel(510)).unwrap();
+    assert!(spice::discover("count", &parallel(511)).is_err());
+    assert!(spice::discover("size", &format!("{CELL}\n*{}", " ".repeat(256 * 1024))).is_err());
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn behavioral_current_and_floating_domain() {
+    let (mut parts, mut s) = divider();
+    let Model::Spice(m) = &mut s.parts[0].model else {
+        panic!()
+    };
+    m.asset = spice::discover(
+        "current",
+        ".subckt U H T L\nB1 L T I=V(H,L)/4000\nR1 T L 1K\n.ends",
+    )
+    .unwrap()
+    .remove(0);
+    assert!(prepare(&parts, &s).unwrap().run().unwrap().comparisons[0].passed);
+    parts.insert("J".into(), numbered(&["A", "B"]));
+    s.parts.push(template("Load", "J", "1 2"));
+    s.sources.push(Source {
+        positive: "A".into(),
+        negative: "B".into(),
+        dc: 2.,
+        ..Default::default()
+    });
+    s.differential.push(["A".into(), "B".into()]);
+    assert!(prepare(&parts, &s).is_err());
+    parts.insert(
+        "R".into(),
+        Part {
+            value: "1G".into(),
+            ..numbered(&["B", "GND"])
+        },
+    );
+    s.parts.push(Binding::suggest("R", &parts["R"]).unwrap());
+    let plot = prepare(&parts, &s).unwrap().run().unwrap();
+    let t = plot.traces.iter().find(|t| t.label == "A − B [V]").unwrap();
+    assert!((t.values[0] - 2.).abs() < 1e-6);
 }

@@ -2,6 +2,53 @@
 //! to the original source, even when a preceding row is removed.
 use super::*;
 
+pub(super) fn mode(s: &Source) -> usize {
+    if s.pulse {
+        1
+    } else if s.sine {
+        2
+    } else if !s.pattern.is_empty() {
+        3
+    } else {
+        0
+    }
+}
+
+pub(super) fn set_mode(s: &mut Source, k: usize) {
+    s.pulse = k == 1;
+    s.sine = k == 2;
+    if k != 3 {
+        s.pattern.clear()
+    } else if s.pattern.is_empty() {
+        s.pattern = "0101".into()
+    }
+}
+
+#[test]
+fn waveform_transitions() {
+    for from in 0..4 {
+        for to in 0..4 {
+            let mut s = Source::default();
+            set_mode(&mut s, from);
+            if from == 3 {
+                s.pattern = "00110".into()
+            }
+            set_mode(&mut s, to);
+            assert_eq!(mode(&s), to);
+            assert_eq!(s.pulse, to == 1);
+            assert_eq!(s.sine, to == 2);
+            assert_eq!(
+                s.pattern,
+                match (from, to) {
+                    (3, 3) => "00110",
+                    (_, 3) => "0101",
+                    _ => "",
+                }
+            );
+        }
+    }
+}
+
 pub(super) const WAVEFORM: &str =
     "Clear this waveform selection before changing source type, disabling or removing.";
 fn trace(i: usize) -> String {

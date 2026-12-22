@@ -97,3 +97,7 @@ Native packaging checks the ngspice 47 executable and pinned source, notices and
 ### Model assignment review · 2026-12-22
 
 [Original workflow and checks](retro-t01-assets.md). Add Model from Properties on an unassigned component. Use Edit Model to repair an incomplete assignment. Unconnected parts can expose candidates before they have usable simulation nets. A numeric terminal name takes precedence over a positional hint. Review mismatches against the package pinout. New assignments and edits require a fresh review. A two-point diode estimate assumes zero series resistance and covers forward operation only. DC checks are inactive in other analyses.
+
+### Repeated analog drivers · 2026-12-22
+
+[Model, stimulus and parameter checks](retro-t02-drivers.md). Each channel keeps its own ordered terminal map and reviewed model. The dashboard recognizes an editable template by matching its generated asset. Editing the SI fields clears approval. Correct invalid input or use Revert invalid fields before verifying, running or saving. Changing waveform clears incompatible mode settings. For nested local models, resolve dependent defaults with the instance overrides in effect. Reject missing operators, ambiguous overrides and undefined internal sensing nodes. [Remaining supplier model work](../plans/deferred-capabilities.md) includes component-specific overrides and model inheritance.

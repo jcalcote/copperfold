@@ -69,6 +69,17 @@ fn substitute(line: &str, params: &Params) -> Result<String> {
     let mut out = String::new();
     while let Some((head, tail)) = s.split_once('{') {
         let (expr, r) = tail.split_once('}').context("Unclosed expression")?;
+        // A braced value is one operand. Concatenating digits here
+        // would silently turn e.g. {R}2 into a different exponent.
+        ensure!(
+            head.chars()
+                .next_back()
+                .is_none_or(|c| c.is_ascii_whitespace() || "=,(+-*/".contains(c))
+                && r.chars()
+                    .next()
+                    .is_none_or(|c| c.is_ascii_whitespace() || ",)+-*/".contains(c)),
+            "Missing operator around {{{expr}}}"
+        );
         out.push_str(head);
         out += &format!("{:E}", eval(expr, params, 0)?);
         s = r;
@@ -77,27 +88,38 @@ fn substitute(line: &str, params: &Params) -> Result<String> {
     Ok(out)
 }
 
-fn assign(args: &[&str], p: &mut Params, allowed: Option<&Params>) -> Result<()> {
-    for a in args {
-        if *a == "PARAMS:" {
-            continue;
-        }
+fn assignments(args: &[&str]) -> Result<Vec<(String, String)>> {
+    ensure!(args != ["PARAMS:"], "Expected parameter assignment");
+    let mut seen = BTreeSet::new();
+    let mut pairs = vec![];
+    for a in args.strip_prefix(&["PARAMS:"]).unwrap_or(args) {
         let (k, v) = a.split_once('=').context("Expected name=value")?;
-        ident(k)?;
         ensure!(
-            k.starts_with(|c: char| c.is_ascii_alphabetic())
-                && allowed.is_none_or(|a| a.contains_key(k)),
+            k.len() <= 96
+                && k.starts_with(|c: char| c.is_ascii_alphabetic())
+                && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
             "Invalid parameter {k}"
         );
-        let val = eval(&substitute(v, p)?, p, 0)?;
-        p.insert(k.into(), val);
+        ensure!(seen.insert(k), "Duplicate parameter {k}");
+        pairs.push((k.into(), v.into()));
+    }
+    Ok(pairs)
+}
+
+fn assign(args: &[&str], p: &mut Params) -> Result<()> {
+    ensure!(!args.is_empty(), "Expected parameter assignment");
+    for (k, v) in assignments(args)? {
+        ensure!(!p.contains_key(&k), "Duplicate parameter {k}");
+        let val = eval(&substitute(&v, p)?, p, 0)?;
+        p.insert(k, val);
     }
     Ok(())
 }
 
 struct Sub {
     pins: Vec<String>,
-    defaults: Params,
+    globals: Params,
+    defaults: Vec<(String, String)>,
     body: Vec<String>,
 }
 #[derive(Default)]
@@ -140,8 +162,21 @@ impl Library {
             "Wrong terminal count for {name}"
         );
         let prefix = format!("__CF{}_", self.count);
-        let mut params = sub.defaults.clone();
-        assign(overrides, &mut params, Some(&sub.defaults))?;
+        // Keep formal expressions ordered. An override must be visible to
+        // subsequent defaults, and globals are never override targets.
+        let mut supplied = assignments(overrides)?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut params = sub.globals.clone();
+        for (key, default) in &sub.defaults {
+            let expr = supplied.remove(key).unwrap_or_else(|| default.clone());
+            let value = eval(&substitute(&expr, &params)?, &params, 0)
+                .with_context(|| format!("{name} parameter {key}"))?;
+            params.insert(key.clone(), value);
+        }
+        if let Some(key) = supplied.keys().next() {
+            bail!("Unknown parameter {key} for {name}")
+        }
         let mapped: BTreeMap<_, _> = sub.pins.iter().cloned().zip(pins.iter().cloned()).collect();
         let map = |s: &str| {
             if s == "0" || depth == 0 {
@@ -160,13 +195,13 @@ impl Library {
             .collect::<BTreeSet<_>>();
         let mut ids = BTreeSet::new();
         for line in &body {
+            if let Some(rest) = line.strip_prefix(".PARAM ") {
+                assign(&rest.split_whitespace().collect::<Vec<_>>(), &mut params)?;
+                continue;
+            }
             let line = substitute(line, &params)?;
             let mut args = line.split_whitespace().collect::<Vec<_>>();
             let id = args.remove(0);
-            if id == ".PARAM" {
-                assign(&args, &mut params, None)?;
-                continue;
-            }
             if id == ".MODEL" {
                 let key = args.first().context("Missing model name")?;
                 self.push(format!(".MODEL {prefix}{key} {}", args[1..].join(" ")))?;
@@ -182,7 +217,8 @@ impl Library {
                     .unwrap_or(args.len());
                 ensure!(end >= 3, "Malformed subcircuit call {id}");
                 let nodes = args[..end - 1].iter().map(|s| map(s)).collect::<Vec<_>>();
-                self.instance(args[end - 1], &nodes, &args[end..], depth + 1)?;
+                self.instance(args[end - 1], &nodes, &args[end..], depth + 1)
+                    .with_context(|| format!("{name} instance {id}"))?;
                 continue;
             }
             let n = match kind {
@@ -221,6 +257,10 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
     let mut active: Option<String> = None;
     for line in lines {
         let upper = line.to_ascii_uppercase();
+        ensure!(
+            !upper.contains("__CF"),
+            "Reserved internal SPICE identifier"
+        );
         let args = upper.split_whitespace().collect::<Vec<_>>();
         let cmd = args[0];
         if let Some(name) = &active {
@@ -240,10 +280,10 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
                 .position(|v| v.contains('=') || *v == "PARAMS:")
                 .unwrap_or(args.len());
             ensure!((4..=34).contains(&end), "Expected 2–32 terminals");
-            let mut defaults = global.clone();
-            assign(&args[end..], &mut defaults, None)?;
+            let defaults = assignments(&args[end..])?;
             let sub = Sub {
                 pins: args[2..end].iter().map(|s| s.to_string()).collect(),
+                globals: global.clone(),
                 defaults,
                 body: vec![],
             };
@@ -253,7 +293,7 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
             );
             active = Some(args[1].into());
         } else if cmd == ".PARAM" {
-            assign(&args[1..], &mut global, None)?
+            assign(&args[1..], &mut global)?
         } else {
             lib.push(substitute(&upper, &global)?)?
         }
@@ -270,72 +310,150 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
 
 // Preserve only numeric literals, allowlisted functions, arithmetic and remapped voltage probes.
 pub(super) fn behavior(s: &str, nodes: &mut Vec<String>) -> Result<String> {
-    let mut s = s
-        .strip_prefix("V=")
-        .or_else(|| s.strip_prefix("I="))
-        .context("Expected B source V= or I=")?;
+    let (kind, rest) = s.split_once('=').context("Expected B source V= or I=")?;
+    let kind = kind.trim();
+    ensure!(matches!(kind, "V" | "I"), "Expected B source V= or I=");
     ensure!(
-        s.is_ascii() && s.len() <= 1024 && !s.is_empty(),
+        rest.is_ascii() && rest.len() <= 1024,
         "Invalid behavioral expression"
     );
-    let mut out = String::new();
-    let mut depth = 0;
-    while !s.is_empty() {
-        if let Some(rest) = s.strip_prefix("V(") {
+    let mut parser = Behavior {
+        rest,
+        out: format!("{kind}="),
+        nodes,
+    };
+    parser.expression(0, 0)?;
+    ensure!(
+        parser.rest.is_empty(),
+        "Unexpected behavioral expression suffix {}",
+        parser.rest
+    );
+    Ok(parser.out)
+}
+
+struct Behavior<'a, 'b> {
+    rest: &'a str,
+    out: String,
+    nodes: &'b mut Vec<String>,
+}
+
+impl Behavior<'_, '_> {
+    fn take(&mut self, token: &str) -> bool {
+        if let Some(rest) = self.rest.strip_prefix(token) {
+            self.out.push_str(token);
+            self.rest = rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    // Return the constant value when independent of node voltages, so
+    // invalid arithmetic can be rejected before submitting the deck.
+    fn expression(&mut self, min: u8, depth: usize) -> Result<Option<f64>> {
+        ensure!(depth <= 24, "Invalid expression depth");
+        self.rest = self.rest.trim_start();
+        let mut lhs = self.atom(depth)?;
+        self.rest = self.rest.trim_start();
+        while let Some(op) = self.rest.chars().next() {
+            let rank = match op {
+                '+' | '-' => 1,
+                '*' | '/' => 2,
+                _ => break,
+            };
+            if rank < min {
+                break;
+            }
+            self.out.push(op);
+            self.rest = &self.rest[1..];
+            let rhs = self.expression(rank + 1, depth + 1)?;
+            ensure!(op != '/' || rhs != Some(0.), "Division by zero");
+            lhs = lhs.zip(rhs).map(|(a, b)| match op {
+                '+' => a + b,
+                '-' => a - b,
+                '*' => a * b,
+                _ => a / b,
+            });
+            ensure!(
+                lhs.is_none_or(f64::is_finite),
+                "Non-finite behavioral expression"
+            );
+        }
+        Ok(lhs)
+    }
+
+    fn atom(&mut self, depth: usize) -> Result<Option<f64>> {
+        if self.take("-") {
+            return Ok(self.expression(3, depth + 1)?.map(|x| -x));
+        }
+        if self.take("(") {
+            let val = self.expression(0, depth + 1)?;
+            ensure!(self.take(")"), "Expected closing parenthesis");
+            return Ok(val);
+        }
+        if let Some(rest) = self
+            .rest
+            .strip_prefix('V')
+            .and_then(|s| s.trim_start().strip_prefix('('))
+        {
             let (args, tail) = rest.split_once(')').context("Expected voltage terminals")?;
             ensure!(
                 (1..=2).contains(&args.split(',').count()),
                 "Expected V(p) or V(p,n)"
             );
-            out += "v(";
-            for (i, node) in args.split(',').enumerate() {
+            self.out.push_str("v(");
+            for (i, node) in args.split(',').map(str::trim).enumerate() {
                 ident(node)?;
                 if i > 0 {
-                    out += ","
+                    self.out.push(',')
                 }
-                out += &format!("@{}@", nodes.len());
-                nodes.push(node.into());
+                self.out += &format!("@{}@", self.nodes.len());
+                self.nodes.push(node.into());
             }
-            out += ")";
-            s = tail;
-        } else if s.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            let (func, rest) = s.split_once('(').context("Invalid function")?;
-            ensure!(
-                matches!(
-                    func,
-                    "TANH" | "ABS" | "MIN" | "MAX" | "SQRT" | "EXP" | "SIN" | "COS"
-                ),
-                "Unsupported function {func}"
-            );
-            out += func;
-            out += "(";
-            depth += 1;
-            s = rest;
-        } else if s.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
-            let n = s
-                .bytes()
-                .enumerate()
-                .take_while(|&(i, c)| {
-                    c.is_ascii_alphanumeric()
-                        || c == b'.'
-                        || matches!(c, b'+' | b'-') && i > 0 && s.as_bytes()[i - 1] == b'E'
-                })
-                .count();
-            out += &format!("{:e}", numeric(&s[..n])?);
-            s = &s[n..];
-        } else {
-            let ch = s.as_bytes()[0] as char;
-            match ch {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                '+' | '-' | '*' | '/' | ',' => {}
-                _ => bail!("Unsupported behavioral operator"),
-            }
-            out.push(ch);
-            s = &s[1..];
+            self.out.push(')');
+            self.rest = tail;
+            return Ok(None);
         }
-        ensure!((0..=24).contains(&depth), "Invalid expression depth");
+        let s = self.rest;
+        if s.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let (func, rest) = s.split_once('(').context("Expected function")?;
+            let func = func.trim_end();
+            self.out += func;
+            self.out.push('(');
+            self.rest = rest;
+            let x = self.expression(0, depth + 1)?;
+            let y = match func {
+                "MIN" | "MAX" => {
+                    ensure!(self.take(","), "Expected two arguments for {func}");
+                    let b = self.expression(0, depth + 1)?;
+                    x.zip(b)
+                        .map(|(a, b)| if func == "MIN" { a.min(b) } else { a.max(b) })
+                }
+                "TANH" => x.map(f64::tanh),
+                "ABS" => x.map(f64::abs),
+                "SQRT" => x.map(f64::sqrt),
+                "EXP" => x.map(f64::exp),
+                "SIN" => x.map(f64::sin),
+                "COS" => x.map(f64::cos),
+                _ => bail!("Unsupported function {func}"),
+            };
+            ensure!(self.take(")"), "Invalid arguments for {func}");
+            ensure!(y.is_none_or(f64::is_finite), "Invalid constant for {func}");
+            return Ok(y);
+        }
+        let n = s
+            .bytes()
+            .enumerate()
+            .take_while(|&(i, c)| {
+                c.is_ascii_alphanumeric()
+                    || c == b'.'
+                    || matches!(c, b'+' | b'-') && i > 0 && s.as_bytes()[i - 1] == b'E'
+            })
+            .count();
+        ensure!(n > 0, "Expected behavioral operand");
+        let x = numeric(&s[..n])?;
+        self.out += &format!("{x:e}");
+        self.rest = &s[n..];
+        Ok(Some(x))
     }
-    ensure!(depth == 0, "Unbalanced expression");
-    Ok(out)
 }

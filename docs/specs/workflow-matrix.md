@@ -2169,3 +2169,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-t01-assets.md). ZIP/folder association, saved source integrity, unconnected placement, signed DC reference, offline reuse, fit and partial assignment controls.
 - Interaction. [Reference and scope](retro-t01-assets.md). X11 Components import, preview save, placement, Properties → Edit Model, From part, file chooser and From file, manual A/K correction, verification and F9. Untested alternative entries and other platforms remain unverified.
+
+### T02 · SIM-001–004 repeated analog drivers · 2026-12-22
+
+- Design result. [Linux measurements](../verification/retro-t02-drivers.md). Separate and shared terminal currents, relay response, complex differential voltage, model parameter scope, malformed expressions and floating-domain recovery checked on synthetic copies.
+- Interaction. [Public controls and differences](retro-t02-drivers.md). X11 Simulation Dashboard → Models, channel addition and removal, invalid edit recovery, save and reopen, Sources & probes, Run, F9 and cursor. Ordered differential selectors and independent channel assignments. Graphical differential placement, alternate paths and other platforms unverified.

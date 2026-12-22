@@ -7,7 +7,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 | ID | Original tasks, controls and source | Stage |
 | --- | --- | --- |
 | T01 | 4715a7b. Acquire, review, assign and retain SPICE assets. Diode fit and operating-point reference. DC-133. | Accepted locally |
-| T02 | 9c7e721. Generic and hierarchical analog devices, repeated drivers, switched loads and instance parameters, terminal semantics. | After T01 |
+| T02 | 9c7e721. Generic and hierarchical analog devices, repeated drivers, switched loads and instance parameters, terminal semantics. | Accepted locally |
 | T03 | cc9bd3b. Parameter and temperature sweeps, tolerance passes, waveform comparison and operating limits. | After T02 |
 | T04 | 5e4d054. Digital stimuli, synchronized buses and mixed-signal behavior. Recheck DC-136 on original bus editor. | After T03 |
 | T05 | 01c90d9, 5b61766. Local Git initiation, project scope, state, compare, restore, branch and tagged manufacturing. | After T04 |
@@ -22,3 +22,7 @@ Compare 60d24fd → eebd17e, 19 commits and 138 changed paths. Work serially fro
 ## T01 · Model acquisition and verification
 
 Baseline a27c39a. [Contract](../specs/retro-t01-assets.md) · SIM-001–003. Design approved at 4f141776. [Evidence](../verification/retro-t01-assets.md). Accepted 9f97397d after independent retest. Continue to T02.
+
+## T02 · Repeated driver and switched load
+
+Baseline a1b1f24. [Contract](../specs/retro-t02-drivers.md) · [Evidence](../verification/retro-t02-drivers.md). Design approved at 2efff1c9. Accepted a4edd8d3 after independent retest. Continue to T03.

@@ -4,6 +4,7 @@ use super::*;
 /// and Save until all fields are valid, including on other dashboard pages.
 #[derive(Default)]
 pub(super) struct Fields {
+    pub(super) models: HashMap<usize, models::Draft>,
     text: HashMap<(usize, &'static str), String>,
     invalid: BTreeSet<(usize, &'static str)>,
 }
@@ -16,7 +17,18 @@ fn display(value: f64) -> String {
 }
 
 impl Fields {
+    pub(super) fn remove_model(&mut self, row: usize) {
+        self.models = std::mem::take(&mut self.models)
+            .into_iter()
+            .filter(|(i, _)| *i != row)
+            .map(|(i, d)| (if i > row { i - 1 } else { i }, d))
+            .collect();
+    }
+
     pub(super) fn error(&self) -> Option<String> {
+        if let Some(error) = self.models.values().find_map(|d| d.error.clone()) {
+            return Some(error);
+        }
         self.invalid.first().map(|(i, k)| {
             if *i == 0 {
                 format!("Invalid {k} · check the analysis fields")

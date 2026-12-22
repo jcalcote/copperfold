@@ -318,6 +318,12 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
         match cmd {
             ".MODEL" => {
                 let raw = upper[cmd.len()..].trim();
+                ensure!(
+                    !raw.split_whitespace()
+                        .nth(1)
+                        .is_some_and(|kind| kind.starts_with("AKO:")),
+                    "Unsupported AKO model inheritance"
+                );
                 if raw.contains(['(', ')']) {
                     ensure!(
                         raw.ends_with(')')
@@ -427,9 +433,9 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                     .map(|v| v.to_string())
                     .collect::<Vec<_>>();
                 let value = if kind == 'B' {
-                    let expr = args[count..].join("");
-                    let parsed = expand::behavior(&expr, &mut nodes)?;
-                    format!("{}{}", &expr[..2], parsed)
+                    let expr = args[count..].join(" ");
+                    expand::behavior(&expr, &mut nodes)
+                        .with_context(|| format!("{} behavioral source {cmd}", d.name))?
                 } else if matches!(kind, 'D' | 'J' | 'Q' | 'M' | 'S' | 'W') {
                     if kind == 'W' {
                         ident(args[2])?;
@@ -457,7 +463,32 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
     }
     ensure!(current.is_none(), "Missing .ENDS");
     for d in &mut subs {
+        // Sense terminals and behavioral voltage reads do not create
+        // electrical nodes. Collect connections first for forward references.
+        let mut connected: BTreeSet<&str> = d.terminals.iter().map(String::as_str).collect();
+        connected.insert("0");
         for device in &d.devices {
+            for (i, node) in device.nodes.iter().enumerate() {
+                match device.kind {
+                    'B' | 'S' | 'E' | 'G' | 'W' if i >= 2 => continue,
+                    'M' | 'J' if i == 1 => continue,
+                    _ => {
+                        connected.insert(node);
+                    }
+                }
+            }
+        }
+        for device in &d.devices {
+            if matches!(device.kind, 'B' | 'S' | 'E' | 'G') {
+                for node in &device.nodes[2..] {
+                    ensure!(
+                        connected.contains(node.as_str()),
+                        "{} · {} senses undefined node {node}",
+                        d.name,
+                        device.id
+                    );
+                }
+            }
             if matches!(device.kind, 'D' | 'J' | 'Q' | 'M' | 'S' | 'W') {
                 if device.kind == 'W' {
                     ensure!(

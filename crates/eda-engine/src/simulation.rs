@@ -758,6 +758,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
                 "Invalid waveform period or amplitude"
             );
             if src.sine {
+                ensure!(
+                    (src.dc.abs() + src.high.abs()).is_finite(),
+                    "Sine exceeds finite range"
+                );
                 text += &format!(" SIN({:e} {:e} {:e})", src.dc, src.high, t.recip());
             } else {
                 ensure!(

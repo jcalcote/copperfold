@@ -536,7 +536,12 @@ impl Dashboard {
                             );
                             self.setup.parts.push(b);
                         } else {
-                            self.setup.parts.retain(|b| &b.reference != name);
+                            for i in (0..self.setup.parts.len()).rev() {
+                                if &self.setup.parts[i].reference == name {
+                                    self.fields.remove_model(i);
+                                    self.setup.parts.remove(i);
+                                }
+                            }
                         }
                     }
                 }
@@ -561,7 +566,7 @@ impl Dashboard {
                         remove = Some(i);
                     }
                     ui.strong(&b.reference);
-                    if matches!(b.model, Model::Spice(_)) && ui.small_button("+ Channel").on_hover_text("Copy this model and remap its signal pins. Shared pins measure total current.").clicked(){
+                    if matches!(b.model, Model::Spice(_)) && ui.add_enabled(self.fields.models.get(&i).is_none_or(|d|d.error.is_none()),egui::Button::new("+ Channel").small()).on_hover_text("Copy this model and remap its signal pins. Shared pins measure total current.").clicked(){
                         let mut next=b.clone();
                         if let Model::Spice(m)=&mut next.model{m.reviewed=false}
                         duplicate=Some(next);
@@ -604,7 +609,7 @@ impl Dashboard {
                         .get(&b.reference)
                         .map_or(&[][..], AsRef::as_ref);
                     let files = self.file_models.entry(b.reference.clone()).or_default();
-                    models::editor(ui, b, part, assets, files, &mut self.message);
+                    models::editor(ui, b, part, assets, files, &mut self.message,self.fields.models.entry(i).or_default());
                 }
                 if let Model::Diode(f) = &mut b.model {
                     fit_ui(ui, f);
@@ -621,6 +626,7 @@ impl Dashboard {
             });
         }
         if let Some(i) = remove {
+            self.fields.remove_model(i);
             self.setup.parts.remove(i);
         }
         if let Some(b) = duplicate {
@@ -708,31 +714,22 @@ impl Dashboard {
                         ui.label(if s.current { "A" } else { "V" });
                         self.fields.number(ui, i + 1, "DC", &mut s.dc);
                         self.fields.number(ui, i + 1, "AC magnitude", &mut s.ac);
-                        let mode = if s.pulse {
-                            1
-                        } else if s.sine {
-                            2
-                        } else if !s.pattern.is_empty() {
-                            3
-                        } else {
-                            0
-                        };
                         for (k, name) in ["DC", "Pulse / clock", "Sine", "Digital pattern"]
                             .iter()
                             .enumerate()
                         {
-                            if ui.selectable_label(k == mode, *name).clicked() && mode != k {
-                                s.pulse = k == 1;
-                                s.sine = k == 2;
-                                s.pattern = if k == 3 { "0101".into() } else { String::new() };
+                            if ui.selectable_label(k == sources::mode(s), *name).clicked() {
+                                sources::set_mode(s, k);
                             }
                         }
-                        if mode != 0 {
+                        // Render the new mode immediately. A stale pattern editor
+                        // would turn the cleared bits back into an incomplete drive.
+                        if sources::mode(s) != 0 {
                             self.fields.number(ui, i + 1, "High / peak", &mut s.high);
                             self.fields
                                 .number(ui, i + 1, "Period / bit (s)", &mut s.period);
                         }
-                        if mode == 3 {
+                        if sources::mode(s) == 3 {
                             ui.label("Bits · hold last");
                             ui.text_edit_singleline(&mut s.pattern);
                             if s.pattern.is_empty() {

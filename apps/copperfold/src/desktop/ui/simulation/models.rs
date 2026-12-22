@@ -75,6 +75,62 @@ pub(super) fn suggested(name: &str, part: &Part, assets: &[SpiceAsset]) -> Bindi
     b
 }
 
+#[derive(Default)]
+pub(super) struct Draft {
+    text: Vec<String>,
+    pub(super) error: Option<String>,
+}
+
+fn parameters(t: &sim::generic::Template, asset: &SpiceAsset) -> Option<Vec<f64>> {
+    if asset.source != format!("Generic {}.lib", t.name) {
+        return None;
+    }
+    let values = asset
+        .contents
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix(".param ")?
+                .split_once('=')?
+                .1
+                .parse::<f64>()
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    (t.asset(&values).ok()? == *asset).then_some(values)
+}
+
+fn unit(key: &str) -> &'static str {
+    match key {
+        "Ohms" | "Rin" | "Ron" | "Roff" | "Contact" | "Rout" => "Ω",
+        "Henry" => "H",
+        "Cap" => "F",
+        "Lag" => "s",
+        "Amps" => "A",
+        "Kp" => "A/V²",
+        "Ratio" | "Gain" => "",
+        "Slope" => "1/V",
+        _ => "V",
+    }
+}
+
+impl Draft {
+    fn apply(&mut self, t: &sim::generic::Template, m: &mut Assignment) {
+        m.reviewed = false;
+        let values = self
+            .text
+            .iter()
+            .map(|v| spice::analysis_number(v))
+            .collect::<anyhow::Result<Vec<_>>>();
+        match values.and_then(|v| t.asset(&v)) {
+            Ok(asset) => {
+                m.asset = asset;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(format!("{} · {e} · check Models", t.name)),
+        }
+    }
+}
+
 pub(super) fn editor(
     ui: &mut egui::Ui,
     b: &mut Binding,
@@ -82,6 +138,7 @@ pub(super) fn editor(
     assets: &[SpiceAsset],
     files: &mut Vec<SpiceAsset>,
     message: &mut String,
+    draft: &mut Draft,
 ) {
     // On reopen the experiment retains the full source, even if the
     // original file or supplier link no longer exists.
@@ -101,7 +158,7 @@ pub(super) fn editor(
         ui.menu_button("Generic model…", |ui| {
             for t in sim::generic::LIBRARY {
                 if ui.button(t.name).on_hover_text(t.note).clicked() {
-                    if matches!(&b.model, Model::Spice(m) if m.asset.source==format!("Generic {}.lib",t.name)) {
+                    if matches!(&b.model, Model::Spice(m) if parameters(t,&m.asset).is_some()) {
                         ui.close();
                         continue;
                     }
@@ -111,15 +168,16 @@ pub(super) fn editor(
                         .and_then(|asset| Assignment::suggest(asset, part))
                     {
                         Ok(mut m) => {
-                            if let Model::Spice(old)=&b.model
-                                && let Ok(a)=spice::definition(&old.asset)
-                                && let Ok(b)=spice::definition(&m.asset)
-                                && a.terminals==b.terminals
+                            if let Model::Spice(old) = &b.model
+                                && let Ok(a) = spice::definition(&old.asset)
+                                && let Ok(b) = spice::definition(&m.asset)
+                                && a.terminals == b.terminals
                                 && b.valid_mapping(&old.pins)
                             {
                                 m.pins.clone_from(&old.pins);
                             }
-                            b.model=Model::Spice(Box::new(m));
+                            *draft = Draft::default();
+                            b.model = Model::Spice(Box::new(m));
                         }
                         Err(e) => *message = e.to_string(),
                     }
@@ -137,14 +195,17 @@ pub(super) fn editor(
                     *files = models;
                     if let [asset] = files.as_slice() {
                         match Assignment::suggest(asset.clone(), part) {
-                            Ok(m) => b.model = Model::Spice(Box::new(m)),
+                            Ok(m) => {
+                                *draft = Draft::default();
+                                b.model = Model::Spice(Box::new(m));
+                            }
                             Err(e) => *message = format!("{e:#}"),
                         }
                     } else {
                         *message = "Choose a definition from the file".into()
                     }
                 }
-                Err(e) => *message = format!("Cannot import {} · {e:#}",path.display()),
+                Err(e) => *message = format!("Cannot import {} · {e:#}", path.display()),
             }
         }
         for (label, choices) in [("From part", assets), ("From file", files.as_slice())] {
@@ -158,7 +219,10 @@ pub(super) fn editor(
                         .clicked()
                     {
                         match Assignment::suggest(m.clone(), part) {
-                            Ok(a) => b.model = Model::Spice(Box::new(a)),
+                            Ok(a) => {
+                                *draft = Draft::default();
+                                b.model = Model::Spice(Box::new(a));
+                            }
                             Err(e) => *message = format!("{e:#}"),
                         }
                         ui.close();
@@ -168,39 +232,36 @@ pub(super) fn editor(
         }
     });
     let Model::Spice(m) = &mut b.model else {
+        *draft = Draft::default();
         return;
     };
-    if let Some(t) = sim::generic::LIBRARY
+    if let Some((t, values)) = sim::generic::LIBRARY
         .iter()
-        .find(|t| m.asset.source == format!("Generic {}.lib", t.name))
+        .find_map(|t| Some((t, parameters(t, &m.asset)?)))
     {
-        let mut values = m
-            .asset
-            .contents
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix(".param ")?
-                    .split_once('=')?
-                    .1
-                    .parse::<f64>()
-                    .ok()
-            })
-            .collect::<Vec<_>>();
-        if t.asset(&values).is_ok_and(|a| a == m.asset) {
-            ui.weak(t.note);
-            ui.horizontal_wrapped(|ui| {
-                let before = values.clone();
-                for ((name, _), v) in t.defaults.iter().zip(&mut values) {
-                    number(ui, name, v);
-                }
-                if values != before {
-                    m.reviewed = false;
-                    match t.asset(&values) {
-                        Ok(asset) => m.asset = asset,
-                        Err(e) => *message = e.to_string(),
-                    }
-                }
-            });
+        if draft.text.is_empty() {
+            draft.text = values.iter().map(|x| x.to_string()).collect();
+        }
+        ui.weak(t.note);
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for ((key, _), text) in t.defaults.iter().zip(&mut draft.text) {
+                ui.label(format!("{key} {}", unit(key)));
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(text)
+                            .id_salt(key)
+                            .desired_width(84.),
+                    )
+                    .changed();
+            }
+        });
+        if changed {
+            draft.apply(t, m);
+        }
+        if let Some(error) = &draft.error {
+            ui.colored_label(Color32::YELLOW, error);
+            return;
         }
     }
     let def = match spice::definition(&m.asset) {
@@ -269,4 +330,51 @@ pub(super) fn editor(
         );
     }
     ui.weak("Save setup as… retains this model and mapping with the experiment.");
+}
+
+#[test]
+fn generic_model_identity_and_recovery() {
+    let template = |name| {
+        sim::generic::LIBRARY
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap()
+    };
+    let imported = spice::discover(
+        "Generic Load.lib",
+        ".subckt LOAD PLUS MINUS\nR1 PLUS MINUS 50\n.ends",
+    )
+    .unwrap()
+    .remove(0);
+    assert!(parameters(template("Load"), &imported).is_none());
+
+    let t = template("Relay NO");
+    let values = t.defaults.iter().map(|p| p.1).collect::<Vec<_>>();
+    let mut m = Assignment {
+        asset: t.asset(&values).unwrap(),
+        pins: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+        reviewed: true,
+    };
+    let sibling = m.clone();
+    let mut draft = Draft {
+        text: values.iter().map(f64::to_string).collect(),
+        error: None,
+    };
+    for input in ["0.8", "0.5", "", "1e"] {
+        draft.text[2] = input.into();
+        draft.apply(t, &mut m);
+        assert!(draft.error.is_some() && !m.reviewed);
+        assert_eq!(m.asset, sibling.asset);
+    }
+    let mut fields = fields::Fields::default();
+    fields.models.insert(1, draft);
+    fields.remove_model(0);
+    assert!(fields.error().is_some());
+    let draft = fields.models.get_mut(&0).unwrap();
+    draft.text[2] = "3".into();
+    draft.apply(t, &mut m);
+    assert!(fields.error().is_none() && !m.reviewed && sibling.reviewed);
+    assert_eq!(parameters(t, &m.asset).unwrap()[2], 3.);
+    assert_ne!(m.asset.sha256, sibling.asset.sha256);
+    assert_eq!(m.pins, sibling.pins);
 }
