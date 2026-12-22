@@ -65,7 +65,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
             .manifest
             .require(&[eda_model::DocumentKind::Schematic])
             .map_err(anyhow::Error::msg)?;
-        let parts = simulation::catalog(&state);
+        let (parts, targets) = simulation::schematic_targets(&state);
         if action == "sim-parts" {
             println!("{}", serde_json::to_string_pretty(&parts)?);
         } else {
@@ -74,7 +74,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 [file] => file.into(),
                 _ => bail!("Expected one .edasim setup"),
             };
-            let deck = simulation::prepare(&parts, &simulation::load(&setup)?)?;
+            let deck = targets.prepare(&parts, &simulation::load(&setup)?)?;
             if action == "simulate" {
                 println!("{}", serde_json::to_string(&deck.run()?)?);
             } else {

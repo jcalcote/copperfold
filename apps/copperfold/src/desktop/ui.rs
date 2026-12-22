@@ -4602,7 +4602,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(view) = channel {
-                    response.context_menu(|ui| self.clear_validated(ui));
+                    if !self.simulation.is_placing() {
+                        response.context_menu(|ui| self.clear_validated(ui));
+                    }
                     state.schematic = view;
                 }
                 if response.clicked()
@@ -4612,6 +4614,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     return;
                 }
                 let hits = self.paint_sheet(&ui.painter_at(rect), &state, &view, &self.selection);
+                if self.simulation_markers(&ui.painter_at(rect), &response, &view, &state) {
+                    return;
+                }
                 if let Some(pos) = response.hover_pos() {
                     if self.tool == Tool::Probe && response.clicked() {
                         self.probe_at(&state, &view, pos, ui.input(|i| i.modifiers.ctrl));
@@ -4639,7 +4644,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.refresh_selection();
                     }
                 }
-                self.simulation_markers(&ui.painter_at(rect), &response, &view, &state);
+
                 return;
             }
             if self.tool == Tool::Select
@@ -6997,7 +7002,11 @@ impl DesktopApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.simulation.cancel_probe();
+            if self.simulation.is_placing() {
+                self.simulation.cancel_probe();
+                self.status = "Probe placement canceled".into();
+                return;
+            }
             if self.selection.rectangle.take().is_some() {
                 self.status = "Area selection canceled".into();
             }
@@ -7701,7 +7710,7 @@ impl eframe::App for DesktopApp {
         self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());
         self.hierarchy_dialog(ui.ctx());
-        if self.tab.is_schematic() && self.simulation_key(ui) {
+        if (self.tab.is_schematic() || self.simulation.open) && self.simulation_key(ui) {
             self.reveal(PanelTab::Simulation);
             self.simulation.open = true;
             self.simulation.run = true;

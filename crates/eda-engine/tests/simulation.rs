@@ -796,3 +796,139 @@ fn ideal_drive_cycle_fails_verification_even_when_voltages_sum_to_zero() {
     s.sources[2].current = true;
     assert!(prepare(&c, &s).is_ok());
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn probe_divider_polarity_and_disabled_auxiliary_voltage() {
+    let (mut c, mut s) = rc();
+    c.get_mut("R1").unwrap().value = "3k".into();
+    c.get_mut("C1").unwrap().value = "1k".into();
+    s.parts
+        .iter_mut()
+        .find(|b| b.reference == "C1")
+        .unwrap()
+        .model = Model::Resistor;
+    s.sources[0].dc = 4.;
+    let read = |plot: &Plot, label: &str| {
+        plot.traces
+            .iter()
+            .find(|t| t.label == label)
+            .unwrap()
+            .values[0]
+    };
+    let baseline = prepare(&c, &s).unwrap().run().unwrap();
+    for (reference, pin) in [("R1", "1"), ("R1", "2"), ("C1", "2")] {
+        s.currents.push(PinProbe {
+            reference: reference.into(),
+            pin: pin.into(),
+        });
+    }
+    let p = prepare(&c, &s).unwrap().run().unwrap();
+    assert!((read(&p, "OUT [V]") - read(&baseline, "OUT [V]")).abs() < 1e-12);
+    for (label, expected) in [
+        ("OUT [V]", 1.),
+        ("I(R1-1) [A]", 0.001),
+        ("I(R1-2) [A]", -0.001),
+        ("P(R1-1) [W]", 0.004),
+        ("P(R1-2) [W]", -0.001),
+        ("I(C1-2) [A]", -0.001),
+        ("P(C1-2) [W]", 0.),
+    ] {
+        assert!((read(&p, label) - expected).abs() < 1e-12, "{label}");
+    }
+    s.disabled_probes
+        .extend(["OUT [V]".into(), "I(R1-1) [A]".into()]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.edasim");
+    save(&file, &s).unwrap();
+    let reopened = load(&file).unwrap();
+    assert_eq!(s, reopened);
+    let p = prepare(&c, &reopened).unwrap().run().unwrap();
+    assert!(
+        p.traces
+            .iter()
+            .all(|t| !s.disabled_probes.contains(&t.label) && t.label != "P(R1-1) [W]")
+    );
+    assert!((read(&p, "P(R1-2) [W]") + 0.001).abs() < 1e-12);
+}
+
+#[test]
+fn probe_sensor_limit_counts_shared_auxiliary_nodes_once() {
+    let (mut c, mut s) = rc();
+    for n in 0..30 {
+        let reference = format!("R{}", n + 2);
+        c.insert(reference.clone(), c["R1"].clone());
+        s.parts
+            .push(Binding::suggest(&reference, &c[&reference]).unwrap());
+        s.currents.push(PinProbe {
+            reference,
+            pin: "2".into(),
+        });
+    }
+    // 30 sensors + one shared OUT voltage + one supply branch.
+    let deck = prepare(&c, &s).unwrap();
+    assert_eq!(
+        deck.text.lines().filter(|l| l.starts_with("Vs")).count(),
+        30
+    );
+    s.currents.push(PinProbe {
+        reference: "R1".into(),
+        pin: "2".into(),
+    });
+    assert!(prepare(&c, &s).unwrap_err().to_string().contains("1–32"));
+}
+
+#[test]
+fn duplicate_designators_cannot_redirect_a_pin_sensor() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut state =
+        eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+            .unwrap();
+    let mut setup = load(&root.join("simulation/power-io-bypass.edasim")).unwrap();
+    let mut anchor = None;
+    for c in &mut state.schematic.components {
+        if c.designator == "C2" {
+            anchor = Some(c.id);
+        }
+        if matches!(c.designator.as_str(), "C1" | "C2") {
+            c.designator = "C?".into();
+        }
+    }
+    let anchor = anchor.unwrap();
+    setup.parts[1].reference = "C?".into();
+    let pin = PinProbe {
+        reference: "C?".into(),
+        pin: "1".into(),
+    };
+    setup.current_anchors.insert(pin.label(), anchor);
+    setup.currents.push(pin.clone());
+    let (parts, targets) = schematic_targets(&state);
+    assert!(!parts.contains_key("C?"));
+    assert!(!targets.current_at(&setup, &pin, anchor));
+    assert!(
+        targets
+            .prepare(&parts, &setup)
+            .unwrap_err()
+            .to_string()
+            .contains("Ambiguous designator")
+    );
+    assert!(prepare(&parts, &setup).is_err());
+    // A second unit from the same physical package is not a duplicate.
+    let mut unit = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == anchor)
+        .unwrap()
+        .clone();
+    state
+        .schematic
+        .components
+        .retain(|c| c.id == anchor || c.designator != "C?");
+    unit.package_id = Some(anchor);
+    unit.id = eda_model::Id::new_v4();
+    state.schematic.components.push(unit);
+    let (parts, targets) = schematic_targets(&state);
+    assert_eq!(parts["C?"].pins["1"], "+5V");
+    assert!(targets.current_at(&setup, &pin, anchor));
+}

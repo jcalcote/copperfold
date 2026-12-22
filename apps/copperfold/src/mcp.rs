@@ -1310,7 +1310,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     return Ok(CallToolResult::structured(json!({"reference":reference,"models":models})));
                 }
                 let setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
-                let result=eda_engine::simulation::prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
+                let result=targets.prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
                 return Ok(CallToolResult::structured(json!(result)));
             }
             "eda.project_git_status" | "eda.project_git_compare" => {

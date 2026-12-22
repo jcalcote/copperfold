@@ -14,6 +14,7 @@ impl Dashboard {
     }
 
     fn place(&mut self, tool: ProbeTool, site: &Site) -> Result<String, &'static str> {
+        let old = self.setup.clone();
         let label = match tool {
             ProbeTool::Voltage => {
                 if site.net == self.setup.ground {
@@ -28,9 +29,19 @@ impl Dashboard {
                 }) {
                     return Err("Outside simulation scope · select the connected model in Models");
                 }
+                if self
+                    .setup
+                    .differential
+                    .iter()
+                    .any(|[a, b]| format!("{a} − {b}") == site.net)
+                {
+                    return Err("Ambiguous voltage label · check differential probes");
+                }
                 if !self.setup.probes.contains(&site.net) {
+                    if self.setup.probes.len() >= 32 {
+                        return Err("Maximum 32 voltage probes");
+                    }
                     self.setup.probes.push(site.net.clone());
-                    self.invalidate();
                 }
                 self.setup
                     .voltage_anchors
@@ -39,6 +50,14 @@ impl Dashboard {
             }
             ProbeTool::Current => {
                 let pin = site.pin.as_ref().ok_or("Choose a pin endpoint")?;
+                if self
+                    .parts
+                    .get(&pin.reference)
+                    .and_then(|p| p.pins.get(&pin.pin))
+                    != Some(&site.net)
+                {
+                    return Err("Missing or ambiguous physical pin · check component designators");
+                }
                 if !self
                     .setup
                     .parts
@@ -48,12 +67,22 @@ impl Dashboard {
                     return Err("Pin outside simulation scope · check Models and pin assignment");
                 }
                 if !self.setup.currents.contains(pin) {
+                    if self.setup.currents.len() >= 32 {
+                        return Err("Maximum 32 current probes");
+                    }
+                    if self.setup.currents.iter().any(|p| p.label() == pin.label()) {
+                        return Err("Ambiguous current probe label");
+                    }
                     self.setup.currents.push(pin.clone());
-                    self.invalidate();
                 }
+                self.setup.current_anchors.insert(pin.label(), site.id);
                 pin.label()
             }
         };
+        self.setup.disabled_probes.remove(&label);
+        if old != self.setup {
+            self.invalidate();
+        }
         self.placing = None;
         Ok(format!(
             "{label} placed · F9 to run · Save setup as… to retain probes"
@@ -67,6 +96,17 @@ impl Dashboard {
     ) -> Option<(Id, Option<Id>, Point)> {
         use eda_engine::channels;
         let voltage = label.strip_suffix(" [V]");
+        let original = |sheet| {
+            schematic
+                .repeated(sheet)
+                .then(|| {
+                    schematic
+                        .instances(sheet)
+                        .find(|sym| sym.channel.is_none())
+                        .map(|sym| sym.id)
+                })
+                .flatten()
+        };
         let current = self
             .setup
             .currents
@@ -75,6 +115,9 @@ impl Dashboard {
         if let Some(net) = voltage
             && let Some(&(id, at)) = self.setup.voltage_anchors.get(net)
         {
+            if !self.targets.voltage_at(net, id, at) {
+                return None;
+            }
             if let Some((c, channel, _)) = channels::locate(schematic, id) {
                 let point = self
                     .targets
@@ -83,18 +126,18 @@ impl Dashboard {
                     .iter()
                     .find(|(p, _, n)| n == net && *p == at)?
                     .0;
-                return Some((c.id, channel, point));
+                return Some((c.id, channel.or_else(|| original(c.sheet_id)), point));
             }
             if self.targets.wires.get(&id)? != net {
                 return None;
             }
             for wire in &schematic.wires {
                 if wire.id == id {
-                    return Some((id, None, at));
+                    return Some((id, original(wire.sheet_id), at));
                 }
-                for sym in schematic.instances(wire.sheet_id) {
-                    if channels::scoped(sym.id, wire.id) == id {
-                        return Some((wire.id, Some(sym.id), at));
+                for (instance, _) in channels::views(schematic, wire.sheet_id) {
+                    if channels::scoped(instance, wire.id) == id {
+                        return Some((wire.id, Some(instance), at));
                     }
                 }
             }
@@ -109,9 +152,17 @@ impl Dashboard {
                     continue;
                 };
                 if voltage == Some(net)
-                    || current.is_some_and(|p| p.reference == name && p.pin == *number)
+                    || current.is_some_and(|p| {
+                        p.reference == name
+                            && p.pin == *number
+                            && self.targets.current_at(&self.setup, p, id)
+                    })
                 {
-                    return Some((component.id, channel, *at));
+                    return Some((
+                        component.id,
+                        channel.or_else(|| original(component.sheet_id)),
+                        *at,
+                    ));
                 }
             }
         }
@@ -120,7 +171,10 @@ impl Dashboard {
     fn show_trace(&mut self, label: &str) {
         self.open = true;
         self.reveal = true;
-        if let Some(index) = self
+        if self.setup.disabled_probes.contains(label) {
+            self.page = 1;
+            self.message = format!("{label} disabled · enable before running");
+        } else if let Some(index) = self
             .plot
             .as_ref()
             .and_then(|p| p.traces.iter().position(|t| t.label == label))
@@ -136,6 +190,40 @@ impl Dashboard {
             self.message = "Run simulation (F9) to measure this probe".into();
         }
     }
+}
+
+fn tag_rect(bounds: Rect, pos: Pos2, size: Vec2, occupied: &[Rect]) -> Option<Rect> {
+    if size.x > bounds.width() || size.y > bounds.height() {
+        return None;
+    }
+    let x = (pos.x + 13.).clamp(bounds.left(), bounds.right() - size.x);
+    let y = (pos.y - size.y - 11.).clamp(bounds.top(), bounds.bottom() - size.y);
+    let mut columns = vec![x, bounds.left(), bounds.right() - size.x];
+    let mut rows = vec![y, bounds.top(), bounds.bottom() - size.y];
+    for other in occupied {
+        columns.extend([other.left() - size.x - 2., other.right() + 2.]);
+        rows.extend([other.top() - size.y - 2., other.bottom() + 2.]);
+    }
+    for (values, origin) in [(&mut columns, x), (&mut rows, y)] {
+        values.sort_by(|a, b| {
+            (a - origin)
+                .abs()
+                .total_cmp(&(b - origin).abs())
+                .then(a.total_cmp(b))
+        });
+        values.dedup();
+    }
+    // Exhaust each column before moving sideways. A tag that cannot fit
+    // has no painted label and must not participate in picking.
+    for left in columns {
+        for top in &rows {
+            let rect = Rect::from_min_size(Pos2::new(left, *top), size);
+            if bounds.contains_rect(rect) && !occupied.iter().any(|other| other.intersects(rect)) {
+                return Some(rect);
+            }
+        }
+    }
+    None
 }
 
 fn nearest(wire: &eda_model::Wire, view: &View, pos: Pos2) -> Option<Point> {
@@ -163,12 +251,13 @@ impl DesktopApp {
         {
             return false;
         }
-        let physical = |id| {
-            self.documents
-                .hierarchy
-                .compiled
-                .map_or(id, |instance| eda_engine::channels::scoped(instance, id))
-        };
+        let full = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&state.schematic);
+        let scope = eda_engine::channels::drawing_scope(full, self.documents.hierarchy.compiled);
+        let physical = |id| scope.map_or(id, |instance| eda_engine::channels::scoped(instance, id));
         let pins: Vec<_> = state
             .schematic
             .components
@@ -196,41 +285,65 @@ impl DesktopApp {
         for net in &d.setup.probes {
             let anchor = d.setup.voltage_anchors.get(net);
             let at = if let Some((id, pt)) = anchor {
+                if !d.targets.voltage_at(net, *id, *pt) {
+                    continue;
+                }
                 wires
                     .iter()
                     .find(|w| physical(w.id) == *id && d.targets.wires.get(id) == Some(net))
-                    .and_then(|w| nearest(w, view, view.screen(*pt)))
+                    .map(|_| *pt)
                     .or_else(|| {
                         pins.iter()
                             .find(|p| p.id == *id && &p.net == net && p.at == *pt)
                             .map(|p| p.at)
                     })
             } else {
-                pins.iter().find(|p| &p.net == net).map(|p| p.at)
+                // Use the same deterministic pin as dashboard navigation.
+                let target = d.targets.pins.iter().find_map(|(id, sites)| {
+                    sites
+                        .iter()
+                        .find(|(_, _, n)| n == net)
+                        .map(|(at, _, _)| (*id, *at))
+                });
+                pins.iter()
+                    .find(|p| Some((p.id, p.at)) == target)
+                    .map(|p| p.at)
             };
             if let Some(p) = at {
                 markers.push((p, format!("{net} [V]"), Color32::from_rgb(0, 100, 128)))
             }
         }
         for pin in &d.setup.currents {
-            if let Some(p) = pins.iter().find(|p| p.pin.as_ref() == Some(pin)) {
+            if let Some(p) = pins
+                .iter()
+                .find(|p| p.pin.as_ref() == Some(pin) && d.targets.current_at(&d.setup, pin, p.id))
+            {
                 markers.push((p.at, pin.label(), Color32::from_rgb(153, 61, 8)));
-                if d.plot
-                    .as_ref()
-                    .is_some_and(|plot| plot.analysis == Analysis::OperatingPoint)
+                if !d.setup.disabled_probes.contains(&pin.label())
+                    && d.plot
+                        .as_ref()
+                        .is_some_and(|plot| plot.analysis == Analysis::OperatingPoint)
                 {
                     markers.push((p.at, pin.power_label(), Color32::from_rgb(100, 59, 140)));
                 }
             }
         }
         let mut occupied: Vec<Rect> = vec![];
+        let mut tags = vec![];
         for (pt, label, color) in markers {
             let pos = view.screen(pt);
             if !view.rect.contains(pos) {
                 continue;
             }
+            let disabled = d.setup.disabled_probes.contains(&label);
+            let color = if disabled {
+                color.gamma_multiply(0.45)
+            } else {
+                color
+            };
             let mut text = label.clone();
-            if let Some(plot) = d.plot.as_ref().and_then(|root| root.passes().nth(d.pass))
+            if !disabled
+                && let Some(plot) = d.plot.as_ref().and_then(|root| root.passes().nth(d.pass))
                 && plot.analysis == Analysis::OperatingPoint
                 && let Some(t) = plot.traces.iter().find(|t| t.label == label)
             {
@@ -251,17 +364,17 @@ impl DesktopApp {
             let galley =
                 painter.layout_no_wrap(text, egui::FontId::proportional(13.), Color32::WHITE);
             let size = galley.size() + Vec2::new(12., 6.);
-            let x = (pos.x + 13.).min(view.rect.right() - size.x);
-            let mut rect = Rect::from_min_size(
-                Pos2::new(x, (pos.y - size.y - 11.).max(view.rect.top())),
-                size,
-            );
-            while occupied.iter().any(|r| r.intersects(rect)) {
-                rect = rect.translate(Vec2::new(0., size.y + 2.));
-            }
+            let Some(rect) = tag_rect(view.rect, pos, size, &occupied) else {
+                painter.circle_filled(pos, 4., color);
+                continue;
+            };
             occupied.push(rect);
             painter.line_segment([pos, rect.left_center()], Stroke::new(1.5, color));
             painter.circle_filled(pos, 4., color);
+            tags.push((rect, color, galley, label));
+        }
+        // Keep leaders behind every label, including those in other columns.
+        for (rect, color, galley, label) in tags {
             painter.rect_filled(rect, 4., color);
             painter.galley(rect.min + Vec2::new(6., 3.), galley, Color32::WHITE);
             if d.placing.is_none() && response.hover_pos().is_some_and(|p| rect.contains(p)) {
@@ -284,33 +397,53 @@ impl DesktopApp {
             return true;
         };
         painter.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        let pin = pins
+        let mut candidates: Vec<_> = pins
             .into_iter()
             .filter(|p| view.screen(p.at).distance(pos) <= 8.)
-            .min_by(|a, b| {
-                view.screen(a.at)
-                    .distance_sq(pos)
-                    .total_cmp(&view.screen(b.at).distance_sq(pos))
-            });
-        let site = pin.or_else(|| {
-            if tool != ProbeTool::Voltage {
-                return None;
-            }
-            let id = wire_at(state, view, pos)?;
-            let wire = wires.iter().find(|w| w.id == id)?;
-            let id = physical(id);
-            Some(Site {
-                id,
-                at: nearest(wire, view, pos)?,
-                net: d.targets.wires.get(&id)?.clone(),
-                pin: None,
+            .collect();
+        candidates.sort_by(|a, b| {
+            view.screen(a.at)
+                .distance_sq(pos)
+                .total_cmp(&view.screen(b.at).distance_sq(pos))
+        });
+        let mut ambiguous = candidates.first().is_some_and(|first| {
+            candidates.iter().skip(1).any(|p| {
+                (view.screen(p.at).distance(pos) - view.screen(first.at).distance(pos)).abs() < 0.5
+                    && (tool == ProbeTool::Current || p.net != first.net)
             })
         });
+        if candidates.is_empty() && tool == ProbeTool::Voltage {
+            for wire in wires {
+                let Some(at) = nearest(wire, view, pos) else {
+                    continue;
+                };
+                let id = physical(wire.id);
+                let Some(net) = d.targets.wires.get(&id) else {
+                    ambiguous = true;
+                    continue;
+                };
+                candidates.push(Site {
+                    id,
+                    at,
+                    net: net.clone(),
+                    pin: None,
+                });
+            }
+            ambiguous |= candidates
+                .first()
+                .is_some_and(|p| candidates.iter().any(|q| p.net != q.net));
+        }
+        if ambiguous {
+            self.status =
+                "Ambiguous or unsupported probe target · choose a distinct wire or pin".into();
+            return true;
+        }
+        let site = candidates.into_iter().next();
         if let Some(site) = site {
             let at = view.screen(site.at);
             painter.circle_stroke(at, 7., Stroke::new(2., Color32::from_rgb(0, 130, 99)));
-            let name = if tool == ProbeTool::Current {
-                site.pin.as_ref().unwrap().label()
+            let name = if let Some(pin) = &site.pin {
+                format!("{} pin {} · {}", pin.reference, pin.pin, site.net)
             } else {
                 format!("{} [V]", site.net)
             };
@@ -334,6 +467,33 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bottom_edge_probe_tags_are_visible_and_independent() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 130.));
+        let mut occupied = vec![];
+        for width in [110., 145., 130.] {
+            let tag = tag_rect(bounds, bounds.max, Vec2::new(width, 20.), &occupied).unwrap();
+            assert!(bounds.contains_rect(tag));
+            assert!(occupied.iter().all(|other| !tag.intersects(*other)));
+            occupied.push(tag);
+        }
+    }
+
+    #[test]
+    fn full_probe_column_wraps_and_overflow_has_no_hit_box() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 300.));
+        let mut occupied = vec![];
+        let size = Vec2::new(130., 22.);
+        while let Some(tag) = tag_rect(bounds, bounds.max, size, &occupied) {
+            assert!(bounds.contains_rect(tag));
+            assert!(occupied.iter().all(|other| !tag.intersects(*other)));
+            occupied.push(tag);
+        }
+        assert!(occupied.len() >= 14);
+        assert!(occupied.iter().any(|tag| tag.right() < occupied[0].left()));
+        assert!(tag_rect(bounds, bounds.max, bounds.size() + Vec2::splat(1.), &[]).is_none());
+    }
 
     #[test]
     fn power_io_canvas_places_and_reopens_probes_without_editing_design() {
@@ -424,7 +584,21 @@ mod tests {
         app.simulation.read(setup);
         let d = &mut app.simulation;
         assert_eq!(d.setup.currents.len(), 1);
-        assert!(sim::prepare(&d.parts, &d.setup).is_ok());
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_ok());
+        let label = d.setup.currents[0].label();
+        assert_eq!(d.setup.current_anchors[&label], r.id);
+        d.setup.current_anchors.insert(label.clone(), Id::nil());
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_err());
+        assert!(d.marker_location(&state.schematic, &label).is_none());
+        d.setup.current_anchors.insert(label, r.id);
+        let original = d.setup.voltage_anchors["+5V"];
+        d.setup
+            .voltage_anchors
+            .insert("+5V".into(), (original.0, Point::new(-12345, -98765)));
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_err());
+        assert!(d.marker_location(&state.schematic, "+5V [V]").is_none());
+        d.setup.voltage_anchors.insert("+5V".into(), original);
+        assert!(d.marker_location(&state.schematic, "I(V1) [A]").is_none());
         d.plot = Some(Plot {
             more: vec![],
             varied: Default::default(),

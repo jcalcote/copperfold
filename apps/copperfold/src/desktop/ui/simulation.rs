@@ -134,7 +134,9 @@ impl DesktopApp {
                 self.select_tab(tab);
                 self.bar_tool(Tool::Select);
                 self.documents.hierarchy.compiled = channel;
+                self.selection.replace(Some(id));
                 self.focused = Some((tab, at));
+                self.jump_marker = self.focused;
                 self.status = format!("{label} · click the marker to return to Results");
             } else {
                 d.message = "Cannot locate this probe · check its net and place it again".into();
@@ -253,6 +255,7 @@ impl Dashboard {
                 .clicked()
             {
                 self.hidden = !self.hidden;
+                self.cancel_probe();
                 ui.close();
             }
             if ui.button("Run Simulation    F9").clicked() {
@@ -465,7 +468,7 @@ impl Dashboard {
             if let Some(msg) = self.fields.error() {
                 self.message = msg;
             } else if verify || run {
-                match sim::prepare(&self.parts, &self.setup) {
+                match self.targets.prepare(&self.parts, &self.setup) {
                     Ok(deck) if run => {
                         self.invalidate();
                         self.message.clear();
@@ -753,13 +756,20 @@ impl Dashboard {
             self.probe_menu(ui, "Add");
             ui.checkbox(&mut self.hidden, "Hide on schematic");
         });
-        self.setup.currents.retain(|pin| {
-            ui.horizontal(|ui| {
-                ui.label(format!("Current into {} pin {}", pin.reference, pin.pin));
-                !ui.small_button("Remove").clicked()
-            })
-            .inner
-        });
+        for net in self.setup.probes.clone() {
+            let label = format!("{net} [V]");
+            if self.probe_row(ui, &label) {
+                self.remove_voltage(&net);
+            }
+        }
+        for pin in self.setup.currents.clone() {
+            if self.probe_row(ui, &pin.label()) {
+                self.setup.currents.retain(|p| p != &pin);
+                self.setup.current_anchors.remove(&pin.label());
+                self.forget_trace(&pin.label());
+                self.forget_trace(&pin.power_label());
+            }
+        }
         if ui.button("+ Differential voltage").clicked() {
             self.setup.differential.push([
                 nets.iter()
@@ -797,12 +807,42 @@ impl Dashboard {
                     if on {
                         self.setup.probes.push(net);
                     } else {
-                        self.setup.probes.retain(|p| p != &net);
-                        self.setup.voltage_anchors.remove(&net);
+                        self.remove_voltage(&net);
                     }
                 }
             }
         });
+    }
+    fn probe_row(&mut self, ui: &mut egui::Ui, label: &str) -> bool {
+        ui.push_id(label, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut on = !self.setup.disabled_probes.contains(label);
+                if ui.checkbox(&mut on, "Enabled").changed() {
+                    if on {
+                        self.setup.disabled_probes.remove(label);
+                    } else {
+                        self.setup.disabled_probes.insert(label.into());
+                    }
+                }
+                if ui.link(label).on_hover_text("Show on schematic").clicked() {
+                    self.locate = Some(label.into());
+                }
+                ui.small_button("Remove").clicked()
+            })
+            .inner
+        })
+        .inner
+    }
+    fn forget_trace(&mut self, label: &str) {
+        self.setup.disabled_probes.remove(label);
+        self.stacked.remove(label);
+        self.setup.waveforms.retain(|name| name != label);
+        self.invalidate();
+    }
+    fn remove_voltage(&mut self, net: &str) {
+        self.setup.probes.retain(|p| p != net);
+        self.setup.voltage_anchors.remove(net);
+        self.forget_trace(&format!("{net} [V]"));
     }
     fn waveforms(&self) -> Option<Vec<String>> {
         let plot = self.plot.as_ref()?;
@@ -817,6 +857,13 @@ impl Dashboard {
         if let Some(names) = self.waveforms() {
             self.setup.waveforms = names;
         }
+    }
+    fn has_probe(setup: &Setup, label: &str) -> bool {
+        setup.probes.iter().any(|net| label == format!("{net} [V]"))
+            || setup
+                .currents
+                .iter()
+                .any(|p| label == p.label() || label == p.power_label())
     }
     fn results(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.plot else {
@@ -845,7 +892,19 @@ impl Dashboard {
                 }
             });
             for (i, t) in p.traces.iter().enumerate() {
-                if ui.selectable_value(&mut self.trace, i, &t.label).changed() {
+                let response = ui.selectable_value(&mut self.trace, i, &t.label);
+                if Self::has_probe(&self.setup, &t.label) {
+                    response.context_menu(|ui| {
+                        if ui.button("Cross Probe to Schematic").clicked() {
+                            self.trace = i;
+                            self.measured.clear();
+                            changed = true;
+                            self.locate = Some(t.label.clone());
+                            ui.close();
+                        }
+                    });
+                }
+                if response.changed() {
                     changed = true;
                     self.measured.clear();
                 }
@@ -871,18 +930,10 @@ impl Dashboard {
             ));
         }
         let t = &p.traces[self.trace];
-        if (self
-            .setup
-            .probes
-            .iter()
-            .any(|net| t.label == format!("{net} [V]"))
-            || self
-                .setup
-                .currents
-                .iter()
-                .any(|p| t.label == p.label() || t.label == p.power_label()))
-            && ui.button("Show on schematic").clicked()
-        {
+        if t.label.ends_with(" [W]") {
+            ui.weak("Pin power = voltage relative to reference × current into pin. Sum all terminals for device dissipation.");
+        }
+        if Self::has_probe(&self.setup, &t.label) && ui.button("Show on schematic").clicked() {
             self.locate = Some(t.label.clone());
         }
         let v = if self.phase { &t.phase_deg } else { &t.values };

@@ -2154,3 +2154,8 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. [Linux evidence](../verification/retro-q07-simulation.md). Verified divider, AC, transient, channel identity, model fit, saved source references and invalid solver responses on disposable copies. Probe interaction continues in Q08.
 - Interaction. [Public references and controls](retro-q07-simulation.md). X11 Simulate menu, Panels, F9 on sheet and dashboard, model search, source editing, plot cursor, verification errors and unsaved experiment recovery. Alternate entries and other platforms remain unverified.
+
+### Q08 · SIM-003–004 graphical probes · 2026-12-22
+
+- Design result. [Linux evidence](../verification/retro-q08-probes.md). Signed divider, pulse, channel-specific probe, stale anchor rejection and Undo, persisted disable, offline solver selection, malformed package inputs.
+- Interaction. [Reference and differences](retro-q08-probes.md). X11 Simulate → Place Probe, Sources & probes, F9, trace context menu and Show on schematic, individual DC tag targets, pass selection, hide and restore. Unexercised alternative entries and other desktop platforms remain unverified.

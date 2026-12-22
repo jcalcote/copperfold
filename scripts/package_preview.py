@@ -67,10 +67,58 @@ def write_toolchain_notices(destination, target, mingw_licenses):
                     print(name, path.name, path.read_text(errors="replace"), sep="\n", file=notices)
 
 
+def solver_format(data, platform):
+    """Check the target executable container in addition to the trusted digest."""
+    if len(data) < 64:
+        return False
+    if platform == "windows":
+        offset = int.from_bytes(data[60:64], "little")
+        return (data.startswith(b"MZ") and 64 <= offset <= len(data) - 24
+                and data[offset:offset + 4] == b"PE\0\0")
+    if platform == "linux":
+        return data.startswith(b"\x7fELF") and data[4] in (1, 2) and data[5] in (1, 2)
+    # Mach-O 64 or a universal binary.
+    return platform == "macos" and data[:4].hex() in {"cffaedfe", "feedfacf", "cafebabe", "cafebabf"}
+
+
+def validate_solver(directory, platform, native, expected_sha256=None):
+    binary = "ngspice.exe" if platform == "windows" else "ngspice"
+    # These are the unmodified source and notices from the pinned build recipe.
+    hashes = {
+        "ngspice_47+ds.orig.tar.gz": "004b2f7af4c862ed56a89a353e87889b58c21a5a56d13f45a9138d681c3f5dad",
+        "COPYING": "6d939001e899ede403277fb37124c2af6f1cf92926465cd8f4bf59859e06f579",
+        "README.txt": "3f303d0f897f0c42b2821bd6ac183d60986187e0c2348e010131105e31c7012c",
+        "build_ngspice.sh": hashlib.sha256((ROOT / "scripts/build_ngspice.sh").read_bytes()).hexdigest(),
+    }
+    files = (binary, *hashes)
+    for filename in files:
+        source = directory / filename
+        if not source.is_file() or not source.stat().st_size:
+            raise ValueError(f"Missing or empty {source}")
+        if filename in hashes and hashlib.sha256(source.read_bytes()).hexdigest() != hashes[filename]:
+            raise ValueError(f"Unexpected digest for {source}")
+    exe = directory / binary
+    if not native and not expected_sha256:
+        raise ValueError("Cross-packaging requires --solver-sha256 from the tested target executable")
+    if expected_sha256:
+        data = exe.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected_sha256.lower():
+            raise ValueError(f"Unexpected executable digest for {exe}")
+        if not solver_format(data, platform):
+            raise ValueError(f"Invalid {platform} executable format for {exe}")
+    if native:
+        result = subprocess.run([exe.resolve(), "--version"], capture_output=True, timeout=10)
+        if result.returncode or b"ngspice-47 " not in result.stdout + result.stderr:
+            raise ValueError(f"Cannot start ngspice 47 from {exe}")
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--solver", type=Path, default=ROOT / "target/solver",
                         help="matching batch solver built by scripts/build_ngspice.sh")
+    parser.add_argument("--solver-sha256",
+                        help="SHA256 recorded on the target host after testing ngspice, required for cross-packaging")
     parser.add_argument("--target", help="Rust target triple (default: host)")
     parser.add_argument("--executable", type=Path, help="override target/release executable")
     parser.add_argument("--candidate", help="optional prerelease suffix, for example rc2")
@@ -83,6 +131,10 @@ def main():
     target = args.target or host
     platform = next(name for token, name in [("windows", "windows"), ("darwin", "macos"),
                                              ("linux", "linux")] if token in target)
+    try:
+        solver_files = validate_solver(args.solver, platform, target == host, args.solver_sha256)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        parser.error(f"{error}. Run scripts/build_ngspice.sh for the target platform.")
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     label = f"{version}-{args.candidate}" if args.candidate else version
     name = "copperfold.exe" if platform == "windows" else "copperfold"
@@ -131,11 +183,10 @@ def main():
         solver = "ngspice.exe" if platform == "windows" else "ngspice"
         runtime = stage / ("Copperfold.app/Contents/MacOS" if platform == "macos" else "") / "simulation"
         runtime.mkdir(parents=True)
-        for filename in (solver, "COPYING", "README.txt", "build_ngspice.sh", "ngspice_47+ds.orig.tar.gz"):
-            source = args.solver / filename
-            if not source.is_file():
-                raise ValueError(f"Missing {source}. Run scripts/build_ngspice.sh for the target platform.")
-            shutil.copyfile(source, runtime / filename)
+        for filename in solver_files:
+            shutil.copyfile(args.solver / filename, runtime / filename)
+        if args.solver_sha256 and hashlib.sha256((runtime / solver).read_bytes()).hexdigest() != args.solver_sha256.lower():
+            parser.error("Staged solver does not match --solver-sha256")
         (runtime / solver).chmod(0o755)
         example = ROOT / "fixtures/simulation/power-io-bypass.edasim"
         if platform == "windows":

@@ -13,7 +13,7 @@ Compare d6f1e5f → 60d24fd with current main from 4e177a7. Work serially on dis
 | Q05 | c4605e3, 8c18a12. Mask, stencil, tenting, plated slots, clipped silk, drill and actual output comparison including import-kicad-masks. | Accepted locally |
 | Q06 | 20a25bd, f99d9ca. PCB fine zoom and both editors' Page keys and modifiers, pointer anchoring. Recheck R03 navigation. | Accepted locally |
 | Q07 | e8e74b0. Dashboard, models, source limits, solver mapping and results, simulation_parts, simulation_fit_diode and simulation_run. | Accepted locally |
-| Q08 | 98c3906. Probe editing, navigation, annotations, F9 and packaged ngspice. | After Q07 |
+| Q08 | 98c3906. Probe editing, navigation, annotations, F9 and packaged ngspice. | Accepted locally |
 | Q09 | 20560f9, 60d24fd, README and release diff. Offline walkthrough, upgrade, smoke checks and platform limitations. Reconcile Windows warning, package, community link and announcement workflow without publishing. | After Q08 |
 
 ## Q01 · Import a modern KiCad project
@@ -43,3 +43,7 @@ Baseline 55432f0. [Contract](../specs/retro-q06-zoom.md) · ENV-003. Design appr
 ## Q07 · Prepare and run a circuit experiment
 
 Baseline c655826. [Contract](../specs/retro-q07-simulation.md) · SIM-001–004. Design approved at d062f236. [Evidence](../verification/retro-q07-simulation.md). Accepted c3cb3814 after independent retest. Continue to Q08.
+
+## Q08 · Probe the working schematic offline
+
+Baseline ec04276. [Contract](../specs/retro-q08-probes.md) · SIM-003–004. Design approved at 5cc20ea5. [Evidence](../verification/retro-q08-probes.md). Accepted b9d09106 after independent retest. Continue to Q09.

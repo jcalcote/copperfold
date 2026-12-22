@@ -27,9 +27,74 @@ pub fn catalog(s: &ProjectState) -> Catalog {
 
 #[derive(Default)]
 pub struct Targets {
+    references: BTreeMap<Id, String>,
+    ambiguous: BTreeSet<String>,
+    vertices: BTreeMap<Id, Vec<Point>>,
     pub models: BTreeMap<String, std::sync::Arc<[spice::SpiceAsset]>>,
     pub wires: BTreeMap<Id, String>,
     pub pins: BTreeMap<Id, Vec<(Point, String, String)>>,
+}
+
+impl Targets {
+    pub fn voltage_at(&self, net: &str, id: Id, at: Point) -> bool {
+        self.pins
+            .get(&id)
+            .is_some_and(|pins| pins.iter().any(|(p, _, n)| *p == at && n == net))
+            || (self.wires.get(&id).is_some_and(|n| n == net)
+                && self.vertices.get(&id).is_some_and(|v| {
+                    v.windows(2)
+                        .any(|e| crate::connectivity::on_segment(at, e[0], e[1]))
+                }))
+    }
+
+    pub fn current_at(&self, setup: &Setup, pin: &PinProbe, id: Id) -> bool {
+        setup
+            .current_anchors
+            .get(&pin.label())
+            .is_none_or(|anchor| *anchor == id)
+            && self.references.get(&id) == Some(&pin.reference)
+            && self
+                .pins
+                .get(&id)
+                .is_some_and(|pins| pins.iter().any(|(_, number, _)| number == &pin.pin))
+            && setup
+                .parts
+                .iter()
+                .any(|b| b.reference == pin.reference && b.pins().contains(&pin.pin.as_str()))
+    }
+
+    /// A replacement designator must never inherit a physical pin measurement.
+    pub fn prepare(&self, parts: &Catalog, setup: &Setup) -> Result<Deck> {
+        for binding in &setup.parts {
+            ensure!(
+                !self.ambiguous.contains(&binding.reference.to_lowercase()),
+                "Ambiguous designator {} · give each physical package a unique reference",
+                binding.reference
+            );
+        }
+        for pin in &setup.currents {
+            if let Some(&id) = setup.current_anchors.get(&pin.label())
+                && !setup.disabled_probes.contains(&pin.label())
+            {
+                ensure!(
+                    self.current_at(setup, pin, id),
+                    "Missing or changed {} · re-place the probe",
+                    pin.label()
+                );
+            }
+        }
+        for net in &setup.probes {
+            if let Some(&(id, at)) = setup.voltage_anchors.get(net)
+                && !setup.disabled_probes.contains(&format!("{net} [V]"))
+            {
+                ensure!(
+                    self.voltage_at(net, id, at),
+                    "Missing or changed {net} anchor · re-place the probe"
+                );
+            }
+        }
+        prepare(parts, setup)
+    }
 }
 
 /// Map physical drawing IDs to the same compiled names used in the deck.
@@ -57,13 +122,35 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             })
         })
         .collect();
+    for wire in &physical.schematic.wires {
+        targets.vertices.insert(wire.id, wire.vertices.clone());
+    }
+    // Multipart units share one package. Distinct packages cannot share a
+    // simulation binding, even when their pin numbers happen to be disjoint.
+    let mut packages = BTreeMap::new();
     for c in refs.values() {
+        let key = c.designator.to_lowercase();
+        if packages
+            .insert(key.clone(), c.physical_id())
+            .is_some_and(|id| id != c.physical_id())
+        {
+            targets.ambiguous.insert(key);
+        }
+    }
+    for c in refs.values() {
+        if targets.ambiguous.contains(&c.designator.to_lowercase()) {
+            continue;
+        }
+        targets.references.insert(c.id, c.designator.clone());
         if let Some(models) = assets.get(&c.symbol_id) {
             targets
                 .models
                 .insert(c.designator.clone(), (*models).clone());
         }
     }
+    // Different islands can have identical local names, or a user label can
+    // collide with an automatically generated name. Never merge them in SPICE.
+    let mut islands = BTreeMap::new();
     for net in crate::connectivity::compile_islands(&physical, true) {
         let name = match net.names.as_slice() {
             [name] => name.clone(),
@@ -81,6 +168,15 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
                 .unwrap_or_default(),
             _ => continue,
         };
+        if !name.trim().is_empty() {
+            islands
+                .entry(name)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(net));
+        }
+    }
+    for (name, island) in islands {
+        let Some(net) = island else { continue };
         for id in net.drawing_ids {
             targets.wires.insert(id, name.clone());
         }
@@ -92,7 +188,9 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
                     name.clone(),
                 ));
             }
-            if let Some(c) = refs.get(&p.component_id) {
+            if let Some(c) = refs.get(&p.component_id)
+                && targets.references.contains_key(&p.component_id)
+            {
                 let part = parts.entry(c.designator.clone()).or_insert_with(|| Part {
                     value: c.value.clone(),
                     pins: BTreeMap::new(),
@@ -270,6 +368,10 @@ pub struct Setup {
     pub differential: Vec<[String; 2]>,
     pub voltage_anchors: BTreeMap<String, (Id, Point)>,
     pub currents: Vec<PinProbe>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub current_anchors: BTreeMap<String, Id>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_probes: BTreeSet<String>,
     pub analysis: Analysis,
     pub stop: f64,
     pub step: f64,
@@ -292,6 +394,8 @@ impl Default for Setup {
             differential: vec![],
             voltage_anchors: Default::default(),
             currents: vec![],
+            current_anchors: Default::default(),
+            disabled_probes: Default::default(),
             analysis: Analysis::OperatingPoint,
             stop: 0.005,
             step: 0.00001,
@@ -385,6 +489,7 @@ pub struct Deck {
     dc_checks: Vec<DcCheck>,
     pub text: String,
     labels: BTreeMap<String, String>,
+    disabled: BTreeSet<String>,
     pin_power: Vec<(String, Option<String>, String)>,
     analysis: Analysis,
     start: f64,
@@ -487,6 +592,16 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         pending.len() == s.currents.len() && pending.len() <= 32,
         "Duplicate or excessive pin probes"
     );
+    ensure!(
+        s.currents
+            .iter()
+            .map(PinProbe::label)
+            .collect::<BTreeSet<_>>()
+            .len()
+            == pending.len(),
+        "Ambiguous current probe labels"
+    );
+    pending.retain(|pin| !s.disabled_probes.contains(&pin.label()));
     let mut sensors = BTreeMap::new();
     for (i, (b, (nets, def))) in s.parts.iter().zip(&edges).enumerate() {
         // A zero-volt series source measures current into the chosen terminal.
@@ -679,6 +794,9 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         "Duplicate or excessive voltage probes"
     );
     for probe in &s.probes {
+        if s.disabled_probes.contains(&format!("{probe} [V]")) {
+            continue;
+        }
         let name = names
             .get(probe)
             .with_context(|| format!("Missing probe net {probe}"))?;
@@ -690,6 +808,18 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             && labels.len() <= 32
             && labels.values().collect::<BTreeSet<_>>().len() == labels.len(),
         "Choose 1–32 unambiguous outputs"
+    );
+    let disabled: BTreeSet<_> = s
+        .probes
+        .iter()
+        .map(|n| format!("{n} [V]"))
+        .filter(|label| s.disabled_probes.contains(label))
+        .collect();
+    ensure!(
+        !s.differential
+            .iter()
+            .any(|[a, b]| disabled.contains(&format!("{a} − {b} [V]"))),
+        "Ambiguous differential and voltage labels"
     );
     text += &format!(
         ".save {}\n",
@@ -751,7 +881,9 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             "DC checks need a source, finite target and nonnegative absolute tolerance"
         );
         ensure!(
-            labels.values().any(|l| l == &check.trace)
+            labels
+                .values()
+                .any(|l| l == &check.trace && !disabled.contains(l))
                 || pin_power.iter().any(|(_, _, l)| l == &check.trace),
             "DC check needs an active trace: {}",
             check.trace
@@ -763,7 +895,9 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             l.min.is_finite()
                 && l.max.is_finite()
                 && l.min <= l.max
-                && (labels.values().any(|v| v == &l.trace)
+                && (labels
+                    .values()
+                    .any(|v| v == &l.trace && !disabled.contains(v))
                     || pin_power.iter().any(|(_, _, v)| v == &l.trace)),
             "Check trace and range for {}",
             l.trace
@@ -776,6 +910,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         dc_checks,
         text,
         labels,
+        disabled,
         pin_power,
         analysis: s.analysis,
         start: s.start_hz,
@@ -1028,6 +1163,8 @@ Variables:",
                 phase_deg: vec![],
             });
         }
+        // A disabled voltage can still be needed internally for another pin's power.
+        traces.retain(|t| !self.disabled.contains(&t.label));
         let comparisons = self
             .dc_checks
             .iter()
@@ -1086,6 +1223,7 @@ fn raw_plot_requires_exact_channels_scale_and_finite_data() {
             ("i(v0)".into(), "I(V1) [A]".into()),
         ]
         .into(),
+        disabled: Default::default(),
         pin_power: vec![],
         analysis: Analysis::Ac,
         start: 10.,

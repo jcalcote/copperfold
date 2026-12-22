@@ -42,6 +42,8 @@ impl Dashboard {
                 self.file_models.clear();
                 self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
                 self.hidden = false;
+                self.cancel_probe();
+                self.locate = None;
                 self.file = path;
                 self.page = 0;
                 self.message = "Setup loaded. Review scope and sources.".into();
