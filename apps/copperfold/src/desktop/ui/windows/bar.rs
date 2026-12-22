@@ -83,57 +83,6 @@ pub(super) fn dropdown() -> egui::Atom<'static> {
     })
 }
 
-fn glyph(painter: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
-    let at = |x, y| center + vec2(x, y);
-    let stroke = Stroke::new(1.4, color);
-    match kind {
-        "Schematic" => {
-            // A resistor with leads.
-            painter.line(
-                vec![
-                    at(-8., 0.),
-                    at(-5., 0.),
-                    at(-3., -4.),
-                    at(0., 4.),
-                    at(3., -4.),
-                    at(5., 0.),
-                    at(8., 0.),
-                ],
-                stroke,
-            );
-        }
-        "PCB" => {
-            painter.rect_stroke(
-                Rect::from_center_size(center, vec2(15., 15.)),
-                2.,
-                stroke,
-                egui::StrokeKind::Inside,
-            );
-            painter.line(
-                vec![at(-3., 3.), at(-3., 0.), at(0., -3.), at(3., -3.)],
-                stroke,
-            );
-            painter.circle_filled(at(-3., 3.), 2., color);
-            painter.circle_filled(at(3., -3.), 2., color);
-        }
-        _ => {
-            let symbol = match kind {
-                "PCB Library" | "Schematic Library" => "L",
-                "Constraints" => "C",
-                "Output Job" => "J",
-                "ActiveBOM" => "B",
-                _ => "D",
-            };
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                symbol,
-                egui::FontId::monospace(13.),
-                color,
-            );
-        }
-    }
-}
 pub(super) struct Bar<'a> {
     pub items: &'a [Item],
     pub opt: Options,
@@ -208,7 +157,7 @@ impl Bar<'_> {
         face.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &i.label)
         });
-        glyph(ui.painter(), icon.center(), i.kind, visuals.text_color());
+        surface::document_icon(ui.painter(), icon.center(), i.kind, visuals.text_color());
         let label = egui::WidgetText::from(&i.label).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),

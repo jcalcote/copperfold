@@ -67,13 +67,7 @@ impl DesktopApp {
                         )
                     },
                 ),
-                sheet
-                    .visible_grid
-                    .then_some(if self.preferences.wiring.visible_um == 0 {
-                        sheet.snap_grid_native as f32 / NATIVE_PER_MM
-                    } else {
-                        f32::from(self.preferences.wiring.visible_um) / 1000.
-                    }),
+                &self.preferences.wiring,
             );
         }
         let channel = self.color_channel();

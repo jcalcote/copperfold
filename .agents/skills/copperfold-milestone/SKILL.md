@@ -27,6 +27,15 @@ For each feature use three distinct fresh subagents with no inherited conversati
 
 7. **Architect accepts and commits.** Verify the integrated result on a disposable fixture and follow the documented tutorial. Record design and interaction outcomes separately under the same IDs. Run the pinned formatting, locked workspace build and tests, all-target Clippy with warnings denied and relevant domain checks. Apply PCB import checks where applicable. Update specs, ADRs as needed, matrix, parity inventory and plan. Inspect the staged diff, commit the verified workflow locally and proceed to the next authorized milestone. Do not start the next implementation before acceptance.
 
+## Verify visual conformance throughout desktop work
+
+For every visible workflow, treat visual conformance as a separate acceptance criterion. Include it in both independent reviews and final verification. Mark nonvisual work inapplicable with a reason.
+
+1. Before design review identify the relevant public Altium screenshots and, where useful, public tutorial frames. Record URLs, dates, timestamps, visible editor and state. Distinguish desktop, Workspace browser, OS dialogs and presenter material. Use full-resolution evidence for small controls. Keep ambiguous details provisional. Respect the reference boundary and keep outside screenshots out of the repository.
+2. Specify the expected layout and hierarchy, icons, typography, spacing, selection and focus, feedback and recovery before implementation. Name intentional differences. Design review checks for missing visual states even when commands already exist.
+3. On a disposable fixture reproduce comparable states, including narrow or scaled windows, empty and populated content, and affected intermediate gestures. Inspect Copperfold captures alongside references at readable scale. Record platform, build, dimensions, scaling, steps, observed differences and evidence location. Use stable automated rendering or screenshot checks where practical. Avoid fragile exact comparisons across font or GPU stacks.
+4. Implementation review independently challenges visible results. Fix and replay material discrepancies, or document their impact and named deferral. Functional success cannot establish visual conformance. Preserve the fixture and repeatable checks for later changes.
+
 ## Keep retrospective implementation within the original workflow
 
 For release audits, pin each original user task, its starting state, intended result and normal follow-on edit from the tag before reviewing. Independently inventory the full relevant Altium references. Preserve the design and implementation review gates and the [retrospective review policy](../../../docs/plans/retrospective.md#scope-of-retrospective-fixes).

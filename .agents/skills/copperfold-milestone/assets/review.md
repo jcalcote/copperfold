@@ -31,3 +31,10 @@ Record each review even if no findings. Preserve original failures and subsequen
 | --- | --- | --- | --- | --- |
 
 Record one full gate run for the reviewed candidate with its revision, commands, outcomes and log locations. Explain any reruns. Record unresolved risks, linked deferrals, matrix and inventory updates. Record the architect's acceptance or hold with date, rationale and next action. Keep any release publication decision separate.
+
+## Visual conformance
+
+| State and reference frame, date and platform | Expected layout, controls and feedback | Copperfold capture, scale and fixture | Difference, disposition and regression check |
+| --- | --- | --- | --- |
+
+Keep observations distinct from inference. Identify unexamined states or explain why this work is nonvisual.

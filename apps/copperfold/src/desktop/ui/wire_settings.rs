@@ -1,5 +1,12 @@
 use super::*;
 use serde::{Deserialize, Serialize};
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum GridStyle {
+    #[default]
+    Lines,
+    Dots,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Settings {
@@ -14,6 +21,7 @@ pub(super) struct Settings {
     pub snap: bool,
     pub electrical: bool,
     pub radius: u16,
+    pub grid_style: GridStyle,
     pub visible_um: u16,
     pub mils: bool,
     pub metric: [u16; 6],
@@ -44,6 +52,7 @@ impl Default for Settings {
             snap: true,
             electrical: true,
             radius: 12,
+            grid_style: GridStyle::Lines,
             visible_um: 0,
             mils: false,
             metric: [100, 250, 500, 1000, 1270, 2540],
@@ -125,6 +134,11 @@ impl Settings {
                 .prefix("Primary increment "),
         );
         ui.collapsing("Grids", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Visible grid style");
+                ui.radio_value(&mut self.grid_style, GridStyle::Lines, "Lines");
+                ui.radio_value(&mut self.grid_style, GridStyle::Dots, "Dots");
+            });
             self.grids(ui);
             for (name, presets, min, max) in [
                 ("Metric (µm)", &mut self.metric, 50, 10000),

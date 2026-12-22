@@ -1,8 +1,130 @@
 //! Shared window policy. See docs/specs/design-environment.md.
-use eframe::egui::{self, Context, Frame, Id, Modal, Ui, Vec2, Window};
+use eframe::egui::{
+    self, Color32, Context, Frame, Id, Modal, Pos2, Rect, Stroke, Ui, Vec2, Window, vec2,
+};
 
 use std::sync::{Arc, LazyLock};
 
+/// Native viewports share this context. Use logical points and keep the
+/// system's theme preference and user zoom intact.
+pub(super) fn install(ctx: &Context) {
+    ctx.all_styles_mut(|s| {
+        use egui::{FontId, TextStyle};
+        for role in [TextStyle::Body, TextStyle::Button] {
+            s.text_styles.insert(role, FontId::proportional(13.));
+        }
+        s.text_styles
+            .insert(TextStyle::Heading, FontId::proportional(16.));
+        s.spacing.item_spacing = vec2(6., 2.);
+        s.spacing.interact_size.y = 18.;
+        s.spacing.button_padding = vec2(4., 1.);
+        let v = &mut s.visuals;
+        v.disabled_alpha = 0.65;
+        v.window_corner_radius = 3.into();
+        v.menu_corner_radius = 2.into();
+        let w = &mut v.widgets;
+        for widget in [
+            &mut w.noninteractive,
+            &mut w.inactive,
+            &mut w.hovered,
+            &mut w.active,
+            &mut w.open,
+        ] {
+            widget.corner_radius = 2.into();
+        }
+        if v.dark_mode {
+            v.panel_fill = Color32::from_gray(59);
+            v.window_fill = Color32::from_gray(63);
+            v.extreme_bg_color = Color32::from_gray(43);
+            v.window_stroke.color = Color32::from_gray(89);
+            w.noninteractive.bg_fill = v.panel_fill;
+            w.noninteractive.bg_stroke.color = Color32::from_gray(83);
+            w.noninteractive.fg_stroke.color = Color32::from_gray(226);
+            w.inactive.fg_stroke.color = Color32::from_gray(221);
+            w.inactive.bg_fill = Color32::from_gray(45);
+            w.inactive.weak_bg_fill = Color32::from_gray(77);
+            w.hovered.bg_fill = Color32::from_gray(89);
+            w.hovered.weak_bg_fill = w.hovered.bg_fill;
+            v.selection.bg_fill = Color32::from_rgb(49, 93, 131);
+            v.selection.stroke.color = Color32::from_rgb(113, 190, 255);
+        } else {
+            v.selection.bg_fill = Color32::from_rgb(193, 225, 250);
+            v.selection.stroke.color = Color32::from_rgb(15, 89, 155);
+        }
+        w.active.bg_stroke = Stroke::new(1., v.selection.stroke.color);
+        w.active.bg_fill = v.selection.bg_fill;
+        w.active.weak_bg_fill = v.selection.bg_fill;
+    });
+}
+
+#[test]
+fn desktop_style_preserves_theme_and_scale() {
+    let ctx = Context::default();
+    ctx.options_mut(|o| o.zoom_factor = 1.5);
+    install(&ctx);
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let style = ctx.style_of(theme);
+        let v = &style.visuals;
+        assert_eq!(v.dark_mode, theme == egui::Theme::Dark);
+        assert_ne!(v.selection.bg_fill, v.panel_fill);
+        assert_eq!(v.widgets.active.bg_stroke.color, v.selection.stroke.color);
+        assert_eq!(style.spacing.interact_size.y, 18.);
+        assert_eq!(style.text_styles[&egui::TextStyle::Button].size, 13.);
+    }
+    assert_eq!(ctx.zoom_factor(), 1.5);
+}
+
+pub(super) fn document_icon(painter: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
+    let at = |x, y| center + vec2(x, y);
+    let stroke = Stroke::new(1.4, color);
+    match kind {
+        "Schematic" => {
+            // A resistor with leads.
+            painter.line(
+                vec![
+                    at(-8., 0.),
+                    at(-5., 0.),
+                    at(-3., -4.),
+                    at(0., 4.),
+                    at(3., -4.),
+                    at(5., 0.),
+                    at(8., 0.),
+                ],
+                stroke,
+            );
+        }
+        "PCB" => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, vec2(15., 15.)),
+                2.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line(
+                vec![at(-3., 3.), at(-3., 0.), at(0., -3.), at(3., -3.)],
+                stroke,
+            );
+            painter.circle_filled(at(-3., 3.), 2., color);
+            painter.circle_filled(at(3., -3.), 2., color);
+        }
+        _ => {
+            let symbol = match kind {
+                "PCB Library" | "Schematic Library" => "L",
+                "Constraints" => "C",
+                "Output Job" => "J",
+                "ActiveBOM" => "B",
+                _ => "D",
+            };
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                symbol,
+                egui::FontId::monospace(13.),
+                color,
+            );
+        }
+    }
+}
 /// Wayland resolves each top-level window through Copperfold.desktop. The
 /// application ID is not inherited when eframe copies the parent icon.
 pub(super) fn native_window() -> egui::ViewportBuilder {

@@ -1159,6 +1159,32 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn graph_paper_legacy_apply_and_cancel() -> anyhow::Result<()> {
+        use wire_settings::GridStyle;
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("preferences.json");
+        std::fs::write(&path, r#"{"wiring":{"visible_um":1000,"dots":false}}"#)?;
+        let saved = Preferences::load_at(&path)?;
+        assert_eq!(saved.wiring.grid_style, GridStyle::Lines);
+        let mut dialog = PreferencesDialog {
+            draft: Some(saved.clone()),
+            ..Default::default()
+        };
+        let draft = dialog.draft.as_mut().unwrap();
+        draft.wiring.grid_style = GridStyle::Dots;
+        assert_eq!(Preferences::load_at(&path)?, saved);
+        draft.save_at(&path, &saved)?;
+        draft.restore_page(PreferencePage::Wiring);
+        assert_eq!(draft.wiring.grid_style, GridStyle::Lines);
+        drop(dialog);
+        let applied = Preferences::load_at(&path)?;
+        assert_eq!(applied.wiring.grid_style, GridStyle::Dots);
+        assert_eq!(applied.wiring.visible_um, 1000);
+        assert!(!applied.wiring.dots);
+        Ok(())
+    }
+
+    #[test]
     fn concurrent_settings_and_failed_writes_preserve_last_apply() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("preferences.json");

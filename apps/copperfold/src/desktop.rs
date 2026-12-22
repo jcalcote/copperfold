@@ -112,8 +112,15 @@ fn run_window(app: Box<dyn eframe::App>) -> Result<()> {
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
-    eframe::run_native("Copperfold", options, Box::new(move |_context| Ok(app)))
-        .map_err(|error| anyhow::anyhow!(error.to_string()))
+    eframe::run_native(
+        "Copperfold",
+        options,
+        Box::new(move |context| {
+            surface::install(&context.egui_ctx);
+            Ok(app)
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
 pub(crate) mod ui;

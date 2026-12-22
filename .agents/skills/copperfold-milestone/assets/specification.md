@@ -29,3 +29,10 @@ Give each testable requirement a stable ID. For each supported object cover thes
 | --- | --- | --- | --- | --- |
 
 Link each tutorial and list expected steps before exercise. Label derived scenarios. Specify fixture provenance, platform requirements, adjacent workflows and release blockers.
+
+## Visual conformance
+
+| State and reference frame, date and platform | Expected layout, controls and feedback | Copperfold capture, scale and fixture | Difference, disposition and regression check |
+| --- | --- | --- | --- |
+
+Keep observations distinct from inference. Identify unexamined states or explain why this work is nonvisual.

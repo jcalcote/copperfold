@@ -350,6 +350,97 @@ pub(super) fn on_border(view: &View, sheet: &Sheet, pos: Pos2) -> bool {
     let (page, frame) = page_rects(view, sheet);
     page.expand(3.).contains(pos) && !frame.shrink(3.).contains(pos)
 }
+// Thin by powers of two so zooming out retains a subset of the same lattice.
+fn displayed_step(wiring: &wire_settings::Settings, snap: i64, scale: f32) -> i64 {
+    let mut step = if wiring.visible_um == 0 {
+        snap.max(1)
+    } else {
+        native(f64::from(wiring.visible_um) / 1000.)
+    };
+    while step as f32 * scale / NATIVE_PER_MM < 8. && step <= i64::MAX / 2 {
+        step *= 2;
+    }
+    step
+}
+
+fn grid_axis(
+    min: f32,
+    max: f32,
+    origin: f32,
+    pitch: f32,
+) -> impl Iterator<Item = (f32, bool)> + Clone {
+    let first = ((min - origin) / pitch).ceil() as i64;
+    let last = ((max - origin) / pitch).floor() as i64;
+    (first..=last).map(move |i| (origin + i as f32 * pitch, i % 5 == 0))
+}
+
+fn graph_paper(
+    p: &egui::Painter,
+    view: &View,
+    paper: Color32,
+    wiring: &wire_settings::Settings,
+    snap: i64,
+) {
+    let clip = p.clip_rect().intersect(view.rect);
+    if !clip.is_positive() {
+        return;
+    }
+    let origin = view.screen(Point::default());
+    let pitch =
+        displayed_step(wiring, snap, view.camera.scale) as f32 / NATIVE_PER_MM * view.camera.scale;
+    let xs = grid_axis(clip.left(), clip.right(), origin.x, pitch);
+    let ys = grid_axis(clip.top(), clip.bottom(), origin.y, pitch);
+    let shade = if paper.intensity() > 0.5 {
+        Color32::from_black_alpha
+    } else {
+        Color32::from_white_alpha
+    };
+    match wiring.grid_style {
+        wire_settings::GridStyle::Lines => {
+            let stroke = |major| Stroke::new(1., shade(if major { 28 } else { 15 }));
+            for (x, major) in xs {
+                p.vline(x, clip.y_range(), stroke(major));
+            }
+            for (y, major) in ys {
+                p.hline(clip.x_range(), y, stroke(major));
+            }
+        }
+        wire_settings::GridStyle::Dots => {
+            let radius = (0.75 + (pitch - 16.) / 80.).clamp(0.75, 1.35);
+            for (x, major_x) in xs {
+                for (y, major_y) in ys.clone() {
+                    let major = major_x && major_y;
+                    p.circle_filled(
+                        Pos2::new(x, y),
+                        if major { radius + 0.35 } else { radius },
+                        shade(if major { 76 } else { 50 }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn graph_paper_tracks_snap_or_explicit_pitch_and_preserves_phase() {
+    let mut w = wire_settings::Settings::default();
+    let snap = native(2.54);
+    assert_eq!(displayed_step(&w, snap, 10.), snap);
+    w.visible_um = 1000;
+    for step in [snap, native(1.27), native(0.25)] {
+        assert_eq!(displayed_step(&w, step, 10.), native(1.));
+        assert_eq!(displayed_step(&w, step, 0.6), native(1.) * 16);
+    }
+    assert_eq!(
+        grid_axis(4., 26., -32., 10.).collect::<Vec<_>>(),
+        [(8., false), (18., true)]
+    );
+    assert_eq!(
+        grid_axis(4., 26., -35., 10.).collect::<Vec<_>>(),
+        [(5., false), (15., true), (25., false)]
+    );
+}
+
 pub(super) fn draw(
     manifest: &eda_model::Manifest,
     p: &egui::Painter,
@@ -357,30 +448,21 @@ pub(super) fn draw(
     sheet: &Sheet,
     file: &str,
     pagination: (usize, usize),
-    grid: Option<f32>,
+    wiring: &wire_settings::Settings,
 ) {
     let (paper, frame) = page_rects(view, sheet);
     if !paper.intersects(p.clip_rect()) {
         return;
     }
     let p = p.with_clip_rect(paper.intersect(p.clip_rect()));
-    p.rect_filled(
-        paper,
-        0.,
-        rgb(sheet
-            .page
-            .appearance
-            .paper
-            .unwrap_or(Palette::get(&p).paper)),
-    );
-    if let Some(grid) = grid {
-        draw_grid(
-            &p,
-            view,
-            grid,
-            Color32::from_rgb(207, 214, 219),
-            Color32::from_rgb(183, 192, 199),
-        );
+    let background = rgb(sheet
+        .page
+        .appearance
+        .paper
+        .unwrap_or(Palette::get(&p).paper));
+    p.rect_filled(paper, 0., background);
+    if sheet.visible_grid {
+        graph_paper(&p, view, background, wiring, sheet.snap_grid_native);
     }
     let ink = rgb(sheet.page.appearance.ink.unwrap_or([55, 74, 89]));
     let font = f32::from(sheet.page.appearance.font_percent.unwrap_or(100)) / 100.;
