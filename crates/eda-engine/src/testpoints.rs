@@ -334,6 +334,9 @@ pub fn report_rows(s: &ProjectState, stage: Stage) -> Vec<ReportRow> {
     rows
 }
 pub fn report_csv(rows: &[&ReportRow], mils: bool) -> String {
+    report_csv_from(rows, mils, Point::default())
+}
+pub fn report_csv_from(rows: &[&ReportRow], mils: bool, origin: Point) -> String {
     let unit = if mils { "mil" } else { "mm" };
     let mut out = format!("Net,Site,Object ID,Side,X ({unit}),Y ({unit}),Access\r\n");
     for r in rows {
@@ -341,7 +344,8 @@ pub fn report_csv(rows: &[&ReportRow], mils: bool) -> String {
             r.position.map_or_else(String::new, |p| {
                 format!(
                     "{:.6}",
-                    f(p) as f64 * if mils { 0.0001 } else { 0.00000254 }
+                    (i128::from(f(p)) - i128::from(f(origin))) as f64
+                        * if mils { 0.0001 } else { 0.00000254 }
                 )
             })
         };
@@ -359,6 +363,26 @@ pub fn report_csv(rows: &[&ReportRow], mils: bool) -> String {
         );
     }
     out
+}
+/// Production rows exclude illegal flags. The inspection API retains every
+/// assignment with its reason so a user can diagnose and remove it.
+pub fn contacts(s: &ProjectState, stage: Stage) -> String {
+    use eda_model::outputs::Generator;
+    let g = match stage {
+        Stage::Fabrication => Generator::FabTests,
+        Stage::Assembly => Generator::AssemblyTests,
+    };
+    let options = s.output_job.report(g).cloned().unwrap_or_default();
+    let rows = report_rows(s, stage);
+    let shown: Vec<_> = rows
+        .iter()
+        .filter(|r| r.access == "Exposed" && options.bottom.is_none_or(|b| r.bottom == b))
+        .collect();
+    report_csv_from(
+        &shown,
+        options.probe_mils,
+        options.probe_origin.unwrap_or_default(),
+    )
 }
 pub fn report(s: &ProjectState, stage: Stage) -> String {
     report_csv(&report_rows(s, stage).iter().collect::<Vec<_>>(), false)

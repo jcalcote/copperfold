@@ -356,3 +356,162 @@ fn power_io_stage_coverage_and_illegal_site_are_independent() {
     assert_eq!(coverage[&net].status(Some(2)), "Illegal");
     assert!(testpoints::report(&s, stage).contains("No exposed copper"));
 }
+
+#[test]
+fn probe_stage_keys_and_production_contacts_survive_reopen() {
+    use eda_engine::{probe_rules, reporting::finding_key};
+    let mut s = board();
+    let j = testpoints::sites(&s)
+        .into_iter()
+        .find(|r| r.name == "J2-1")
+        .unwrap();
+    for stage in [Stage::Fabrication, Stage::Assembly] {
+        testpoints::set(&mut s, j.id, stage, true, true).unwrap();
+        probe_rules::set_usage(&mut s, stage, j.net, Some(0)).unwrap();
+    }
+    transfer(&mut s);
+    let hits = drc(&s);
+    let illegal: Vec<_> = hits
+        .iter()
+        .filter(|f| f.rule_id == "DRC_TESTPOINT_ACCESS")
+        .collect();
+    assert_eq!(illegal.len(), 2);
+    assert_ne!(finding_key(illegal[0]), finding_key(illegal[1]));
+    for stage in [Stage::Fabrication, Stage::Assembly] {
+        assert!(
+            illegal
+                .iter()
+                .any(|f| f.probe_rule.as_deref() == Some(stage.usage_key()))
+        );
+        assert_eq!(testpoints::contacts(&s, stage).lines().count(), 1);
+        assert!(testpoints::report(&s, stage).contains("prohibited"));
+    }
+    probe_rules::set_usage(&mut s, Stage::Assembly, j.net, None).unwrap();
+    probe_rules::set_style(
+        &mut s,
+        Stage::Assembly,
+        probe_rules::Style {
+            exclude_bottom: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    transfer(&mut s);
+    s.pcb =
+        eda_format::model_codec::decode_pcb(&eda_format::model_codec::encode_pcb(&s.pcb).unwrap())
+            .unwrap();
+    assert!(
+        drc(&s)
+            .iter()
+            .any(|f| f.probe_rule.as_deref() == Some(Stage::Assembly.style_key()))
+    );
+    testpoints::set(&mut s, j.id, Stage::Assembly, true, false).unwrap();
+    assert_eq!(
+        drc(&s)
+            .iter()
+            .filter(|f| f.rule_id == "DRC_TESTPOINT_ACCESS")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn independent_probe_job_settings_preserve_physical_coordinates() {
+    use eda_engine::outputs::{Edit, profile};
+    use eda_model::outputs::{Generator::*, Report};
+    let mut s = board();
+    let j = testpoints::sites(&s)
+        .into_iter()
+        .find(|r| r.name == "J2-1")
+        .unwrap();
+    for i in [0, 1, 3] {
+        testpoints::set(
+            &mut s,
+            j.id,
+            if i == 3 {
+                Stage::Assembly
+            } else {
+                Stage::Fabrication
+            },
+            i != 0,
+            true,
+        )
+        .unwrap();
+    }
+    let mut e = Engine::new(s);
+    for (generator, bottom) in [(FabTests, false), (AssemblyTests, true)] {
+        if !profile(e.snapshot()).rows.contains(&generator) {
+            e.execute(
+                e.revision(),
+                Command::EditOutputs {
+                    edit: Edit::Add { generator },
+                },
+            )
+            .unwrap();
+        }
+        let report = Report {
+            bottom: Some(bottom),
+            probe_origin: bottom.then_some(j.position.unwrap()),
+            probe_mils: bottom,
+            ..Default::default()
+        };
+        e.execute(
+            e.revision(),
+            Command::EditOutputs {
+                edit: Edit::ConfigureReport {
+                    generator,
+                    report,
+                    flags: vec![],
+                },
+            },
+        )
+        .unwrap();
+    }
+    let mut s = e.snapshot().clone();
+    let bytes = eda_format::manifest::write_output_job(&s.output_job).unwrap();
+    s.output_job = eda_format::manifest::parse_output_job(&bytes).unwrap();
+    let top = testpoints::contacts(&s, Stage::Fabrication);
+    assert_eq!(top.lines().count(), 2);
+    assert!(
+        top.contains("Top,45.999999,23.000000") && top.contains("X (mm)"),
+        "{top}"
+    );
+    let bottom = testpoints::contacts(&s, Stage::Assembly);
+    assert!(bottom.contains("Bottom,0.000000,0.000000") && bottom.contains("X (mil)"));
+    assert_eq!(
+        testpoints::report_rows(&s, Stage::Assembly)[0].position,
+        j.position
+    );
+}
+
+#[test]
+fn all_probe_filter_aliases_select_exact_faces() {
+    let mut s = board();
+    let nets = s.pcb.nets.iter().map(|n| n.id).collect::<Vec<_>>();
+    testpoints::manage(&mut s, &nets, Stage::Fabrication, false, true).unwrap();
+    testpoints::manage(&mut s, &nets, Stage::Assembly, true, true).unwrap();
+    for (expr, mask) in [
+        ("IsTestpoint", 15),
+        ("Testpoint", 15),
+        ("IsFabTestpoint", 3),
+        ("TestpointFab", 3),
+        ("IsAssyTestpoint", 12),
+        ("TestpointAssy", 12),
+        ("TestpointFabTop", 1),
+        ("TestpointFabBottom", 2),
+        ("TestpointAssyTop", 4),
+        ("TestpointAssyBottom = 'True'", 8),
+        ("TestpointTop", 5),
+        ("TestpointBottom", 10),
+    ] {
+        let mut expected = testpoints::sites(&s)
+            .into_iter()
+            .filter(|r| (0..4).any(|i| mask & (1 << i) != 0 && r.assigned[i]))
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
+        let mut found = eda_engine::filter::matching(&s, s.pcb.id, expr).unwrap();
+        expected.sort();
+        found.sort();
+        assert_eq!(found, expected, "{expr}");
+    }
+}

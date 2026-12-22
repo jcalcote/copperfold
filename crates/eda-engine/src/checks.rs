@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: String) -> Finding {
     Finding {
+        probe_rule: None,
         targets: vec![],
         rule_id: rule_id.into(),
         severity: Severity::Error,
@@ -1145,6 +1146,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                             net.name
                         ),
                     );
+                    hit.probe_rule = Some(stage.usage_key().into());
                     hit.position = at.map(|(_, p)| p);
                     findings.push(hit);
                 }
@@ -1165,6 +1167,22 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                             if index % 2 == 0 { "top" } else { "bottom" },
                             site.name
                         ),
+                    );
+                    let stage = if index < 2 {
+                        crate::testpoints::Stage::Fabrication
+                    } else {
+                        crate::testpoints::Stage::Assembly
+                    };
+                    let prohibited = site
+                        .net
+                        .is_some_and(|net| crate::probe_rules::usage(state, stage, net) == Some(0));
+                    hit.probe_rule = Some(
+                        if prohibited {
+                            stage.usage_key()
+                        } else {
+                            stage.style_key()
+                        }
+                        .into(),
                     );
                     hit.position = site.position;
                     findings.push(hit);

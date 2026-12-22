@@ -21,6 +21,9 @@ pub struct FindingTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
+    /// Stage-specific style or usage constraint. Keep the public diagnostic ID common.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_rule: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<FindingTarget>,
     pub rule_id: String,

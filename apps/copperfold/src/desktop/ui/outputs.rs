@@ -72,7 +72,9 @@ fn options(g: G) -> bool {
     g.print()
         || matches!(
             g,
-            G::Gerber
+            G::FabTests
+                | G::AssemblyTests
+                | G::Gerber
                 | G::Drill
                 | G::PickPlace
                 | G::Bom
@@ -589,6 +591,19 @@ impl DesktopApp {
                     self.prompt_output(ConfigureCopies {
                         files: p.copies.clone(),
                     });
+                } else if self.output_ui.configure == Some(g)
+                    && matches!(g, G::FabTests | G::AssemblyTests)
+                {
+                    use eda_engine::testpoints::Stage;
+                    self.output_ui.configure = None;
+                    self.open_probe_report(
+                        if g == G::FabTests {
+                            Stage::Fabrication
+                        } else {
+                            Stage::Assembly
+                        },
+                        true,
+                    );
                 } else if self.output_ui.configure == Some(g) && g.print() {
                     self.output_ui.configure = None;
                     self.open_print(&p, g);

@@ -9,7 +9,7 @@ use egui::Key;
 use same_file::Handle;
 use std::path::{Path, PathBuf};
 
-pub(super) const TYPES: [(&str, &str); 7] = [
+pub(super) const TYPES: [(&str, &str); 8] = [
     ("edasch", "Schematic"),
     ("edapcb", "PCB"),
     ("edaschlib", "Schematic Library"),
@@ -17,6 +17,7 @@ pub(super) const TYPES: [(&str, &str); 7] = [
     ("edabom", "ActiveBOM"),
     ("edadwf", "Draftsman Drawing"),
     ("edaoutjob", "Output Job"),
+    ("edadrc", "Design Rule Verification Report"),
 ];
 
 pub(super) fn pick() -> Vec<PathBuf> {
@@ -193,6 +194,9 @@ impl Snapshot {
                 use std::fmt::Write;
                 let mut text = String::new();
                 match kind {
+                    7 => {
+                        text = std::str::from_utf8(&bytes)?.to_owned();
+                    }
                     4 => {
                         let bom = eda_format::project_io::parse_bom(&bytes)?;
                         writeln!(
@@ -1219,6 +1223,7 @@ impl DesktopApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.design_space(ui);
         });
+        self.remove_report(ui.ctx());
         if let Some((key, p)) = self.free.requested(&self.documents.nav) {
             self.select_free(key);
             self.free.start(p)

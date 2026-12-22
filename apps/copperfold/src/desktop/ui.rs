@@ -1901,7 +1901,7 @@ impl DesktopApp {
                             if matches!(stage,Stage::Fabrication){self.direct_menu(ui);}
                             else if ui.button("Generates pick and place files…").clicked(){self.open_report(eda_model::outputs::Generator::PickPlace,true);ui.close();}
                             if ui.button("Test Point Report…").clicked() {
-                                self.probe_report = Some(probe_report::Report::new(stage));
+                                self.open_probe_report(stage,false);
                                 ui.close();
                             }
                         });
@@ -2504,6 +2504,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 return;
             }
             self.member_tree(ui);
+            self.drc_tree(ui);
             self.validated_tree(ui);
             self.variant_project_tree(ui);
             if !documents.iter().any(|d| d.kind == DocumentKind::Schematic) {
@@ -5709,6 +5710,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.diagnostics.marker = None;
         }
         self.erc_markers(ui, &view, &painter);
+        self.drc_markers(&view, &painter);
         if let Some((tab, position, revision)) = self.diagnostics.marker
             && self.revision == Some(revision)
             && self.tab == tab

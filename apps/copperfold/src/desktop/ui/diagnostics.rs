@@ -30,7 +30,9 @@ impl Check {
     }
 }
 
-use eda_engine::reporting::DRC_RULES as BATCH_RULES;
+mod drc;
+use drc::*;
+#[derive(Clone)]
 
 struct Report {
     omitted: usize,
@@ -50,7 +52,7 @@ pub(super) struct Diagnostics {
     filter: String,
     hide_waived: bool,
     reports: [Option<Report>; 2],
-    omitted_batch_rules: HashSet<String>,
+    board: BoardReview,
     active: Check,
     pub(super) swap: Option<(ProjectRevision, String)>,
     pub(super) eco_errors: Vec<String>,
@@ -134,113 +136,29 @@ impl DesktopApp {
             self.drc_dialog = false;
         }
         self.waiver_dialog(ctx);
-        if !self.drc_dialog {
-            return;
-        }
-        let mut run = false;
-        let modal = surface::dialog(ctx, "design_rule_checker").show(ctx, |ui| {
-            surface::title(ui, "Design Rule Checker", surface::Size::Review);
-            ui.label("Rules to check in this batch");
-            let settings = self.state.as_ref().map(eda_engine::checks::constraints);
-            ui.small("Set limits in Constraint Manager. Unavailable checks are marked below.");
-            egui::ScrollArea::vertical()
-                .max_height(310.)
-                .show(ui, |ui| {
-                    for &rule in BATCH_RULES {
-                        let mut enabled = !self.diagnostics.omitted_batch_rules.contains(rule);
-                        let unset = settings
-                            .as_ref()
-                            .and_then(|settings| unavailable(self.state.as_ref()?, settings, rule));
-                        let title = rule
-                            .trim_start_matches("DRC_")
-                            .replace('_', " ")
-                            .to_lowercase();
-                        if ui
-                            .checkbox(
-                                &mut enabled,
-                                if let Some(why) = unset {
-                                    format!("{title}  ({why})")
-                                } else {
-                                    title
-                                },
-                            )
-                            .changed()
-                        {
-                            if enabled {
-                                self.diagnostics.omitted_batch_rules.remove(rule);
-                            } else {
-                                self.diagnostics.omitted_batch_rules.insert(rule.into());
-                            }
-                        }
-                    }
-                });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        self.diagnostics.omitted_batch_rules.len() < BATCH_RULES.len(),
-                        egui::Button::new("Run Design Rule Check"),
-                    )
-                    .clicked()
-                {
-                    run = true;
-                    ui.close();
-                }
-                if ui.button("Close").clicked() {
-                    ui.close();
-                }
-            });
-        });
-        if run || modal.should_close() {
-            self.drc_dialog = false;
-        }
-        if run {
-            self.check(Operation::DrcRun);
-        }
+        self.drc_windows(ctx);
     }
 
     pub(super) fn check(&mut self, operation: Operation) {
-        if matches!(operation, Operation::DrcRun)
-            && self.diagnostics.omitted_batch_rules.len() == BATCH_RULES.len()
-        {
-            self.status = "Select at least one rule in the Design Rule Checker".into();
+        if matches!(operation, Operation::DrcRun) {
+            self.drc_batch(None);
             return;
         }
-        if matches!(operation, Operation::ErcRun) {
-            self.documents.nav.validated = Default::default();
-        }
-        let check = if matches!(operation, Operation::DrcRun) {
-            Check::Drc
-        } else {
-            Check::Erc
-        };
+        self.documents.nav.validated = Default::default();
+        let check = Check::Erc;
         match self.client.request(operation) {
             Ok(response) if response.error_code.is_none() => {
-                let Some(mut findings) = response
+                let Some(findings) = response
                     .result
                     .and_then(|v| serde_json::from_value::<Vec<Finding>>(v).ok())
                 else {
                     self.status = "Could not read check results".into();
                     return;
                 };
-                if check == Check::Drc {
-                    findings.retain(|f| !self.diagnostics.omitted_batch_rules.contains(&f.rule_id));
-                }
-                if check == Check::Drc || findings.iter().any(|f| f.severity != Severity::Warning) {
+                if findings.iter().any(|f| f.severity != Severity::Warning) {
                     self.reveal(PanelTab::Messages)
                 }
-                let omitted = if check == Check::Drc {
-                    let limits = self.state.as_ref().map(eda_engine::checks::constraints);
-                    BATCH_RULES
-                        .iter()
-                        .filter(|&&r| {
-                            self.diagnostics.omitted_batch_rules.contains(r)
-                                || limits
-                                    .as_ref()
-                                    .and_then(|l| unavailable(self.state.as_ref()?, l, r))
-                                    .is_some()
-                        })
-                        .count()
-                } else {
+                let omitted = {
                     self.state.as_ref().map_or(0, |s| {
                         eda_engine::reporting::ERC_RULES
                             .iter()
@@ -366,6 +284,9 @@ impl DesktopApp {
             return;
         }
         let check = self.diagnostics.active;
+        if check == Check::Drc {
+            self.diagnostics.board.notice(ui);
+        }
         let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
             ui.label(format!("Run {} to check this project.", check.name()));
             return;
@@ -449,8 +370,9 @@ impl DesktopApp {
                     && ((reason.is_some() && self.diagnostics.hide_waived)
                         || (!query.is_empty()
                             && !format!(
-                                "{} {} {}",
+                                "{} {} {} {}",
                                 finding.rule_id,
+                                finding.probe_rule.as_deref().unwrap_or_default(),
                                 finding.explanation,
                                 reason.map_or("", String::as_str)
                             )
@@ -602,16 +524,24 @@ impl DesktopApp {
         let Some(state) = &self.state else {
             return;
         };
+        if self.tab != tab || self.flow.editing() {
+            return;
+        }
         let position_for = |id: Id| object_position(state, tab, id);
         let mut ids = finding.object_ids.clone();
         selection::retain_present(&mut ids, state, tab);
         ids.sort_unstable();
         ids.dedup();
+        if target.is_some_and(|id| position_for(id).is_none()) {
+            self.status = "Target unavailable · rerun DRC".into();
+            return;
+        }
         let position = target
             .and_then(position_for)
             .or(finding.position)
             .or_else(|| ids.first().copied().and_then(position_for));
         let Some(position) = position else {
+            self.status = "No drawing target available".into();
             return;
         };
         let layer = target
@@ -745,127 +675,6 @@ impl DesktopApp {
             } else if let Some(d) = &mut self.diagnostics.parameters {
                 d.error = self.status.clone();
             }
-        }
-    }
-}
-
-impl DesktopApp {}
-
-impl DesktopApp {
-    pub(super) fn violations_panel(&mut self, ui: &mut egui::Ui) {
-        if self.state.as_ref().is_some_and(|s| s.pcb.id.is_nil()) {
-            ui.label("Add a PCB before checking design rules.");
-            return;
-        }
-        if ui
-            .add_enabled(
-                self.diagnostics.omitted_batch_rules.len() < BATCH_RULES.len(),
-                egui::Button::new("Run Design Rule Check"),
-            )
-            .clicked()
-        {
-            self.check(Operation::DrcRun);
-        }
-        let Some(report) = &mut self.diagnostics.reports[Check::Drc as usize] else {
-            ui.label("Run DRC to inspect violations.");
-            return;
-        };
-        if report.omitted > 0 {
-            ui.label(format!(
-                "{} rules disabled, unconfigured or inapplicable",
-                report.omitted
-            ));
-        }
-        let fresh = Some(report.revision) == self.revision;
-        ui.label(format!(
-            "{} violations · revision {}",
-            report.findings.len(),
-            report.revision.sequence
-        ));
-        if !fresh {
-            ui.colored_label(
-                Color32::YELLOW,
-                "Board changed. Rerun DRC to locate violations.",
-            );
-        }
-        let stored = self
-            .state
-            .as_ref()
-            .map(|s| waivers(&s.manifest))
-            .unwrap_or_default();
-        let mut revoke = None;
-        ui.checkbox(&mut self.diagnostics.hide_waived, "Hide waived");
-        let mut groups = std::collections::BTreeMap::new();
-        for (index, finding) in report.findings.iter().enumerate() {
-            if self.diagnostics.hide_waived && stored.contains_key(&finding_key(finding)) {
-                continue;
-            }
-            groups
-                .entry(&finding.rule_id)
-                .or_insert_with(Vec::new)
-                .push((index, finding));
-        }
-        let mut jump = None;
-        for (rule, items) in groups {
-            egui::CollapsingHeader::new(format!("{rule} ({})", items.len()))
-                .id_salt(rule)
-                .show(ui, |ui| {
-                    for (i, f) in items {
-                        ui.push_id(i, |ui| {
-                            let selected = report.selected == Some(i);
-                            let key = finding_key(f);
-                            let reason = stored.get(&key);
-                            let label = if reason.is_some() {
-                                format!("[Waived] {}", f.explanation)
-                            } else {
-                                f.explanation.clone()
-                            };
-                            let row =
-                                ui.add_enabled(fresh, egui::Button::selectable(selected, label));
-                            if fresh {
-                                row.context_menu(|ui| {
-                                    if reason.is_some() {
-                                        if ui.button("Revoke Waiver").clicked() {
-                                            revoke = Some(key.clone());
-                                            ui.close();
-                                        }
-                                    } else if ui.button("Waive Selected Violations…").clicked() {
-                                        self.diagnostics.waiver =
-                                            Some((key.clone(), String::new(), report.revision));
-                                        ui.close();
-                                    }
-                                });
-                            }
-                            if selected && let Some(why) = reason {
-                                ui.label(why);
-                            }
-                            if row.clicked() {
-                                report.selected = Some(i);
-                                jump = Some(f.clone());
-                            }
-                            if report.selected == Some(i) {
-                                if let (Some(m), Some(r)) = (f.measured, f.required) {
-                                    ui.label(format!(
-                                        "Measured {} mm · required {} mm",
-                                        selection::width_mm(m),
-                                        selection::width_mm(r)
-                                    ));
-                                }
-                                if let Some(state) = &self.state {
-                                    for &id in &f.object_ids {
-                                        ui.label(object_name(state, id));
-                                    }
-                                }
-                            }
-                        });
-                    }
-                });
-        }
-        if let Some(key) = revoke {
-            self.apply_waiver(key, String::new(), false);
-        }
-        if let Some(f) = jump {
-            self.locate_finding(Check::Drc, &f, None);
         }
     }
 }

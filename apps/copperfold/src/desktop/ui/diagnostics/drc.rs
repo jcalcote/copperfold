@@ -1,0 +1,1335 @@
+use super::*;
+use eda_engine::testpoints::Stage;
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
+
+fn rules() -> impl Iterator<Item = &'static str> {
+    reporting::DRC_RULES
+        .iter()
+        .copied()
+        .filter(|r| !r.starts_with("DRC_TESTPOINT_"))
+        .chain([
+            Stage::Fabrication.style_key(),
+            Stage::Fabrication.usage_key(),
+            Stage::Assembly.style_key(),
+            Stage::Assembly.usage_key(),
+        ])
+}
+fn key(f: &Finding) -> &str {
+    f.probe_rule.as_deref().unwrap_or(&f.rule_id)
+}
+fn category(id: &str) -> &'static str {
+    match id {
+        "DRC_CLEARANCE"
+        | "DRC_POLYGON_CLEARANCE"
+        | "DRC_UNROUTED"
+        | "DRC_NET_ANTENNAE"
+        | "DRC_UNCONNECTED_PIN" => "Electrical",
+        "DRC_TRACK_WIDTH"
+        | "DRC_TRACK_WIDTH_MAX"
+        | "DRC_ROUTING_VIA_STYLE"
+        | "DRC_ROUTING_PLAN"
+        | "DRC_DIFFERENTIAL_PAIR"
+        | "DRC_VIA_LAMINATION" => "Routing",
+        "DRC_BOARD_KEEPOUT" | "DRC_FOOTPRINT_KEEPOUT" | "DRC_PLACEMENT" => "Placement",
+        "DRC_HIGH_SPEED" | "DRC_ACUTE_ANGLE" | "DRC_DAISY_STUB" | "DRC_SMD_TO_PLANE" => {
+            "High Speed"
+        }
+        _ if id.starts_with("TESTPOINT_") => "Testpoint",
+        _ => "Manufacturing",
+    }
+}
+fn name(r: &str) -> String {
+    match r {
+        "TESTPOINT_FAB_STYLE" => "Fabrication Testpoint Style".into(),
+        "TESTPOINT_FAB_USAGE" => "Fabrication Testpoint Usage".into(),
+        "TESTPOINT_ASSY_STYLE" => "Assembly Testpoint Style".into(),
+        "TESTPOINT_ASSY_USAGE" => "Assembly Testpoint Usage".into(),
+        _ => r
+            .trim_start_matches("DRC_")
+            .replace('_', " ")
+            .to_lowercase(),
+    }
+}
+fn online_supported(id: &str) -> bool {
+    !matches!(
+        id,
+        "DRC_UNROUTED"
+            | "DRC_HIGH_SPEED"
+            | "DRC_ROUTING_PLAN"
+            | "DRC_DIFFERENTIAL_PAIR"
+            | "DRC_NET_ANTENNAE"
+    )
+}
+#[derive(Clone, Default)]
+struct Settings {
+    disabled: HashSet<String>,
+    online: HashSet<String>,
+    master: bool,
+    no_markers: bool,
+    file: bool,
+    cap: usize,
+    category: &'static str,
+}
+fn toggle(set: &mut HashSet<String>, id: &str, enabled: bool) {
+    if enabled {
+        set.insert(id.into());
+    } else {
+        set.remove(id);
+    }
+}
+fn applies(s: &ProjectState, limits: &eda_model::RuleSettings, id: &str) -> Option<&'static str> {
+    if id.ends_with("_USAGE") && !s.pcb.applied_constraints.iter().any(|c| c.rule_id == id) {
+        return Some("optional · no minimum");
+    }
+    unavailable(s, limits, id)
+}
+const CLASSES: [&str; 7] = [
+    "All",
+    "Electrical",
+    "Routing",
+    "Manufacturing",
+    "Testpoint",
+    "Placement",
+    "High Speed",
+];
+impl Settings {
+    fn grid(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let limits = eda_engine::checks::constraints(s);
+        if self.category.is_empty() {
+            self.category = "All";
+        }
+        ui.horizontal_wrapped(|ui| {
+            for c in CLASSES {
+                ui.selectable_value(&mut self.category, c, c);
+            }
+        });
+        let displayed: Vec<_> = rules()
+            .filter(|r| self.category == "All" || self.category == category(r))
+            .collect();
+        egui::ScrollArea::vertical()
+            .max_height(290.)
+            .show(ui, |ui| {
+                egui::Grid::new("checks").striped(true).show(ui, |ui| {
+                    ui.strong("Rule type");
+                    ui.strong("Online");
+                    ui.strong("Batch");
+                    ui.end_row();
+                    for &id in &displayed {
+                        let reason = applies(s, &limits, id);
+                        let mut online = self.online.contains(id);
+                        let mut batch = !self.disabled.contains(id);
+                        let row = ui
+                            .add(egui::Label::new(name(id)).sense(egui::Sense::click()))
+                            .on_hover_text(id);
+                        let on = ui.add_enabled(
+                            online_supported(id),
+                            egui::Checkbox::without_text(&mut online),
+                        );
+                        if on.changed() {
+                            toggle(&mut self.online, id, online);
+                        }
+                        let check = ui.checkbox(&mut batch, "");
+                        if check.changed() {
+                            toggle(&mut self.disabled, id, !batch);
+                        }
+                        row.union(on).union(check).context_menu(|ui| {
+                            for mode in ["Batch", "Online"] {
+                                for action in ["Used On", "All On", "All Off"] {
+                                    if ui.button(format!("{mode} DRC {action}")).clicked() {
+                                        for &r in &displayed {
+                                            let enabled = action == "All On"
+                                                || action == "Used On"
+                                                    && applies(s, &limits, r).is_none();
+                                            if mode == "Online" {
+                                                toggle(
+                                                    &mut self.online,
+                                                    r,
+                                                    enabled && online_supported(r),
+                                                );
+                                            } else {
+                                                toggle(&mut self.disabled, r, !enabled);
+                                            }
+                                        }
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                        if !online_supported(id) {
+                            ui.weak("Batch only");
+                        }
+                        if let Some(reason) = reason {
+                            ui.weak(reason);
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+}
+#[derive(Clone, Default)]
+struct Coverage {
+    checks: Vec<(&'static str, &'static str)>,
+    truncated: usize,
+    partial: bool,
+    markers: bool,
+}
+impl Coverage {
+    fn label(&self) -> String {
+        let skipped = self.checks.iter().filter(|(_, v)| *v != "Enabled").count();
+        format!(
+            "{} · {skipped} disabled or unavailable · {} truncated{}",
+            if self.partial {
+                "Partial DRC"
+            } else {
+                "Batch DRC"
+            },
+            self.truncated,
+            if self.markers {
+                ""
+            } else {
+                " · Create Violations off"
+            }
+        )
+    }
+}
+struct Generated {
+    reasons: BTreeMap<String, String>,
+    labels: BTreeMap<Id, String>,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    report: Report,
+    coverage: Coverage,
+    rule: Option<String>,
+    tab: Id,
+}
+#[derive(Default)]
+pub(super) struct BoardReview {
+    settings: Settings,
+    draft: Option<Settings>,
+    coverage: Coverage,
+    full: Option<(Report, Coverage)>,
+    failure: String,
+    online: Option<Report>,
+    show_online: bool,
+    files: Vec<Generated>,
+    remove: Option<usize>,
+    class: &'static str,
+    rule: Option<String>,
+    options: Option<query_panel::Options>,
+    highlight: Option<(ProjectRevision, Vec<Finding>)>,
+    details: Option<(ProjectRevision, Vec<Finding>)>,
+}
+impl BoardReview {
+    pub(super) fn notice(&self, ui: &mut egui::Ui) {
+        if !self.failure.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.failure);
+        }
+        if !self.coverage.checks.is_empty() {
+            ui.label(self.coverage.label());
+        }
+    }
+}
+impl DesktopApp {
+    pub(super) fn drc_windows(&mut self, ctx: &egui::Context) {
+        self.violation_details(ctx);
+        self.remove_report(ctx);
+        let b = &mut self.diagnostics.board;
+        let Some(s) = &self.state else { return };
+        if !b.settings.master || b.settings.online.is_empty() || s.pcb.id.is_nil() {
+            b.online = None;
+            b.show_online = false;
+        } else if let Some(revision) = self.revision
+            && b.online.as_ref().is_none_or(|r| r.revision != revision)
+        {
+            let findings = eda_engine::checks::drc(s)
+                .into_iter()
+                .filter(|f| b.settings.online.contains(key(f)))
+                .collect();
+            b.online = Some(Report {
+                findings,
+                revision,
+                omitted: 0,
+                selected: None,
+            });
+            b.show_online = self.diagnostics.reports[1]
+                .as_ref()
+                .is_none_or(|r| r.revision != revision)
+                || b.show_online;
+        }
+        if !self.drc_dialog {
+            b.draft = None;
+            return;
+        }
+        let draft = b.draft.get_or_insert_with(|| b.settings.clone());
+        let mut run = false;
+        let mut ok = false;
+        let modal = surface::dialog(ctx, "design_rule_checker").show(ctx, |ui| {
+            surface::title(ui, "Design Rule Checker", surface::Size::Review);
+            ui.strong("Report Options");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut draft.file, "Create Report File");
+                let mut markers = !draft.no_markers;
+                if ui.checkbox(&mut markers, "Create Violations").changed() {
+                    draft.no_markers = !markers;
+                }
+                ui.label("Limit (0 unlimited)");
+                ui.add(egui::DragValue::new(&mut draft.cap).range(0..=1000000));
+            });
+            ui.checkbox(
+                &mut draft.master,
+                "Online DRC · check on each project revision",
+            );
+            ui.strong("Rules to Check");
+            draft.grid(ui, s);
+            ui.horizontal(|ui| {
+                run = ui
+                    .add_enabled(
+                        rules().any(|id| !draft.disabled.contains(id)),
+                        egui::Button::new("Run Design Rule Check"),
+                    )
+                    .clicked();
+                ok = ui.button("OK").clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if run || ok || modal.should_close() {
+            self.drc_dialog = false;
+            if run || ok {
+                b.settings = draft.clone();
+                b.show_online = ok && b.settings.master && !b.settings.online.is_empty();
+                b.online = None;
+            }
+            b.draft = None;
+            if run {
+                self.drc_batch(None);
+            }
+        }
+    }
+    pub(super) fn drc_batch(&mut self, scope: Option<Vec<String>>) {
+        self.diagnostics.board.failure.clear();
+        if let Err(err) = self.try_batch(scope) {
+            self.status = format!("DRC failed · {err} · previous results unchanged");
+            self.diagnostics.board.failure = self.status.clone();
+        }
+    }
+    fn try_batch(&mut self, scope: Option<Vec<String>>) -> anyhow::Result<()> {
+        use anyhow::{Context, ensure};
+        let s = self.state.as_ref().context("Open a project")?;
+        let b = &self.diagnostics.board;
+        let limits = eda_engine::checks::constraints(s);
+        let enabled = |r: &str| {
+            scope.as_ref().map_or_else(
+                || !b.settings.disabled.contains(r),
+                |v| v.iter().any(|id| id == r),
+            )
+        };
+        ensure!(rules().any(enabled), "Select rules to check");
+        let response = self.client.request(Operation::DrcRun)?;
+        ensure!(
+            response.error_code.is_none(),
+            "{}",
+            response.error_message.unwrap_or_default()
+        );
+        ensure!(
+            Some(response.project_revision) == self.revision,
+            "Project changed · rerun DRC"
+        );
+        let mut findings: Vec<Finding> =
+            serde_json::from_value(response.result.context("Missing results")?)?;
+        findings.retain(|f| enabled(key(f)));
+        let mut coverage = Coverage {
+            checks: rules()
+                .map(|id| {
+                    (
+                        id,
+                        if !enabled(id) {
+                            "Disabled"
+                        } else {
+                            applies(s, &limits, id).unwrap_or("Enabled")
+                        },
+                    )
+                })
+                .collect(),
+            partial: scope.is_some() || !b.settings.disabled.is_empty(),
+            markers: !b.settings.no_markers,
+            ..Default::default()
+        };
+        if b.settings.cap != 0 {
+            coverage.truncated = findings.len().saturating_sub(b.settings.cap);
+            findings.truncate(b.settings.cap);
+            coverage.partial |= coverage.truncated > 0;
+        }
+        let report = Report {
+            revision: response.project_revision,
+            omitted: coverage
+                .checks
+                .iter()
+                .filter(|(_, v)| *v != "Enabled")
+                .count(),
+            findings,
+            selected: None,
+        };
+        if b.settings.file && scope.is_none() {
+            self.generate_report(&report, &coverage)?;
+        }
+        let d = &mut self.diagnostics;
+        self.status = format!(
+            "{} · {} findings · revision {}",
+            coverage.label(),
+            report.findings.len(),
+            report.revision.sequence
+        );
+        if !coverage.partial {
+            d.board.full = Some((report.clone(), coverage.clone()));
+        }
+        d.board.coverage = coverage;
+        d.board.show_online = false;
+        d.board.highlight = None;
+        d.board.details = None;
+        d.marker = None;
+        d.reports[1] = Some(report);
+        d.eco_active = false;
+        d.active = Check::Drc;
+        self.reveal(PanelTab::Messages);
+        Ok(())
+    }
+}
+
+fn current_file(file: &Generated) -> anyhow::Result<()> {
+    let meta = file.path.symlink_metadata()?;
+    anyhow::ensure!(
+        meta.is_file()
+            && meta.len() == file.bytes.len() as u64
+            && std::fs::read(&file.path)? == file.bytes,
+        "Report file changed. Refusing to use the replacement."
+    );
+    Ok(())
+}
+impl DesktopApp {
+    fn generate_report(&mut self, report: &Report, coverage: &Coverage) -> anyhow::Result<()> {
+        let root = self.client.record.manifest_path.canonicalize()?;
+        let path = root.with_file_name(format!(
+            "Design Rule Verification Report - {}.edadrc",
+            Id::new_v4()
+        ));
+        let state = self.state.as_ref().unwrap();
+        let reasons = waivers(&state.manifest);
+        let labels: BTreeMap<_, _> = report
+            .findings
+            .iter()
+            .flat_map(|f| &f.object_ids)
+            .filter(|&&id| object_position(state, Tab::Pcb, id).is_some())
+            .map(|&id| (id, object_name(state, id)))
+            .collect();
+        let rows: Vec<_> = report
+            .findings
+            .iter()
+            .map(|f| serde_json::json!({"finding":f,"waiver":reasons.get(&finding_key(f))}))
+            .collect();
+        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "project":root.file_name().unwrap().to_string_lossy(),"revision":report.revision,"coverage":coverage.label(),
+            "checks":coverage.checks,"count":rows.len(),"findings":rows,"object_labels":labels
+        }))?;
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&path)?;
+        let tab = self
+            .free
+            .detached(free::Snapshot::read_reserved(&path, None)?);
+        self.diagnostics.board.files.push(Generated {
+            labels,
+            reasons,
+            path,
+            bytes,
+            report: report.clone(),
+            coverage: coverage.clone(),
+            rule: None,
+            tab,
+        });
+        self.activate_free(tab);
+        Ok(())
+    }
+    pub(in crate::desktop::ui) fn drc_tree(&mut self, ui: &mut egui::Ui) {
+        let mut open = None;
+        for (i, file) in self.diagnostics.board.files.iter().enumerate() {
+            let link = ui
+                .link(format!(
+                    "DRC Report · revision {}",
+                    file.report.revision.sequence
+                ))
+                .on_hover_text(file.path.display().to_string());
+            if link.clicked() {
+                open = Some(i);
+            }
+            link.context_menu(|ui| {
+                if ui.button("Remove From Project…").clicked() {
+                    self.diagnostics.board.remove = Some(i);
+                    ui.close();
+                }
+            });
+        }
+        if let Some(i) = open {
+            let file = &mut self.diagnostics.board.files[i];
+            match current_file(file).and_then(|_| {
+                if let Some(id) = self.free.existing(&file.path) {
+                    Ok(id)
+                } else {
+                    Ok(self
+                        .free
+                        .detached(free::Snapshot::read_reserved(&file.path, None)?))
+                }
+            }) {
+                Ok(id) => {
+                    file.tab = id;
+                    self.activate_free(id);
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+        }
+    }
+    pub(in crate::desktop::ui) fn remove_report(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.diagnostics.board.remove else {
+            return;
+        };
+        let file = &self.diagnostics.board.files[i];
+        let mut remove = false;
+        let mut delete = false;
+        let modal = surface::dialog(ctx, "remove_drc").show(ctx, |ui| {
+            ui.heading("Remove From Project");
+            ui.label(file.path.display().to_string());
+            remove = ui.button("Remove · Keep File").clicked();
+            delete = ui.button("Delete from Disk").clicked();
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        });
+        if remove || delete || modal.should_close() {
+            self.diagnostics.board.remove = None;
+        }
+        if delete
+            && let Err(e) = current_file(file).and_then(|_| {
+                std::fs::remove_file(&file.path)?;
+                Ok(())
+            })
+        {
+            self.open_feedback(format!("Cannot delete · {e}"));
+            return;
+        }
+        if remove || delete {
+            let file = self.diagnostics.board.files.remove(i);
+            self.remove_free(file.tab);
+            self.status = if delete {
+                "Deleted DRC report"
+            } else {
+                "Removed DRC report · file retained"
+            }
+            .into();
+        }
+    }
+    pub(in crate::desktop::ui) fn drc_report_tab(&mut self, ui: &mut egui::Ui, id: Id) -> bool {
+        let Some((i, file)) = self
+            .diagnostics
+            .board
+            .files
+            .iter_mut()
+            .enumerate()
+            .find(|(_, f)| f.tab == id)
+        else {
+            return false;
+        };
+        let report = &file.report;
+        let mut jump = None;
+        let mut messages = false;
+        ui.heading("Design Rule Verification Report");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Remove From Project…").clicked() {
+                self.diagnostics.board.remove = Some(i);
+            }
+            messages = ui.button("Latest DRC Messages").clicked();
+            if ui.button("All Findings").clicked() {
+                file.rule = None;
+            }
+            ui.label(format!(
+                "Revision {} · {} findings · {} warnings",
+                report.revision.sequence,
+                report.findings.len(),
+                report
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Warning)
+                    .count()
+            ));
+        });
+        let fresh = Some(report.revision) == self.revision;
+        if !fresh {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Stale report · run Design Rule Check again to navigate",
+            );
+        }
+        ui.label(file.coverage.label());
+        let stored = &file.reasons;
+        ui.columns(2, |columns| {
+            egui::ScrollArea::vertical()
+                .id_salt("checks")
+                .show(&mut columns[0], |ui| {
+                    for &(rule, state) in &file.coverage.checks {
+                        let count = report.findings.iter().filter(|f| key(f) == rule).count();
+                        if ui
+                            .selectable_label(
+                                file.rule.as_deref() == Some(rule),
+                                format!("{} · {state} · {count}", name(rule)),
+                            )
+                            .clicked()
+                        {
+                            file.rule = Some(rule.into());
+                        }
+                    }
+                });
+            egui::ScrollArea::vertical()
+                .id_salt(("issues", &file.rule))
+                .show(&mut columns[1], |ui| {
+                    for f in report
+                        .findings
+                        .iter()
+                        .filter(|f| file.rule.as_ref().is_none_or(|r| r == key(f)))
+                    {
+                        ui.add_enabled_ui(fresh, |ui| {
+                            if ui
+                                .link(format!(
+                                    "{:?} · {} · {}",
+                                    f.severity, f.rule_id, f.explanation
+                                ))
+                                .clicked()
+                            {
+                                jump = Some((f.clone(), None));
+                            }
+                            if let Some(reason) = stored.get(&finding_key(f)) {
+                                ui.label(format!("Waived · {reason}"));
+                            }
+                            for &id in &f.object_ids {
+                                if let Some(label) = file.labels.get(&id)
+                                    && ui.link(label).on_hover_text(id.to_string()).clicked()
+                                {
+                                    jump = Some((f.clone(), Some(id)));
+                                }
+                            }
+                            ui.separator();
+                        });
+                    }
+                });
+        });
+        if messages {
+            self.select_tab(Tab::Pcb);
+            self.diagnostics.active = Check::Drc;
+            self.diagnostics.eco_active = false;
+            self.reveal(PanelTab::Messages);
+        }
+        if let Some((f, target)) = jump {
+            self.locate_finding(Check::Drc, &f, target);
+        }
+        true
+    }
+}
+
+impl DesktopApp {
+    fn panel_report(&self) -> Option<&Report> {
+        let b = &self.diagnostics.board;
+        if b.show_online {
+            return b.online.as_ref();
+        }
+        self.diagnostics.reports[1]
+            .as_ref()
+            .filter(|_| b.coverage.markers)
+    }
+    fn edit_check(&mut self, id: &str, finding: Option<&Finding>) {
+        if id.starts_with("TESTPOINT_")
+            && let Some(s) = &self.state
+        {
+            let stage = if id.contains("_ASSY_") {
+                Stage::Assembly
+            } else {
+                Stage::Fabrication
+            };
+            let net = finding.and_then(|f| usage_net(s, stage, f));
+            self.testpoints.rules = Some(probe_rules::Draft::new(s, stage, net));
+            self.open_probe_requirements();
+        } else {
+            if matches!(
+                id,
+                "DRC_MIN_HOLE_SIZE"
+                    | "DRC_MAX_HOLE_SIZE"
+                    | "DRC_HOLE_CLEARANCE"
+                    | "DRC_ANNULAR_RING"
+                    | "DRC_MASK_SLIVER"
+                    | "DRC_SILK_MASK"
+                    | "DRC_SILK_CLEARANCE"
+                    | "DRC_SILK_TEXT_WIDTH"
+                    | "DRC_NET_ANTENNAE"
+                    | "DRC_BOARD_EDGE"
+                    | "DRC_DRILL_COPPER"
+            ) {
+                self.open_electrical_rules();
+                return;
+            }
+            self.physical_ui.tab = match id {
+                "DRC_CLEARANCE" => 9,
+                "DRC_TRACK_WIDTH" | "DRC_TRACK_WIDTH_MAX" | "DRC_ROUTING_VIA_STYLE" => 8,
+                "DRC_PROCESS_OPENING" | "DRC_PASTE_BRIDGE" => 6,
+                _ => 0,
+            };
+            self.open_requirement(1);
+        }
+    }
+    pub(in crate::desktop::ui) fn violations_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.state.as_ref().filter(|s| !s.pcb.id.is_nil()) else {
+            ui.label("Add a PCB to check design rules.");
+            return;
+        };
+        let stored = waivers(&s.manifest);
+        let d = &mut self.diagnostics;
+        let b = &mut d.board;
+        let mut run = None;
+        let mut edit = None;
+        if ui.button("Run Design Rule Check").clicked() {
+            run = Some(None);
+        }
+        if b.show_online {
+            ui.label(format!(
+                "Online only · {} enabled checks",
+                b.settings.online.len()
+            ));
+            if !b.failure.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &b.failure);
+            }
+        } else {
+            b.notice(ui);
+        }
+        if b.online.is_some() {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut b.show_online, false, "Batch");
+                ui.selectable_value(&mut b.show_online, true, "Online · supported only");
+            });
+        }
+        if b.coverage.partial
+            && let Some((full, c)) = &b.full
+            && ui
+                .button(format!("Previous batch · rev {}", full.revision.sequence))
+                .clicked()
+        {
+            d.reports[1] = Some(full.clone());
+            b.coverage = c.clone();
+            b.show_online = false;
+        }
+        if b.class.is_empty() {
+            b.class = "All";
+        }
+        egui::ComboBox::from_label("Rule Class")
+            .selected_text(b.class)
+            .show_ui(ui, |ui| {
+                for c in CLASSES {
+                    let row = ui.selectable_value(&mut b.class, c, c);
+                    if row.changed() {
+                        b.rule = None;
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("Run DRC Class").clicked() {
+                            run = Some(Some(
+                                rules()
+                                    .filter(|r| c == "All" || category(r) == c)
+                                    .map(str::to_owned)
+                                    .collect(),
+                            ));
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        egui::ComboBox::from_label("Rule")
+            .selected_text(b.rule.as_deref().map_or("All".into(), name))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut b.rule, None, "All");
+                for r in rules().filter(|r| b.class == "All" || category(r) == b.class) {
+                    let row = ui.selectable_value(&mut b.rule, Some(r.into()), name(r));
+                    if row.double_clicked() {
+                        edit = Some(r.to_owned());
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("Run DRC Rule").clicked() {
+                            run = Some(Some(vec![r.to_owned()]));
+                            ui.close();
+                        }
+                        if ui.button("Edit Rule").clicked() {
+                            edit = Some(r.to_owned());
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Run Class").clicked() {
+                run = Some(Some(
+                    rules()
+                        .filter(|r| b.class == "All" || category(r) == b.class)
+                        .map(str::to_owned)
+                        .collect(),
+                ));
+            }
+            if let Some(id) = &b.rule {
+                if ui.button("Run Rule").clicked() {
+                    run = Some(Some(vec![id.clone()]));
+                }
+                if ui.button("Edit Rule").clicked() {
+                    edit = Some(id.clone());
+                }
+            }
+        });
+        if let Some(scope) = run {
+            self.drc_batch(scope);
+            return;
+        }
+        if let Some(id) = edit {
+            self.edit_check(&id, None);
+            return;
+        }
+        let options = b.options.get_or_insert(query_panel::Options {
+            select: true,
+            clear: true,
+            zoom: true,
+            ..Default::default()
+        });
+        ui.horizontal_wrapped(|ui| {
+            options.display.controls(ui, true);
+            ui.checkbox(&mut options.select, "Select");
+            ui.checkbox(&mut options.zoom, "Zoom");
+            ui.checkbox(&mut options.clear, "Clear Existing");
+        });
+        let options = *options;
+        let (mut apply, mut clear, mut magnify) = (false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            apply = ui.button("Apply").clicked();
+            clear = ui.button("Clear").clicked();
+            magnify = ui.button("Magnify").clicked();
+        });
+        if clear {
+            b.highlight = None;
+            d.marker = None;
+            self.select_tab(Tab::Pcb);
+            self.clear_filter();
+            self.selection.replace(None);
+            return;
+        }
+        ui.checkbox(&mut d.hide_waived, "Hide waived");
+        let Some(report) = (if b.show_online {
+            b.online.as_mut()
+        } else {
+            d.reports[1].as_mut().filter(|_| b.coverage.markers)
+        }) else {
+            ui.label("Run DRC with Create Violations on.");
+            return;
+        };
+        let fresh = self.revision == Some(report.revision);
+        if !fresh {
+            ui.colored_label(Color32::ORANGE, "Stale · rerun to inspect");
+        }
+        let mut groups = BTreeMap::new();
+        for (i, f) in report.findings.iter().enumerate() {
+            let id = key(f);
+            if b.class != "All" && category(id) != b.class
+                || b.rule.as_ref().is_some_and(|r| r != id)
+                || d.hide_waived && stored.contains_key(&finding_key(f))
+            {
+                continue;
+            }
+            groups.entry(id).or_insert_with(Vec::new).push((i, f));
+        }
+        ui.label(format!(
+            "{} displayed · revision {}",
+            groups.values().map(Vec::len).sum::<usize>(),
+            report.revision.sequence
+        ));
+        let mut ids = vec![];
+        let mut revoke = None;
+        let mut focus = None;
+        for (id, items) in groups {
+            let header = egui::CollapsingHeader::new(format!("{} ({})", name(id), items.len()))
+                .id_salt(id)
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (i, f) in items {
+                        let k = finding_key(f);
+                        let reason = stored.get(&k);
+                        let label = if reason.is_some() {
+                            format!("[Waived] {}", f.explanation)
+                        } else {
+                            f.explanation.clone()
+                        };
+                        let row = ui.add_enabled(
+                            fresh,
+                            egui::Button::selectable(report.selected == Some(i), label),
+                        );
+                        if row.clicked() {
+                            report.selected = Some(i);
+                            focus = Some(f.clone());
+                        }
+                        if row.double_clicked() {
+                            b.details = Some((report.revision, vec![f.clone()]));
+                        }
+                        if fresh {
+                            row.context_menu(|ui| {
+                                if ui.button("Violation Details").clicked() {
+                                    b.details = Some((report.revision, vec![f.clone()]));
+                                    ui.close();
+                                }
+                                if reason.is_some() {
+                                    if ui.button("Revoke Waiver").clicked() {
+                                        revoke = Some(k.clone());
+                                        ui.close();
+                                    }
+                                } else if ui.button("Waive Selected Violations…").clicked() {
+                                    d.waiver = Some((k.clone(), String::new(), report.revision));
+                                    ui.close();
+                                }
+                            });
+                        }
+                        if report.selected == Some(i) {
+                            if let Some(reason) = reason {
+                                ui.label(reason);
+                            }
+                            measurements(ui, f);
+                            for &id in &f.object_ids {
+                                ui.label(object_name(s, id));
+                            }
+                        }
+                    }
+                });
+            if header.header_response.double_clicked() {
+                edit = Some(id.to_owned());
+            }
+            header.header_response.context_menu(|ui| {
+                if ui.button("Run DRC Rule").clicked() {
+                    run = Some(Some(vec![id.to_owned()]));
+                    ui.close();
+                }
+                if ui.button("Edit Rule").clicked() {
+                    edit = Some(id.to_owned());
+                    ui.close();
+                }
+            });
+        }
+        if let Some(k) = revoke {
+            self.apply_waiver(k, String::new(), false);
+            return;
+        }
+        if let Some(id) = edit {
+            self.edit_check(&id, None);
+            return;
+        }
+        if let Some(scope) = run {
+            self.drc_batch(scope);
+            return;
+        }
+        if !fresh {
+            return;
+        }
+        if apply || magnify {
+            for (i, f) in report.findings.iter().enumerate() {
+                if (b.class == "All" || category(key(f)) == b.class)
+                    && b.rule.as_ref().is_none_or(|r| r == key(f))
+                    && (!d.hide_waived || !stored.contains_key(&finding_key(f)))
+                    && (!magnify || report.selected == Some(i))
+                {
+                    ids.extend(&f.object_ids);
+                    if magnify {
+                        focus = Some(f.clone());
+                    }
+                }
+            }
+        }
+        if let Some(f) = focus {
+            ids = f.object_ids.clone();
+            if options.zoom || magnify {
+                let old = self.selection.ids.clone();
+                self.locate_finding(Check::Drc, &f, None);
+                if !options.select || !options.clear {
+                    self.selection.ids = old;
+                }
+            }
+        }
+        if !ids.is_empty() {
+            self.select_tab(Tab::Pcb);
+            if self.tab != Tab::Pcb || self.flow.editing() {
+                return;
+            }
+            if !options.clear
+                && let Some(previous) = self.documents.filters.get(&Tab::Pcb)
+            {
+                ids.extend(&previous.ids);
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            self.apply_results(
+                ids,
+                query_panel::Options {
+                    zoom: options.zoom || magnify,
+                    ..options
+                },
+                None,
+                None,
+            );
+        }
+    }
+}
+// Usage deficits include the net ID. A prohibited contact identifies the
+// offending pad or via instead. Resolve against the applied scope in both cases.
+fn usage_net(s: &ProjectState, stage: Stage, f: &Finding) -> Option<Id> {
+    if key(f) != stage.usage_key() {
+        return None;
+    }
+    let net = f.object_ids.iter().find_map(|&id| {
+        if s.pcb.nets.iter().any(|n| n.id == id) {
+            return Some(id);
+        }
+        s.pcb
+            .pads
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.net_id)
+            .or_else(|| s.pcb.vias.iter().find(|v| v.id == id).map(|v| v.net_id))
+    })?;
+    eda_engine::probe_rules::specified(&s.pcb.applied_constraints, stage, net).map(|_| net)
+}
+fn measurements(ui: &mut egui::Ui, f: &Finding) {
+    if let (Some(m), Some(r)) = (f.measured, f.required) {
+        ui.label(format!(
+            "Measured {} mm · required {} mm",
+            selection::width_mm(m),
+            selection::width_mm(r)
+        ));
+    }
+}
+impl DesktopApp {
+    fn violation_details(&mut self, ctx: &egui::Context) {
+        let Some((revision, findings)) = &self.diagnostics.board.details else {
+            return;
+        };
+        if self.revision != Some(*revision) {
+            self.diagnostics.board.details = None;
+            return;
+        }
+        let mut open = true;
+        let mut jump = None;
+        let mut edit = None;
+        let mut highlight = None;
+        surface::tool("Violation Details")
+            .open(&mut open)
+            .default_width(480.)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                for f in findings {
+                    ui.strong(name(key(f)));
+                    ui.label(&f.explanation);
+                    measurements(ui, f);
+                    ui.horizontal(|ui| {
+                        if ui.button("Jump").clicked() {
+                            jump = Some((f.clone(), None));
+                        }
+                        if ui.button("Highlight").clicked() {
+                            highlight = Some((*revision, vec![f.clone()]));
+                        }
+                        if ui.button("Edit Rule…").clicked() {
+                            edit = Some(f.clone());
+                        }
+                    });
+                    if let Some(s) = &self.state {
+                        for &id in &f.object_ids {
+                            if ui
+                                .add_enabled(
+                                    object_position(s, Tab::Pcb, id).is_some(),
+                                    egui::Link::new(format!("{} · {id}", object_name(s, id))),
+                                )
+                                .clicked()
+                            {
+                                jump = Some((f.clone(), Some(id)));
+                            }
+                        }
+                    }
+                    ui.separator();
+                }
+            });
+        if !open || edit.is_some() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.diagnostics.board.details = None;
+        }
+        if let Some((f, target)) = jump {
+            self.locate_finding(Check::Drc, &f, target);
+        }
+        if let Some(f) = edit {
+            self.edit_check(key(&f), Some(&f));
+        }
+        if highlight.is_some() {
+            self.diagnostics.board.highlight = highlight;
+        }
+    }
+    fn near_checks(&self, v: &View, pos: Pos2) -> Vec<Finding> {
+        let Some(s) = &self.state else { return vec![] };
+        let Some(report) = self
+            .panel_report()
+            .filter(|r| Some(r.revision) == self.revision)
+        else {
+            return vec![];
+        };
+        let hits = self.context_candidates(s, v, pos);
+        let stored = waivers(&s.manifest);
+        report
+            .findings
+            .iter()
+            .filter(|f| {
+                !stored.contains_key(&finding_key(f))
+                    && (f.position.is_some_and(|p| v.screen(p).distance(pos) <= 10.)
+                        || f.object_ids.iter().any(|id| {
+                            hits.iter().any(|(hit, _)| hit == id)
+                                || object_position(s, Tab::Pcb, *id)
+                                    .is_some_and(|p| v.screen(p).distance(pos) <= 8.)
+                        }))
+            })
+            .cloned()
+            .collect()
+    }
+    pub(in crate::desktop::ui) fn drc_cursor(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        v: &View,
+    ) {
+        if r.clicked() {
+            self.diagnostics.board.highlight = None;
+            self.diagnostics.board.details = None;
+        }
+        if let Some(p) = r.hover_pos()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::V))
+        {
+            let list = self.near_checks(v, p);
+            if list.is_empty() {
+                self.status = "No current violations at cursor".into();
+                self.diagnostics.board.details = None;
+            } else {
+                self.diagnostics.board.details = self.revision.map(|rev| (rev, list));
+            }
+        }
+    }
+    pub(in crate::desktop::ui) fn drc_context(&mut self, ui: &mut egui::Ui, v: &View) {
+        let Some(at) = self.selection.wire_context else {
+            return;
+        };
+        let hits = self.near_checks(v, at);
+        if hits.is_empty() {
+            return;
+        }
+        ui.menu_button("Violations", |ui| {
+            if ui.button("Show All Violations").clicked() {
+                self.diagnostics.board.details = self.revision.map(|rev| (rev, hits.clone()));
+                ui.close();
+            }
+            for f in &hits {
+                ui.menu_button(&f.explanation, |ui| {
+                    if ui.button("Jump").clicked() {
+                        self.locate_finding(Check::Drc, f, None);
+                        ui.close();
+                    }
+                    if ui.button("Highlight").clicked() {
+                        self.diagnostics.board.highlight =
+                            self.revision.map(|rev| (rev, vec![f.clone()]));
+                        ui.close();
+                    }
+                    if ui.button("Details").clicked() {
+                        self.diagnostics.board.details =
+                            self.revision.map(|rev| (rev, vec![f.clone()]));
+                        ui.close();
+                    }
+                });
+            }
+        });
+    }
+    pub(in crate::desktop::ui) fn drc_markers(&self, v: &View, p: &egui::Painter) {
+        if self.tab != Tab::Pcb {
+            return;
+        }
+        let Some(s) = &self.state else { return };
+        let Some(report) = self
+            .panel_report()
+            .filter(|r| Some(r.revision) == self.revision)
+        else {
+            return;
+        };
+        let stored = waivers(&s.manifest);
+        let draw = |f: &Finding, bright: bool| {
+            if !stored.is_empty() && stored.contains_key(&finding_key(f)) {
+                return;
+            }
+            let mark = |at| {
+                p.circle_stroke(
+                    v.screen(at),
+                    if bright { 14. } else { 6. },
+                    Stroke::new(
+                        2.,
+                        if bright {
+                            Color32::YELLOW
+                        } else {
+                            Color32::LIGHT_RED
+                        },
+                    ),
+                )
+            };
+            if let Some(at) = f.position {
+                mark(at);
+            }
+            if bright || f.position.is_none() {
+                for &id in &f.object_ids {
+                    if let Some(at) = object_position(s, Tab::Pcb, id) {
+                        mark(at);
+                    }
+                }
+            }
+        };
+        for f in &report.findings {
+            draw(f, false);
+        }
+        if let Some((rev, hits)) = &self.diagnostics.board.highlight
+            && Some(*rev) == self.revision
+        {
+            for f in hits {
+                draw(f, true);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn probe_details_target_the_applied_override() -> anyhow::Result<()> {
+        use eda_engine::{probe_rules, testpoints as tp};
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        let stage = Stage::Fabrication;
+        let site = tp::sites(&s)
+            .into_iter()
+            .find(|r| r.name == "J2-1")
+            .unwrap();
+        tp::set(&mut s, site.id, stage, false, true)?;
+        for (scope, count) in [(None, 0), (site.net, 0), (site.net, 2)] {
+            probe_rules::set_usage(&mut s, stage, scope, Some(count))?;
+            s.pcb.applied_constraints = s.manifest.constraints.clone();
+            let hit = eda_engine::checks::drc(&s)
+                .into_iter()
+                .find(|f| key(f) == stage.usage_key())
+                .unwrap();
+            assert_eq!(usage_net(&s, stage, &hit), scope);
+        }
+        Ok(())
+    }
+    #[test]
+    fn original_batch_catalog_keeps_all_checks() {
+        for id in [
+            "CLEARANCE",
+            "TRACK_WIDTH",
+            "TRACK_WIDTH_MAX",
+            "DRILL_COPPER",
+            "BOARD_EDGE",
+            "OUTSIDE_BOARD",
+            "UNROUTED",
+            "ANNULAR_RING",
+            "MIN_HOLE_SIZE",
+            "MAX_HOLE_SIZE",
+            "HOLE_CLEARANCE",
+            "SILK_MASK",
+            "SILK_CLEARANCE",
+            "SILK_TEXT_WIDTH",
+            "MASK_SLIVER",
+            "TESTPOINT_ACCESS",
+            "TESTPOINT_USAGE",
+            "FOOTPRINT_KEEPOUT",
+            "PASTE_BRIDGE",
+            "PROCESS_OPENING",
+        ] {
+            let rule = format!("DRC_{id}");
+            assert!(reporting::DRC_RULES.contains(&rule.as_str()));
+            if !id.starts_with("TESTPOINT") {
+                assert!(rules().any(|r| r == rule));
+            }
+        }
+        assert_eq!(rules().filter(|id| category(id) == "Testpoint").count(), 4);
+    }
+    #[test]
+    fn scoped_and_capped_drc_leave_full_snapshot_and_engine_unchanged() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.edaproj");
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        for v in &mut s.pcb.vias {
+            v.tented[0] = true;
+            v.testpoints[0] = true;
+            v.testpoints[2] = true;
+        }
+        eda_format::project_io::save_all(&path, &s)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut a = DesktopApp::new(Client::attach(&path)?, Some(host));
+        let count = eda_engine::checks::drc(&s).len();
+        assert!(count >= 16);
+        a.diagnostics.board.settings.file = true;
+        a.try_batch(None)?;
+        assert_eq!(a.panel_report().unwrap().findings.len(), count);
+        let file = &a.diagnostics.board.files[0];
+        current_file(file)?;
+        assert_eq!(a.free.active, Some(file.tab));
+        let first = &file.report.findings[0];
+        let k = finding_key(first);
+        assert!(file.labels.contains_key(&first.object_ids[0]));
+        let saved: serde_json::Value = serde_json::from_slice(&file.bytes)?;
+        assert!(saved["findings"][0]["waiver"].is_null());
+        assert_eq!(
+            saved["object_labels"][first.object_ids[0].to_string()],
+            file.labels[&first.object_ids[0]]
+        );
+        std::fs::write(&file.path, b"unrelated")?;
+        assert!(current_file(file).is_err());
+        assert!(a.execute_result(Command::SetDrcWaiver {
+            key: k.clone(),
+            reason: "Review".into(),
+            enabled: true
+        }));
+        assert!(waivers(&a.state.as_ref().unwrap().manifest).contains_key(&k));
+        assert!(!a.diagnostics.board.files[0].reasons.contains_key(&k));
+        a.try_batch(Some(vec![Stage::Assembly.style_key().into()]))?;
+        let hits = &a.panel_report().unwrap().findings;
+        assert_eq!(hits.len(), s.pcb.vias.len());
+        assert!(hits.iter().all(|f| key(f) == Stage::Assembly.style_key()));
+        let opts = &mut a.diagnostics.board.settings;
+        opts.file = false;
+        opts.cap = 1;
+        opts.no_markers = true;
+        a.try_batch(None)?;
+        assert!(a.panel_report().is_none());
+        assert_eq!(a.diagnostics.reports[1].as_ref().unwrap().findings.len(), 1);
+        assert_eq!(a.diagnostics.board.coverage.truncated, count - 1);
+        assert_eq!(
+            a.diagnostics.board.full.as_ref().unwrap().0.findings.len(),
+            count
+        );
+        assert_eq!(
+            eda_engine::checks::drc(a.state.as_ref().unwrap()).len(),
+            count
+        );
+        Ok(())
+    }
+}

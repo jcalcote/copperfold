@@ -718,6 +718,10 @@ impl DesktopApp {
         }
         self.flow.open[i] = true;
     }
+    pub(super) fn open_electrical_rules(&mut self) {
+        self.open_requirement(0);
+        self.flow.source_ui.page = 2;
+    }
     pub(super) fn open_probe_requirements(&mut self) {
         if self
             .state
@@ -769,6 +773,20 @@ impl DesktopApp {
     }
     pub(super) fn requirement_menu(&mut self, ui: &mut egui::Ui, active: bool) {
         let mode = self.state.as_ref().and_then(|s| s.manifest.managed());
+        if active && self.tab == Tab::Pcb {
+            ui.menu_button("Testpoint Rules", |ui| {
+                use eda_engine::testpoints::Stage;
+                for stage in [Stage::Fabrication, Stage::Assembly] {
+                    if ui.button(format!("{stage:?}…")).clicked()
+                        && let Some(s) = &self.state
+                    {
+                        self.testpoints.rules = Some(probe_rules::Draft::new(s, stage, None));
+                        self.open_probe_requirements();
+                        ui.close();
+                    }
+                }
+            });
+        }
         if mode.is_none() {
             if ui.button("Constraint Manager").clicked() {
                 self.show_constraints = true;

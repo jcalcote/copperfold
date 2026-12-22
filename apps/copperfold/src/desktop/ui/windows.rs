@@ -806,6 +806,9 @@ impl Session<'_> {
         if let Free(id) = v {
             if active {
                 if let Self::Project(a) = self {
+                    if a.drc_report_tab(ui, id) {
+                        return;
+                    }
                     a.check_placement(ui)
                 }
                 if self.files().content(ui) {

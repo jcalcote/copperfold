@@ -126,6 +126,7 @@ impl DesktopApp {
             return;
         };
         next.remember_drop_origin(self);
+        next.testpoints.clear_targets();
         self.cancel_foreign();
         let old = self.session();
         let keep_free = next.active_view().is_none() || self.documents.project_closed;

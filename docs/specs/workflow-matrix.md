@@ -2096,3 +2096,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Tagged Power IO and Catalog Power IO. Verified electrical repair and removal of VIN12, via drill and mask readback, annular and foreign-net refusal, exact rail restoration, retained No Net joints and blocked reversal. Independent KiCad comparison on an isolated routed arc measured 1.18 µm maximum deviation.
 - Interaction. Linux X11 menu and Ctrl+W routing, Enter, per-click Backspace, Escape, layer selection, Shift+R over TP1–C1, two slide pickup locations, branch and junction, save and reopen. See R11 for limitations and DC-084–094. Direct numeric keypad layer selection unavailable. Use Ctrl+L.
+
+### 2026-12-21 · W09 · Inspect DRC results and testpoint coverage
+
+[Contract and sources](retro-12-checks.md) · [Verification](../verification/retro-12-checks.md)
+
+- Design result. Tagged Power IO. Two probe-rule changes yielded one usage error, assigning another +5V site restored eight fabrication and six assembly contacts. Prohibiting +5V on both stages retained three diagnostic entries and excluded them from contact CSVs. Confirmed release failure and clean control. Group drill change retained lands and undo restored all eight vias.
+- Interaction. Linux X11 Tools → Design Rule Check, capped report and link, Testpoint Manager, scoped clearing, unit conversion, copied J2-1 and located Bottom, Hole Size Editor, OutJob F9 and attached export comparison. See R12 review for specific unobserved paths and DC-095–100.

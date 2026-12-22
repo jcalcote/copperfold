@@ -676,7 +676,9 @@ fn project(mut t: PlacementTable, report: Option<&Report>) -> PlacementTable {
 }
 pub fn flags(g: G) -> &'static [AssemblyOutput] {
     use AssemblyOutput::*;
-    if g == G::Bom {
+    if matches!(g, G::FabTests | G::AssemblyTests) {
+        &[]
+    } else if g == G::Bom {
         &[BomNotFitted]
     } else {
         &[
@@ -741,6 +743,22 @@ pub fn configure(
     Ok(())
 }
 pub fn validate(g: G, r: &Report) -> Result<(), String> {
+    if matches!(g, G::FabTests | G::AssemblyTests) {
+        let valid = Report {
+            bottom: r.bottom,
+            probe_origin: r.probe_origin,
+            probe_mils: r.probe_mils,
+            ..Default::default()
+        };
+        return if *r == valid {
+            Ok(())
+        } else {
+            Err("Invalid testpoint report settings".into())
+        };
+    }
+    if r.probe_origin.is_some() || r.probe_mils {
+        return Err("Unexpected probe settings".into());
+    }
     if g == G::Bom
         && (r.text || r.omit_csv || r.bottom.is_some() || r.no_bom || r.space || r.show_units)
         || g == G::PickPlace && r.flat

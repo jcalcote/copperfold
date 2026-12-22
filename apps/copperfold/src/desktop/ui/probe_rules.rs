@@ -13,7 +13,8 @@ pub(super) struct Draft {
     lengths: [String; 5],
     count: String,
     baseline: Style,
-    old_count: Option<u16>,
+    project_count: Option<u16>,
+    net_count: Option<u16>,
     message: String,
 }
 impl Draft {
@@ -25,7 +26,8 @@ impl Draft {
             net,
             scope: net,
             baseline: style,
-            old_count: count,
+            project_count: specified(&s.manifest.constraints, stage, s.manifest.id),
+            net_count: net.and(count),
             message: String::new(),
             style,
             lengths: [
@@ -43,6 +45,34 @@ impl Draft {
                 }
             }),
             count: count.map_or_else(String::new, |n| n.to_string()),
+        }
+    }
+    // Both editors share one draft. A successful write can acknowledge only
+    // its own field, even if refresh observes another session edit as well.
+    fn stale(&self, s: &ProjectState) -> bool {
+        let source = &s.manifest.constraints;
+        let project = s.manifest.id;
+        self.baseline != style(source, self.stage, project)
+            || self.project_count != specified(source, self.stage, project)
+            || self.net.is_some_and(|net| {
+                !s.pcb.nets.iter().any(|n| n.id == net)
+                    || self.net_count != specified(source, self.stage, net)
+            })
+    }
+    fn acknowledge(&mut self, command: &Command) {
+        match command {
+            Command::SetProbeStyle { style, .. } => self.baseline = *style,
+            Command::SetProbeUsage {
+                net_id: Some(_),
+                count,
+                ..
+            } => self.net_count = *count,
+            Command::SetProbeUsage {
+                net_id: None,
+                count,
+                ..
+            } => self.project_count = *count,
+            _ => unreachable!(),
         }
     }
     fn read_style(&self) -> Option<Style> {
@@ -81,6 +111,7 @@ impl DesktopApp {
         let target = &s.pcb.applied_constraints;
         let project = s.manifest.id;
         let mut scope = d.scope.unwrap_or(project);
+        let stale = d.stale(s);
         let current = style(source, d.stage, project);
         let applied = style(target, d.stage, project);
         let modal = surface::dialog(ctx, "probe_rules").show(ctx, |ui| {
@@ -143,10 +174,42 @@ impl DesktopApp {
                                 ui.selectable_value(&mut d.style.search_order, v, name);
                             }
                         });
+                    if d.style.search_order != SearchOrder::Largest {
+                        let pads = d.style.search_order == SearchOrder::PadsFirst;
+                        let mut change = ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp)
+                                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown)
+                        });
+                        ui.horizontal(|ui| {
+                            for (first, name) in [
+                                (true, if pads { "1 Pads" } else { "1 Vias" }),
+                                (false, if pads { "2 Vias" } else { "2 Pads" }),
+                            ] {
+                                ui.label(name)
+                                    .on_hover_text("Shift+Up/Down to change priority")
+                                    .context_menu(|ui| {
+                                        if ui
+                                            .button(if first { "Move Down" } else { "Move Up" })
+                                            .clicked()
+                                        {
+                                            change = true;
+                                            ui.close();
+                                        }
+                                    });
+                            }
+                        });
+                        if change {
+                            d.style.search_order = if pads {
+                                SearchOrder::ViasFirst
+                            } else {
+                                SearchOrder::PadsFirst
+                            };
+                        }
+                    }
                     if let Some(new) = d.read_style() {
                         if ui
                             .add_enabled(
-                                current == d.baseline && current != new,
+                                !stale && current != new,
                                 egui::Button::new("Set Style Rule"),
                             )
                             .clicked()
@@ -172,8 +235,8 @@ impl DesktopApp {
                     });
                     scope = d.scope.unwrap_or(project);
                     if old != d.scope {
-                        d.old_count = specified(source, d.stage, scope);
-                        d.count = d.old_count.map_or_else(String::new, |n| n.to_string());
+                        d.count = specified(source, d.stage, scope)
+                            .map_or_else(String::new, |n| n.to_string());
                     }
                     ui.horizontal(|ui| {
                         ui.label("Required sites");
@@ -183,7 +246,20 @@ impl DesktopApp {
                                 .hint_text("Inherit"),
                         );
                     });
-                    ui.label("Zero prohibits assignment. Clear the value to inherit.");
+                    ui.label("0 prohibits. Blank inherits. No project minimum means optional.");
+                    let describe =
+                        |group: &[eda_model::Constraint]| match specified(group, d.stage, scope)
+                            .or_else(|| specified(group, d.stage, project))
+                        {
+                            None => "optional".to_owned(),
+                            Some(0) => "prohibited".to_owned(),
+                            Some(n) => format!("{n} required"),
+                        };
+                    ui.label(format!(
+                        "Source · {}     PCB · {}",
+                        describe(source),
+                        describe(target)
+                    ));
                     let parsed = if d.count.trim().is_empty() {
                         Some(None)
                     } else {
@@ -192,10 +268,7 @@ impl DesktopApp {
                     let actual = specified(source, d.stage, scope);
                     if let Some(n) = parsed {
                         if ui
-                            .add_enabled(
-                                actual == d.old_count && n != actual,
-                                egui::Button::new("Set Usage Rule"),
-                            )
+                            .add_enabled(!stale && n != actual, egui::Button::new("Set Usage Rule"))
                             .clicked()
                         {
                             command = Some(Command::SetProbeUsage {
@@ -207,13 +280,21 @@ impl DesktopApp {
                     } else {
                         ui.label("Enter a whole number between 0 and 65535.");
                     }
-                    if d.baseline != current || actual != d.old_count {
-                        ui.label("Project rules changed during editing.");
-                        reload = ui.button("Reload Rules").clicked();
-                    }
                 });
+            if stale {
+                ui.colored_label(
+                    Color32::ORANGE,
+                    "Project rules changed during editing. Reload before applying either rule.",
+                );
+                reload = ui.button("Reload Rules").clicked();
+            }
             let pending = current != applied
+                || specified(source, d.stage, project) != specified(target, d.stage, project)
                 || specified(source, d.stage, scope) != specified(target, d.stage, scope);
+            if current != applied {
+                ui.label(format!("PCB search order · {:?}", applied.search_order))
+                    .on_hover_text(format!("Applied style (native units) · {applied:?}"));
+            }
             if pending {
                 ui.label("Project rule changes are pending PCB update.");
             }
@@ -221,7 +302,9 @@ impl DesktopApp {
                 ui.label(&d.message);
             }
             ui.horizontal(|ui| {
-                review = ui.button("Review PCB Update…").clicked();
+                review = ui
+                    .add_enabled(!stale, egui::Button::new("Review PCB Update…"))
+                    .clicked();
                 if ui.button("Close").clicked() {
                     ui.close();
                 }
@@ -236,7 +319,8 @@ impl DesktopApp {
             return;
         }
         if let Some(cmd) = command {
-            if self.execute_result(cmd) {
+            if !stale && self.execute_result(cmd.clone()) {
+                d.acknowledge(&cmd);
                 if self
                     .state
                     .as_ref()
@@ -246,9 +330,7 @@ impl DesktopApp {
                         document_id: project,
                     });
                 }
-                let s = self.state.as_ref().unwrap();
-                d.baseline = style(&s.manifest.constraints, d.stage, project);
-                d.old_count = specified(&s.manifest.constraints, d.stage, scope);
+
                 d.message = if self.documents.dirty.contains(&project) {
                     format!("Project changed. Save before PCB update. {}", self.status)
                 } else {
@@ -259,8 +341,49 @@ impl DesktopApp {
             }
         }
         if reload {
-            d = Draft::new(self.state.as_ref().unwrap(), d.stage, d.net);
+            let s = self.state.as_ref().unwrap();
+            let net = d.net.filter(|id| s.pcb.nets.iter().any(|n| n.id == *id));
+            let all = d.scope.is_none();
+            d = Draft::new(s, d.stage, net);
+            if all {
+                d.scope = None;
+                d.count = d.project_count.map_or_else(String::new, |n| n.to_string());
+            }
         }
         self.testpoints.rules = Some(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn probe_editor_never_acknowledges_an_unrelated_write() {
+        let mut s = eda_engine::fixture::project_only("stale");
+        let stage = Stage::Fabrication;
+        let style = Style {
+            exclude_top: true,
+            spacing: 393701,
+            ..Default::default()
+        };
+        let mut d = Draft::new(&s, stage, None);
+        eda_engine::probe_rules::set_style(&mut s, stage, style).unwrap();
+        assert!(d.stale(&s));
+        d.acknowledge(&Command::SetProbeUsage {
+            stage,
+            net_id: None,
+            count: None,
+        });
+        assert!(d.stale(&s));
+        let mut d = Draft::new(&s, stage, None);
+        assert!(!d.stale(&s));
+        assert_eq!(d.read_style(), Some(style));
+        eda_engine::probe_rules::set_usage(&mut s, stage, None, Some(1)).unwrap();
+        assert!(d.stale(&s));
+        d.acknowledge(&Command::SetProbeStyle { stage, style });
+        assert!(d.stale(&s));
+        let d = Draft::new(&s, stage, None);
+        assert!(!d.stale(&s));
+        assert_eq!(d.count, "1");
     }
 }

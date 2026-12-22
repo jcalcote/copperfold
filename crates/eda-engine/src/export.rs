@@ -1451,12 +1451,13 @@ pub(crate) fn generate_set(
                 }
                 G::FabTests => add(
                     "fabrication-testpoints.csv",
-                    crate::testpoints::report(state, crate::testpoints::Stage::Fabrication)
+                    crate::testpoints::contacts(state, crate::testpoints::Stage::Fabrication)
                         .as_bytes(),
                 )?,
                 G::AssemblyTests => add(
                     "assembly-testpoints.csv",
-                    crate::testpoints::report(state, crate::testpoints::Stage::Assembly).as_bytes(),
+                    crate::testpoints::contacts(state, crate::testpoints::Stage::Assembly)
+                        .as_bytes(),
                 )?,
                 G::SchematicPrints | G::PcbPrints | G::Draftsman => {
                     return Err(ExportError::Layout("Choose a PDF container"));

@@ -254,6 +254,9 @@ const WAIVERS: &str = "extension.drc_waivers";
 pub fn finding_key(f: &eda_model::Finding) -> String {
     use sha2::{Digest, Sha256};
     let mut f = f.clone();
+    // Preserve saved waiver keys. Existing probe explanations already include
+    // stage and face. The new structured discriminator is redundant for hashing.
+    f.probe_rule = None;
     f.object_ids.sort_unstable();
     format!(
         "{:x}",

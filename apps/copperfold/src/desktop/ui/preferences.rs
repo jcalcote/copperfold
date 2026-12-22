@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub probe_reports: std::collections::BTreeMap<String, eda_model::outputs::Report>,
     pub erc_defaults: Option<std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>>,
     pub previews: [bool; 2],
     pub files: file_view::Options,
@@ -52,6 +53,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            probe_reports: Default::default(),
             erc_defaults: None,
             previews: Default::default(),
             files: Default::default(),

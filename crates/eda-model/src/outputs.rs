@@ -194,10 +194,15 @@ impl OutputJob {
                 return Err("Invalid job settings, rows or folder selection");
             }
             if p.publication.variants.keys().any(|g| !g.population())
-                || p.publication
-                    .reports
-                    .keys()
-                    .any(|g| !matches!(g, Generator::Bom | Generator::PickPlace))
+                || p.publication.reports.keys().any(|g| {
+                    !matches!(
+                        g,
+                        Generator::Bom
+                            | Generator::PickPlace
+                            | Generator::FabTests
+                            | Generator::AssemblyTests
+                    )
+                })
             {
                 return Err("Invalid assembly row");
             }
@@ -353,6 +358,11 @@ pub struct Publication {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Report {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub probe_mils: bool,
+    /// Snapshot the PCB work origin in native coordinates for repeatable output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_origin: Option<crate::Point>,
     pub columns: Vec<String>,
     pub designators: Vec<String>,
     pub bottom: Option<bool>,

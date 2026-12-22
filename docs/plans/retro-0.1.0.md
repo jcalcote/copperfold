@@ -144,6 +144,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-11-routing.md) and [review](../verification/retro-11-routing.md). Baseline 91b3348. Design approved at 2b017c10 after B1–2 and D3–6 on 4521a5b1. IR1–5 and A1–2 closed through 3bb95e3c. Combined gates passed. Reconcile unobserved paths at R15. DC-085–094 remain open. Next R12.
 
+## R12 · Check a PCB and prove electrical test access
+
+[Contract](../specs/retro-12-checks.md) and [review](../verification/retro-12-checks.md). Baseline 4d16b73. Design approved at 17f3e139 after B1–2 and D1–5 on 9a8426c7. IR1–5 and A1 closed on fb35bb64. Combined gates passed. Reconcile unobserved paths at R15. DC-095–100 remain open. Next R13.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.

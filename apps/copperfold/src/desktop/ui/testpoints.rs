@@ -28,8 +28,41 @@ pub(super) struct Manager {
     stage: Stage,
     bottom: bool,
     net: Option<Id>,
+    selected: Vec<Id>,
+    anchor: Option<Id>,
+    result: String,
     filter: String,
     missing: bool,
+}
+fn stage_summary(
+    s: &ProjectState,
+    stage: Stage,
+    counts: &std::collections::HashMap<Id, eda_engine::testpoints::Coverage>,
+) -> String {
+    let empty = eda_engine::testpoints::Coverage::default();
+    let (mut covered, mut illegal, mut missing, mut optional) = (0, 0, 0, 0);
+    for net in &s.pcb.nets {
+        let c = counts.get(&net.id).unwrap_or(&empty);
+        illegal += c.illegal;
+        match eda_engine::probe_rules::usage(s, stage, net.id) {
+            Some(0) => (),
+            Some(min) if c.valid < usize::from(min) => missing += 1,
+            None if c.valid == 0 => optional += 1,
+            _ => covered += 1,
+        }
+    }
+    format!(
+        "{stage:?} · both faces · {covered}/{} covered · {missing} required missing · {optional} optional uncovered · {illegal} illegal",
+        covered + missing + optional
+    )
+}
+impl Manager {
+    pub(super) fn clear_targets(&mut self) {
+        self.net = None;
+        self.selected.clear();
+        self.anchor = None;
+        self.result.clear();
+    }
 }
 impl DesktopApp {
     pub(super) fn testpoint_properties(&mut self, ui: &mut egui::Ui, state: &ProjectState, id: Id) {
@@ -100,6 +133,7 @@ impl DesktopApp {
             .open(&mut open)
             .default_width(570.)
             .show(ctx, |ui| {
+                let old=(m.stage,m.bottom,m.missing,m.filter.clone());
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut m.stage, Stage::Fabrication, "Fabrication");
                     ui.selectable_value(&mut m.stage, Stage::Assembly, "Assembly");
@@ -112,25 +146,21 @@ impl DesktopApp {
                     ui.text_edit_singleline(&mut m.filter);
                     ui.checkbox(&mut m.missing, "Uncovered only");
                 });
-                let coverage = eda_engine::testpoints::coverage(&rows, m.stage);
+                if old!=(m.stage,m.bottom,m.missing,m.filter.clone()){
+                    m.clear_targets();
+                }
                 let empty = eda_engine::testpoints::Coverage::default();
                 let filter = m.filter.to_lowercase();
                 let i = m.stage.index(m.bottom);
-                let (mut covered, mut illegal, mut missing) = (0, 0, 0);
-                for n in &nets {
-                    let counts = coverage.get(&n.id).unwrap_or(&empty);
-                    let required = eda_engine::probe_rules::usage(s, m.stage, n.id).unwrap_or(1);
-                    illegal += counts.illegal;
-                    if counts.valid < usize::from(required) {
-                        missing += 1;
-                    } else if required > 0 {
-                        covered += 1;
-                    }
-                }
-                ui.label(format!(
-                    "Both faces · {covered}/{} nets covered · {missing} incomplete · {illegal} illegal sites",
-                    covered + missing
-                ));
+                let counts_by_stage=[Stage::Fabrication,Stage::Assembly].map(|stage|{
+                    let counts=eda_engine::testpoints::coverage(&rows,stage);
+                    ui.label(stage_summary(s,stage,&counts));
+                    counts
+                });
+                let coverage=&counts_by_stage[i/2];
+                let mut click=None;
+                let mut context=None;
+                if !m.result.is_empty(){ui.label(&m.result);}
                 let mut scope = Vec::new();
                 egui::ScrollArea::vertical()
                     .id_salt("probe_nets")
@@ -141,7 +171,7 @@ impl DesktopApp {
                                 by_net.get(&net.id).map(Vec::as_slice).unwrap_or_default();
                             let available =
                                 candidates.iter().filter(|p| p.reason[i].is_none()).count();
-                            let assigned = candidates
+                            let valid = candidates
                                 .iter()
                                 .filter(|p| p.assigned[i] && p.reason[i].is_none())
                                 .count();
@@ -150,38 +180,56 @@ impl DesktopApp {
                             let status = counts.status(required);
                             let missing = match required {
                                 Some(_) => matches!(status, "Incomplete" | "Illegal"),
-                                None => assigned == 0 || counts.illegal > 0,
+                                None => valid == 0 || counts.illegal > 0,
                             };
                             if (!m.missing || missing) && net.name.to_lowercase().contains(&filter) {
-                                let progress = required.map_or_else(String::new, |r| format!(" ({}/{r})", counts.valid));
+                                let assigned=if m.bottom{counts.bottom}else{counts.top};
+                                let illegal=assigned-valid;
+                                let progress=match required{
+                                    Some(0)=>"prohibited".to_string(),
+                                    Some(r)=>format!("{}/{r} required",counts.valid),
+                                    None=>"optional".to_string(),
+                                };
                                 scope.push(net.id);
-                                if ui
-                                    .selectable_label(
-                                        m.net == Some(net.id),
-                                        format!(
-                                            "{}     {assigned} assigned / {available} eligible · {status}{progress}",
-                                            net.name
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    m.net = Some(net.id);
+                                let row=ui.selectable_label(m.selected.contains(&net.id),format!("{}     {assigned} assigned · {valid} valid · {illegal} illegal · {available} eligible · {status} ({progress})",net.name));
+                                if row.clicked() || row.secondary_clicked() && !m.selected.contains(&net.id){
+                                    click=Some((net.id,ui.input(|i|i.modifiers)));
                                 }
+                                row.context_menu(|ui|{
+                                    for (label,assign) in [("Assign Net(s)",true),("Clear Net(s)",false)]{
+                                        if ui.button(label).clicked(){context=Some(assign);ui.close();}
+                                    }
+                                    if ui.button("Testpoint Rules…").clicked(){rules=true;ui.close();}
+                                });
                             }
                         }
                     });
-                if !scope.iter().any(|id| Some(*id) == m.net) {
-                    m.net = None;
+                m.selected.retain(|id|scope.contains(id));
+                if let Some((id,mods))=click{
+                    if !mods.command {m.selected.clear();}
+                    if mods.shift && let Some(start)=scope.iter().position(|n|Some(*n)==m.anchor) {
+                        let end=scope.iter().position(|n|*n==id).unwrap();
+                        m.selected.extend_from_slice(&scope[start.min(end)..=start.max(end)]);
+                        m.selected.sort_unstable();m.selected.dedup();
+                    }else{
+                        m.anchor=Some(id);
+                        if m.selected.contains(&id){m.selected.retain(|n|*n!=id);}else{m.selected.push(id);}
+                    }
+                    m.net=Some(id);
+                }
+                if !m.net.is_some_and(|id|m.selected.contains(&id)){m.net=m.selected.last().copied();}
+                if let Some(assign)=context && !m.selected.is_empty(){
+                    command=Some(Command::ManageTestpoints{net_ids:m.selected.clone(),stage:m.stage,bottom:m.bottom,assign});
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (label, assign, selected) in [
                         ("Assign Listed", true, false),
                         ("Clear Listed", false, false),
-                        ("Assign Net", true, true),
-                        ("Clear Net", false, true),
+                        ("Assign Net(s)", true, true),
+                        ("Clear Net(s)", false, true),
                     ] {
                         let ids = if selected {
-                            m.net.into_iter().collect()
+                            m.selected.clone()
                         } else {
                             scope.clone()
                         };
@@ -199,7 +247,8 @@ impl DesktopApp {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    rules = ui.button("Testpoint Rules…").clicked();
+                    rules |= ui.button("Testpoint Rules…").clicked();
+                    ui.label(format!("{} selected",m.selected.len()));
                     show = ui.button("Show on PCB")
                         .on_hover_text("Mark this stage on the selected copper face")
                         .clicked();
@@ -280,7 +329,64 @@ impl DesktopApp {
             self.open_probe_requirements();
         }
         if let Some(command) = command {
-            self.execute(command);
+            let stage = self.testpoints.stage;
+            let bottom = self.testpoints.bottom;
+            let i = stage.index(bottom);
+            let success = self.execute_result(command.clone());
+            let mut result = self.status.clone();
+            if success && let Some(state) = &self.state {
+                let next = self.probe_cache.get(state, self.revision);
+                let changed = rows
+                    .iter()
+                    .zip(next.iter())
+                    .filter(|(a, b)| a.assigned[i] != b.assigned[i])
+                    .count();
+                let mut reasons = std::collections::BTreeMap::new();
+                for site in next.iter() {
+                    if let Some(reason) = site.reason[i]
+                        && match &command {
+                            Command::ManageTestpoints { net_ids, .. } => {
+                                site.net.is_some_and(|n| net_ids.contains(&n))
+                            }
+                            Command::SetTestpoint { object_id, .. } => site.id == *object_id,
+                            _ => false,
+                        }
+                    {
+                        *reasons.entry(reason).or_insert(0) += 1;
+                    }
+                }
+                result = format!(
+                    "{stage:?} {} · {changed} changed",
+                    if bottom { "bottom" } else { "top" }
+                );
+                for (reason, n) in reasons {
+                    result.push_str(&format!(" · {reason} × {n}"));
+                }
+            }
+            self.testpoints.result = result;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn probe_summary_separates_optional_and_mandatory_shortfalls() -> anyhow::Result<()> {
+        use eda_engine::{probe_rules, testpoints as tp};
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        let stage = Stage::Assembly;
+        let nets = s.pcb.nets.iter().map(|n| n.id).collect::<Vec<_>>();
+        tp::manage(&mut s, &nets, stage, true, true)?;
+        let summary = |s: &ProjectState| stage_summary(s, stage, &tp::coverage(&sites(s), stage));
+        assert!(summary(&s).contains("6/7 covered · 0 required missing · 1 optional uncovered"));
+        let led = s.pcb.nets.iter().find(|n| n.name == "LED_A").unwrap().id;
+        probe_rules::set_usage(&mut s, stage, Some(led), Some(1))?;
+        s.pcb.applied_constraints = s.manifest.constraints.clone();
+        assert!(summary(&s).contains("6/7 covered · 1 required missing · 0 optional uncovered"));
+        Ok(())
     }
 }
