@@ -177,6 +177,7 @@ impl Command {
             Self::SlideTrackSegment { .. } => "Slide track segment",
             Self::CommitRoute { .. } => "Route track",
             Self::CommitRouteWithVias { .. } => "Commit route with vias",
+            Self::SetComponentLinks { .. } => "Edit component links",
             Self::ApplyEco { .. } => "Execute ECO",
             Self::Undo { .. } => "Undo",
             Self::Redo { .. } => "Redo",

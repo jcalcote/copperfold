@@ -15,6 +15,7 @@ mod copper_lock;
 mod cross_select;
 mod diagnostics;
 mod eco_dialog;
+mod eco_links;
 mod eco_nets;
 mod fixed;
 mod footprint_layers;
@@ -590,6 +591,7 @@ pub struct DesktopApp {
     last_label_click: Option<(Id, f64)>,
     avoid_crossings: bool,
     corner_forward: bool,
+    links: Option<eco_links::Draft>,
     eco: Option<EcoProposal>,
     eco_view: eco_dialog::Review,
     eco_checks: HashMap<Id, eda_engine::eco::RowCheck>,
@@ -902,6 +904,7 @@ impl DesktopApp {
             avoid_crossings: true,
             corner_forward: true,
             eco: None,
+            links: None,
             eco_view: Default::default(),
             eco_checks: HashMap::new(),
             eco_done: None,
@@ -1652,6 +1655,10 @@ impl DesktopApp {
     }
 
     fn propose(&mut self) {
+        self.compare_board(true)
+    }
+
+    fn compare_board(&mut self, match_components: bool) {
         if let Some(s) = &self.state
             && let Err(e) = s
                 .manifest
@@ -1677,6 +1684,11 @@ impl DesktopApp {
                     .collect();
                 self.eco_view = eco_dialog::Review::new(&proposal, self.state.as_ref());
                 self.eco = Some(proposal);
+                if match_components {
+                    self.component_links(true);
+                } else {
+                    self.net_prompt();
+                }
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -2133,6 +2145,11 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                     self.show_project_options = true;
                     ui.close();
                 }
+                if active && self.tab==Tab::Pcb && ui.button("Component Links…").clicked(){
+                    self.eco=None;
+                    self.component_links(false);
+                    ui.close();
+                }
                 if ui.button(&pcb_update).clicked() {
                     self.propose();
                     ui.close();
@@ -2148,6 +2165,9 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 if active && self.tab.is_schematic() && ui.button(&pcb_update).clicked() {
                     self.propose();
                     ui.close();
+                }
+                if active && self.tab==Tab::Pcb && ui.button(format!("Import Changes from {}",self.client.record.manifest_path.file_name().unwrap_or_default().to_string_lossy())).clicked(){
+                    self.propose();ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Update Schematics…").clicked() {
                     self.review_back_annotation = true;
@@ -2277,7 +2297,7 @@ self.requirement_menu(ui,active);
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){
     self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");
     ui.menu_button("Pin/Part Swapping",|ui|{
-        self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");
+        self.signal_button(ui,signal_tools::Page::Swap,"Configure…");
         if self.tab==Tab::Pcb&&ui.button("Interactive Part Swapping").clicked(){self.begin_manual_swap();ui.close();}
     });
  }
@@ -3247,6 +3267,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 ui.strong("Interactive Sliding");
             } else if self.tool == Tool::Route {
                 ui.strong("Interactive Routing");
+                let mut draft = self.preferences.clone();
+                if ui
+                    .checkbox(&mut draft.pin_swapping, "Pin Swapping")
+                    .changed()
+                {
+                    match draft.save_checked(&self.preferences) {
+                        Ok(()) => self.preferences = draft,
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
             } else if board {
                 ui.strong("Board");
                 if ui.button("Board Information…").clicked() {
@@ -6505,6 +6535,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.links.is_some() || self.eco.is_some() {
+            return;
+        }
         if self.manual_swap.is_some() {
             if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed()) {
                 self.manual_swap = None;
@@ -7391,7 +7424,11 @@ impl eframe::App for DesktopApp {
         {
             self.library_browser.open = false;
         }
-        self.eco_dialog(ui);
+        if self.links.is_some() {
+            self.link_dialog(ui.ctx());
+        } else {
+            self.eco_dialog(ui);
+        }
         self.plot_dialog(ui.ctx());
         self.report_dialog(ui.ctx());
         self.exchange_dialog(ui.ctx());

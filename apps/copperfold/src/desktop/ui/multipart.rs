@@ -312,6 +312,11 @@ impl DesktopApp {
         else {
             return;
         };
+        if ui.button("Configure Part Swapping…").clicked() {
+            self.configure_part_swap(c.id, false);
+            ui.close();
+            return;
+        }
         let parts = self.free_parts(state, c);
         let Some(u) = parts
             .iter()
@@ -444,6 +449,24 @@ impl DesktopApp {
             .iter()
             .filter(|c| c.package_id == Some(board.source_component_id))
             .collect();
+        let mut toggle = None;
+        if !units.is_empty() {
+            ui.collapsing("General · Swapping Options", |ui| {
+                let mut enabled = board.swap_enabled == Some(true);
+                if ui.checkbox(&mut enabled, "Enable Part Swapping").changed() {
+                    toggle = Some(Command::SignalTools {
+                        spec: eda_engine::signals::Action::EnableSwapping {
+                            component: board.id,
+                            enabled,
+                        },
+                    });
+                }
+            });
+        }
+        if let Some(command) = toggle {
+            self.execute(command);
+            return;
+        }
         if !units.is_empty() && ui.button("Configure Part Swapping…").clicked() {
             self.configure_part_swap(board.id, true);
             return;
@@ -524,10 +547,10 @@ impl DesktopApp {
         surface::tool("Swap package gates").show(ctx, |ui| {
             let left = sa.part_designator(&a.designator);
             let right = sb.part_designator(&b.designator);
-            ui.heading(format!("{left} ↔ {right}"));
+            ui.heading(format!("{left} <-> {right}"));
             for pin in &sa.pins {
                 if let Some(other) = sb.pins.iter().find(|p| p.position == pin.position) {
-                    ui.label(format!("Pad {} ↔ pad {}", pin.number, other.number));
+                    ui.label(format!("Pad {} <-> pad {}", pin.number, other.number));
                 }
             }
             ui.label("Exchange these PCB pad nets and their connected copper. Design → Update Schematics transfers the part assignments back to the drawing.");
@@ -590,7 +613,7 @@ impl DesktopApp {
                     ui.push_id(board.id, |ui| {
                         let left = label(swap.first_symbol);
                         let right = label(swap.second_symbol);
-                        ui.strong(format!("Change Sub-Part ID · {left} ↔ {right}"));
+                        ui.strong(format!("Change Sub-Part ID · {left} <-> {right}"));
                         ui.horizontal(|ui| {
                             if ui.button("Execute schematic change").clicked() {
                                 action = Some((board.id, true));
@@ -633,8 +656,19 @@ pub(super) struct ManualSwap {
     targets: Vec<(Id, Point)>,
 }
 impl DesktopApp {
+    fn swap_message(&mut self, message: String) {
+        self.diagnostics.swap = self.revision.map(|rev| (rev, message.clone()));
+        self.status = message;
+    }
+
     pub(super) fn begin_manual_swap(&mut self) {
         self.bar_tool(Tool::Select);
+        if !self.preferences.pin_swapping {
+            self.swap_message(
+                "Pin Swapping is off. Enable it in Interactive Routing → Tab → Properties.".into(),
+            );
+            return;
+        }
         let (Some(mut s), Some(revision)) = (self.state.clone(), self.revision) else {
             return;
         };
@@ -671,7 +705,7 @@ impl DesktopApp {
             }
         }
         if pairs.is_empty() {
-            self.status = reason;
+            self.swap_message(reason);
             return;
         }
         let targets = eda_engine::geometry::lands(&s)
@@ -702,6 +736,7 @@ impl DesktopApp {
             self.status = "Part swapping canceled".into();
             return;
         }
+        painter.rect_filled(painter.clip_rect(), 0., Color32::from_black_alpha(148));
         let mut hits = vec![];
         for &(gate, point) in &draft.targets {
             let source = Some(gate) == draft.source;
@@ -741,14 +776,16 @@ impl DesktopApp {
                         first,
                         second: gate,
                     }) {
-                        self.status="PCB gates swapped · Design → Update Schematics to review Change Sub-Part ID".into();
+                        self.swap_message("PCB gates swapped · Design → Update Schematics to review Change Sub-Part ID".into());
+                    } else {
+                        self.swap_message(self.status.clone());
                     }
                 } else {
                     draft.source = Some(gate);
                     self.status = "Select a highlighted target gate pad · Esc cancels".into();
                 }
             } else {
-                self.status = "Choose a highlighted eligible pad · Esc cancels".into();
+                self.swap_message("Choose a highlighted eligible pad · Esc cancels".into());
             }
         }
     }

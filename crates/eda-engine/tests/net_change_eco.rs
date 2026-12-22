@@ -409,3 +409,310 @@ fn loop_protection_survives_split_and_merge_without_extra_eco_rows() {
         assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
     }
 }
+
+#[test]
+fn owner_rejects_modified_legacy_rows_and_invalid_selections_atomically() {
+    let mut e = Engine::new(board());
+    let (_, stub) = input_labels(e.snapshot());
+    rename(&mut e, stub, "GND");
+    let previous = e.snapshot().clone();
+    let rev = e.revision();
+    let undo = e.undo_tip();
+    let p = eco::propose(&previous, rev);
+    let id = p.rows[0].id;
+    for ids in [vec![id, id], vec![id, Id::new_v4()]] {
+        assert!(e.check_eco(&p, &ids).is_err());
+        assert!(
+            e.execute(
+                rev,
+                Command::ApplyEco {
+                    proposal: p.clone(),
+                    enabled_row_ids: ids
+                }
+            )
+            .is_err()
+        );
+    }
+    for how in 0..5 {
+        let mut bad = p.clone();
+        let row = &mut bad.rows[0];
+        match how {
+            0 => row.valid = false,
+            1 => row.dependencies.push(id),
+            2 => bad.rows.clear(),
+            3 => {
+                row.operation = EcoOperation::RemoveNet {
+                    net_id: previous.pcb.nets[0].id,
+                }
+            }
+            _ => {
+                let EcoOperation::ReviewNets { change } = &mut row.operation else {
+                    panic!("missing review")
+                };
+                change.retain = Some((Id::new_v4(), Id::new_v4()));
+            }
+        }
+        assert!(e.check_eco(&bad, &[id]).is_err());
+        assert!(e.execute(rev, update(bad)).is_err());
+    }
+    assert_eq!(e.snapshot(), &previous);
+    assert_eq!(e.revision(), rev);
+    assert_eq!(e.undo_tip(), undo);
+}
+
+#[test]
+fn explicit_relink_keeps_copper_and_leaves_other_removals_pending() {
+    let mut s = board();
+    let routed = s.pcb.clone();
+    let b = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    let (id, source) = (b.id, b.source_component_id);
+    b.source_component_id = Id::new_v4();
+    let other = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "TP2")
+        .unwrap();
+    other.designator = "R2".into();
+    let second = other.id;
+    other.source_component_id = Id::new_v4();
+    let mut e = Engine::new(s);
+    let p = eco::propose(e.snapshot(), e.revision());
+    assert!(p.requires_matching());
+    assert!(p.rows.iter().any(|r|!r.valid&&matches!(&r.operation,EcoOperation::AddComponent{component,..} if component.designator=="R1")));
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::SetComponentLinks {
+                changes: vec![(id, Some(source)), (second, Some(source))]
+            }
+        )
+        .is_err()
+    );
+    let result = e
+        .execute(
+            e.revision(),
+            Command::SetComponentLinks {
+                changes: vec![(id, Some(source))],
+            },
+        )
+        .unwrap();
+    let pcb = &e.snapshot().pcb;
+    assert_eq!(result.changed_document_ids, vec![pcb.id]);
+    assert_eq!(pcb.pads, routed.pads);
+    assert_eq!(pcb.tracks, routed.tracks);
+    assert_eq!(pcb.nets, routed.nets);
+    let p = eco::propose(e.snapshot(), e.revision());
+    assert!(p.rows.iter().any(|r|matches!(r.operation,EcoOperation::RemoveComponent{pcb_component_id} if pcb_component_id==second)));
+    assert!(!p.rows.iter().any(|r|matches!(r.operation,EcoOperation::RemoveComponent{pcb_component_id} if pcb_component_id==id)));
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("linked.edaproj");
+    eda_format::project_io::save_all(&file, e.snapshot()).unwrap();
+    assert_eq!(
+        &eda_format::project_io::load_project(&file).unwrap().pcb,
+        pcb
+    );
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: result.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(
+        !e.snapshot()
+            .pcb
+            .components
+            .iter()
+            .any(|c| c.source_component_id == source)
+    );
+    e.execute(
+        e.revision(),
+        Command::SetComponentLinks {
+            changes: vec![(id, None)],
+        },
+    )
+    .unwrap();
+    let p = eco::propose(e.snapshot(), e.revision());
+    assert!(!p.rows.iter().any(|r|matches!(r.operation,EcoOperation::RemoveComponent{pcb_component_id} if pcb_component_id==id)));
+}
+
+#[test]
+fn removing_a_net_cannot_delete_copper_and_manual_matches_are_verified() {
+    let mut s = board();
+    let net = s.pcb.nets.iter_mut().find(|n| n.name == "IO_IN").unwrap();
+    let id = net.id;
+    net.name = "OLD".into();
+    net.member_pad_ids.clear();
+    for p in &mut s.pcb.pads {
+        if p.net_id == Some(id) {
+            p.net_id = None;
+        }
+    }
+    for routed in [true, false] {
+        if !routed {
+            s.pcb.tracks.retain(|t| t.net_id != id);
+            s.pcb.vias.retain(|v| v.net_id != id);
+        }
+        let mut e = Engine::new(s.clone());
+        let mut p = eco::propose(&s, e.revision());
+        let remove = p
+            .rows
+            .iter()
+            .find(|r| matches!(r.operation,EcoOperation::RemoveNet{net_id} if net_id==id))
+            .unwrap();
+        assert_ne!(remove.valid, routed);
+        let add = p
+            .rows
+            .iter()
+            .find(|r| matches!(&r.operation,EcoOperation::UpsertNet{net} if net.name=="IO_IN"))
+            .unwrap();
+        let pair = (remove.id, add.id);
+        assert!(p.match_nets(&s, &[pair, pair]).is_err());
+        p.match_nets(&s, &[pair]).unwrap();
+        let result = e.execute(e.revision(), update(p)).unwrap();
+        assert_eq!(result.transaction_id.is_none(), routed);
+        if !routed {
+            assert!(
+                e.snapshot()
+                    .pcb
+                    .nets
+                    .iter()
+                    .any(|n| n.id == id && n.name == "IO_IN")
+            );
+        }
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    }
+}
+
+#[test]
+fn failed_replacement_never_strips_previous_pad_membership() {
+    let mut s = board();
+    let part = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "TP2")
+        .unwrap();
+    part.footprint_id = None;
+    let mut e = Engine::new(s.clone());
+    let p = eco::propose(&s, e.revision());
+    assert!(
+        p.rows
+            .iter()
+            .any(|r| matches!(r.operation, EcoOperation::UpdateFootprint { .. }) && !r.valid)
+    );
+    let result = e.execute(e.revision(), update(p)).unwrap();
+    assert_eq!(result.transaction_id, None);
+    assert_eq!(e.snapshot(), &s);
+}
+
+#[test]
+fn merge_moves_only_attached_routed_corners_with_their_tracks() {
+    let initial = board();
+    let (label, _) = input_labels(&initial);
+    let mut engine = Engine::new(initial);
+    rename(&mut engine, label, "SENSE");
+    engine
+        .execute(
+            engine.revision(),
+            update(eco::propose(engine.snapshot(), engine.revision())),
+        )
+        .unwrap();
+    let mut s = engine.snapshot().clone();
+    let id = |name: &str| s.pcb.nets.iter().find(|n| n.name == name).unwrap().id;
+    let (sense, io) = (id("SENSE"), id("IO_IN"));
+    let start = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "TP4")
+        .unwrap()
+        .position;
+    s.pcb.tracks.retain(|t| t.net_id != io);
+    let a = Point::new(start.x + 1_000_000, start.y);
+    let center = Point::new(a.x, a.y + 200_000);
+    let b = Point::new(center.x + 200_000, center.y);
+    let arc = eda_model::primitive::Primitive {
+        id: Id::new_v4(),
+        routed: true,
+        kind: eda_model::primitive::Kind::Arc,
+        net_id: Some(sense),
+        width: 70_000,
+        points: vec![center, a, a, b],
+        ..Default::default()
+    };
+    for vertices in [vec![start, a], vec![b, Point::new(b.x, b.y + 1_000_000)]] {
+        s.pcb.tracks.push(eda_model::Track {
+            id: Id::new_v4(),
+            net_id: sense,
+            layer: eda_model::Layer::TopCopper,
+            vertices,
+            width: arc.width,
+            locked: false,
+        });
+    }
+    s.pcb.board.primitives.push(arc.clone());
+    s.schematic
+        .labels
+        .iter_mut()
+        .find(|l| l.id == label)
+        .unwrap()
+        .name = "IO_IN".into();
+    for fixed in [true, false] {
+        let mut blocked = s.clone();
+        let item = blocked.pcb.board.primitives.last_mut().unwrap();
+        if fixed {
+            item.routed = false
+        } else {
+            for p in &mut item.points {
+                p.x += 100_000_000;
+            }
+        }
+        let proposal = eco::propose(&blocked, eda_model::ProjectRevision::new_session());
+        assert!(
+            proposal
+                .rows
+                .iter()
+                .any(|r| !r.valid && matches!(r.operation, EcoOperation::ReviewNets { .. }))
+        );
+    }
+    let mut engine = Engine::new(s.clone());
+    let proposal = eco::propose(&s, engine.revision());
+    assert!(proposal.rows.iter().any(|r|matches!(&r.operation,EcoOperation::ReviewNets{change} if change.islands.iter().any(|i|i.arcs.contains(&arc.id)&&i.tracks.len()==2))));
+    engine.execute(engine.revision(), update(proposal)).unwrap();
+    let pcb = &engine.snapshot().pcb;
+    assert!(eco::affected(&s.pcb, pcb).contains(&arc.id));
+    assert_eq!(
+        pcb.board.primitives.last().unwrap(),
+        &eda_model::primitive::Primitive {
+            net_id: Some(io),
+            ..arc
+        }
+    );
+    for (old, new) in s
+        .pcb
+        .tracks
+        .iter()
+        .zip(&pcb.tracks)
+        .filter(|(t, _)| t.net_id == sense)
+    {
+        assert_eq!(
+            new,
+            &eda_model::Track {
+                net_id: io,
+                ..old.clone()
+            }
+        );
+    }
+    assert!(
+        eco::propose(engine.snapshot(), engine.revision())
+            .rows
+            .is_empty()
+    );
+}

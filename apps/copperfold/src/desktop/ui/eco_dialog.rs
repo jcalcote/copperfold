@@ -8,6 +8,8 @@ pub(super) struct Review {
     selected: HashSet<Id>,
     anchor: Option<Id>,
     errors_only: bool,
+    collapsed: HashSet<&'static str>,
+    focus: Option<Id>,
     report: Option<String>,
     error: Option<String>,
 }
@@ -21,6 +23,7 @@ impl Review {
                 .map(|r| (r.id, describe(&r.operation, proposal, state)))
                 .collect(),
             selected: proposal.rows.first().map(|r| r.id).into_iter().collect(),
+            focus: proposal.rows.first().map(|r| r.id),
             anchor: proposal.rows.first().map(|r| r.id),
             ..Self::default()
         }
@@ -127,10 +130,15 @@ fn describe(
             (
                 "Change footprint",
                 format!(
-                    "{} to {fp} · changed pads [{}] · {} routes may detach",
+                    "{} to {fp} · changed pads [{}] · {} routes may detach · {}",
                     part(*pcb_component_id),
                     pads.join(", "),
-                    affected_route_ids.len()
+                    affected_route_ids.len(),
+                    affected_route_ids
+                        .iter()
+                        .map(Id::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             )
         }
@@ -301,6 +309,7 @@ fn row_status<'a>(
 impl DesktopApp {
     pub(super) fn clear_eco_checks(&mut self) {
         self.eco_checks.clear();
+        self.eco_view.errors_only = false;
         self.eco_view.error = None;
         self.eco_view.report = None;
     }
@@ -339,6 +348,8 @@ impl DesktopApp {
                 .unwrap_or_else(|| "ECO validation failed".into()),
             Err(error) => error.to_string(),
         };
+        self.diagnostics.eco_revision = Some(proposal.project_revision);
+        self.diagnostics.eco_errors = vec![error.clone()];
         self.eco_view.error = Some(error);
         false
     }
@@ -379,6 +390,23 @@ impl DesktopApp {
                 }
             )
             .unwrap();
+            if let EcoOperation::ReviewNets { change } = &row.operation {
+                for island in &change.islands {
+                    for arc in &island.arcs {
+                        writeln!(
+                            output,
+                            "  Routed arc {arc} · {}",
+                            change
+                                .destinations(island)
+                                .iter()
+                                .map(|n| n.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" / ")
+                        )
+                        .unwrap();
+                    }
+                }
+            }
             if !s.message.is_empty() {
                 writeln!(output, "  {}", s.message).unwrap();
             }
@@ -410,7 +438,7 @@ impl DesktopApp {
                 "Validation complete · {checked} passed · {failed} failed · {skipped} skipped"
             ));
         } else if proposal.rows.is_empty() {
-            ui.strong("Schematic and PCB are synchronized.");
+            ui.strong("No differences in supported ECO comparisons.");
         } else {
             ui.strong(format!(
                 "{} of {} modifications enabled",
@@ -450,6 +478,9 @@ impl DesktopApp {
             )
             .changed()
         {
+            self.eco_view.focus = Some(row.id);
+            self.eco_view.anchor = Some(row.id);
+            self.eco_view.selected = HashSet::from([row.id]);
             self.set_eco_enabled(row.id, enabled);
         }
         let (action, object) = &self.eco_view.objects[&row.id];
@@ -457,6 +488,9 @@ impl DesktopApp {
         let action_cell = ui.selectable_label(selected, *action);
         let object_cell = ui.selectable_label(selected, object);
         let response = action_cell.union(object_cell);
+        if response.clicked() || response.secondary_clicked() {
+            self.eco_view.focus = Some(row.id);
+        }
         if response.clicked() {
             let modifiers = ui.input(|i| i.modifiers);
             if modifiers.shift
@@ -481,24 +515,61 @@ impl DesktopApp {
                 self.eco_view.anchor = Some(row.id);
             }
         }
-        if editable {
-            if response.secondary_clicked() && !selected {
-                self.eco_view.selected = HashSet::from([row.id]);
-                self.eco_view.anchor = Some(row.id);
-            }
-            response.context_menu(|ui| {
-                for (label, enable) in [("Enable Selected", true), ("Disable Selected", false)] {
-                    if ui.button(label).clicked() {
-                        for r in visible {
-                            if r.enabled && self.eco_view.selected.contains(&r.id) {
-                                self.set_eco_enabled(r.id, enable);
+        if response.secondary_clicked() && !selected {
+            self.eco_view.selected = HashSet::from([row.id]);
+            self.eco_view.anchor = Some(row.id);
+        }
+        let kind = *action;
+        response.context_menu(|ui| {
+            ui.add_enabled_ui(editable, |ui| {
+                for (scope, suffix) in ["Selected", "All", "Same Kind"].iter().enumerate() {
+                    for (label, value) in [("Enable", true), ("Disable", false)] {
+                        if ui.button(format!("{label} {suffix}")).clicked() {
+                            let ids = self
+                                .eco_view
+                                .objects
+                                .iter()
+                                .filter(|(id, (name, _))| match scope {
+                                    0 => self.eco_view.selected.contains(id),
+                                    1 => true,
+                                    _ => *name == kind,
+                                })
+                                .map(|(id, _)| *id)
+                                .collect::<Vec<_>>();
+                            for id in ids {
+                                self.set_eco_enabled(id, value);
                             }
+                            ui.close();
                         }
-                        ui.close();
                     }
                 }
             });
-        }
+            ui.small("All and Same Kind include hidden rows.");
+            if ui.button("Invert Selection · visible").clicked() {
+                self.eco_view.selected = visible
+                    .iter()
+                    .filter(|r| !self.eco_view.selected.contains(&r.id))
+                    .map(|r| r.id)
+                    .collect();
+                ui.close();
+            }
+            for (label, reference) in [
+                ("Cross Probe to Reference", true),
+                ("Cross Probe to Target", false),
+            ] {
+                if ui.button(label).clicked() {
+                    self.eco_probe(row, reference);
+                    ui.close();
+                }
+            }
+            if ui.button("Create Report").clicked() {
+                if let Some(p) = &self.eco {
+                    self.eco_view.report = Some(self.eco_report(p, doc));
+                }
+                ui.close();
+            }
+            self.eco_expand(ui);
+        });
         ui.label(doc);
         let s = row_status(
             row,
@@ -512,8 +583,104 @@ impl DesktopApp {
         ui.end_row();
     }
 
+    fn eco_probe(&mut self, row: &EcoRow, reference: bool) {
+        let Some(s) = &self.state else { return };
+        let Some(proposal) = &self.eco else { return };
+        let member = |nets: &[eda_model::Net]| {
+            let mut ids = nets.iter().flat_map(|n| &n.member_pad_ids).copied();
+            ids.clone()
+                .find(|id| s.pcb.pads.iter().any(|p| p.id == *id))
+                .or_else(|| ids.next())
+        };
+        let board = match &row.operation {
+            EcoOperation::AddComponent { component, .. } => Some(component.id),
+            EcoOperation::UpdateFootprint {
+                pcb_component_id, ..
+            }
+            | EcoOperation::UpdateDesignator {
+                pcb_component_id, ..
+            }
+            | EcoOperation::RemoveComponent { pcb_component_id } => Some(*pcb_component_id),
+            EcoOperation::UpsertNet { net } => member(std::slice::from_ref(net)),
+            EcoOperation::ReviewNets { change } => member(if reference {
+                &change.after
+            } else {
+                &change.before
+            }),
+            EcoOperation::RemoveNet { net_id } => s
+                .pcb
+                .pads
+                .iter()
+                .find(|p| p.net_id == Some(*net_id))
+                .map(|p| p.id),
+            _ => None,
+        };
+        let label = self.eco_view.objects[&row.id].1.clone();
+        let candidate = if reference && let Some(id) = board {
+            // A replacement may retain a PCB pad ID while changing its land.
+            let pad = proposal
+                .rows
+                .iter()
+                .find_map(|r| match &r.operation {
+                    EcoOperation::UpdateFootprint { pads, .. }
+                    | EcoOperation::AddComponent { pads, .. } => pads.iter().find(|p| p.id == id),
+                    _ => None,
+                })
+                .or_else(|| s.pcb.pads.iter().find(|p| p.id == id));
+            let component = pad.map_or(id, |p| p.component_id);
+            let owner = s
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.id == component)
+                .or_else(|| {
+                    proposal.rows.iter().find_map(|r| match &r.operation {
+                        EcoOperation::AddComponent { component: c, .. } if c.id == component => {
+                            Some(c)
+                        }
+                        _ => None,
+                    })
+                });
+            let mut full = s.clone();
+            if let Some(sch) = &self.documents.full_schematic {
+                full.schematic.clone_from(sch)
+            }
+            owner.and_then(|c| {
+                eda_engine::eco::reference_target(
+                    &full,
+                    c.source_component_id,
+                    pad.map(|p| p.footprint_pad_id),
+                )
+            })
+        } else {
+            None
+        };
+        if let Some((id, channel, at)) = candidate {
+            self.show_probe_target(Tab::Schematic, id, at, label);
+            if self.tab == self.tab_for_object(id) {
+                self.documents.hierarchy.compiled = channel;
+            }
+        } else if !reference
+            && let Some(id) = board
+            && let Some(at) = object_position(s, Tab::Pcb, id)
+        {
+            self.show_probe_target(Tab::Pcb, id, at, label);
+        } else {
+            self.status = "Cross Probe · No placed object on this side".into();
+        }
+    }
+
+    fn eco_expand(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Expand All").clicked() {
+            self.eco_view.collapsed.clear();
+        }
+        if ui.button("Contract All").clicked() {
+            self.eco_view.collapsed = self.eco_view.objects.values().map(|x| x.0).collect();
+        }
+    }
+
     fn eco_table(&mut self, ui: &mut egui::Ui, proposal: &EcoProposal, doc: &str, editable: bool) {
-        let rows: Vec<_> = proposal
+        let mut filtered: Vec<_> = proposal
             .rows
             .iter()
             .filter(|r| {
@@ -524,6 +691,28 @@ impl DesktopApp {
                         .is_some_and(|c| c.enabled && !c.valid)
             })
             .collect();
+        let kind = |r: &&EcoRow| self.eco_view.objects[&r.id].0;
+        filtered.sort_by_key(kind);
+        let rows = filtered
+            .iter()
+            .copied()
+            .filter(|r| !self.eco_view.collapsed.contains(kind(r)))
+            .collect::<Vec<_>>();
+        let visible = |id: &Id| rows.iter().any(|r| r.id == *id);
+        let view = &mut self.eco_view;
+        view.selected.retain(visible);
+        view.anchor = view.anchor.filter(visible);
+        view.focus = view.focus.filter(visible);
+        if editable
+            && let Some(id) = view.focus
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        {
+            let enable = !self.enabled.contains(&id);
+            let selected = view.selected.clone();
+            for id in selected {
+                self.set_eco_enabled(id, enable);
+            }
+        }
         egui::ScrollArea::both()
             .id_salt("eco-table")
             .max_height((ui.ctx().content_rect().height() * 0.45).min(400.0))
@@ -550,11 +739,31 @@ impl DesktopApp {
                             ui.strong(label);
                         }
                         ui.end_row();
-                        for row in &rows {
-                            self.eco_row(ui, row, &rows, doc, editable);
+                        for group in filtered
+                            .chunk_by(|a, b| {
+                                self.eco_view.objects[&a.id].0 == self.eco_view.objects[&b.id].0
+                            })
+                            .collect::<Vec<_>>()
+                        {
+                            let name = self.eco_view.objects[&group[0].id].0;
+                            let collapsed = self.eco_view.collapsed.contains(name);
+                            if ui.small_button(if collapsed { "+" } else { "-" }).clicked() {
+                                if collapsed {
+                                    self.eco_view.collapsed.remove(name);
+                                } else {
+                                    self.eco_view.collapsed.insert(name);
+                                }
+                            }
+                            ui.strong(format!("{name} ({})", group.len()));
+                            ui.end_row();
+                            if !collapsed {
+                                for row in group {
+                                    self.eco_row(ui, row, &rows, doc, editable);
+                                }
+                            }
                         }
                     });
-                if self.eco_view.errors_only && rows.is_empty() {
+                if self.eco_view.errors_only && filtered.is_empty() {
                     ui.label(if self.eco_checks.is_empty() {
                         "Validate changes to see failures."
                     } else {
@@ -589,6 +798,9 @@ impl DesktopApp {
             return;
         };
         let stale = self.revision != Some(proposal.project_revision);
+        if stale && self.eco_done.is_none() {
+            self.clear_eco_checks();
+        }
         let editable = !stale && self.eco_done.is_none();
         let doc = self.document_name(Tab::Pcb);
         let mut open = true;
@@ -606,6 +818,10 @@ impl DesktopApp {
             .default_width(850.0)
             .show(ui.ctx(), |ui| {
                 self.eco_summary(ui, &proposal, stale);
+                ui.horizontal_wrapped(|ui|{
+                    self.eco_expand(ui);
+                    ui.small("Components, pads, nets, differential pairs and supported rules · Physical Differences filters apply only to history.");
+                });
                 ui.separator();
                 self.eco_table(ui, &proposal, &doc, editable);
                 ui.separator();

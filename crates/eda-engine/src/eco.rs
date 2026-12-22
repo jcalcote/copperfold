@@ -1,3 +1,4 @@
+pub(crate) mod links;
 mod net_changes;
 use crate::connectivity::compile;
 use crate::geometry::{copper, separation};
@@ -11,6 +12,9 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EcoProposal {
+    /// Explicit manual pairs of otherwise unrelated removal/addition row IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net_matches: Vec<(Id, Id)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
     pub id: Id,
@@ -109,6 +113,15 @@ fn detached_routes(
         .iter()
         .map(|track| (track.id, track.net_id))
         .chain(state.pcb.vias.iter().map(|via| (via.id, via.net_id)))
+        .chain(
+            state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|o| o.routed)
+                .filter_map(|o| Some((o.id, o.net_id?))),
+        )
         .collect();
     let mut affected = HashSet::new();
     for pad in state
@@ -212,18 +225,70 @@ pub fn propose(state: &ProjectState, revision: ProjectRevision) -> EcoProposal {
     propose_with_id(state, revision, Id::new_v4())
 }
 
-// Rebuild the reviewed comparison against the current owner state. Only row
-// selection and the chosen survivor of a net change are user-editable.
-pub fn verify(state: &ProjectState, proposal: &EcoProposal) -> Result<(), String> {
-    if state.manifest.managed().is_none() {
-        return Ok(());
+pub fn check_pending_swaps(state: &ProjectState) -> Result<(), crate::EngineError> {
+    if state
+        .pcb
+        .components
+        .iter()
+        .any(|c| c.pending_gate_swap.is_some())
+    {
+        return Err(crate::EngineError::PendingGateSwap);
     }
+    Ok(())
+}
+
+/// Resolve the package and optional physical land in the compiled schematic,
+/// then return the drawing occurrence, channel and actual pin location.
+pub fn reference_target(
+    state: &ProjectState,
+    package: Id,
+    land: Option<Id>,
+) -> Option<(Id, Option<Id>, Point)> {
+    let full = crate::channels::expanded(state);
+    for part in full
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.physical_id() == package)
+    {
+        let point =
+            if let Some(land) = land {
+                let symbol = full
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == part.symbol_id)?;
+                let Some(pin) = symbol.pins.iter().find(|p| {
+                    mapped_footprint_pads(&full, part.id, p.id, &p.number).contains(&land)
+                }) else {
+                    continue;
+                };
+                crate::connectivity::pin_position(part, pin.position)
+            } else {
+                part.position
+            };
+        let (source, channel, _) = crate::channels::locate(&state.schematic, part.id)?;
+        return Some((source.id, channel, point));
+    }
+    None
+}
+
+// Rebuild the reviewed comparison against the current owner state.
+pub fn verify(state: &ProjectState, proposal: &EcoProposal) -> Result<(), String> {
+    check_pending_swaps(state).map_err(|e| e.to_string())?;
     let mut current = propose_with_id(state, proposal.project_revision, proposal.id);
+    current.match_nets(state, &proposal.net_matches)?;
     for (row, sent) in current.rows.iter_mut().zip(&proposal.rows) {
         row.enabled = sent.enabled;
         if let (EcoOperation::ReviewNets { change: a }, EcoOperation::ReviewNets { change: b }) =
             (&mut row.operation, &sent.operation)
         {
+            if b.retain.is_some_and(|(old, new)| {
+                !a.before.iter().any(|n| n.id == old) || !a.after.iter().any(|n| n.id == new)
+            }) || a.named_transfer() && b.retain != a.retain
+            {
+                return Err("Invalid retained PCB net identity".into());
+            }
             a.retain = b.retain;
         }
     }
@@ -231,6 +296,19 @@ pub fn verify(state: &ProjectState, proposal: &EcoProposal) -> Result<(), String
         return Err("Comparison changed. Refresh and review before applying.".into());
     }
     current.pending_count().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn verify_selection(
+    state: &ProjectState,
+    proposal: &EcoProposal,
+    enabled: &[Id],
+) -> Result<(), String> {
+    verify(state, proposal)?;
+    let mut available: HashSet<_> = proposal.rows.iter().map(|r| r.id).collect();
+    if enabled.iter().any(|id| !available.remove(id)) {
+        return Err("Unknown or duplicated ECO row selection".into());
+    }
     Ok(())
 }
 
@@ -245,6 +323,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         Id::from_bytes(h.finalize()[..16].try_into().unwrap())
     };
     let mut proposal = EcoProposal {
+        net_matches: vec![],
         unavailable: state
             .manifest
             .require(&[
@@ -271,10 +350,23 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
     let mut pad_lookup = HashMap::<(Id, Id), Id>::new();
     let mut add_dependencies = HashMap::<Id, Id>::new();
     for component in &state.pcb.components {
-        source_to_pcb.insert(component.source_component_id, component.id);
+        if source_to_pcb
+            .insert(component.source_component_id, component.id)
+            .is_some()
+        {
+            proposal.unavailable =
+                Some("Duplicate PCB source identity. Repair Component Links first.".into());
+            return proposal;
+        }
     }
     for pad in &state.pcb.pads {
-        pad_lookup.insert((pad.component_id, pad.footprint_pad_id), pad.id);
+        if pad_lookup
+            .insert((pad.component_id, pad.footprint_pad_id), pad.id)
+            .is_some()
+        {
+            proposal.unavailable = Some("Duplicate PCB land identity".into());
+            return proposal;
+        }
     }
     let packages: HashMap<_, _> = state
         .schematic
@@ -282,6 +374,15 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         .iter()
         .map(|c| (c.id, c.physical_id()))
         .collect();
+    if state
+        .pcb
+        .components
+        .iter()
+        .any(|c| packages.values().any(|v| *v == c.id))
+    {
+        proposal.unavailable = Some("PCB identity collides with a source package".into());
+        return proposal;
+    }
     let mut seen_packages = HashSet::new();
     // Stage this ECO beyond the board and previously placed packages. Fill one
     // column to board height before starting the next, leaving room to pick parts.
@@ -316,6 +417,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             c.part_options.mechanical.is_none() && seen_packages.insert(c.physical_id())
         })
     {
+        let mapping_issue = links::mapping_issue(state, source);
         if let Some(existing_id) = source_to_pcb.get(&source.physical_id()) {
             let existing = state
                 .pcb
@@ -323,7 +425,19 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                 .iter()
                 .find(|component| component.id == *existing_id)
                 .expect("mapped PCB component");
-            if existing.footprint_id != source.footprint_id.unwrap_or_else(Id::nil) {
+            if existing.footprint_id != source.footprint_id.unwrap_or_else(Id::nil)
+                || mapping_issue.is_some()
+                || state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == existing.footprint_id)
+                    .is_some_and(|f| {
+                        f.pads
+                            .iter()
+                            .any(|p| !pad_lookup.contains_key(&(*existing_id, p.id)))
+                    })
+            {
                 let row_id = next_id();
                 let footprint = source.footprint_id.and_then(|id| {
                     state
@@ -448,11 +562,14 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                     }
                 }
                 let valid = footprint.is_some()
+                    && mapping_issue.is_none()
                     && !missing_mapping
                     && !connected_removed
                     && affected_route_ids.is_empty()
                     && footprint.is_some_and(|item| seen_numbers.len() == item.pads.len());
-                let reason = if footprint.is_none() {
+                let reason = if mapping_issue.is_some() {
+                    mapping_issue
+                } else if footprint.is_none() {
                     Some(format!("{} has no available footprint", source.designator))
                 } else if missing_mapping {
                     Some("new footprint cannot map every symbol pin".into())
@@ -509,7 +626,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                 .iter()
                 .find(|footprint| footprint.id == id)
         });
-        let valid = footprint.is_some();
+        let valid = mapping_issue.is_none();
         let footprint_id = source.footprint_id.unwrap_or_else(Id::nil);
         let (lo, hi) = outlines.get(&footprint_id).copied().unwrap_or_default();
         let height = hi.y - lo.y;
@@ -567,7 +684,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             id: row_id,
             enabled: true,
             valid,
-            reason: (!valid).then(|| format!("{} has no available footprint", source.designator)),
+            reason: mapping_issue,
             dependencies: vec![],
             operation: EcoOperation::AddComponent { component, pads },
         });
@@ -643,6 +760,26 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             problem,
         });
     }
+    // A shared terminal cannot simultaneously belong to distinct compiled nets.
+    let mut seen_pads = HashSet::new();
+    let mut conflicts = HashSet::new();
+    for id in desired.iter().flat_map(|n| &n.net.member_pad_ids) {
+        if !seen_pads.insert(*id) {
+            conflicts.insert(*id);
+        }
+    }
+    for net in &mut desired {
+        if let Some(pad) = net
+            .net
+            .member_pad_ids
+            .iter()
+            .find(|id| conflicts.contains(id))
+        {
+            net.problem = Some(format!(
+                "Pad {pad} is mapped to more than one schematic net. Repair the pin mapping."
+            ));
+        }
+    }
     if crate::connectivity::local_labels(state)
         || state.schematic.sheets.iter().any(|s| s.file.is_some())
     {
@@ -665,7 +802,45 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             }
         }
     }
-    rows.extend(net_changes::compare(state, &desired, &mut next_id));
+    // Old members matter too. A broken replacement may have no proposed
+    // pad for a previously wired pin. Never drop its assignment independently.
+    let replacements: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|r| match r.operation {
+            EcoOperation::UpdateFootprint {
+                pcb_component_id, ..
+            } => Some((pcb_component_id, r.id)),
+            _ => None,
+        })
+        .collect();
+    let mut old_dependencies = HashMap::<Id, Vec<Id>>::new();
+    for pad in &state.pcb.pads {
+        if let Some(net) = pad.net_id
+            && let Some(dep) = replacements.get(&pad.component_id)
+        {
+            old_dependencies.entry(net).or_default().push(*dep);
+        }
+    }
+    for mut row in net_changes::compare(state, &desired, &mut next_id) {
+        let mut include = |id: &Id| {
+            for &dep in old_dependencies.get(id).into_iter().flatten() {
+                if !row.dependencies.contains(&dep) {
+                    row.dependencies.push(dep)
+                }
+            }
+        };
+        match &row.operation {
+            EcoOperation::RemoveNet { net_id } => include(net_id),
+            EcoOperation::UpsertNet { net } => include(&net.id),
+            EcoOperation::ReviewNets { change } => {
+                for n in &change.before {
+                    include(&n.id)
+                }
+            }
+            _ => {}
+        }
+        rows.push(row)
+    }
     let source_ids: HashSet<_> = state
         .schematic
         .components
@@ -673,17 +848,40 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         .map(|component| component.physical_id())
         .collect();
     for component in &state.pcb.components {
-        if !source_ids.contains(&component.source_component_id) {
+        if !source_ids.contains(&component.source_component_id)
+            && component.source_component_id != component.id
+        {
+            let reason = links::removal_warning(state, component.id);
             rows.push(EcoRow {
                 id: next_id(),
                 enabled: true,
                 valid: true,
-                reason: None,
+                reason,
                 dependencies: vec![],
                 operation: EcoOperation::RemoveComponent {
                     pcb_component_id: component.id,
                 },
             });
+        }
+    }
+    for row in &mut rows {
+        let (id, name) = match &row.operation {
+            EcoOperation::AddComponent { component, .. } => (component.id, &component.designator),
+            EcoOperation::UpdateDesignator {
+                pcb_component_id,
+                designator,
+            } => (*pcb_component_id, designator),
+            _ => continue,
+        };
+        if state.pcb.components.iter().any(|c| {
+            c.id != id
+                && c.designator.eq_ignore_ascii_case(name)
+                && !source_ids.contains(&c.source_component_id)
+        }) {
+            row.valid = false;
+            row.reason = Some(format!(
+                "PCB designator {name} already exists. Review Component Links first."
+            ));
         }
     }
     let first_rule = rows.len();
@@ -961,7 +1159,7 @@ pub fn preview(
     proposal: &EcoProposal,
     enabled: &[Id],
 ) -> Result<(ProjectState, EcoExecution), String> {
-    verify(state, proposal)?;
+    verify_selection(state, proposal, enabled)?;
     let mut trial = state.clone();
     let result = execute_verified(&mut trial, proposal, enabled);
     if trial.manifest.managed().is_some()
@@ -1083,17 +1281,12 @@ pub(crate) fn execute_verified(
             }
             EcoOperation::RemoveNet { net_id } => {
                 state.pcb.nets.retain(|net| net.id != *net_id);
-                state.pcb.tracks.retain(|track| track.net_id != *net_id);
-                state.pcb.vias.retain(|via| via.net_id != *net_id);
+
                 for pad in &mut state.pcb.pads {
                     if pad.net_id == Some(*net_id) {
                         pad.net_id = None;
                     }
                 }
-                state
-                    .pcb
-                    .applied_constraints
-                    .retain(|rule| rule.scope_kind != "net" || rule.scope_id != *net_id);
             }
             EcoOperation::DifferentialPairs { pairs } => {
                 state.pcb.board.signals.pairs = pairs.clone();
@@ -1120,4 +1313,50 @@ pub(crate) fn execute_verified(
         executed.push(row.id);
     }
     EcoExecution { executed, pending }
+}
+
+impl EcoProposal {
+    pub fn requires_matching(&self) -> bool {
+        let mut adds = false;
+        let mut removes = false;
+        let mut nets = false;
+        let mut retired = false;
+        for row in &self.rows {
+            match &row.operation {
+                EcoOperation::AddComponent { .. } => adds = true,
+                EcoOperation::RemoveComponent { .. } => removes = true,
+                EcoOperation::UpsertNet { .. } => nets = true,
+                EcoOperation::RemoveNet { .. } => retired = true,
+                EcoOperation::ReviewNets { change } if change.problem().is_some() => return true,
+                _ => {}
+            }
+        }
+        adds && removes || nets && retired
+    }
+}
+
+/// Keep legacy row receipts separate from engineering object identities.
+pub fn affected(before: &eda_model::Pcb, after: &eda_model::Pcb) -> Vec<Id> {
+    let mut ids = vec![];
+    macro_rules! changes {
+        ($($field:ident).+)=>{
+            {
+                let mut old:HashMap<_,_>=before.$($field).+.iter().map(|x|(x.id,x)).collect();
+                for item in &after.$($field).+{if old.remove(&item.id)!=Some(item){ids.push(item.id)}}
+                ids.extend(old.into_keys());
+            }
+        }
+    }
+    changes!(components);
+    changes!(pads);
+    changes!(nets);
+    changes!(tracks);
+    changes!(board.primitives);
+    changes!(vias);
+    changes!(applied_constraints);
+    if before.board.signals.pairs != after.board.signals.pairs {
+        ids.push(after.id)
+    }
+    ids.sort();
+    ids
 }

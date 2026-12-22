@@ -106,7 +106,7 @@ A `DeformRouteCorner` command addresses an interior square vertex by track ID an
 
 Each live history entry keeps its transaction ID, action and originating adapter. Desktop Undo and Redo show the action and origin and send the displayed ID with the displayed revision. An intervening edit can make that request stale. Moving an entry between the stacks preserves its original attribution. The editor receives both tips alongside its drawing snapshot under the same engine lock. MCP exposes the descriptions with `eda.history_actions`; the existing tip queries keep their ID-only response. A client that omits the origin is displayed as Client. Attribution identifies the adapter and is not an authenticated user identity.
 
-For a split or merge, the ECO operation is `review_nets`. Its change contains the old and proposed nets, member pad IDs, copper island pad/track/via IDs, scoped net IDs and the optional `retain` pair. The pair contains an existing PCB net ID followed by a proposed destination ID from this comparison. MCP clients can change that pair and send the proposal to `eda.eco_validate` and `eda.eco_execute` with the enabled row IDs. Validation resolves identity choices and row dependencies at the checked revision. The whole reviewed change executes in one transaction. [ECO contract](eco.md#review-a-net-split-or-merge)
+For a split or merge, the ECO operation is `review_nets`. Its change contains the old and proposed nets, member pad IDs, copper island pad/track/via IDs and optional routed arc IDs, scoped net IDs and the optional `retain` pair. The pair contains an existing PCB net ID followed by a proposed destination ID from this comparison. MCP clients can change that pair and send the proposal to `eda.eco_validate` and `eda.eco_execute` with the enabled row IDs. Validation resolves identity choices and row dependencies at the checked revision. The whole reviewed change executes in one transaction. [ECO contract](eco.md#review-a-net-split-or-merge)
 
 ### Insert a series component and un-route one connection
 
@@ -136,3 +136,9 @@ MCP `eda.schematic_set_appearance` takes `expected_revision` and an array
 
 Colors use [red, green, blue] byte arrays. [Net colors](schematic-colors.md)
 reach the PCB only after ECO execution.
+
+### Direct ECO commands · R09 · 2026-12-21
+
+Pass the complete result of `eda.eco_propose` to `eda.eco_validate` and `eda.eco_execute` along with a unique array of `enabled_row_ids`. Execution also requires the current revision. The owner reconstructs the proposal, including on legacy projects, before accepting enabled choices and retained identities. A desktop manual net match records the remove and add row IDs in `net_matches` and rebuilds the corresponding review. The owner checks that transformation too. An empty selection applies nothing. Forward validation and execution return `PendingGateSwap` for an unresolved package swap. Unattended `apply-eco` stops when matching needs review.
+
+The owner execution response preserves historical ECO row IDs in `changed_object_ids` and adds `proposal_id`, `executed_row_ids`, `affected_object_ids`, pending checks with reasons in `pending`, and `synchronized` from a new comparison. Inspect `previous_revision`, `new_revision` and the proposal’s document vector for provenance. Run DRC separately for post-transfer electrical findings. [ECO behavior](eco.md)

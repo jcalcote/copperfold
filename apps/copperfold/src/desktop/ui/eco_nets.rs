@@ -20,7 +20,7 @@ pub(super) fn description(change: &NetChange) -> (&'static str, String) {
     )
 }
 
-fn pad_name(state: &ProjectState, id: Id, proposal: &EcoProposal) -> String {
+pub(super) fn pad_name(state: &ProjectState, id: Id, proposal: &EcoProposal) -> String {
     let pad = state.pcb.pads.iter().find(|p| p.id == id).or_else(|| {
         proposal.rows.iter().find_map(|r| match &r.operation {
             EcoOperation::UpdateFootprint { pads, .. }
@@ -183,17 +183,22 @@ impl DesktopApp {
                         ),
                     };
                     egui::CollapsingHeader::new(format!(
-                        "{impact} (tracks: {}, vias: {})",
+                        "{impact} (tracks: {}, vias: {}, routed arcs: {})",
                         island.tracks.len(),
-                        island.vias.len()
+                        island.vias.len(),
+                        island.arcs.len()
                     ))
                     .id_salt((row, i))
                     .show(ui, |ui| {
-                        for id in island.tracks.iter().chain(&island.vias) {
+                        for id in island.tracks.iter().chain(&island.vias).chain(&island.arcs) {
                             if let Some(point) = object_position(state, Tab::Pcb, *id) {
                                 let label = format!(
                                     "{} at {:.2}, {:.2} mm",
-                                    diagnostics::object_name(state, *id),
+                                    if island.arcs.contains(id) {
+                                        format!("Routed arc {id}")
+                                    } else {
+                                        diagnostics::object_name(state, *id)
+                                    },
                                     point.x as f32 / NATIVE_PER_MM,
                                     point.y as f32 / NATIVE_PER_MM
                                 );
@@ -213,7 +218,22 @@ impl DesktopApp {
                 .tracks
                 .iter()
                 .find(|t| t.id == id)
-                .map(|t| t.layer);
+                .map(|t| t.layer)
+                .or_else(|| {
+                    use eda_model::primitive::Face;
+                    let arc = state
+                        .pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .find(|o| o.id == id && o.routed)?;
+                    match arc.face {
+                        Face::Top => Some(Layer::TopCopper),
+                        Face::Bottom => Some(Layer::BottomCopper),
+                        Face::Inner(i) => Some(Layer::Inner(i)),
+                        _ => None,
+                    }
+                });
             self.select_tab(Tab::Pcb);
             self.reset_editor_interaction();
             self.selection.replace(Some(id));

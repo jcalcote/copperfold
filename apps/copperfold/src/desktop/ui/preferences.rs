@@ -42,6 +42,7 @@ pub(super) struct Preferences {
     pub iec_symbols: bool,
     pub wiring: wire_settings::Settings,
     pub optimize_wires: bool,
+    pub pin_swapping: bool,
     pub components_cut_wires: bool,
     pub directional_selection: bool,
     pub wheel: WheelBindings,
@@ -83,6 +84,7 @@ impl Default for Preferences {
             iec_symbols: false,
             wiring: Default::default(),
             optimize_wires: true,
+            pin_swapping: true,
             components_cut_wires: true,
             directional_selection: true,
             wheel: Default::default(),
@@ -487,6 +489,7 @@ enum PreferencePage {
     Templates,
     General,
     Wiring,
+    Routing,
     Graphical,
     Colors,
     Sheet,
@@ -538,6 +541,7 @@ impl Preferences {
                 self.always_drag = defaults.always_drag;
                 self.iec_symbols = defaults.iec_symbols;
             }
+            PreferencePage::Routing => self.pin_swapping = true,
             PreferencePage::Wiring => {
                 self.wiring = defaults.wiring;
                 self.components_cut_wires = defaults.components_cut_wires;
@@ -622,6 +626,8 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                         "Graphical Editing",
                     );
                     ui.selectable_value(&mut dialog.page, PreferencePage::Sheet, "Default sheet");
+                    ui.strong("PCB Editor");
+                    ui.selectable_value(&mut dialog.page, PreferencePage::Routing, "Interactive Routing");
                 });
                 ui.add_space(4.);
                 ui.vertical(|ui| {
@@ -688,6 +694,9 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                     &mut draft.reset_designators_on_paste,
                                     "Reset Parts Designators on Paste",
                                 );
+                            } else if dialog.page == PreferencePage::Routing {
+                                ui.heading("Interactive Routing");
+                                ui.checkbox(&mut draft.pin_swapping,"Pin Swapping");
                             } else if dialog.page == PreferencePage::Wiring {
                                 ui.heading("Schematic wiring");
                                 ui.checkbox(&mut draft.optimize_wires, "Optimize Wires & Buses");

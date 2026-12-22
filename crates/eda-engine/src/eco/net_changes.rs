@@ -15,6 +15,8 @@ pub(super) struct Desired {
 pub struct CopperIsland {
     pub pads: BTreeSet<Id>,
     pub tracks: BTreeSet<Id>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub arcs: BTreeSet<Id>,
     pub vias: BTreeSet<Id>,
 }
 
@@ -29,7 +31,7 @@ pub struct NetChange {
 }
 
 impl NetChange {
-    fn named_transfer(&self) -> bool {
+    pub(super) fn named_transfer(&self) -> bool {
         self.before.len() > 1
             && self.before.len() == self.after.len()
             && self
@@ -117,6 +119,7 @@ impl NetChange {
                     .tracks
                     .iter()
                     .chain(&island.vias)
+                    .chain(&island.arcs)
                     .map(|id| (*id, net)),
             );
         }
@@ -128,32 +131,9 @@ impl NetChange {
                     .unwrap_or_else(|| fallback(track.net_id));
             }
         }
-        for row in &mut pcb.board.stack {
-            if let Some(id) = &mut row.plane
-                && old_ids.contains(id)
-            {
-                *id = fallback(*id);
-            }
-        }
-        for item in &mut pcb.board.primitives {
-            if let Some(id) = &mut item.net_id
-                && old_ids.contains(id)
-            {
-                *id = fallback(*id);
-            }
-        }
-        for item in &mut pcb.board.fixed_copper {
-            if let Some(id) = &mut item.net_id
-                && old_ids.contains(id)
-            {
-                *id = fallback(*id);
-            }
-        }
-        for z in &mut pcb.board.pours.polygons {
-            if let eda_model::pcb::Zone::Pour(id) = &mut z.zone
-                && old_ids.contains(id)
-            {
-                *id = fallback(*id);
+        for arc in pcb.board.primitives.iter_mut().filter(|o| o.routed) {
+            if let Some(net) = assignments.get(&arc.id) {
+                arc.net_id = Some(*net)
             }
         }
         for via in &mut pcb.vias {
@@ -170,6 +150,14 @@ impl NetChange {
 pub(crate) fn islands(state: &ProjectState, nets: &[Net]) -> Vec<CopperIsland> {
     let all = copper(state);
     let tracks: HashSet<_> = state.pcb.tracks.iter().map(|t| t.id).collect();
+    let arcs: HashSet<_> = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.routed)
+        .map(|o| o.id)
+        .collect();
     let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
     let mut result = Vec::new();
     for net in nets {
@@ -183,6 +171,8 @@ pub(crate) fn islands(state: &ProjectState, nets: &[Net]) -> Vec<CopperIsland> {
             let id = shape.object_id;
             if tracks.contains(&id) {
                 island.tracks.insert(id);
+            } else if arcs.contains(&id) {
+                island.arcs.insert(id);
             } else if vias.contains(&id) {
                 island.vias.insert(id);
             } else {
@@ -192,7 +182,7 @@ pub(crate) fn islands(state: &ProjectState, nets: &[Net]) -> Vec<CopperIsland> {
         result.extend(
             groups
                 .into_values()
-                .filter(|i| !i.tracks.is_empty() || !i.vias.is_empty()),
+                .filter(|i| !i.tracks.is_empty() || !i.vias.is_empty() || !i.arcs.is_empty()),
         );
     }
     result
@@ -222,17 +212,31 @@ pub(super) fn compare(
             reverse[j].push(i);
         }
     }
-    // A name alone can match completely replaced membership only when neither
-    // side is already claimed by a stable pad match.
+    // Close each member-connected group over surviving names, even when
+    // one destination has entirely new pads. Only matching name sets can
+    // resolve a many-to-many regroup. Other cases need staged edits.
     for (i, d) in desired.iter().enumerate() {
-        if links[i].is_empty()
-            && let Some(j) = old.iter().position(|n| n.name == d.net.name)
-            && reverse[j].is_empty()
+        if let Some(j) = old.iter().position(|n| n.name == d.net.name)
+            && !links[i].contains(&j)
         {
             links[i].push(j);
             reverse[j].push(i);
         }
     }
+    let local: HashSet<_> = state
+        .pcb
+        .components
+        .iter()
+        .filter(|c| c.id == c.source_component_id)
+        .map(|c| c.id)
+        .collect();
+    let local_pads: HashSet<_> = state
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| local.contains(&p.component_id))
+        .map(|p| p.id)
+        .collect();
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     for i in 0..desired.len() {
@@ -251,7 +255,7 @@ pub(super) fn compare(
             }
         }
         group.sort_unstable();
-        let reason = group.iter().find_map(|&k| desired[k].problem.clone());
+        let mut reason = group.iter().find_map(|&k| desired[k].problem.clone());
         let dependencies = group
             .iter()
             .flat_map(|&k| desired[k].dependencies.iter().copied())
@@ -263,6 +267,13 @@ pub(super) fn compare(
             if let Some(&j) = past.first() {
                 net.id = old[j].id;
                 net.preserve_loops = old[j].preserve_loops;
+                net.member_pad_ids.extend(
+                    old[j]
+                        .member_pad_ids
+                        .iter()
+                        .filter(|id| local_pads.contains(id)),
+                );
+                net.member_pad_ids.sort();
                 if old[j] == net && reason.is_none() {
                     continue;
                 }
@@ -270,15 +281,32 @@ pub(super) fn compare(
             EcoOperation::UpsertNet { net }
         } else {
             let before: Vec<_> = past.iter().map(|&k| old[k].clone()).collect();
+            let transfer = before.len() == group.len()
+                && before
+                    .iter()
+                    .all(|n| group.iter().any(|&k| desired[k].net.name == n.name));
             let after: Vec<_> = group
                 .iter()
                 .map(|&k| {
                     let mut new = desired[k].net.clone();
-                    // Carry a board-only protection through both splits and merges.
-                    new.preserve_loops = links[k].iter().any(|&j| old[j].preserve_loops);
+                    // Transfers preserve policy per identity. Only a split or
+                    // merge inherits protection across different names.
+                    new.preserve_loops = if transfer {
+                        before
+                            .iter()
+                            .any(|b| b.name == new.name && b.preserve_loops)
+                    } else {
+                        links[k].iter().any(|&j| old[j].preserve_loops)
+                    };
                     new
                 })
                 .collect();
+            if before
+                .iter()
+                .any(|n| n.member_pad_ids.iter().any(|p| local_pads.contains(p)))
+            {
+                reason = Some("Relink board-only pads before regrouping this net.".into());
+            }
             let retain = before.iter().find_map(|b| {
                 after
                     .iter()
@@ -286,14 +314,29 @@ pub(super) fn compare(
                     .map(|a| (b.id, a.id))
             });
             let islands = islands(state, &before);
-            let constrained = state
-                .manifest
-                .constraints
+            let constrained = before
                 .iter()
-                .chain(&state.pcb.applied_constraints)
-                .filter(|c| c.scope_kind == "net" && before.iter().any(|n| n.id == c.scope_id))
-                .map(|c| c.scope_id)
+                .filter(|n| protected(state, n.id))
+                .map(|n| n.id)
                 .collect();
+            if reason.is_none() && before.iter().any(|n| fixed(state, n.id)) {
+                reason = Some(
+                    "Review attached planes, polygons and fixed copper before regrouping nets."
+                        .into(),
+                );
+            }
+            if reason.is_none()
+                && islands.iter().any(|i| {
+                    !after
+                        .iter()
+                        .any(|n| n.member_pad_ids.iter().any(|p| i.pads.contains(p)))
+                })
+            {
+                reason = Some(
+                    "Detached track, arc or via island has no destination. Repair routing first."
+                        .into(),
+                );
+            }
             EcoOperation::ReviewNets {
                 change: NetChange {
                     before,
@@ -318,14 +361,140 @@ pub(super) fn compare(
         .enumerate()
         .filter_map(|(i, net)| reverse[i].is_empty().then_some(net))
     {
+        if !net.member_pad_ids.is_empty()
+            && net.member_pad_ids.iter().all(|id| local_pads.contains(id))
+        {
+            continue;
+        }
+        let reason = if fixed(state, net.id)
+            || state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .any(|p| p.routed && p.net_id == Some(net.id))
+            || state.pcb.tracks.iter().any(|t| t.net_id == net.id)
+            || state.pcb.vias.iter().any(|v| v.net_id == net.id)
+        {
+            Some("Removing this net would detach copper. Unroute or reassign it first.".into())
+        } else if protected(state, net.id) {
+            Some("Resolve scoped board rules or pair membership before removing this net.".into())
+        } else {
+            None
+        };
         rows.push(EcoRow {
             id: next_id(),
             enabled: true,
-            valid: true,
-            reason: None,
+            valid: reason.is_none(),
+            reason,
             dependencies: vec![],
             operation: EcoOperation::RemoveNet { net_id: net.id },
         });
     }
     rows
+}
+
+fn fixed(state: &ProjectState, id: Id) -> bool {
+    let board = &state.pcb.board;
+    board.stack.iter().any(|r| r.plane == Some(id))
+        || board
+            .primitives
+            .iter()
+            .any(|r| !r.routed && r.net_id == Some(id))
+        || board.fixed_copper.iter().any(|r| r.net_id == Some(id))
+        || board
+            .pours
+            .polygons
+            .iter()
+            .any(|r| matches!(r.zone,eda_model::pcb::Zone::Pour(n) if n==id))
+}
+
+fn protected(state: &ProjectState, id: Id) -> bool {
+    let board = &state.pcb.board;
+    state
+        .manifest
+        .constraints
+        .iter()
+        .chain(&state.pcb.applied_constraints)
+        .any(|c| {
+            c.scope_kind == "net" && c.scope_id == id
+                || crate::requirements::group(c).is_some_and(|g| g.nets.contains(&id))
+        })
+        || board.routing.classes.iter().any(|c| c.nets.contains(&id))
+        || board.routing.rules.iter().any(|r| {
+            r.net == Some(id) || r.opposing_net == Some(id) || r.exclude_nets.contains(&id)
+        })
+        || board.signals.pairs.iter().any(|p| p.nets().contains(&id))
+        || board.routing.planning.nets.contains_key(&id)
+}
+
+impl super::EcoProposal {
+    /// Pair only independent add/remove rows, before any selection is reviewed.
+    pub fn match_nets(&mut self, state: &ProjectState, matches: &[(Id, Id)]) -> Result<(), String> {
+        if matches.is_empty() {
+            return Ok(());
+        }
+        let mut rows = self.rows.clone();
+        let mut seen = HashSet::new();
+        for &(remove, add) in matches {
+            let invalid = || "Choose unique unmatched net rows".to_string();
+            if !seen.insert(remove) || !seen.insert(add) {
+                return Err(invalid());
+            }
+            let old = rows
+                .iter()
+                .find_map(|r| match &r.operation {
+                    EcoOperation::RemoveNet { net_id } if r.id == remove => {
+                        state.pcb.nets.iter().find(|n| n.id == *net_id)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(invalid)?;
+            let target = rows.iter_mut().find(|r| r.id == add).ok_or_else(invalid)?;
+            let EcoOperation::UpsertNet { net } = &mut target.operation else {
+                return Err(invalid());
+            };
+            if state.pcb.nets.iter().any(|n| n.id == net.id) {
+                return Err(invalid());
+            }
+            if fixed(state, old.id)
+                || !islands(state, std::slice::from_ref(old)).is_empty()
+                || protected(state, old.id)
+            {
+                target.valid = false;
+                target.reason=Some("Manual reassignment would detach copper or change a scoped rule. Resolve board dependencies first.".into());
+            }
+            let new = net.id;
+            net.id = old.id;
+            net.preserve_loops = old.preserve_loops;
+            rows.retain(|r| r.id != remove);
+            for row in &mut rows {
+                row.dependencies.retain(|d| *d != remove);
+                if let EcoOperation::UpsertConstraint { constraint } = &mut row.operation
+                    && let Some(mut group) = crate::requirements::group(constraint)
+                    && group.nets.contains(&new)
+                {
+                    for id in &mut group.nets {
+                        if *id == new {
+                            *id = old.id
+                        }
+                    }
+                    constraint.value = serde_json::to_string(&group).unwrap();
+                }
+                if let EcoOperation::DifferentialPairs { pairs } = &mut row.operation {
+                    for pair in pairs {
+                        if pair.positive == new {
+                            pair.positive = old.id
+                        }
+                        if pair.negative == new {
+                            pair.negative = old.id
+                        }
+                    }
+                }
+            }
+        }
+        self.rows = rows;
+        self.net_matches = matches.to_vec();
+        Ok(())
+    }
 }

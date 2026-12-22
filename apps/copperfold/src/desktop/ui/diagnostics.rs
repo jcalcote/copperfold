@@ -52,6 +52,7 @@ pub(super) struct Diagnostics {
     reports: [Option<Report>; 2],
     omitted_batch_rules: HashSet<String>,
     active: Check,
+    pub(super) swap: Option<(ProjectRevision, String)>,
     pub(super) eco_errors: Vec<String>,
     pub(super) eco_revision: Option<ProjectRevision>,
     eco_active: bool,
@@ -332,6 +333,9 @@ impl DesktopApp {
                 self.check(check.operation());
             }
         });
+        if let Some((rev, msg)) = &self.diagnostics.swap {
+            ui.label(format!("Part swapping · revision {} · {msg}", rev.sequence));
+        }
         if self.diagnostics.eco_active
             && let Some(revision) = self.diagnostics.eco_revision
         {

@@ -719,6 +719,110 @@ fn transferring_one_gate_and_saving_a_package_rename_keeps_both_files_consistent
 }
 
 #[test]
+fn named_transfer_with_replaced_members_keeps_policy_and_identity() {
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let sb = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.is_some_and(|u| u.number == 2 && u.style == 1))
+        .unwrap();
+    let b = put(&mut e, sb.id, a.package_id, "U1");
+    for (gate, symbol, pin, name) in [(&a, &part.symbol, "1", "OUT_A"), (&b, sb, "4", "OUT_B")] {
+        let p = symbol
+            .pins
+            .iter()
+            .find(|p| p.number == pin)
+            .unwrap()
+            .position;
+        apply(
+            &mut e,
+            Command::PlaceNetLabel {
+                sheet_id: gate.sheet_id,
+                position: at(gate.position.x + p.x, gate.position.y + p.y),
+                name: name.into(),
+            },
+        );
+    }
+    transfer(&mut e);
+    let board = &e.snapshot().pcb;
+    let original = board.nets.clone();
+    let old = original.iter().find(|n| n.name == "OUT_A").unwrap().id;
+    let pad = board.pads.iter().find(|p| p.number == "4").unwrap();
+    let pin = sb.pins.iter().find(|p| p.number == "4").unwrap();
+    assert_eq!(
+        eco::reference_target(e.snapshot(), a.physical_id(), Some(pad.footprint_pad_id)),
+        Some((
+            b.id,
+            None,
+            eda_engine::connectivity::pin_position(&b, pin.position)
+        ))
+    );
+    apply(
+        &mut e,
+        Command::SetPreserveLoops {
+            net_id: old,
+            enabled: true,
+        },
+    );
+    let label_id = e
+        .snapshot()
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.name == "OUT_A")
+        .unwrap()
+        .id;
+    apply(
+        &mut e,
+        Command::SetNetLabel {
+            label_id,
+            name: Some("OUT_B".into()),
+            position: None,
+        },
+    );
+    let pin = part.symbol.pins.iter().find(|p| p.number == "2").unwrap();
+    let point = eda_engine::connectivity::pin_position(&a, pin.position);
+    apply(
+        &mut e,
+        Command::PlaceNetLabel {
+            sheet_id: a.sheet_id,
+            position: at(point.x, point.y),
+            name: "OUT_A".into(),
+        },
+    );
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    assert_eq!(proposal.rows.len(), 1);
+    assert!(matches!(
+        proposal.rows[0].operation,
+        eco::EcoOperation::ReviewNets { .. }
+    ));
+    transfer(&mut e);
+    let board = &e.snapshot().pcb;
+    for n in &original {
+        let now = board.nets.iter().find(|v| v.name == n.name).unwrap();
+        assert_eq!(now.id, n.id);
+        assert_eq!(now.preserve_loops, n.id == old);
+        let mut numbers = board
+            .pads
+            .iter()
+            .filter(|p| p.net_id == Some(n.id))
+            .map(|p| p.number.as_str())
+            .collect::<Vec<_>>();
+        numbers.sort();
+        assert_eq!(
+            numbers,
+            if n.id == old {
+                vec!["2"]
+            } else {
+                vec!["1", "4"]
+            }
+        );
+    }
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+}
+
+#[test]
 fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_annotation() {
     let (mut e, part) = gates();
     let a = put(&mut e, part.symbol.id, None, "U1");
@@ -754,6 +858,12 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
         .shape
         .center();
     let out_a = land.net_id.unwrap();
+    s.pcb
+        .nets
+        .iter_mut()
+        .find(|n| n.id == out_a)
+        .unwrap()
+        .preserve_loops = true;
     let out_b = s.pcb.nets.iter().find(|p| p.name == "OUT_B").unwrap().id;
     s.pcb.tracks.push(eda_model::Track {
         locked: false,
@@ -790,6 +900,55 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
     let file = temp.path().join("swapped.edaproj");
     eda_format::project_io::save_all(&file, state).unwrap();
     let mut e = Engine::new(eda_format::project_io::load_project(&file).unwrap());
+    let mut discarded = Engine::new(e.snapshot().clone());
+    let pending = eco::propose(discarded.snapshot(), discarded.revision());
+    assert_eq!(
+        discarded.check_eco(&pending, &[]).unwrap_err().code(),
+        "PendingGateSwap"
+    );
+    assert_eq!(
+        discarded
+            .execute(
+                discarded.revision(),
+                Command::ApplyEco {
+                    proposal: pending,
+                    enabled_row_ids: vec![]
+                }
+            )
+            .unwrap_err()
+            .code(),
+        "PendingGateSwap"
+    );
+    apply(
+        &mut discarded,
+        Command::ResolveBoardGateSwap {
+            board_component_id: board,
+            back_annotate: false,
+        },
+    );
+    assert_eq!(discarded.snapshot().pcb.tracks[0].net_id, out_b);
+    transfer(&mut discarded);
+    let restored = &discarded.snapshot().pcb;
+    assert_eq!(restored.tracks[0].net_id, out_a);
+    for n in &restored.nets {
+        assert_eq!(n.preserve_loops, n.id == out_a)
+    }
+    for (number, net) in [("1", out_a), ("4", out_b)] {
+        assert_eq!(
+            restored
+                .pads
+                .iter()
+                .find(|p| p.number == number)
+                .unwrap()
+                .net_id,
+            Some(net)
+        );
+    }
+    assert!(
+        eco::propose(discarded.snapshot(), discarded.revision())
+            .rows
+            .is_empty()
+    );
     let resolve = || Command::ResolveBoardGateSwap {
         board_component_id: board,
         back_annotate: true,

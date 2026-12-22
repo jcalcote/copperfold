@@ -469,6 +469,19 @@ fn gate_occurrences(
             .ok_or(EngineError::UnknownId)
     };
     let (a, b) = (component(first)?, component(second)?);
+    if state
+        .pcb
+        .components
+        .iter()
+        .filter(|c| c.source_component_id == a.physical_id())
+        .count()
+        != 1
+        || a.footprint_id != b.footprint_id
+    {
+        return Err(EngineError::Signal(
+            "Resolve package identity or footprint differences before swapping".into(),
+        ));
+    }
     if a.id == b.id
         || a.package_id.is_none()
         || a.package_id != b.package_id
@@ -515,7 +528,8 @@ pub(crate) fn check_board_assignments(
     first: Id,
     second: Id,
 ) -> Result<(), EngineError> {
-    let [a, _] = gate_occurrences(state, first, second)?;
+    let [a, b] = gate_occurrences(state, first, second)?;
+    crate::signals::check_gates(state, a, b)?;
     let board = state
         .pcb
         .components

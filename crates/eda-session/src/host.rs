@@ -1549,20 +1549,56 @@ fn dispatch_editor(
             preserve_wire_segments,
             expected_revision,
             command,
-        } => match engine.execute_with_options(
-            expected_revision,
-            *command,
-            request.origin,
-            !preserve_wire_segments,
-        ) {
-            Ok(result) => Response::ok(request.request_id, engine.revision(), result),
-            Err(error) => Response::error(
-                request.request_id,
-                engine.revision(),
-                error.code(),
-                error.to_string(),
-            ),
-        },
+        } => {
+            let comparison = match command.as_ref() {
+                eda_engine::Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                } => Some((
+                    proposal.clone(),
+                    enabled_row_ids.clone(),
+                    engine.snapshot().pcb.clone(),
+                )),
+                _ => None,
+            };
+            match engine.execute_with_options(
+                expected_revision,
+                *command,
+                request.origin,
+                !preserve_wire_segments,
+            ) {
+                Ok(result) => {
+                    if let Some((proposal, enabled, before)) = comparison {
+                        let mut receipt = serde_json::to_value(&result).unwrap();
+                        let mut pending = eco::validate_rows(&proposal, &enabled);
+                        pending.retain(|r| result.pending_eco_row_ids.contains(&r.row_id));
+                        for check in &mut pending {
+                            if !check.enabled {
+                                check.reason = Some("Disabled".into())
+                            }
+                        }
+                        receipt["proposal_id"] = serde_json::json!(proposal.id);
+                        receipt["executed_row_ids"] = serde_json::json!(result.changed_object_ids);
+                        receipt["pending"] = serde_json::json!(pending);
+                        receipt["synchronized"] = serde_json::json!(
+                            eco::propose(engine.snapshot(), engine.revision())
+                                .pending_count()
+                                .is_ok_and(|n| n == 0)
+                        );
+                        receipt["affected_object_ids"] =
+                            serde_json::json!(eco::affected(&before, &engine.snapshot().pcb));
+                        return Response::ok(request.request_id, engine.revision(), receipt);
+                    }
+                    Response::ok(request.request_id, engine.revision(), result)
+                }
+                Err(error) => Response::error(
+                    request.request_id,
+                    engine.revision(),
+                    error.code(),
+                    error.to_string(),
+                ),
+            }
+        }
         Operation::EcoPropose => Response::ok(
             request.request_id,
             revision,
@@ -1589,14 +1625,24 @@ fn dispatch_editor(
                     "ECO proposal inputs changed",
                 )
             } else {
-                if let Err(reason) = eco::verify(engine.snapshot(), &proposal) {
+                if let Err(error) = eco::check_pending_swaps(engine.snapshot()) {
+                    return Response::error(
+                        request.request_id,
+                        revision,
+                        error.code(),
+                        error.to_string(),
+                    );
+                }
+                if let Err(reason) =
+                    eco::verify_selection(engine.snapshot(), &proposal, &enabled_row_ids)
+                {
                     return Response::error(request.request_id, revision, "StaleEco", reason);
                 }
                 let mut rows = eco::validate_rows(&proposal, &enabled_row_ids);
-                if let Err(reason) = eco::preview(engine.snapshot(), &proposal, &enabled_row_ids) {
+                if let Err(reason) = engine.check_eco(&proposal, &enabled_row_ids) {
                     for check in rows.iter_mut().filter(|r| r.enabled && r.valid) {
                         check.valid = false;
-                        check.reason = Some(reason.clone());
+                        check.reason = Some(reason.to_string());
                     }
                 }
                 Response::ok(

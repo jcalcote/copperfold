@@ -2075,3 +2075,10 @@ The [deferred capabilities register](../plans/deferred-capabilities.md) supersed
 
 - Design result. Tagged Power IO returned three distinct Passive × Unconnected findings after deleting a shared return wire. Undo restored clean ERC. Removed 12V_INPUT while preserving VIN12 and original schematic objects. Transferred +5V minimum 0.60 mm, seven narrow tracks, inherited reset, clean DRC and empty comparison. Rejected conflicting inherited widths through edit, removal and selective ECO. Independent duplicate-pad engine test returned both pins.
 - Interaction. Linux X11 Project and Projects validation, Options, Connection Matrix, error vs warning display, Panels → Messages, row and detail navigation, stale state, correction, rerun, Source Rules and ECO. Independent managed unit conversion and cell menu checks. See review for unobserved entries. DC-066–068 remain open.
+
+### 2026-12-21 · W06 · Revise a populated board
+
+[Contract and dated references](retro-09-eco.md) · [Checks and limits](../verification/retro-09-eco.md) · [Physical links](../adr/0123-component-links.md)
+
+- Design result. Recovered two package links on tagged Power IO. Completed a routed split and merge through the current two-track and arc repair, reconnected J3, saved and reopened. Clean ERC, DRC and comparison. Verified per-net identity and loop policy, numbered swap assignments, stale and malformed proposal rejection.
+- Interaction. Linux X11 schematic Update and PCB Import Changes, manual and automatic Component Links, focused Space and partial application, validation and retained receipt, cross-probe to U1B pin 4, Update Schematics on a saved request, inline rename and Ctrl+W. Comment criterion unavailable. See review for untested paths and DC-069–075.

@@ -116,7 +116,7 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
-    fn show_probe_target(&mut self, tab: Tab, id: Id, point: Point, label: String) {
+    pub(super) fn show_probe_target(&mut self, tab: Tab, id: Id, point: Point, label: String) {
         let tab = if tab == Tab::Schematic {
             self.tab_for_object(id)
         } else {

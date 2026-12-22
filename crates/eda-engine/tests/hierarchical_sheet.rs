@@ -583,6 +583,22 @@ fn five_channels_share_one_editor_and_keep_independent_pcb_links() {
     );
     let board = engine.snapshot().pcb.clone();
     assert_eq!(board.components.len(), original.pcb.components.len() + 8);
+    for channel in engine.snapshot().schematic.instances(child).skip(1) {
+        let package = eda_engine::channels::scoped(channel.id, source);
+        let part = board
+            .components
+            .iter()
+            .find(|c| c.source_component_id == package)
+            .unwrap();
+        let pad = board
+            .pads
+            .iter()
+            .find(|p| p.component_id == part.id && p.number == "2")
+            .unwrap();
+        let (id, instance, _) =
+            eco::reference_target(engine.snapshot(), package, Some(pad.footprint_pad_id)).unwrap();
+        assert_eq!((id, instance), (source, Some(channel.id)));
+    }
     assert_eq!(board.tracks, original.pcb.tracks);
     assert!(
         original

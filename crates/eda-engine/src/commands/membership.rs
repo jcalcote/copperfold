@@ -753,6 +753,7 @@ impl Command {
             Self::InteractiveGateSwap { .. }
             | Self::StageBoardGateSwap { .. }
             | Self::ResolveBoardGateSwap { .. }
+            | Self::SetComponentLinks { .. }
             | Self::ApplyEco { .. } => &[Schematic, Pcb],
         })
         .map_err(EngineError::Hierarchy)

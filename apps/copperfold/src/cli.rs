@@ -262,6 +262,11 @@ pub fn run(arguments: &[String]) -> Result<()> {
         }
         "apply-eco" => {
             let proposal = client.propose_eco()?;
+            if proposal.requires_matching() {
+                bail!(
+                    "Review unmatched components or nets in Design → Update PCB Document before applying"
+                )
+            }
             let enabled_row_ids = proposal.rows.iter().map(|row| row.id).collect();
             client.execute(
                 proposal.project_revision,

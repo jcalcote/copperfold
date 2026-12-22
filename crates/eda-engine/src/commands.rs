@@ -867,6 +867,9 @@ pub enum Command {
         width_unit: Unit,
         legs: Vec<RouteLeg>,
     },
+    SetComponentLinks {
+        changes: Vec<(Id, Option<Id>)>,
+    },
     ApplyEco {
         proposal: crate::eco::EcoProposal,
         enabled_row_ids: Vec<Id>,
@@ -947,6 +950,10 @@ pub enum EngineError {
     WrongRedoTip,
     #[error("ECO proposal inputs changed")]
     StaleEco,
+    #[error(
+        "Review the pending board gate swap in Design → Update Schematics before executing a forward ECO"
+    )]
+    PendingGateSwap,
 }
 
 impl EngineError {
@@ -976,6 +983,7 @@ impl EngineError {
             Self::WrongUndoTip => "WrongUndoTip",
             Self::WrongRedoTip => "WrongRedoTip",
             Self::StaleEco => "StaleEco",
+            Self::PendingGateSwap => "PendingGateSwap",
             Self::PolygonNet => "PolygonNet",
         }
     }
@@ -1017,6 +1025,26 @@ impl Engine {
             undo: Vec::new(),
             redo: Vec::new(),
         }
+    }
+
+    /// Run exactly the owner's ECO transaction on an isolated snapshot, including
+    /// lock, pair, stack and rule checks that run after applying the selected rows.
+    pub fn check_eco(
+        &self,
+        proposal: &crate::eco::EcoProposal,
+        enabled: &[Id],
+    ) -> Result<(), EngineError> {
+        let mut trial = Self::new(self.state.clone());
+        trial.revision = self.revision;
+        trial.drafts = self.drafts;
+        trial.execute(
+            self.revision,
+            Command::ApplyEco {
+                proposal: proposal.clone(),
+                enabled_row_ids: enabled.to_vec(),
+            },
+        )?;
+        Ok(())
     }
 
     pub fn guard_requirements(&mut self, drafts: [bool; 2]) {
@@ -5957,18 +5985,16 @@ fn apply_with_binding(
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }
+        Command::SetComponentLinks { changes } => Ok((
+            crate::eco::links::apply(state, changes)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
         Command::ApplyEco {
             proposal,
             enabled_row_ids,
         } => {
-            if state
-                .pcb
-                .components
-                .iter()
-                .any(|c| c.pending_gate_swap.is_some())
-            {
-                return Err(EngineError::LibraryImport("Review the pending board gate swap in Design → Update Schematics before executing a forward ECO".into()));
-            }
+            crate::eco::check_pending_swaps(state)?;
             if proposal.schematic_revision != state.schematic.revision
                 || proposal.symbol_revision != state.symbols.revision
                 || proposal.footprint_revision != state.footprints.revision
@@ -5977,8 +6003,22 @@ fn apply_with_binding(
             {
                 return Err(EngineError::StaleEco);
             }
-            crate::eco::verify(state, &proposal).map_err(EngineError::Signal)?;
+            crate::eco::verify_selection(state, &proposal, &enabled_row_ids)
+                .map_err(EngineError::Signal)?;
             let result = crate::eco::execute_verified(state, &proposal, &enabled_row_ids);
+            if !result.executed.is_empty() {
+                let mut names = std::collections::HashSet::new();
+                let mut nets = std::collections::HashSet::new();
+                if state.pcb.components.iter().any(|c| {
+                    !c.designator.ends_with('?') && !names.insert(c.designator.to_ascii_uppercase())
+                }) || state.pcb.nets.iter().any(|n| !nets.insert(&n.name))
+                {
+                    return Err(EngineError::Signal(
+                        "Duplicate PCB designator or net name. Review the linked changes together."
+                            .into(),
+                    ));
+                }
+            }
             if proposal.rows.iter().any(|r| {
                 result.executed.contains(&r.id)
                     && matches!(

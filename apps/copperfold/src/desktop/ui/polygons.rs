@@ -585,6 +585,10 @@ impl DesktopApp {
                     self.selection_context(ui, s, v);
                     if let Some(id) = self.polygons.component_context {
                         ui.menu_button("Component Actions", |ui| {
+                            if ui.button("Configure Part Swapping…").clicked() {
+                                self.configure_part_swap(id, true);
+                                ui.close();
+                            }
                             self.layout_button(
                                 ui,
                                 layout_tools::Mode::Fanout,

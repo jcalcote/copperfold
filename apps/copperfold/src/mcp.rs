@@ -567,6 +567,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.schematic_annotate" {
         properties.insert("numbering".into(),json!({"type":"object","additionalProperties":false,"properties":{"start":{"type":"integer","minimum":1,"maximum":u32::MAX},"columns_first":{"type":"boolean"},"renumber":{"type":"boolean","description":"Reassign all unlocked packages in scope"}}}));
     }
+    if matches!(tool, "eda.eco_validate" | "eda.eco_execute") {
+        properties.insert("enabled_row_ids".into(),json!({"type":"array","uniqueItems":true,"items":{"type":"string","format":"uuid"},"description":"Select row UUIDs from this proposal. Empty applies nothing. Disabled rows and dependents stay pending."}));
+        properties.insert("proposal".into(),json!({"type":"object","required":["id","project_revision","rows"],"description":"Return the complete eco_propose result. Only row enabled and the retain pair for a split or merge may change."}));
+    }
     if tool == "eda.pcb_resolve_gate_swap" {
         properties.insert("back_annotate".into(), json!({"type":"boolean"}));
     }

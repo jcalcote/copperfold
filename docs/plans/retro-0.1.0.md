@@ -132,6 +132,10 @@ Accepted the Linux local workflow. [Tagged document checks](https://github.com/j
 
 [Contract](../specs/retro-08-validation.md) and [review](../verification/retro-08-validation.md). Baseline 636677e. Design approved at c93afe59 after D1–7 on 00a0e0f8 and D6 correction on 04e16d18. IR1–5 closed through c0114491. Combined gates passed. Reconcile unobserved controls at R15. DC-066–068 remain open. Next R09.
 
+## R09 · Synchronization and swaps
+
+[Contract](../specs/retro-09-eco.md) and [review](../verification/retro-09-eco.md). Baseline 50f9020. Design approved at c635b91d after D1–6 on 9c42dd29. IR1–6 closed through 4efad912. Combined gates passed. Reconcile unobserved paths at R15. DC-069–075 remain open. Next R10.
+
 ## Queue
 
 Each subsequent slot without a review record is unstarted and inherits the last accepted commit as baseline. Pin its contract and review record before implementation.
