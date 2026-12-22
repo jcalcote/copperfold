@@ -53,7 +53,7 @@ fn timing_and_tuning() {
     let old = reports(&s);
     assert!(old.iter().all(|r| r.issues.is_empty()), "{old:?}");
     s.pcb.board.timing.paths[1].min_um = Some(42580);
-    assert_eq!(tuning_targets(&s, s.pcb.tracks[0].id)[0].added_um, 2001);
+    assert!(tuning_targets(&s, s.pcb.tracks[0].id).is_empty());
     assert!(
         checks::drc(&s)
             .iter()
@@ -338,4 +338,164 @@ fn nearby_return_via_needs_real_contact() {
             .to_vec(),
     ));
     assert_eq!(missing(&s), before + 1);
+}
+
+#[test]
+fn automatic_match_intersects_limits_and_requires_rates() {
+    use eda_engine::signals::automatic_target;
+    let mut s = routed(false);
+    let id = s.pcb.tracks[0].id;
+    assert!(automatic_target(&s, id, false).is_err());
+    s.pcb.board.timing.paths[1].min_um = Some(42580);
+    assert_eq!(automatic_target(&s, id, true).unwrap().added_um, 2001);
+    assert!(
+        automatic_target(&s, id, false).is_err(),
+        "group skew alone blocks solo tuning"
+    );
+    for p in &mut s.pcb.board.timing.paths {
+        p.skew_um = None;
+    }
+    s.pcb.board.signals.rules[0].skew_um = Some(10);
+    assert!(
+        automatic_target(&s, id, false).is_err(),
+        "pair skew alone blocks solo tuning"
+    );
+    assert!(automatic_target(&s, id, true).is_ok());
+    s.pcb.board.signals.rules[0].skew_um = None;
+    s.pcb.board.timing.paths[0].max_um = Some(42000);
+    assert!(automatic_target(&s, id, true).is_err());
+    assert!(automatic_target(&s, id, false).is_ok());
+    s.pcb.board.timing.paths[1].max_ps = Some(250);
+    assert!(automatic_target(&s, id, false).is_err());
+    s.pcb.board.timing.paths[1].profile = "fast".into();
+    s.pcb.board.timing.profiles.push(Profile {
+        name: "fast".into(),
+        layer: Layer::TopCopper,
+        fs_mm: Some(6000),
+        width_um: None,
+        ohms: None,
+        reference: None,
+        reference_net: None,
+        gap_um: None,
+    });
+    assert!(automatic_target(&s, id, false).is_err());
+    s.pcb.board.timing.paths[1].max_ps = Some(260);
+    assert!(automatic_target(&s, id, false).is_ok());
+    s.pcb.board.timing.paths[1].max_um = Some(42580);
+    assert!(
+        automatic_target(&s, id, false).is_err(),
+        "rounding up exceeds the exact maximum"
+    );
+}
+
+#[test]
+fn manual_increment_keeps_pair_skew_finding_and_shorter_lane_target() {
+    use eda_engine::signals::automatic_target;
+    let mut s = routed(false);
+    s.pcb.board.signals.rules[0].skew_um = Some(100);
+    let mut t = tune(&s);
+    t.reverse = true;
+    t.paired = false;
+    t.added_um = 2000;
+    let next = preview(&s, &Action::Tune { tune: t.clone() }).unwrap();
+    assert!(
+        checks::drc(&next)
+            .iter()
+            .any(|f| f.rule_id == "DRC_DIFFERENTIAL_PAIR" && f.explanation.contains("skew"))
+    );
+    assert!(automatic_target(&next, t.track, false).is_err());
+    let other = next.pcb.tracks[1].id;
+    let goal = automatic_target(&next, other, false).unwrap();
+    assert!((1999..=2001).contains(&goal.added_um));
+    t.track = other;
+    t.reverse = false;
+    t.added_um = goal.added_um;
+    let matched = preview(&next, &Action::Tune { tune: t }).unwrap();
+    assert!(reports(&matched)[0].mismatch_mm.unwrap() < 0.002);
+    assert!(checks::drc(&matched).is_empty());
+}
+
+#[test]
+fn stale_membership_withholds_measurement_and_fails_group() {
+    let mut s = routed(false);
+    let start = s.pcb.board.timing.paths[0].legs[0].start;
+    let mut duplicate = s.clone();
+    duplicate
+        .pcb
+        .nets
+        .iter_mut()
+        .find(|n| !n.member_pad_ids.contains(&start))
+        .unwrap()
+        .member_pad_ids
+        .push(start);
+    let row = &reports(&duplicate)[0];
+    assert!(row.signal_mm.is_none() && row.delay_ps.is_none());
+    assert!(
+        checks::drc(&duplicate)
+            .iter()
+            .any(|f| f.rule_id == "DRC_HIGH_SPEED")
+    );
+    for net in &mut s.pcb.nets {
+        net.member_pad_ids.retain(|id| *id != start);
+    }
+    let rows = reports(&s);
+    assert!(rows[0].signal_mm.is_none() && rows[0].delay_ps.is_none());
+    assert!(rows[0].issues.iter().any(|i| i.contains("stale")));
+    assert!(rows[1].issues.iter().any(|i| i.contains("incomplete")));
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_HIGH_SPEED")
+    );
+}
+
+#[test]
+fn paired_match_projects_each_layer_rate_before_accepting_delay_skew() {
+    use eda_engine::signals::automatic_target;
+    let mut s = routed(false);
+    let t = tune(&s);
+    let plan = &mut s.pcb.board.timing;
+    for (i, p) in plan.paths.iter_mut().enumerate() {
+        p.skew_um = None;
+        p.skew_ps = Some(1);
+        p.profile = format!("P{i}");
+        p.min_um = Some(42580);
+        plan.profiles.push(Profile {
+            name: p.profile.clone(),
+            layer: Layer::TopCopper,
+            fs_mm: Some(6000 + i as u32 * 1000),
+            width_um: None,
+            ohms: None,
+            reference: None,
+            reference_net: None,
+            gap_um: None,
+        });
+    }
+    plan.pins.insert(plan.paths[0].legs[0].start, 2010);
+    plan.package_fs_mm = Some(20189);
+    assert!(reports(&s)[0].mismatch_ps.unwrap() < 0.0001);
+    assert!(
+        automatic_target(&s, t.track, true)
+            .unwrap_err()
+            .to_string()
+            .contains("Projected group delay")
+    );
+    s.pcb.board.timing.paths[0].skew_ps = Some(3);
+    assert!(automatic_target(&s, t.track, true).is_err());
+    s.pcb.board.timing.paths[1].skew_ps = Some(3);
+    let target = automatic_target(&s, t.track, true).unwrap();
+    assert_eq!(target.added_um, 2001);
+    let next = preview(
+        &s,
+        &Action::Tune {
+            tune: Tune {
+                added_um: target.added_um,
+                ..t
+            },
+        },
+    )
+    .unwrap();
+    let skew = reports(&next)[0].mismatch_ps.unwrap();
+    assert!((2.0..2.01).contains(&skew));
+    assert!(checks::drc(&next).is_empty());
 }

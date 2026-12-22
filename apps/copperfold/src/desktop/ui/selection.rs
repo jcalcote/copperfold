@@ -15,6 +15,7 @@ pub(super) struct Selection {
     pub menu: Option<(bool, Pos2)>,
     pub(super) narrowed: Option<(Vec<Id>, Vec<Id>)>,
     pub origin: Option<Pos2>,
+    pads_only: bool,
     geometry: Option<(GeometryKey, PickGeometry)>,
     draft: Option<PropertyDraft>,
 }
@@ -624,7 +625,8 @@ impl DesktopApp {
             let target = Rect::from_center_size(origin, Vec2::splat(7.));
             let mut hits = geom.matching(target, true);
             hits.retain(allowed);
-            if self.selection.rectangle.is_some() {
+            self.selection.pads_only = self.tab == Tab::Pcb && ui.input(|i| i.modifiers.ctrl);
+            if self.selection.pads_only || self.selection.rectangle.is_some() {
                 self.selection.origin = Some(origin);
             } else if self.selection.ids.len() > 1
                 && hits.iter().any(|id| self.selection.ids.contains(id))
@@ -655,6 +657,9 @@ impl DesktopApp {
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 let mut ids = geom.matching(rect, crossing);
                 ids.retain(allowed);
+                if self.selection.pads_only {
+                    ids.retain(|id| state.pcb.pads.iter().any(|p| p.id == *id));
+                }
                 let explicit = self.selection.rectangle.take();
                 self.selection.segments.clear();
                 let extend = explicit.is_some() || ui.input(|i| i.modifiers.shift);

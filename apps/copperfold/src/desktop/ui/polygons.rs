@@ -814,6 +814,8 @@ impl DesktopApp {
                     }
                     self.drc_context(ui, v);
                     self.selection_context(ui, s, v);
+                    self.selected_path(ui,s);
+                    ui.menu_button("Pin/Part Swapping",|ui|self.interactive_swaps(ui));
                     self.union_menu(ui, s, v);
                     self.align_menu(ui);
                     if let Some(id) = self.polygons.component_context {

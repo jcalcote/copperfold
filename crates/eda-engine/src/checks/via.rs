@@ -2,9 +2,11 @@
 use super::*;
 use crate::EngineError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SizeMode {
     Minimum,
+    #[default]
     Preferred,
     Maximum,
 }

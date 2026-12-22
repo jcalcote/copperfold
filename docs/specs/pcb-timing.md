@@ -35,3 +35,15 @@ Read `eda.signal_report` for timing (stored plan) and paths (measurements, notes
 Run `cargo test -p eda-engine --test timing`. After a debug build run `python3 scripts/verify_timing.py` with Gerbonara 1.6.3 for independent measurement of exported copper.
 
 Public references reviewed 2026-12-17 include Altium [high-speed design](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design), [length tuning](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning), [high-speed rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/high-speed) and the [KiCad rule reference](https://docs.kicad.org/7.0/en/pcbnew/pcbnew.html). Copperfold uses an explicit path editor, supplied profiles and bounded accordion placement. Live Altium behavior remains unverified.
+
+## Preview and targets · 2026-12-22
+
+[V12 decisions and public references](retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md). Right-click two selected pads and choose **Create xSignal from Selected Pins…**, or define the legs explicitly in the xSignals editor. Inspect every series leg before applying, then use Highlight to check the endpoints.
+
+The local planar track total omits vertical transitions. The signal measure follows the actual path and includes traversed foil distances. Copperfold withholds an incomplete path instead of adding Manhattan estimates for missing connections. Supply propagation rates for delay checks. Missing data on an active delay budget is a finding.
+
+Use Tab to inspect the preview settings. Shift+G toggles the gauge. Comma and period adjust the added length per lane in 0.1 mm steps. They change the excursion indirectly for the chosen lobe count. 3 and 4 change the flat length. Copperfold uses straight 45° segments with fixed corner style. A committed accordion becomes ordinary routing and has no retained sizing handles.
+
+Use automatic matching only on paths with known deficits. Review the tightest absolute limit before accepting a proposed target. Equal additions to two lanes preserve a pre-existing length mismatch. Tune only the shorter member to correct it. A manual addition can deliberately create a mismatch. Review the gauge and check DRC after the edit.
+
+An automatic solo or paired edit must respect the final group and pair limits. For delay matching Copperfold projects the added delay separately for each affected lane. A routing batch can temporarily exceed group skew while constructing private candidates. It checks the completed group before offering a proposal.

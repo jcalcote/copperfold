@@ -468,12 +468,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Renamed USB0 to USB0a in a disposable [signals_reference](pcb-signals.md#automation-and-verification) project, transferred one ECO row, saved and reopened with both PCB net identities. Engine tests cover net rename, removal, invalid anchors, suffix discovery, repeated channel isolation and rule priority. A copy of the KiCad Dual fixture imported a Supplies preference of 265 µm width and 338 µm gap and reopened unchanged. KiCad wizard interaction for this new setting remains unverified. Class settings alone create no pairs.
 - **Interaction.** Place → Directives → Differential Pair opened the two-net selector. Edited its name and applied. Design → Update PCB Document showed Update differential pairs. Validated, executed and closed. Design → Differential Pairs Editor showed both assignments, 43.065 mm per lane, 38.991 mm coupled, 4.074 mm uncoupled and 0.350 mm gap on the routed coupon. The combined picker replaces individual on-wire directive placement. Nets panel, suffix dialog creation, shortcuts and other context entries remain unverified.
 
+**V12 · Linux X11 · 2026-12-22** · [Public references](retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md) · [DC-232–235](../plans/deferred-capabilities.md)
+
+- **Design result.** USB0a reached PCB in one ECO update. Class USB persisted.
+- **Interaction.** Selected a wire, Place → Directives → Differential Pair, edited and applied, Design → Update PCB Document, Validate then Execute. Local two-net picker.
+
 ### W08-38
 
 **Route and edit a pair** · Linux X11 (Xvfb), 2026-12-17. [Interactive differential routing](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/interactively-routing-differential-pairs).
 
 - **Design result.** USB saved two tracks, no vias, zero geometric skew and clean DRC. Re-routing across the original center changed both paths. Undo restored the earlier geometry and DRC stayed clean. On quad, the first pair left the other pair open as expected. Both pairs together produced eight tracks, four vias and clean DRC. MCP replaced a reopened USB route with an inner-layer exit and 2 mm via bank offset. Measured one via per member, zero mismatch, clean DRC. Independent Gerbonara checks on regenerated coupons verified plated drill coordinates, entry and exit copper and lane pitch.
 - **Interaction.** Route → Interactive Differential Pair Routing → Route on PCB, clicked the lower J1 pad on one run and upper on another. Moved the mouse across the board, saw the pair preview with gap and skew, clicked and saved. Right-clicked one trace → Re-route Pair, inspected replacement warning, moved both paths, clicked, saved and used toolbar Undo. For quad chose each pair, Via to Inner(1) and Commit at Offset. Width cycling and right-click cancellation are unverified. Interactive movement rebuilds a bank. Arbitrary waypoint routing, repeated transitions, partial pickup and direct paired segment drag remain open. Engine tests cover locks, failed replacement, obstacle walks, moving the via bank and skew failure.
+
+**V12 · Linux X11 · 2026-12-22** · [Public references](retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md) · [DC-232–235](../plans/deferred-capabilities.md)
+
+- **Design result.** USB two traces, clean. Replacement to Inner 1 verified against copper and holes.
+- **Interaction.** Picked both polarities at opposite ends in separate runs, canceled the J2 preview, committed J1. Tab, mode, width, gap, transition and fixed style feedback. Whole banks only.
 
 ### W08-39
 
@@ -482,6 +492,11 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Eight-lane bus initially blocked on default spacing. After correcting the default, cancelled at revision zero, then committed all eight tracks at revision one with no DRC findings. Engine tests reject crossed banks and push an unlocked adjacent trace by shortening its entries. Separate quad copy reopened with J1 A1/B1 on USB1 P/N and C1/D1 on USB0 P/N. J2 stayed unchanged. Engine pin and pair swaps leave an empty forward ECO.
 - **Interaction.** Route → Interactive Multi-Routing → All → Route on PCB. Moved to −1500 µm, Tab showed the offset, resumed, Esc cancelled. Repeated and clicked to commit. Tools → Configure Pin Swapping, checked differential exchange, selected the four J1 pads, reviewed and applied, then Save All. Selection prefill, hotkeys, alternate menus, manual lane reversal and single-pin desktop exchange remain unverified. Swap review updates both documents directly. Persistent swap groups and automatic suggestions remain open.
 
+**V12 · Linux X11 · 2026-12-22** · [Public references](retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md) · [DC-232–235](../plans/deferred-capabilities.md)
+
+- **Design result.** Eight lanes in one undoable edit. Reviewed J1 pair exchange reopened with J2 intact and empty ECO.
+- **Interaction.** Route → Interactive Multi-Routing, All, B, Shift+B, C and Tab. Ctrl+drag pads, held Active Bar, reversed lane blocked. Tools → Pin/Part Swapping, picked source and destination and confirmed both polarities.
+
 ### W08-40
 
 **Inspect and constrain xSignals** · Linux X11 (Xvfb), 2026-12-17. [High-speed design](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design) and [rule types](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/high-speed).
@@ -489,12 +504,22 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** On a disposable [USB coupon](pcb-timing.md), saved two paths and measured 41.823 mm on each. Reopening preserved both pad mappings. Engine tests cover series legs, branch exclusion, loop rejection, 0.522 mm of via travel, package length, unknown rates, width, plane coverage, missing returns, parallelism and group mismatch. A KiCad Dual copy transferred exact VCC bounds of 10–30 mm and two vias. Compound scope stayed unapplied.
 - **Interaction.** Opened Design → xSignals, used From two-pad nets, inspected both rows and missing-delay indicators, applied and saved. The PCB Nets shortcut, individual series choices, profile editor, highlight, import wizard interaction, alternate keys and context entries are unverified. Supplied propagation and geometry data remain engineering inputs. No impedance solver or automatic series wizard.
 
+**V12 · Linux X11 · 2026-12-22** · [Public references](retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md) · [DC-232–235](../plans/deferred-capabilities.md)
+
+- **Design result.** USB Path 1 at 43.065 mm persisted. Missing rates blocked delay checks with an active budget.
+- **Interaction.** Ctrl+drag both pads, right-click → Create xSignal from Selected Pins, Reverse twice and Apply. No missing-span extrapolation.
+
 ### W08-41
 
 **Tune a pair and one lane** · Linux X11 (Xvfb), 2026-12-17. [Length tuning](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/length-tuning).
 
 - **Design result.** Pair preview and committed paths reached 43.823 mm each, with no DRC findings. Single-lane edit after reopen measured 45.823 / 43.823 mm. Undo restored 43.823 / 43.823 mm. Separate stdio MCP edits with a supplied 6000 fs/mm rate measured +12 ps per member. Gerbonara read 3.9996 mm total added length for a 4 mm target. Engine tests cover locked mates, native round-trip and undo.
 - **Interaction.** Used Route → Interactive Diff Pair Length Tuning, clicked a straight track, moved along the run, used Tab to inspect both lanes, resumed and cancelled with Esc. Verified unchanged revision, restarted, clicked to commit and saved. Right-clicked the upper track → Interactive Length Tuning → Preview on PCB, clicked to commit and used toolbar Undo. The single Route entry, pair context entry, right-click cancellation and keyboard undo remain unverified. Fixed-lobe positioning differs from progressive placement. See [scope and remaining work](pcb-timing.md#interpretation-and-limits).
+
+**V12 · Linux X11 · 2026-12-22** · [Public references](retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md) · [DC-232–235](../plans/deferred-capabilities.md)
+
+- **Design result.** Added 2 mm, measured 45.065 mm. Undo restored 43.065 and Redo survived reopening.
+- **Interaction.** Track context → Interactive Diff Pair Length Tuning, gauge toggle, spacing, amplitude, fixed-style hints, right-click, Escape, repeat and commit. Ordinary track segments after placement.
 
 ### W08-42
 

@@ -94,6 +94,17 @@ fn endpoints(s: &ProjectState, p: &Path) -> Result<Vec<Id>> {
         let a = pad(l.start)?;
         let b = pad(l.end)?;
         let net = a.net_id.ok_or(invalid("Unassigned xSignal endpoint"))?;
+        if [a.id, b.id].iter().any(|id| {
+            let mut assignments = s.pcb.nets.iter().flat_map(|n| {
+                n.member_pad_ids
+                    .iter()
+                    .filter(|pad| *pad == id)
+                    .map(move |_| n.id)
+            });
+            assignments.next() != Some(net) || assignments.next().is_some()
+        }) {
+            return Err(invalid("Missing or stale xSignal endpoint assignment"));
+        }
         if a.id == b.id
             || a.net_id != b.net_id
             || nets.contains(&net)
@@ -484,7 +495,7 @@ pub fn reports(s: &ProjectState) -> Vec<Measurement> {
     }
     let lands = geometry::lands(s);
     let mut rows:Vec<_>=plan.paths.iter().map(|p|{
- let mut out=Measurement{name:p.name.clone(),group:p.group.clone(),notes:vec!["Centerline estimate. Missing pin lengths count as zero. Series device delay excluded. Impedance uses supplied geometry.".into()],..Default::default()};
+ let mut out=Measurement{name:p.name.clone(),group:p.group.clone(),notes:vec!["Planar track total excludes via travel. Signal length includes traversed foil distances. Missing pin lengths count as zero. Series device delay excluded. Impedance uses supplied geometry.".into()],..Default::default()};
  if let Err(err)=measure(s,&lands,p,&mut out){issue(&mut out,&err.to_string())}
  out
  }).collect();

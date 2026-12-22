@@ -409,6 +409,12 @@ fn automatic_length_match_and_impedance() {
             "{m:?}"
         );
     }
+    // D0 needs 42 mm, but D1 cannot reach it within the 10 µm group limit.
+    let mut impossible = s.clone();
+    impossible.pcb.board.timing.paths[1].max_um = Some(41000);
+    let rejected = review(&impossible, &global(), || true, |_| {}).unwrap();
+    assert_eq!((rejected.completed, rejected.timed), (0, 0));
+    assert!(rejected.proposals.is_empty());
     let p = &mut s.pcb.board.timing.profiles[0];
     p.reference = Some(Layer::BottomCopper);
     p.reference_net = Some(s.pcb.nets[1].id);

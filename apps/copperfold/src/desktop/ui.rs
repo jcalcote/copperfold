@@ -2363,6 +2363,7 @@ self.requirement_menu(ui,active);
     self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");
     ui.menu_button("Pin/Part Swapping",|ui|{
         self.signal_button(ui,signal_tools::Page::Swap,"Configure…");
+        if self.tab==Tab::Pcb {self.interactive_swaps(ui);}
         if self.tab==Tab::Pcb&&ui.button("Interactive Part Swapping").clicked(){self.begin_manual_swap();ui.close();}
     });
  }
@@ -5112,7 +5113,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             return;
         }
-        if self.tab == Tab::Pcb && !self.placement_paused && !self.command_help {
+        if self.tab == Tab::Pcb
+            && !self.placement_paused
+            && !self.command_help
+            && !self.bank_wheel(step_layer)
+        {
             self.wheel_layers(step_layer);
         }
         if self.tab == Tab::Pcb

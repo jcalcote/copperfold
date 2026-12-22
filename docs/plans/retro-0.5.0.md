@@ -17,7 +17,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V09 | ac96f3c, 4f748e9, 8b02409, 96a8e6c. Scoped routing policy, net classes, KiCad copper and drill technology, CAM. | Accepted |
 | V10 | 11c32a2, 01ebdfa. Route refit, neck-down, segment editing, tangent arcs and teardrops. DC-091. | Accepted |
 | V11 | ae1b43d. Placement rooms, repeated channels, package escape. DC-083, DC-085, DC-122. | Accepted |
-| V12 | ff5a365, c532b6c. Pair ECO, coupled and parallel routes, xSignals, path measurement and tuning. DC-086, DC-088. | Queued |
+| V12 | ff5a365, c532b6c. Pair ECO, coupled and parallel routes, xSignals, path measurement and tuning. DC-086, DC-088. | Accepted |
 | V13 | f1bbd99. Plane management, thermals, islands, stitching and shielding. DC-126. | Queued |
 | V14 | 7b57ecc, 4ddb680, 50c4e36. Planning, trial routes, guided routing and protected review. DC-087. | Queued |
 | V15 | 605fb1f, a484a32, b0123b4. Layer-aware batch search, retries, electrical groups and negotiation. | Queued |
@@ -69,3 +69,7 @@ Baseline 9b5387d. [Contract](../specs/retro-v10-revise.md) · [Evidence](../veri
 ## V11 · Place a repeated channel and escape a package
 
 Baseline f9aa5fa. [Contract](../specs/retro-v11-rooms.md) · [Evidence](../verification/retro-v11-rooms.md). Design returned fbfc2a53. Approved 800e7996 after binding amendments. Returned 8291562e. Rechecked 45b936c8 and 424e2141, final recovery approval 35ecc753. v11A passed. Next V12.
+
+## V12 · From pair intent to a tuned path
+
+Baseline 1b989b9. [Contract](../specs/retro-v12-signals.md) · [Evidence](../verification/retro-v12-signals.md). Returned 575a4d6a. Binding amendments approved d320f21c. Implementation returned ebc8bd66 and 6025906d. Review passed 5a287227. Batch regression corrected and independently accepted c5567c74. v12B passed. Next V13.

@@ -29,67 +29,228 @@ pub struct Target {
     pub added_um: u32,
 }
 pub fn tuning_targets(s: &ProjectState, track: Id) -> Vec<Target> {
+    automatic_target(s, track, false).into_iter().collect()
+}
+
+/// Intersect added-length intervals on every affected xSignal. A paired
+/// accordion changes both paths equally and cannot remove intra-pair skew.
+pub fn automatic_target(s: &ProjectState, track: Id, paired: bool) -> Result<Target> {
+    target(s, track, if paired { Scope::Pair } else { Scope::Solo })
+}
+
+#[derive(PartialEq)]
+enum Scope {
+    Solo,
+    Pair,
+    BatchStage,
+}
+
+/// Internal candidate only. Batch routing tunes group members sequentially
+/// and checks the complete group before returning any proposals.
+pub(crate) fn staged_target(s: &ProjectState, track: Id) -> Option<Target> {
+    target(s, track, Scope::BatchStage).ok()
+}
+
+fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
+    let paired = scope == Scope::Pair;
+    let pcb = &s.pcb;
+    let src = pcb
+        .tracks
+        .iter()
+        .find(|a| a.id == track)
+        .ok_or(invalid("Pick a track first"))?;
+    let mate = if paired {
+        Some(
+            pcb.board
+                .signals
+                .pairs
+                .iter()
+                .find(|d| d.nets().contains(&src.net_id))
+                .and_then(|d| d.nets().into_iter().find(|id| *id != src.net_id))
+                .ok_or(invalid("Select a differential pair"))?,
+        )
+    } else {
+        None
+    };
     let rows = timing::reports(s);
-    let mut targets = vec![];
-    for (r, p) in rows.iter().zip(&s.pcb.board.timing.paths) {
-        let Some(length) = r.signal_mm else { continue };
-        if !r.objects.contains(&track) {
-            continue;
+    let plan = &pcb.board.timing;
+    let mut required = 0_f64;
+    let mut ceiling = f64::INFINITY;
+    // Pair skew uses planar trace totals, independently of xSignal groups.
+    if let Some(pair) = pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .find(|p| p.nets().contains(&src.net_id))
+        && let Some(limit) = pcb
+            .tracks
+            .iter()
+            .filter(|t| pair.nets().contains(&t.net_id))
+            .filter_map(|t| effective(pcb, &pcb.board.signals, pair, t.layer).skew_um)
+            .min()
+    {
+        let report = reports(s)
+            .into_iter()
+            .find(|r| r.positive == pair.positive)
+            .ok_or(invalid("Missing differential pair"))?;
+        let i = usize::from(src.net_id == pair.negative);
+        let deficit = report.length_mm[1 - i] - report.length_mm[i];
+        let tolerance = limit as f64 / 1000.;
+        if paired && deficit.abs() > tolerance + 0.00001 {
+            return Err(invalid(
+                "Pair skew exceeds limit. Tune the shorter member separately",
+            ));
         }
-        let mut goal = p.min_um.unwrap_or_default() as f64 / 1000.;
-        if !p.group.is_empty()
-            && s.pcb
-                .board
-                .timing
-                .paths
-                .iter()
-                .any(|q| p.group == q.group && q.skew_um.is_some())
-        {
-            for other in rows.iter().filter(|o| o.group == p.group) {
-                if let Some(mm) = other.signal_mm {
-                    goal = goal.max(mm)
-                }
+        if !paired {
+            if deficit > tolerance + 0.00001 {
+                required = deficit;
             }
-        }
-        if let Some(ps) = r.delay_ps
-            && let Some(t) = s.pcb.tracks.iter().find(|a| a.id == track)
-            && let Some(rate) = s
-                .pcb
-                .board
-                .timing
-                .profiles
-                .iter()
-                .find(|a| a.layer == t.layer && a.name == p.profile)
-                .and_then(|a| a.fs_mm)
-                .filter(|v| *v > 0)
-        {
-            let mut time = p.min_ps.unwrap_or_default() as f64;
-            if !p.group.is_empty()
-                && s.pcb
-                    .board
-                    .timing
-                    .paths
-                    .iter()
-                    .any(|q| p.group == q.group && q.skew_ps.is_some())
-            {
-                for other in rows.iter().filter(|o| o.group == p.group) {
-                    if let Some(v) = other.delay_ps {
-                        time = time.max(v)
-                    }
-                }
-            }
-            goal = goal.max(length + (time - ps) * 1000. / rate as f64);
-        }
-        if goal - length > 0.00001 {
-            targets.push(Target {
-                path: p.name.clone(),
-                length_mm: length,
-                target_mm: goal,
-                added_um: ((goal - length) * 1000.).ceil() as u32,
-            });
+            ceiling = ceiling.min(deficit + tolerance);
         }
     }
-    targets
+    let mut primary = None;
+    let mut delay_rates = vec![0.; rows.len()];
+    let mut delay_limits = std::collections::HashMap::new();
+    for (i, (r, p)) in rows.iter().zip(&plan.paths).enumerate() {
+        let relevant = |n| n == src.net_id || Some(n) == mate;
+        if r.signal_mm.is_none()
+            && p.legs.iter().any(|l| {
+                pcb.pads
+                    .iter()
+                    .any(|a| [l.start, l.end].contains(&a.id) && a.net_id.is_some_and(relevant))
+            })
+        {
+            return Err(invalid("Incomplete xSignal path"));
+        }
+        let affected = r.nets.iter().filter(|&&n| relevant(n)).count();
+        if affected == 0 {
+            continue;
+        }
+        if affected > 1 || r.branches > 0 {
+            return Err(invalid(
+                "Automatic match requires one unbranched lane per path",
+            ));
+        }
+        let length = r.signal_mm.ok_or(invalid("Missing path length"))?;
+        if r.objects.contains(&track) {
+            primary = Some((p.name.clone(), length));
+        }
+        let group = || {
+            plan.paths
+                .iter()
+                .filter(|q| !p.group.is_empty() && q.group == p.group)
+        };
+        let length_limit = group().filter_map(|q| q.skew_um).min();
+        let delay_limit = group().filter_map(|q| q.skew_ps).min();
+        let match_mm = length_limit.is_some();
+        let match_ps = delay_limit.is_some();
+
+        let mut goal = p.min_um.unwrap_or_default() as f64 / 1000.;
+        let mut time = p.min_ps.unwrap_or_default() as f64;
+        if match_mm || match_ps {
+            if group().count() < 2 {
+                return Err(invalid("Incomplete matched group"));
+            }
+            for other in rows.iter().filter(|o| o.group == p.group) {
+                if paired
+                    && other.nets.iter().any(|&n| relevant(n))
+                    && match_mm
+                    && other
+                        .signal_mm
+                        .is_some_and(|mm| (mm - length).abs() > 0.00001)
+                {
+                    return Err(invalid(
+                        "Equal additions do not correct pair mismatch. Tune the shorter member separately",
+                    ));
+                }
+                if scope != Scope::BatchStage
+                    && !other.nets.iter().any(|&n| relevant(n))
+                    && let Some(limit) = length_limit
+                {
+                    let other_mm = other.signal_mm.ok_or(invalid("Incomplete matched group"))?;
+                    ceiling = ceiling.min(other_mm + limit as f64 / 1000. - length);
+                }
+                if match_mm {
+                    goal = goal.max(other.signal_mm.ok_or(invalid("Incomplete matched group"))?)
+                }
+                if match_ps {
+                    time = time.max(
+                        other
+                            .delay_ps
+                            .ok_or(invalid("Missing group propagation data"))?,
+                    )
+                }
+            }
+        }
+        required = required.max(goal - length);
+        if let Some(max) = p.max_um {
+            ceiling = ceiling.min(max as f64 / 1000. - length)
+        }
+        if p.min_ps.is_some() || p.max_ps.is_some() || match_ps {
+            let ps = r.delay_ps.ok_or(invalid("Missing propagation data"))?;
+            let rate = plan
+                .profiles
+                .iter()
+                .find(|a| a.layer == src.layer && a.name == p.profile)
+                .and_then(|a| a.fs_mm)
+                .filter(|v| *v > 0)
+                .ok_or(invalid("Missing layer rate"))? as f64
+                / 1000.;
+            required = required.max((time - ps) / rate);
+            if let Some(max) = p.max_ps {
+                ceiling = ceiling.min((max as f64 - ps) / rate);
+            }
+            if scope != Scope::BatchStage
+                && let Some(limit) = delay_limit
+            {
+                delay_limits.insert(&p.group, limit);
+                delay_rates[i] = rate;
+            }
+        }
+    }
+    let (path, length_mm) = primary.ok_or(invalid("No measured xSignal on this track"))?;
+    if ceiling < -0.00001 {
+        return Err(invalid("Already over maximum length, delay or skew"));
+    }
+    if required <= 0.00001 {
+        return Err(invalid(
+            "Target already met or exceeded, or no minimum specified",
+        ));
+    }
+    let addition = (required * 1000.).ceil();
+    if addition > u32::MAX as f64 || addition / 1000. > ceiling + 0.00001 {
+        return Err(invalid(
+            "No feasible addition within length, delay and skew limits",
+        ));
+    }
+    // Equal length additions on different profiles do not preserve delay
+    // matching. Fixed members retain their original delay (zero increment).
+    for (group, limit) in delay_limits {
+        let mut earliest = f64::INFINITY;
+        let mut latest = f64::NEG_INFINITY;
+        for (row, rate) in rows
+            .iter()
+            .zip(&delay_rates)
+            .filter(|(r, _)| &r.group == group)
+        {
+            let ps = row
+                .delay_ps
+                .ok_or(invalid("Missing group propagation data"))?
+                + rate * addition / 1000.;
+            earliest = earliest.min(ps);
+            latest = latest.max(ps);
+        }
+        if latest - earliest > limit as f64 {
+            return Err(invalid("Projected group delay mismatch exceeds skew limit"));
+        }
+    }
+    Ok(Target {
+        path,
+        length_mm,
+        target_mm: length_mm + required,
+        added_um: addition as u32,
+    })
 }
 pub(super) fn install(s: &mut ProjectState, t: &Tune) -> Result<Vec<Id>> {
     if t.added_um == 0 || !(1..=64).contains(&t.lobes) || t.flat_um == 0 {
@@ -227,6 +388,9 @@ pub(super) fn install(s: &mut ProjectState, t: &Tune) -> Result<Vec<Id>> {
     let old = checks::drc(&before);
     for f in checks::drc(s) {
         if f.rule_id != "DRC_HIGH_SPEED"
+            && !(f.rule_id == "DRC_DIFFERENTIAL_PAIR"
+                && f.explanation
+                    .ends_with("Length mismatch exceeds skew limit"))
             && (f.object_ids.iter().any(|id| ids.contains(id)) || f.rule_id == "DRC_UNROUTED")
             && !old.iter().any(|o| {
                 o.rule_id == f.rule_id

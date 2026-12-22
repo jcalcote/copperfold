@@ -602,3 +602,66 @@ fn partial_pair_gap_excess_is_not_masked_by_a_good_run() {
     s.pcb.tracks[2] = track(nets[1], 20000, 10000, 15600);
     assert!(!bad(&s));
 }
+
+#[test]
+fn preferred_gap_respects_clearance_and_via_modes_keep_full_banks() {
+    let mut s = build(2, true);
+    let mut b = bundle(&s);
+    b.gap_um = None;
+    s.pcb.board.signals.rules[0].gap_um = Some(5);
+    assert!(dimensions(&s, &b).is_err());
+    s.pcb.board.signals.rules[0].gap_um = Some(350);
+    let d = dimensions(&s, &b).unwrap();
+    assert_eq!(d.pitch - d.width, u(350));
+    b.exit = Some(Layer::Inner(1));
+    for mode in [
+        checks::via::SizeMode::Minimum,
+        checks::via::SizeMode::Maximum,
+    ] {
+        b.via_size = mode;
+        let next = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
+        assert_eq!(next.pcb.vias.len(), 2);
+        assert!(checks::drc(&next).is_empty());
+    }
+}
+
+#[test]
+fn swap_rejects_stale_membership_ambiguous_bindings_and_package_timing() {
+    let s = build(2, false);
+    let a = s.pcb.pads[0].id;
+    let b = s.pcb.pads[1].id;
+    let swap = Action::Swap {
+        first: vec![a],
+        second: vec![b],
+        reviewed: true,
+    };
+    assert!(preview(&s, &swap).is_ok());
+    let mut stale = s.clone();
+    for net in &mut stale.pcb.nets {
+        net.member_pad_ids.retain(|id| *id != a);
+    }
+    assert!(preview(&stale, &swap).is_err());
+    let mut ambiguous = s.clone();
+    ambiguous
+        .schematic
+        .bindings
+        .extend(s.schematic.bindings.clone());
+    assert!(preview(&ambiguous, &swap).is_err());
+    let mut timed = s.clone();
+    timed.pcb.board.timing.pins.insert(a, 300);
+    assert!(preview(&timed, &swap).is_err());
+}
+
+#[test]
+fn bus_clearance_and_reversed_lane() {
+    let s = build(8, false);
+    let mut b = bundle(&s);
+    let d = dimensions(&s, &b).unwrap();
+    b.gap_um = Some((d.minimum as f64 * 0.00254).round() as u32);
+    b.offset_um = -1500;
+    let next = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
+    assert!(checks::drc(&next).is_empty());
+    let lane = &mut b.lanes[2];
+    std::mem::swap(&mut lane.start, &mut lane.end);
+    assert!(preview(&s, &Action::Route { bundle: b }).is_err());
+}

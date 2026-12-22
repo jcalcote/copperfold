@@ -18,6 +18,8 @@ pub(super) struct Editor {
     profiles: bool,
     tune: Option<Tune>,
     live: bool,
+    gauge: bool,
+    automatic: bool,
     trial: Option<(Action, Trial)>,
 }
 fn option(ui: &mut egui::Ui, label: &str, v: &mut Option<u32>, default: u32, unit: &str) {
@@ -42,6 +44,94 @@ fn readout(m: &Measurement) -> String {
         number(m.mismatch_mm),
         number(m.mismatch_ps)
     )
+}
+fn gauge(s: &ProjectState, next: &ProjectState, t: &Tune, automatic: bool) -> String {
+    let measured = |state: &ProjectState| {
+        timing::reports(state)
+            .into_iter()
+            .find(|r| r.objects.contains(&t.track))
+            .and_then(|r| r.signal_mm)
+    };
+    let planar = |state: &ProjectState| {
+        let net = state
+            .pcb
+            .tracks
+            .iter()
+            .find(|a| a.id == t.track)
+            .map(|a| a.net_id);
+        state
+            .pcb
+            .tracks
+            .iter()
+            .filter(|a| Some(a.net_id) == net)
+            .flat_map(|a| a.vertices.windows(2))
+            .map(|w| {
+                (w[0].x.abs_diff(w[1].x) as f64).hypot(w[0].y.abs_diff(w[1].y) as f64) * 0.00000254
+            })
+            .sum::<f64>()
+    };
+    let (kind, before, actual) = match measured(s).zip(measured(next)) {
+        Some((x, y)) => ("Signal", x, y),
+        None => ("Planar", planar(s), planar(next)),
+    };
+    let (label, target) =
+        if automatic && let Ok(g) = signals::automatic_target(s, t.track, t.paired) {
+            ("automatic target", g.target_mm)
+        } else {
+            ("manual target", before + t.added_um as f64 / 1000.)
+        };
+    let mut text = format!(
+        "{kind} actual {actual:.3} · {label} {target:.3} · {} {:.3} mm",
+        if actual > target + 0.00001 {
+            "overrun"
+        } else {
+            "remaining"
+        },
+        (target - actual).abs()
+    );
+    for (row, path) in timing::reports(next)
+        .iter()
+        .zip(&next.pcb.board.timing.paths)
+    {
+        if !next
+            .pcb
+            .tracks
+            .iter()
+            .any(|a| row.objects.contains(&a.id) && !s.pcb.tracks.contains(a))
+        {
+            continue;
+        }
+        if let Some((mm, max)) = row.signal_mm.zip(path.max_um) {
+            let limit = max as f64 / 1000.;
+            let delta = limit - mm;
+            text.push_str(&format!(
+                "\n{} maximum {limit:.3} mm · budget {} {:.3} mm",
+                row.name,
+                if delta < -0.00001 {
+                    "overrun"
+                } else {
+                    "remaining"
+                },
+                delta.abs()
+            ));
+        }
+        if let Some((ps, max)) = row.delay_ps.zip(path.max_ps) {
+            let delta = max as f64 - ps;
+            text.push_str(&format!(
+                "\n{} maximum {max} ps · budget {} {:.3} ps",
+                row.name,
+                if delta < 0. { "overrun" } else { "remaining" },
+                delta.abs()
+            ));
+        }
+    }
+    if let Some(pair) = signals::reports(next)
+        .iter()
+        .find(|p| p.tracks.contains(&t.track))
+    {
+        text.push_str(&format!(" · pair skew {:.3} mm", pair.skew_mm));
+    }
+    text
 }
 fn pad_list(s: &ProjectState) -> Vec<(Id, String)> {
     s.pcb
@@ -273,15 +363,34 @@ impl Editor {
                 ui.checkbox(&mut t.reverse, "Other side");
                 ui.checkbox(&mut t.paired, "Tune pair");
             });
-            for goal in signals::tuning_targets(s, t.track) {
-                if ui
-                    .button(format!(
-                        "Match {} · {:.3} → {:.3} mm",
-                        goal.path, goal.length_mm, goal.target_mm
-                    ))
-                    .clicked()
-                {
-                    t.added_um = goal.added_um
+            ui.small("Fixed 45° miter · paired additions preserve skew. Tune only the shorter lane to reduce it.");
+            ui.checkbox(&mut self.gauge, "Gauge (Shift+G)");
+            if !t.track.is_nil() {
+                match signals::automatic_target(s, t.track, t.paired) {
+                    Ok(goal) => {
+                        if ui
+                            .button(format!(
+                                "Automatic match {} · {:.3} → {:.3} mm",
+                                goal.path, goal.length_mm, goal.target_mm
+                            ))
+                            .clicked()
+                        {
+                            t.added_um = goal.added_um;
+                            self.automatic = true;
+                        }
+                        if t.added_um != goal.added_um {
+                            self.automatic = false;
+                        }
+                    }
+                    Err(err) => {
+                        self.automatic = false;
+                        ui.small(format!("Automatic match unavailable · {err}"));
+                    }
+                }
+                if self.automatic {
+                    ui.label("Automatic match active");
+                } else {
+                    ui.colored_label(Color32::YELLOW,"Manual addition · may increase mismatch or exceed timing limits. Review DRC.");
                 }
             }
             return Action::Tune { tune: t.clone() };
@@ -312,8 +421,36 @@ impl DesktopApp {
             profiles: false,
             tune,
             live,
+            gauge: true,
+            automatic: false,
             trial: None,
         });
+    }
+    pub(super) fn selected_path(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let [start, end] = self.selection.ids.as_slice() else {
+            return;
+        };
+        if ![*start, *end]
+            .iter()
+            .all(|id| s.pcb.pads.iter().any(|p| p.id == *id))
+            || !ui.button("Create xSignal from Selected Pins…").clicked()
+        {
+            return;
+        }
+        let leg = Leg {
+            start: *start,
+            end: *end,
+        };
+        ui.close();
+        self.speed_start(None, false);
+        if let Some(e) = &mut self.speed {
+            e.selected = e.plan.paths.len();
+            e.plan.paths.push(Path {
+                name: format!("Path {}", e.selected + 1),
+                legs: vec![leg],
+                ..Default::default()
+            });
+        }
     }
     pub(super) fn timing_button(&mut self, ui: &mut egui::Ui) {
         if ui.button("xSignals…").clicked() {
@@ -329,6 +466,17 @@ impl DesktopApp {
             if ui.button(label).clicked() {
                 let (track, segment) = hit.unwrap_or_default();
                 ui.close();
+                if hit.is_some()
+                    && !self.state.as_ref().is_some_and(|s| {
+                        s.pcb
+                            .tracks
+                            .iter()
+                            .any(|a| a.id == track && a.layer == self.layer)
+                    })
+                {
+                    self.status = "Select a straight run on the active layer".into();
+                    return;
+                }
                 self.speed_start(
                     Some(Tune {
                         track,
@@ -365,14 +513,17 @@ impl DesktopApp {
  ui.heading(if tuning{"Interactive Length Tuning"}else{"xSignals"});
  let spec=egui::ScrollArea::vertical().max_height((ctx.content_rect().height()*0.48).max(160.)).show(ui,|ui|e.controls(ui,s)).inner;
  ui.separator();
+ let automatic=e.automatic;
  let valid=match e.test(s,&spec){
  Err(err)=>{ui.colored_label(Color32::YELLOW,err);false}
- Ok((_,rows))=>{
+ Ok((next,rows))=>{
+ if let Action::Tune{tune}=&spec{ui.label(gauge(s,next,tune,automatic));}
+
  ui.small("Centerline estimates in mm · missing package lengths count as zero · — indicates missing data");
  egui::ScrollArea::vertical().id_salt("measures").max_height(190.).show(ui,|ui|{
  for r in rows{
  ui.horizontal(|ui|{if ui.add_enabled(allow_highlight,egui::Button::new("Highlight")).on_disabled_hover_text("Apply the path settings before highlighting").clicked(){highlight=Some(r.objects.clone())}ui.strong(readout(r));});
- ui.small(format!("Routed {:.3}   Path {:.3}   Via {:.3}   Package {:.3}   Parallel {:.3}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.parallel_mm,r.branches));
+ ui.small(format!("Planar tracks {:.3}   Path {:.3}   Via {:.3}   Package {:.3}   Parallel {:.3}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.parallel_mm,r.branches));
  for msg in &r.issues{ui.colored_label(Color32::YELLOW,msg);}
  }
  });true}
@@ -407,11 +558,28 @@ impl DesktopApp {
             return false;
         }
         let mut e = self.speed.take().unwrap();
-        if self.revision != e.revision
-            || response.secondary_clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
+        if self.revision != e.revision {
+            self.status = "Project changed · reopen tuning".into();
+            return true;
+        }
+        draw_pcb_components(p, s, v, &self.selection, self.pcb_options());
+        if response.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let t = e.tune.as_mut().unwrap();
+            if !t.track.is_nil() {
+                t.track = Id::nil();
+                t.offset_um = 0;
+                e.automatic = false;
+                e.trial = None;
+                self.speed = Some(e);
+                self.status = "Preview dropped · pick another run or Esc to exit".into();
+                return true;
+            }
             self.status = "Tuning cancelled".into();
+            return true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+            e.live = false;
+            self.speed = Some(e);
             return true;
         }
         let Some(pos) = response.hover_pos() else {
@@ -419,7 +587,27 @@ impl DesktopApp {
             return true;
         };
         let t = e.tune.as_mut().unwrap();
-        let mut message = "Click a horizontal or vertical track · Esc cancel".to_string();
+        use egui::Key;
+        let key = |k| ui.input(|i| i.key_pressed(k));
+        if key(Key::G) && ui.input(|i| i.modifiers.shift) {
+            e.gauge = !e.gauge;
+        }
+        if key(Key::Comma) || key(Key::Period) {
+            e.automatic = false;
+            t.added_um = if key(Key::Comma) {
+                t.added_um.saturating_sub(100).max(1)
+            } else {
+                t.added_um.saturating_add(100)
+            };
+        }
+        if key(Key::Num3) {
+            t.flat_um = t.flat_um.saturating_sub(100).max(1);
+        }
+        if key(Key::Num4) {
+            t.flat_um = t.flat_um.saturating_add(100);
+        }
+        let mut message =
+            "Click a horizontal or vertical track · Tab settings · Esc cancel".to_string();
         let mut color = Color32::LIGHT_GREEN;
         if t.track.is_nil() {
             let mut best = 10.;
@@ -442,13 +630,8 @@ impl DesktopApp {
                 }
             }
             if !t.track.is_nil() {
-                if let Some(g) = signals::tuning_targets(s, t.track).first() {
-                    t.added_um = g.added_um
-                }
                 ui.ctx().request_repaint();
             }
-        } else if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
-            e.live = false
         } else if let Some(w) = s
             .pcb
             .tracks
@@ -463,7 +646,10 @@ impl DesktopApp {
             let mut changed = vec![];
             let mut fallback = String::new();
             let add = t.added_um;
-            let action = Action::Tune { tune: t.clone() };
+            let tune = t.clone();
+            let action = Action::Tune { tune: tune.clone() };
+            let show = e.gauge;
+            let automatic = e.automatic;
             match e.test(s, &action) {
                 Err(msg) => {
                     message = format!("{msg} · Tab settings · Esc cancel");
@@ -497,6 +683,12 @@ impl DesktopApp {
                     message = format!(
                         "+{add} µm · click to commit · Tab settings · Esc cancel{fallback}"
                     );
+                    if show {
+                        message.push_str(&format!("\n{}", gauge(s, next, &tune, automatic)));
+                    }
+                    if !automatic {
+                        message.push_str("\nManual addition · review skew and DRC");
+                    }
                     for r in rows
                         .iter()
                         .filter(|r| r.objects.iter().any(|id| changed.contains(id)))
@@ -514,6 +706,8 @@ impl DesktopApp {
                 }
             }
         }
+        let tune = e.tune.as_ref().unwrap();
+        message.push_str(&format!("\nFixed accordion · Space style / 1,2 miter fixed at 45° · ,/. +{} µm · 3/4 spacing {} µm · Shift+G gauge",tune.added_um,tune.flat_um));
         let origin = response.rect.left_top() + egui::vec2(10., 55.);
         let galley = p.layout(
             message,

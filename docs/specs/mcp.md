@@ -249,3 +249,7 @@ Supply the complete ordered stack and current revision to `eda.pcb_set_stack`. U
 ### V11 placement and package controls · 2026-12-22
 
 [Board tools](pcb-placement.md) use the same revision and transaction as the desktop. Optional room flags `locked` and `members_locked` default to false. For `eda.pcb_board_tools` with `spec.action` set to `fanout`, set `exact_span` true to require the selected foil pair. Default false allows through fallback. The shield action applies to one directed track segment and takes center distances in µm. Inspect clearances and return connectivity after applying.
+
+### V12 lane bundles · 2026-12-22
+
+For `eda.signal_tools` with `spec.action` equal to `route`, `bundle.via_size` selects `minimum`, `preferred` (default) or `maximum` when there is a transition. The transverse offset of the route and the longitudinal position of the transition are separate. See [paired routing](pcb-signals.md) and [path measurement](pcb-timing.md).

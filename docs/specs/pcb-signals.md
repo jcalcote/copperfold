@@ -71,3 +71,12 @@ Call read-only `eda.swap_suggestions` with the PCB `component_id`. Each returned
 ## Reference boundary
 
 Reviewed 2026-12-17 using Altium's public [differential pair workflow](https://www.altium.com/documentation/altium-designer/pcb/high-speed-design/interactively-routing-differential-pairs), [interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive), [routing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing) and [pin, pair and part swapping](https://www.altium.com/documentation/altium-designer/sch-pcb/swapping-pins-pairs-parts). The combined directive picker, modal editor, bounded bank routing, one-operation swap review and geometric limits are Copperfold implementations. No licensed application comparison or parity claim.
+
+## Interactive controls · 2026-12-22
+
+[V12 contract and public references](retro-v12-signals.md) · [Desktop and copper evidence](../verification/retro-v12-signals.md). Copperfold routes the selected two-terminal lanes as one transaction. Check the destination and conflict mode before committing. A new route preview does not authorize replacing existing traces. Use the replacement control or the explicit re-route context.
+
+- Select a wire before placing a differential pair to supply a starting net. Use the combined picker to confirm both roles. The documented schematic convention uses _P and _N. Projects with other suffixes can use PCB discovery with the suffix fields. Check the proposed nets before applying.
+- Shift+R changes conflict mode. On a pair use 3 for width and Shift+6 for gap. A preferred value must still meet the applicable clearance limit. Offsetting a bank moves both lanes. Edge gap is the distance between copper boundaries.
+- Use * or Ctrl+Shift+wheel for the layer transition and 4 for via size. Backspace first removes a pending transition, then clears the lateral offset. A whole-bank operation does not have individual placed waypoints to undo. Copperfold uses a perpendicular transition and 45° routing. [DC-233](../plans/deferred-capabilities.md) covers partial pickup, sliding and staggered transitions.
+- For a multi-route use B and Shift+B to increase or decrease the edge gap by a snap step. The public interactive routing page describes C inconsistently. Copperfold uses the applicable clearance as the lower bound. With 0.25 mm traces a 0.35 mm gap gives 0.60 mm center pitch.

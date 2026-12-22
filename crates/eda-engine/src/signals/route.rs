@@ -30,6 +30,7 @@ pub struct Bundle {
     pub gap_um: Option<u32>,
     pub offset_um: i32,
     pub via_offset_um: i32,
+    pub via_size: via::SizeMode,
     pub mode: Mode,
     pub replace: bool,
 }
@@ -44,6 +45,7 @@ impl Default for Bundle {
             gap_um: None,
             offset_um: 0,
             via_offset_um: 0,
+            via_size: via::SizeMode::Preferred,
             mode: Mode::Stop,
             replace: false,
         }
@@ -120,9 +122,10 @@ pub fn pair_lanes(s: &ProjectState, pair: &Pair, start: Option<Id>) -> Option<Ve
     }
     Some(lanes)
 }
-struct Section {
-    width: i64,
-    pitch: i64,
+pub struct Section {
+    pub width: i64,
+    pub pitch: i64,
+    pub minimum: i64,
 }
 fn section(
     s: &ProjectState,
@@ -153,6 +156,7 @@ fn section(
             .max(native_um(r.min_width_um.unwrap_or(0)))
             .min(native_um(r.max_width_um.unwrap_or(100000)))
     }
+    let minimum = gap.max(native_um(r.min_gap_um.unwrap_or(0)));
     // Give diagonal breakouts room for roundoff and denser multi-lane banks.
     if paths.len() > 2 {
         gap = gap.max(native_um(350));
@@ -164,17 +168,39 @@ fn section(
     );
     if width <= 0
         || space <= 0
+        || space < minimum
         || r.min_width_um.is_some_and(|w| native_um(w) > width)
         || r.max_width_um.is_some_and(|w| native_um(w) < width)
         || r.min_gap_um.is_some_and(|x| native_um(x) > space)
         || r.max_gap_um.is_some_and(|x| native_um(x) < space)
     {
-        return Err(invalid("Requested width or gap conflicts with pair rules"));
+        return Err(invalid(
+            "Requested width or gap conflicts with pair rules or clearance",
+        ));
     }
     Ok(Section {
         width,
-        pitch: width + space,
+        pitch: width
+            + space
+            + if pair.is_none() && space == minimum {
+                4
+            } else {
+                0
+            },
+        minimum,
     })
+}
+/// Resolved dimensions in native units for a bank preview.
+pub fn dimensions(s: &ProjectState, b: &Bundle) -> Result<Section> {
+    let paths = endpoints(s, b)?;
+    let pair = s
+        .pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .find(|p| Some(&p.name) == b.pair.as_ref());
+    section(s, b, &paths, b.layer, pair)
 }
 fn replace(s: &mut ProjectState, paths: &[Path], enabled: bool) -> Result<()> {
     for p in paths {
@@ -362,8 +388,7 @@ fn attempt(s: &mut ProjectState, b: &Bundle, shift: i64) -> Result<Vec<Id>> {
         let mask = s.pcb.board.transition(b.layer, l);
         for p in &paths {
             let r = physical::settings(s, p.net, s.pcb.board.expand(mask));
-            let (diameter, drill) =
-                via::size(&r, initial.width.max(last.width), via::SizeMode::Preferred)?;
+            let (diameter, drill) = via::size(&r, initial.width.max(last.width), b.via_size)?;
             via_pitch = via_pitch
                 .max(diameter + r.copper_clearance + 2)
                 .max(drill + r.hole_clearance.unwrap_or(0) + 2);

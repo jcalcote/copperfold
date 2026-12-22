@@ -578,7 +578,15 @@ impl DesktopApp {
         toggle: bool,
     ) {
         self.pcb_ui.last_pick = Some(view.native(pos, 0.));
-        let candidates = self.pick_candidates(state, view, pos);
+        let mut candidates = self.pick_candidates(state, view, pos);
+        if toggle
+            && !cycle
+            && candidates
+                .iter()
+                .any(|(id, _)| state.pcb.pads.iter().any(|p| p.id == *id))
+        {
+            candidates.retain(|(id, _)| state.pcb.pads.iter().any(|p| p.id == *id));
+        }
         if candidates.len() > 1 && !cycle && self.pcb_ui.popup_enabled {
             self.pcb_ui.picker_toggle = toggle;
             self.pcb_ui.picker = Some((pos, candidates));

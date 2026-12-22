@@ -213,7 +213,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let dim = json!({"type":["integer","null"],"minimum":0});
         let optional = json!({"anyOf":[layer,{"type":"null"}]});
         let rule = json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"pair":{"type":"string"},"class":{"type":"string"},"net_class":{"type":"string"},"layer":optional,"min_width_um":dim,"max_width_um":dim,"width_um":dim,"gap_um":dim,"min_gap_um":dim,"max_gap_um":dim,"uncoupled_um":dim,"skew_um":dim}});
-        let bundle = json!({"type":"object","required":["lanes"],"properties":{"lanes":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"object","required":["start","end"],"properties":{"start":id,"end":id}}},"pair":{"type":["null","string"]},"layer":layer,"exit":optional,"width_um":dim,"gap_um":dim,"mode":{"enum":["stop","walk","push"]},"offset_um":{"type":"integer"},"via_offset_um":{"type":"integer"},"replace":{"type":"boolean"}}});
+        let bundle = json!({"type":"object","required":["lanes"],"properties":{"lanes":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"object","required":["start","end"],"properties":{"start":id,"end":id}}},"pair":{"type":["null","string"]},"layer":layer,"exit":optional,"width_um":dim,"gap_um":dim,"mode":{"enum":["stop","walk","push"]},"offset_um":{"type":"integer"},"via_offset_um":{"type":"integer"},"via_size":{"enum":["minimum","preferred","maximum"]},"replace":{"type":"boolean"}}});
         let leg =
             json!({"type":"object","required":["start","end"],"properties":{"start":id,"end":id}});
         let text = json!({"type":"string"});

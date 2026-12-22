@@ -92,9 +92,24 @@ pub(super) fn exchange(
         .paths
         .iter()
         .flat_map(|p| &p.legs)
-        .any(|l| ids.contains(&l.start) || ids.contains(&l.end))
+        .any(|l| {
+            s.pcb.pads.iter().any(|p| {
+                [l.start, l.end].contains(&p.id) && p.net_id.is_some_and(|n| nets.contains(&n))
+            })
+        })
     {
         return Err(invalid("Protected net or timing path endpoint"));
+    }
+    if pads.iter().any(|pad| {
+        let mut membership = s
+            .pcb
+            .nets
+            .iter()
+            .filter(|n| n.member_pad_ids.contains(&pad.id));
+        membership.next().map(|n| n.id) != pad.net_id || membership.next().is_some()
+    }) || s.pcb.board.timing.pins.keys().any(|id| ids.contains(id))
+    {
+        return Err(invalid("Stale pad assignment or package timing data"));
     }
     let shapes = copper(s);
     if shapes
@@ -108,6 +123,11 @@ pub(super) fn exchange(
             })
         })
         || !s.pcb.board.pours.polygons.is_empty()
+        || s.pcb
+            .board
+            .stack
+            .iter()
+            .any(|r| r.plane.is_some_and(|n| nets.contains(&n)))
         || !s.pcb.board.fixed_copper.is_empty()
     {
         return Err(invalid(
@@ -134,6 +154,15 @@ pub(super) fn exchange(
             .collect();
         if candidates.len() != 1 {
             return Err(invalid("Need an unambiguous visible pin mapping"));
+        }
+        if s.schematic
+            .bindings
+            .iter()
+            .filter(|b| b.component_id == logical.id && b.symbol_pin_id == candidates[0].id)
+            .count()
+            > 1
+        {
+            return Err(invalid("Ambiguous pin bindings"));
         }
         pins.push(candidates[0]);
     }
@@ -192,6 +221,24 @@ pub(super) fn exchange(
                 net.member_pad_ids.sort();
             }
         }
+    }
+    if eco::propose(s, eda_model::ProjectRevision::new_session())
+        .rows
+        .iter()
+        .any(|row| {
+            matches!(
+                row.operation,
+                EcoOperation::UpsertNet { .. }
+                    | EcoOperation::ReviewNets { .. }
+                    | EcoOperation::RemoveNet { .. }
+                    | EcoOperation::UpdateFootprint { .. }
+                    | EcoOperation::DifferentialPairs { .. }
+            )
+        })
+    {
+        return Err(invalid(
+            "Schematic and PCB assignments disagree. Resolve pending connectivity changes before swapping",
+        ));
     }
     Ok((ids, vec![s.schematic.id, s.pcb.id], vec![]))
 }

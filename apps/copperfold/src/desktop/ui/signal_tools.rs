@@ -1,5 +1,6 @@
 use super::*;
 use crate::desktop::surface;
+use eda_engine::checks::via::SizeMode;
 use eda_engine::signals::{self, Action, Bundle, Mode};
 use eda_model::{
     Layer,
@@ -305,8 +306,13 @@ pub(super) struct Edit {
     suffix: [String; 2],
     bundle: Bundle,
     swap: [Id; 4],
+    eligible_sources: HashMap<Id, bool>,
     double: bool,
     reviewed: bool,
+    gap_cycle: usize,
+    user_gap: Option<u32>,
+    reversed: bool,
+    fixed_offset: Option<Pos2>,
     width_cycle: usize,
     user_width: Option<u32>,
     live: bool,
@@ -373,19 +379,25 @@ fn pair_row(
     class: &mut String,
     p: &mut Id,
     n: &mut Id,
+    focus: egui::Id,
 ) -> bool {
     ui.horizontal(|ui| {
-        name(ui, "Pair", title);
+        ui.label("Pair");
+        ui.add(
+            egui::TextEdit::singleline(title)
+                .id(focus)
+                .desired_width(88.),
+        );
         name(ui, "Class", class);
         choice(ui, "+", p, items);
         choice(ui, "−", n, items);
-        ui.button("Remove").clicked()
+        ui.button("Delete").clicked()
     })
     .inner
 }
 fn stats(r: &signals::Report) -> String {
     format!(
-        "{}   P {:.3} / N {:.3} mm   skew {:.3}   min gap {}   vias {} / {}",
+        "{}   Planar P {:.3} / N {:.3} mm   skew {:.3}   min gap {}   vias {} / {}",
         r.name,
         r.length_mm[0],
         r.length_mm[1],
@@ -460,6 +472,7 @@ impl Edit {
                         &mut d.class,
                         &mut d.positive,
                         &mut d.negative,
+                        egui::Id::unique(("directive-name", i)),
                     )
                 })
                 .inner
@@ -482,6 +495,7 @@ impl Edit {
         let reports = signals::reports(s);
         self.plan.pairs.retain_mut(|d| {
             i += 1;
+            let focus = egui::Id::unique(("pcb-pair-name", i));
             ui.push_id(i, |ui| {
                 let remove = ui
                     .add_enabled_ui(!d.schematic, |ui| {
@@ -492,6 +506,7 @@ impl Edit {
                             &mut d.class,
                             &mut d.positive,
                             &mut d.negative,
+                            focus,
                         )
                     })
                     .inner;
@@ -500,7 +515,10 @@ impl Edit {
                         if ui.button("Highlight").clicked() {
                             *highlight = Some(d.nets())
                         }
-                        ui.label(stats(r));
+                        let row = ui.selectable_label(false, stats(r));
+                        if (row.double_clicked() || ui.button("Edit").clicked()) && !d.schematic {
+                            ui.memory_mut(|m| m.request_focus(focus));
+                        }
                     });
                     ui.small(format!(
                         "{}   Coupled {:.3} / {:.3} mm   Uncoupled {:.3} / {:.3} mm",
@@ -730,6 +748,7 @@ impl Edit {
             ui.selectable_value(&mut b.mode, Mode::Push, "Push");
             ui.checkbox(&mut b.replace, "Replace complete unlocked routes");
         });
+        ui.small(bank_summary(s, b));
         if b.replace {
             ui.colored_label(Color32::YELLOW,"Replacement rebuilds both paths using the displayed settings. Previous bends and via positions will be lost.");
         }
@@ -769,6 +788,34 @@ impl DesktopApp {
             ui.close();
             self.open_signal_tool(PairRoute, Some(pair))
         }
+    }
+    pub(super) fn interactive_swaps(&mut self, ui: &mut egui::Ui) {
+        for (title, double) in [
+            ("Interactive Pin/Net Swapping", false),
+            ("Interactive Differential-Pair Swapping", true),
+        ] {
+            if ui.button(title).clicked() {
+                ui.close();
+                self.open_signal_tool(Swap, None);
+                if let Some(e) = &mut self.signal_edit {
+                    e.double = double;
+                    e.live = true;
+                }
+            }
+        }
+    }
+    pub(super) fn bank_wheel(&mut self, steps: i32) -> bool {
+        let Some(e) = self
+            .signal_edit
+            .as_mut()
+            .filter(|e| e.live && matches!(e.page, Bus | PairRoute))
+        else {
+            return false;
+        };
+        if let Some(s) = &self.state {
+            step_layer(s, &mut e.bundle, steps);
+        }
+        true
     }
     pub(super) fn configure_part_swap(&mut self, id: Id, pcb: bool) {
         self.open_signal_tool(Swap, None);
@@ -812,7 +859,7 @@ impl DesktopApp {
         }
         if page == Bus {
             for n in &s.pcb.nets {
-                if let Some(l) = signals::terminals(s, n.id, None)
+                if let Some(mut l) = signals::terminals(s, n.id, None)
                     && (selected.contains(&l.start)
                         || selected.contains(&l.end)
                         || s.pcb
@@ -820,8 +867,47 @@ impl DesktopApp {
                             .iter()
                             .any(|t| t.net_id == n.id && selected.contains(&t.id)))
                 {
+                    if selected.contains(&l.end) && !selected.contains(&l.start) {
+                        std::mem::swap(&mut l.start, &mut l.end);
+                    }
                     bundle.lanes.push(l)
                 }
+            }
+        }
+        let mut dirs = sh.pairs.clone();
+        if page == Sheet
+            && selected.len() == 1
+            && s.schematic
+                .wires
+                .iter()
+                .any(|w| w.sheet_id == sh.id && selected.contains(&w.id))
+        {
+            let items = signals::drawings(s, sh.id);
+            if let Some(net) = eda_engine::connectivity::compile(s)
+                .into_iter()
+                .find(|n| n.drawing_ids.contains(&selected[0]))
+                && let Some((anchor, label)) =
+                    items.iter().find(|(id, _)| net.drawing_ids.contains(id))
+                && !dirs.iter().any(|d| {
+                    net.drawing_ids.contains(&d.positive) || net.drawing_ids.contains(&d.negative)
+                })
+            {
+                let negative = label.ends_with("_N");
+                let base = label.strip_suffix(if negative { "_N" } else { "_P" });
+                let mate = base
+                    .and_then(|name| {
+                        items.iter().find(|(_, other)| {
+                            other == &format!("{name}{}", if negative { "_P" } else { "_N" })
+                        })
+                    })
+                    .map(|x| x.0)
+                    .unwrap_or_default();
+                dirs.push(Directive {
+                    name: base.unwrap_or_default().into(),
+                    class: String::new(),
+                    positive: if negative { mate } else { *anchor },
+                    negative: if negative { *anchor } else { mate },
+                });
             }
         }
         self.signal_edit = Some(Edit {
@@ -829,13 +915,18 @@ impl DesktopApp {
             page,
             plan: s.pcb.board.signals.clone(),
             sheet: sh.id,
-            dirs: sh.pairs.clone(),
+            dirs,
             suffix: ["_P".into(), "_N".into()],
             bundle,
             groups: SwapEditor::default(),
             swap: [Id::nil(); 4],
+            eligible_sources: HashMap::new(),
             reviewed: false,
             double: false,
+            gap_cycle: 0,
+            user_gap: None,
+            reversed: false,
+            fixed_offset: None,
             width_cycle: 0,
             user_width: None,
             live: false,
@@ -948,7 +1039,7 @@ impl DesktopApp {
             || response.secondary_clicked()
             || ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
-            self.status = "Group routing cancelled".into();
+            self.status = "Signal editing cancelled".into();
             return true;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
@@ -960,6 +1051,7 @@ impl DesktopApp {
             self.signal_edit = Some(edit);
             return true;
         };
+        draw_pcb_components(p, s, v, &self.selection, self.pcb_options());
         let lands = eda_engine::geometry::lands(s);
         let at = |id| {
             lands
@@ -968,7 +1060,130 @@ impl DesktopApp {
                 .map(|l| l.shape.center())
         };
         let click = response.clicked();
+        if edit.page == Swap {
+            let source = edit.swap[0].is_nil();
+            let mut prompt = format!(
+                "Pick {} {} · Esc cancel",
+                if source {
+                    "source"
+                } else {
+                    "compatible target"
+                },
+                if edit.double { "pair pad" } else { "pin" }
+            );
+            let candidates = self.pick_candidates(s, v, pos);
+            if let Some((id, name)) = candidates
+                .iter()
+                .find(|(id, _)| s.pcb.pads.iter().any(|q| q.id == *id))
+            {
+                prompt.push_str(&format!(" · {name}"));
+                let group = swap_side(s, *id, edit.double);
+                let result = group.and_then(|ids| {
+                    if source {
+                        let eligible=edit.eligible_sources.entry(*id).or_insert_with(||has_swap_target(s,*id,&ids));
+                        if !*eligible{return Err("No eligible exchange for this source · check swap groups, timing and routing".into());}
+                    } else {
+                        signals::preview(
+                            s,
+                            &Action::Swap {
+                                first: edit.swap[..ids.len()].to_vec(),
+                                second: ids.clone(),
+                                reviewed: true,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Ok(ids)
+                });
+                match result {
+                    Err(reason) => prompt = reason,
+                    Ok(ids) => {
+                        for id in &ids {
+                            if let Some(q) = at(*id) {
+                                p.circle_stroke(
+                                    v.screen(q),
+                                    10.,
+                                    Stroke::new(2., Color32::LIGHT_GREEN),
+                                );
+                            }
+                        }
+                        if click {
+                            let i = if source { 0 } else { 2 };
+                            edit.swap[i..i + ids.len()].copy_from_slice(&ids);
+                            edit.live = source;
+                        }
+                    }
+                }
+            }
+            bank_prompt(p, response.rect, prompt, Color32::YELLOW);
+            self.signal_edit = Some(edit);
+            return true;
+        }
         let b = &mut edit.bundle;
+        use egui::Key;
+        let shift = ui.input(|i| i.modifiers.shift);
+        let key = |k| ui.input(|i| i.key_pressed(k));
+        if shift && key(Key::R) {
+            b.mode = match b.mode {
+                Mode::Stop => Mode::Walk,
+                Mode::Walk => Mode::Push,
+                Mode::Push => Mode::Stop,
+            };
+        }
+        if key(Key::Num4) {
+            b.via_size = match b.via_size {
+                SizeMode::Minimum => SizeMode::Preferred,
+                SizeMode::Preferred => SizeMode::Maximum,
+                SizeMode::Maximum => SizeMode::Minimum,
+            };
+        }
+        if ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e,egui::Event::Text(t) if t=="*"))
+        }) {
+            step_layer(s, b, 1);
+        }
+        if key(Key::Space) && !shift {
+            edit.reversed = !edit.reversed;
+        }
+        if key(Key::Backspace) && b.exit.take().is_none() {
+            edit.fixed_offset = Some(pos);
+            b.offset_um = 0;
+        }
+        if shift
+            && key(Key::Num6)
+            && let Some(pair) = edit
+                .plan
+                .pairs
+                .iter()
+                .find(|p| Some(&p.name) == b.pair.as_ref())
+        {
+            let r = signals::effective(&s.pcb, &edit.plan, pair, b.layer);
+            if edit.gap_cycle == 0 {
+                edit.user_gap = b.gap_um;
+            }
+            b.gap_um = [r.min_gap_um, r.gap_um, r.max_gap_um, edit.user_gap][edit.gap_cycle];
+            edit.gap_cycle = (edit.gap_cycle + 1) % 4;
+        }
+        if edit.page == Bus && (key(Key::B) || key(Key::C)) {
+            let mut defaults = b.clone();
+            defaults.gap_um = None;
+            if let Ok(d) = signals::dimensions(s, &defaults) {
+                let min = (d.minimum as f64 * 0.00254).round().max(1.) as u32;
+                let current = b
+                    .gap_um
+                    .unwrap_or(((d.pitch - d.width) as f64 * 0.00254).round() as u32);
+                let step = (self.grid * 1000.).round().max(1.) as u32;
+                b.gap_um = Some(if key(Key::C) {
+                    min
+                } else if shift {
+                    current.saturating_sub(step).max(min)
+                } else {
+                    current.saturating_add(step).max(min)
+                });
+            }
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Num3))
             && let Some(pair) = edit
                 .plan
@@ -1043,8 +1258,14 @@ impl DesktopApp {
                 .collect();
             ends.sort();
             let center = (starts[0] + ends[0] + starts.last().unwrap() + ends.last().unwrap()) / 4;
-            b.offset_um =
-                ((axis(v.native(pos, self.grid)) - center) as f64 * 0.00254).round() as i32;
+            if edit.fixed_offset != Some(pos) {
+                edit.fixed_offset = None;
+                b.offset_um =
+                    ((axis(v.native(pos, self.grid)) - center) as f64 * 0.00254).round() as i32;
+                if edit.reversed {
+                    b.offset_um = b.offset_um.saturating_neg();
+                }
+            }
             let spec = Action::Route { bundle: b.clone() };
             let caption = format!(
                 "{} µm · click to commit · Tab options · Esc cancel",
@@ -1085,6 +1306,13 @@ impl DesktopApp {
                         .iter()
                         .find(|r| Some(&r.name) == pair.as_ref())
                         .map_or_else(|| caption.clone(), |r| format!("{}\n{caption}", stats(r)));
+                    if let Some(via) = next.pcb.vias.iter().find(|v| !s.pcb.vias.contains(v)) {
+                        msg.push_str(&format!(
+                            " · via Ø{:.0}/{:.0} µm",
+                            via.diameter as f64 * 0.00254,
+                            via.drill as f64 * 0.00254
+                        ));
+                    }
                     if click {
                         if self.execute_result(Command::SignalTools { spec }) {
                             self.status = "Group routed · Ctrl+Z to undo".into()
@@ -1094,25 +1322,152 @@ impl DesktopApp {
                 }
             }
         }
-        if let Some(width) = edit.bundle.width_um {
-            msg.push_str(&format!(" · {width} µm wide"))
-        }
-        let loc = response.rect.left_top() + egui::vec2(10., 54.);
-        let text = p.layout(
-            msg,
-            egui::FontId::proportional(14.),
-            color,
-            response.rect.width() - 25.,
-        );
-        p.rect_filled(
-            egui::Rect::from_min_size(loc, text.size()).expand(4.),
-            3.,
-            Color32::BLACK,
-        );
-        p.galley(loc, text, color);
+        msg.push_str(&format!("\n{}", bank_summary(s, &edit.bundle)));
+        bank_prompt(p, response.rect, msg, color);
         self.signal_edit = Some(edit);
         true
     }
+}
+fn bank_prompt(p: &egui::Painter, rect: egui::Rect, msg: String, color: Color32) {
+    let loc = rect.left_top() + egui::vec2(10., 54.);
+    let text = p.layout(
+        msg,
+        egui::FontId::proportional(14.),
+        color,
+        rect.width() - 25.,
+    );
+    p.rect_filled(
+        egui::Rect::from_min_size(loc, text.size()).expand(4.),
+        3.,
+        Color32::BLACK,
+    );
+    p.galley(loc, text, color);
+}
+// Use the same transaction validation as the final review before offering
+// a pickup. Only pads on this component can be compatible targets.
+fn has_swap_target(s: &ProjectState, id: Id, first: &[Id]) -> bool {
+    let Some(source) = s.pcb.pads.iter().find(|p| p.id == id) else {
+        return false;
+    };
+    s.pcb
+        .pads
+        .iter()
+        .filter(|p| p.component_id == source.component_id && !first.contains(&p.id))
+        .filter_map(|p| swap_side(s, p.id, first.len() == 2).ok())
+        .any(|second| {
+            signals::preview(
+                s,
+                &Action::Swap {
+                    first: first.to_vec(),
+                    second,
+                    reviewed: true,
+                },
+            )
+            .is_ok()
+        })
+}
+fn swap_side(s: &ProjectState, id: Id, double: bool) -> Result<Vec<Id>, String> {
+    let pad = s
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or("Pick an assigned pad")?;
+    let net = pad.net_id.ok_or("Pick an assigned pad")?;
+    if s.pcb
+        .components
+        .iter()
+        .any(|c| c.id == pad.component_id && c.swap_enabled == Some(false))
+    {
+        return Err("Swapping disabled on PCB".into());
+    }
+    let pair = s
+        .pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .find(|p| p.nets().contains(&net));
+    match (pair, double) {
+        (None, false) => Ok(vec![id]),
+        (None, true) => Err("Pick a differential pair".into()),
+        (Some(_), false) => Err("Use differential-pair swapping".into()),
+        (Some(pair), true) => pair
+            .nets()
+            .into_iter()
+            .map(|n| {
+                let mut pins = s
+                    .pcb
+                    .pads
+                    .iter()
+                    .filter(|p| p.net_id == Some(n) && p.component_id == pad.component_id);
+                let pin = pins.next().ok_or("Missing pair pad")?;
+                if pins.next().is_some() {
+                    return Err("Ambiguous pair assignment".into());
+                }
+                Ok(pin.id)
+            })
+            .collect(),
+    }
+}
+fn step_layer(s: &ProjectState, b: &mut Bundle, steps: i32) {
+    if steps == 0 {
+        return;
+    }
+    let layers: Vec<_> = s
+        .pcb
+        .board
+        .layers()
+        .into_iter()
+        .filter(|l| s.pcb.board.signal(*l))
+        .collect();
+    if let Some(i) = layers.iter().position(|l| *l == b.exit.unwrap_or(b.layer)) {
+        let next = layers[(i as i64 + i64::from(steps)).rem_euclid(layers.len() as i64) as usize];
+        b.exit = (next != b.layer).then_some(next);
+    }
+}
+fn bank_summary(s: &ProjectState, b: &Bundle) -> String {
+    let mut text = format!(
+        "{:?} (Shift+R) · fixed 45° (Shift+Space) · Space mirror · {:?} → {:?} (*) · via {:?} (4)",
+        b.mode,
+        b.layer,
+        b.exit.unwrap_or(b.layer),
+        b.via_size
+    );
+    if let Ok(d) = signals::dimensions(s, b) {
+        text.push_str(&format!(
+            "\nWidth {:.0} · edge gap {:.0} · pitch {:.0} µm",
+            d.width as f64 * 0.00254,
+            (d.pitch - d.width) as f64 * 0.00254,
+            d.pitch as f64 * 0.00254
+        ));
+    }
+    if let Some(pair) = s
+        .pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .find(|p| Some(&p.name) == b.pair.as_ref())
+    {
+        let r = signals::effective(&s.pcb, &s.pcb.board.signals, pair, b.layer);
+        let value = |n: Option<u32>| n.map_or("default".into(), |v| v.to_string());
+        text.push_str(&format!(
+            "\n3 width {}/{}/{} · Shift+6 gap {}/{}/{} · then custom",
+            value(r.min_width_um),
+            value(r.width_um),
+            value(r.max_width_um),
+            value(r.min_gap_um),
+            value(r.gap_um),
+            value(r.max_gap_um)
+        ));
+    } else if b.lanes.is_empty() {
+        text.push_str(" · select a bank to see dimensions");
+    } else {
+        text.push_str(" · B/Shift+B gap · C clearance");
+    }
+    text.push_str("\n5/6/8 · aligned bank only · no stagger or alternate span patterns");
+    text
 }
 pub(super) fn markers(p: &egui::Painter, s: &ProjectState, v: &View) {
     let sch = &s.schematic;

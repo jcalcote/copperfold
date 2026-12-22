@@ -106,19 +106,13 @@ fn tune(s: &mut ProjectState, first: usize, live: &mut impl FnMut() -> bool) {
     let mut order: Vec<_> = (first..s.pcb.tracks.len()).collect();
     order.sort_by_cached_key(|&i| {
         Reverse(
-            signals::tuning_targets(s, s.pcb.tracks[i].id)
-                .iter()
-                .map(|t| (t.target_mm * 1000.).round() as u64)
-                .max(),
+            signals::staged_target(s, s.pcb.tracks[i].id)
+                .map(|t| (t.target_mm * 1000.).round() as u64),
         )
     });
     for i in order {
         let track = &s.pcb.tracks[i];
-        let Some(added_um) = signals::tuning_targets(s, track.id)
-            .iter()
-            .map(|t| t.added_um)
-            .max()
-        else {
+        let Some(added_um) = signals::staged_target(s, track.id).map(|t| t.added_um) else {
             continue;
         };
         let mut runs: Vec<_> = track.vertices.windows(2).enumerate().collect();
@@ -172,6 +166,18 @@ fn matched(
         paths.push((first, p));
     }
     tune(&mut stage, s.pcb.tracks.len(), live);
+    // A temporary skew is safe only inside the private staging copy. Even
+    // pre-existing mismatches must be resolved for a completed timing group.
+    for (row, path) in signals::timing::reports(&stage)
+        .iter()
+        .zip(&stage.pcb.board.timing.paths)
+    {
+        if group.iter().any(|t| includes(&stage, path, t.net))
+            && let Some(reason) = row.issues.first()
+        {
+            return Err(format!("{} · {reason}", path.name));
+        }
+    }
     Ok(paths
         .into_iter()
         .map(|(first, mut p)| {

@@ -259,6 +259,17 @@ impl DesktopApp {
                 .show(|ui| {
                     if sheet {
                         self.bus_menu(ui);
+                    } else if self.tab == Tab::Pcb {
+                        self.signal_button(
+                            ui,
+                            signal_tools::Page::PairRoute,
+                            "Interactive Differential Pair Routing",
+                        );
+                        self.signal_button(
+                            ui,
+                            signal_tools::Page::Bus,
+                            "Interactive Multi-Routing",
+                        );
                     }
                     for (i, &(tool, _, label)) in tools.iter().enumerate() {
                         if ui.selectable_label(i == index, label).clicked() {

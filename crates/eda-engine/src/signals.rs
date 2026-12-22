@@ -16,10 +16,11 @@ use eda_model::{
     signals::{Directive, Pair, Plan, Rule},
 };
 pub use measure::{Report, reports};
-pub use route::{Bundle, Lane, Mode, pair_lanes, terminals};
+pub use route::{Bundle, Lane, Mode, dimensions, pair_lanes, terminals};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-pub use tune::{Tune, tuning_targets};
+pub(crate) use tune::staged_target;
+pub use tune::{Tune, automatic_target, tuning_targets};
 type Result<T> = std::result::Result<T, EngineError>;
 fn invalid(reason: &str) -> EngineError {
     EngineError::Signal(reason.to_string())
