@@ -40,6 +40,9 @@ impl DesktopApp {
                     continue;
                 }
                 let id = shape.object_id;
+                if self.protected_route(s, id) {
+                    continue;
+                }
                 let Some(net) = shape.net_id else { continue };
                 let land = s.pcb.terminal_pad_ids().any(|p| p == id)
                     || s.pcb.vias.iter().any(|v| v.id == id);

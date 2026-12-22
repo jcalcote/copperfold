@@ -87,20 +87,28 @@ fn nearest_line(
 
 impl DesktopApp {
     fn line_anchor(&self, state: &ProjectState, line: Connection) -> Option<RouteTarget> {
-        let net = state.pcb.nets.iter().find(|n| n.id == line.net)?;
-        let pad = eda_engine::geometry::lands(state)
+        use eda_engine::geometry::{Shape, copper, fixed_terminals, separation};
+        // A partial route can move either end of the visible ratsnest onto
+        // a track or via. A reversal can also return to a mid-track pickup.
+        let mask = self.pick_mask();
+        let point = Shape::Circle(line.start.into(), 0.);
+        let pad = copper(state)
             .into_iter()
-            .chain(eda_engine::geometry::fixed_terminals(state))
-            .find(|s| {
-                s.net_id == Some(line.net)
-                    && s.shape.center() == line.start
-                    && (net.member_pad_ids.contains(&s.object_id)
-                        || state
-                            .pcb
-                            .board
-                            .fixed_copper
-                            .iter()
-                            .any(|f| f.id == s.object_id))
+            .chain(fixed_terminals(state))
+            .filter(|s| s.net_id == Some(line.net) && s.layers & mask != 0)
+            .filter(|s| {
+                s.shape.center() == line.start
+                    || match s.shape {
+                        Shape::Capsule(a, b, _) => separation(point, Shape::Capsule(a, b, 0.)) < 1.,
+                        _ => false,
+                    }
+            })
+            .filter(|s| !self.protected_route(state, s.object_id))
+            .min_by_key(|s| {
+                (
+                    s.layers & self.layer.bit() == 0,
+                    s.shape.center() != line.start,
+                )
             })?;
         let layer = std::iter::once(self.layer)
             .chain(state.pcb.board.layers())
@@ -167,19 +175,39 @@ impl DesktopApp {
         self.net = Some(target.net);
         self.selection.replace(None);
         self.gesture.revision = self.revision;
-        self.route_line = target.connection.or_else(|| {
-            let start = target.position;
-            let net = target.net;
-            let end = completion_target(
-                self.state.as_ref()?,
-                net,
-                start,
-                target.layer,
-                target.layer,
-                start,
-            )?;
-            Some(Connection { net, start, end })
-        });
+        self.route_line = target
+            .connection
+            .or_else(|| {
+                Connection {
+                    net: target.net,
+                    start: target.position,
+                    end: target.position,
+                }
+                .next(&self.ratsnest)
+            })
+            .or_else(|| {
+                let start = target.position;
+                let net = target.net;
+                let end = completion_target(
+                    self.state.as_ref()?,
+                    net,
+                    start,
+                    target.layer,
+                    target.layer,
+                    start,
+                )?;
+                Some(Connection { net, start, end })
+            });
+        self.pick_start_width(target);
+        self.path.push(target.position);
+        if self.route_line.is_some() {
+            self.status =
+                "Connection selected · 9 swap ends · 7 next connection · Ctrl+click complete"
+                    .into();
+        }
+    }
+
+    fn pick_start_width(&mut self, target: RouteTarget) {
         self.set_width_mode(self.width_mode);
         if self.pickup_width
             && let Some(track) = self
@@ -193,12 +221,6 @@ impl DesktopApp {
                 "Picked up {} mm from track · 3 changes width source",
                 self.width
             );
-        }
-        self.path.push(target.position);
-        if self.route_line.is_some() {
-            self.status =
-                "Connection selected · 9 swap ends · 7 next connection · Ctrl+click complete"
-                    .into();
         }
     }
 
@@ -243,9 +265,9 @@ impl DesktopApp {
         self.path[0] = anchor.position;
         self.route_line = Some(line);
         if swap {
-            self.focused = Some((Tab::Pcb, anchor.position))
+            self.focused = Some((Tab::Pcb, anchor.position));
+            self.pick_start_width(anchor);
         }
-        self.set_width_mode(self.width_mode);
         self.status = if swap {
             "Routing from the other end"
         } else {
@@ -334,6 +356,13 @@ fn completion_target(
                 }))
     })?;
     let start_group = groups[start_index];
+    if members.iter().zip(&groups).any(|(s, g)| {
+        *g != start_group
+            && s.layers & mask(active) != 0
+            && separation(Shape::Circle(cursor.into(), 0.), s.shape) == 0.
+    }) {
+        return Some(cursor);
+    }
     let pads: HashSet<_> = state
         .pcb
         .terminal_pad_ids()
@@ -400,7 +429,7 @@ impl DesktopApp {
         }
         let goal = self
             .route_line
-            .filter(|line| line.net == net && line.start == start)
+            .filter(|line| line.net == net)
             .map(|line| line.end);
         let Some(target) =
             completion_target(state, net, start, first, self.layer, goal.unwrap_or(cursor))
@@ -463,7 +492,13 @@ impl DesktopApp {
             }
         };
         let pad_ids: HashSet<_> = state.pcb.terminal_pad_ids().collect();
-        let via_ids: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
+        let via_ids: HashSet<_> = state
+            .pcb
+            .vias
+            .iter()
+            .filter(|v| !(self.preferences.routing.protect_locked && v.locked))
+            .map(|v| v.id)
+            .collect();
         for shape in eda_engine::geometry::copper(state) {
             let Some(net) = shape.net_id else {
                 continue;
@@ -513,7 +548,9 @@ impl DesktopApp {
             .tracks
             .iter()
             .filter(|t| (self.tool != Tool::Route || self.snap_tracks) && eligible_net(t.net_id))
-            .filter(|t| layers.contains(&t.layer))
+            .filter(|t| {
+                layers.contains(&t.layer) && !(self.preferences.routing.protect_locked && t.locked)
+            })
             .flat_map(|t| {
                 t.vertices.windows(2).filter_map(move |edge| {
                     segment_snap(view, pointer, self.grid, edge).map(|(gap, position)| {
@@ -642,6 +679,15 @@ mod tests {
         assert_eq!(first.next(&lines), Some(next));
         assert_eq!(next.next(&lines), Some(first));
         assert_eq!(first.reversed().next(&lines), None);
+        let fourth = Point::new(-100, 0);
+        let branches = [(net, start, end), (net, third, start), (net, start, fourth)];
+        let last = Connection {
+            net,
+            start,
+            end: fourth,
+        };
+        assert_eq!(next.next(&branches), Some(last));
+        assert_eq!(last.next(&branches), Some(first));
     }
 
     #[test]
@@ -671,6 +717,29 @@ mod tests {
         let line = Connection { net, start, end };
         let target = app.line_anchor(&state, line).unwrap();
         let track = &state.pcb.tracks[0];
+        let tail = Point::new(18_000_000, 9_000_000);
+        let mut partial = state.clone();
+        partial.pcb.tracks.push(eda_model::Track {
+            id: Id::new_v4(),
+            net_id: net,
+            layer: Layer::BottomCopper,
+            width: 196850,
+            vertices: vec![start, tail],
+            locked: false,
+        });
+        app.view_bottom_copper = true;
+        let anchor = app
+            .line_anchor(
+                &partial,
+                Connection {
+                    net,
+                    start: tail,
+                    end,
+                },
+            )
+            .unwrap();
+        assert_eq!(anchor.layer, Layer::BottomCopper);
+        assert_eq!(anchor.position, tail);
         app.pickup_width = true;
         app.user_width = "0.75".into();
         app.width_mode = WidthMode::User;

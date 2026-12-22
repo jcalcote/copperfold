@@ -666,3 +666,36 @@ fn midpoint_never_retraces_after_crossing_half_span() {
         }
     }
 }
+
+#[test]
+fn automatic_neck_keeps_the_wider_bypassed_connection() {
+    let (mut s, t) = corridor(1);
+    let mut old = t.clone();
+    old.vertices = vec![
+        t.vertices[0],
+        Point::new(6_000_000, 4_000_000),
+        Point::new(11_000_000, 4_000_000),
+        t.vertices[1],
+    ];
+    s.pcb.tracks.push(old.clone());
+    for neck in [false, true] {
+        let mut cmd = route(&t, &t.vertices, false);
+        if let Command::CommitRoute {
+            auto_neck,
+            loop_removal,
+            ..
+        } = &mut cmd
+        {
+            *auto_neck = neck;
+            *loop_removal = eda_engine::LoopRemoval::Tracks;
+        }
+        if !neck {
+            s.pcb.vias[0].position.y = 5_900_000;
+        } else {
+            s.pcb.vias[0].position.y = 5_340_000;
+        }
+        let mut e = Engine::new(s.clone());
+        e.execute(e.revision(), cmd).unwrap();
+        assert_eq!(e.snapshot().pcb.tracks.contains(&old), neck);
+    }
+}

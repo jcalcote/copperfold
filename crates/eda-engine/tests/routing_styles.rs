@@ -506,3 +506,69 @@ fn applied_net_width_bounds_control_preview_and_commit_without_board_rules() {
         assert_eq!(e.revision() == rev, blocked);
     }
 }
+
+#[test]
+fn via_push_is_explicit_for_every_routing_and_drag_request() {
+    let id = Id::new_v4();
+    let point = Coordinate {
+        x: "1".into(),
+        y: "1".into(),
+        unit: Unit::Millimeter,
+    };
+    let decode = |value| serde_json::from_value::<Command>(value).unwrap();
+    for command in [
+        route(id),
+        Command::CommitRoute {
+            net_id: id,
+            layer: Layer::TopCopper,
+            vertices: vec![
+                point.clone(),
+                Coordinate {
+                    x: "2".into(),
+                    ..point.clone()
+                },
+            ],
+            width: "0.5".into(),
+            width_unit: Unit::Millimeter,
+            walkaround: false,
+            push_obstacles: true,
+            push_vias: false,
+            loop_removal: Default::default(),
+            auto_neck: false,
+            radius_um: None,
+            remove_antennas: false,
+        },
+        Command::DragVia {
+            via_id: id,
+            position: point.clone(),
+            push_obstacles: true,
+            push_vias: false,
+        },
+        Command::DragRouteJunction {
+            track_id: id,
+            origin: point.clone(),
+            position: point.clone(),
+            push_obstacles: true,
+            push_vias: false,
+        },
+        Command::SlideTrackSegment {
+            track_id: id,
+            segment_index: 0,
+            offset: point,
+            hug_at: None,
+            push_first: false,
+            zero_miter: false,
+            push_obstacles: true,
+            push_vias: false,
+        },
+    ] {
+        let mut value = serde_json::to_value(&command).unwrap();
+        assert_eq!(decode(value.clone()), command);
+        let args = value["args"].as_object_mut().unwrap();
+        args.remove("push_vias");
+        args.remove("loop_removal");
+        assert_eq!(decode(value.clone()), command);
+        value["args"]["push_vias"] = true.into();
+        assert_ne!(decode(value), command);
+    }
+}

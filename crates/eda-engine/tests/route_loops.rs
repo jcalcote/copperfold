@@ -278,12 +278,9 @@ fn trim_one_ended_rejoin_but_keep_via_branch_lock_and_possible_pour_contact() {
     assert_eq!(clean(&s), s.pcb.tracks);
 }
 
-#[test]
-fn interactive_rejoin_keeps_prior_click_width_and_backspace_restores_original_span() {
+fn click(s: &ProjectState, vertices: &[Point], prior: Vec<Id>, width: &str) -> Command {
     use eda_engine::commands::interactive::Step;
-    let s = board();
-    let mut e = Engine::new(s.clone());
-    let run = |vertices: &[Point], prior: Vec<Id>, width: &str| Command::RouteStep {
+    Command::RouteStep {
         step: Box::new(Step {
             net: Some(s.pcb.nets[0].id),
             layer: TopCopper,
@@ -310,13 +307,152 @@ fn interactive_rejoin_keeps_prior_click_width_and_backspace_restores_original_sp
             gloss: 0,
             neighbor_gloss: 0,
         }),
+    }
+}
+
+#[test]
+fn inconsistent_origin_cannot_remove_copper() {
+    let mut s = board();
+    let entry = point(20, 12);
+    let t = Track {
+        vertices: vec![point(8, 10), entry],
+        ..track(&s, BottomCopper, 8, 20)
     };
+    s.pcb.tracks.push(t.clone());
+    for prior in [
+        vec![],
+        vec![Id::new_v4()],
+        vec![t.id],
+        vec![s.pcb.tracks[0].id],
+    ] {
+        let mut e = Engine::new(s.clone());
+        let cmd = click(&s, &[entry, point(22, 10)], prior, "0.4");
+        e.execute(e.revision(), cmd).unwrap();
+        assert!(e.snapshot().pcb.tracks.starts_with(&s.pcb.tracks));
+    }
+}
+
+#[test]
+fn prior_walk_requires_both_vias_for_a_layer_change_and_return() {
+    let mut s = board();
+    let a = point(8, 10);
+    let b = point(10, 12);
+    let c = point(20, 12);
+    let d = point(22, 10);
+    let top = Track {
+        vertices: vec![a, b],
+        ..track(&s, TopCopper, 8, 10)
+    };
+    let bottom = Track {
+        vertices: vec![b, c],
+        ..track(&s, BottomCopper, 10, 20)
+    };
+    let mut prior = vec![bottom.id, top.id];
+    s.pcb.tracks.extend([top, bottom]);
+    for position in [b, c] {
+        let id = Id::new_v4();
+        s.pcb.vias.push(Via {
+            id,
+            position,
+            net_id: s.pcb.nets[0].id,
+            layer_mask: 3,
+            diameter: 240_000,
+            drill: 120_000,
+            tented: [false; 2],
+            locked: false,
+            micro: None,
+            testpoints: [false; 4],
+        });
+        prior.push(id);
+    }
+    for missing in [Some(0), Some(1), Some(2), Some(3), None] {
+        let mut ids = prior.clone();
+        if let Some(i) = missing {
+            ids.remove(i);
+        }
+        let mut e = Engine::new(s.clone());
+        let cmd = click(&s, &[c, d], ids, "0.4");
+        e.execute(e.revision(), cmd).unwrap();
+        assert_eq!(
+            e.snapshot().pcb.tracks.contains(&s.pcb.tracks[0]),
+            missing.is_some()
+        );
+        assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    }
+}
+
+#[test]
+fn second_rejoin_only_replaces_the_second_span_even_after_reenabling() {
+    for keep in [false, true] {
+        let s = board();
+        let mut e = Engine::new(s.clone());
+        let mut first = click(
+            &s,
+            &[point(8, 10), point(10, 12), point(14, 12), point(16, 10)],
+            vec![],
+            "0.4",
+        );
+        if keep && let Command::RouteStep { step } = &mut first {
+            step.loop_removal = LoopRemoval::Off;
+        }
+        e.execute(e.revision(), first).unwrap();
+        let after_first = e.snapshot().pcb.tracks.clone();
+        let prior = after_first.iter().skip(1).map(|t| t.id).collect();
+        let second = click(
+            &s,
+            &[point(16, 10), point(18, 12), point(20, 12), point(22, 10)],
+            prior,
+            "0.4",
+        );
+        let tx = e
+            .execute(e.revision(), second)
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let tracks = &e.snapshot().pcb.tracks;
+        let stop = if keep { 16 } else { 8 };
+        assert!(
+            tracks
+                .iter()
+                .any(|t| t.vertices == [point(5, 10), point(stop, 10)])
+        );
+        assert!(
+            tracks
+                .iter()
+                .any(|t| t.vertices == [point(22, 10), point(25, 10)])
+        );
+        assert!(tracks.contains(after_first.last().unwrap()));
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })
+            .unwrap();
+        assert_eq!(e.snapshot().pcb.tracks, after_first);
+    }
+}
+
+#[test]
+fn interactive_rejoin_keeps_prior_click_width_and_backspace_restores_original_span() {
+    let s = board();
+    let mut e = Engine::new(s.clone());
+    let run = |vertices: &[Point], prior: Vec<Id>, width: &str| click(&s, vertices, prior, width);
     e.execute(
         e.revision(),
         run(&[point(8, 10), point(10, 12)], vec![], "0.30"),
     )
     .unwrap();
     let first = e.snapshot().pcb.tracks.clone();
+    let mut wider = e.snapshot().clone();
+    wider.pcb.tracks[0].width = 130_000;
+    let mut alternate = Engine::new(wider.clone());
+    alternate
+        .execute(
+            alternate.revision(),
+            run(
+                &[point(10, 12), point(20, 12), point(22, 10)],
+                vec![first[1].id],
+                "0.40",
+            ),
+        )
+        .unwrap();
+    assert_eq!(alternate.snapshot().pcb.tracks[0], wider.pcb.tracks[0]);
     let tx = e
         .execute(
             e.revision(),
@@ -413,4 +549,51 @@ fn no_net_only_exempts_exact_authored_joints_across_save_and_delete() {
     assert!(!clear(&reopened));
     let crossing = run(&[point(12, 18), point(12, 15)], vec![], "0.30");
     assert!(preview_route_copper(&reopened, crossing).is_err());
+}
+
+#[test]
+fn never_bypass_wider_existing_sections_even_by_one_native_unit() {
+    for old in [99_999, 100_000, 100_001, 200_000] {
+        let mut s = board();
+        s.pcb.tracks[0].width = old;
+        let result = routed(&s, LoopRemoval::Tracks);
+        assert_eq!(result.pcb.tracks.contains(&s.pcb.tracks[0]), old > 100_000);
+        let Command::CommitRoute {
+            vertices, net_id, ..
+        } = detour(&s, LoopRemoval::Tracks)
+        else {
+            unreachable!()
+        };
+        let mut engine = Engine::new(s.clone());
+        engine
+            .execute(
+                engine.revision(),
+                Command::CommitRouteWithVias {
+                    legs: [0..2, 1..4]
+                        .into_iter()
+                        .map(|range| eda_engine::RouteLeg {
+                            layer: TopCopper,
+                            via: None,
+                            width: (range.start == 0).then(|| "100000".into()),
+                            vertices: vertices[range].to_vec(),
+                        })
+                        .collect(),
+                    net_id,
+                    width: "200000".into(),
+                    width_unit: Unit::Native,
+                    loop_removal: LoopRemoval::Tracks,
+                    walkaround: false,
+                    push_obstacles: false,
+                    push_vias: false,
+                    remove_antennas: false,
+                    auto_neck: false,
+                    radius_um: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            engine.snapshot().pcb.tracks.contains(&s.pcb.tracks[0]),
+            old > 100_000
+        );
+    }
 }

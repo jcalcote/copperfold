@@ -540,6 +540,55 @@ fn surviving_runs(
     remaining
 }
 
+/// Compare the actual runs after neck-down. Earlier clicks are already
+/// persisted. Both they and the new runs must support the full bypass width.
+pub(crate) fn replace_if_wide(
+    state: &mut ProjectState,
+    plan: Option<Connection>,
+    created: &[Id],
+    prior: &[Id],
+) -> Vec<Id> {
+    let Some(plan) = plan else { return vec![] };
+    let traversed: HashSet<_> = created.iter().chain(prior).copied().collect();
+    let narrowest = state
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| traversed.contains(&t.id))
+        .map(|t| t.width)
+        .chain(
+            state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|o| o.routed && traversed.contains(&o.id))
+                .map(|o| o.width),
+        )
+        .min();
+    if narrowest.is_none_or(|width| {
+        state
+            .pcb
+            .tracks
+            .iter()
+            .any(|t| plan.remaining.contains_key(&t.id) && t.width > width)
+    }) {
+        return vec![];
+    }
+    // A prior run can have switched layers on an existing via.
+    if state.pcb.vias.iter().any(|v| {
+        plan.vias.contains(&v.id)
+            && state
+                .pcb
+                .tracks
+                .iter()
+                .any(|t| traversed.contains(&t.id) && t.vertices.contains(&v.position))
+    }) {
+        return vec![];
+    }
+    plan.apply(state)
+}
+
 impl Connection {
     pub fn locked_count(&self, board: &eda_model::Pcb) -> usize {
         board

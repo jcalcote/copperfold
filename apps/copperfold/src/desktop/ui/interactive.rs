@@ -7,10 +7,13 @@ pub(super) struct Click {
     transaction: Id,
     start: Point,
     layer: Layer,
-    prior: usize,
+    placed: Vec<Id>,
+    rejoined: bool,
     width: String,
     source: route_pick::WidthMode,
     picked: bool,
+    sizes: [String; 3],
+    via_mode: route_pick::WidthMode,
 }
 #[derive(Default)]
 pub(super) struct Gesture {
@@ -20,7 +23,6 @@ pub(super) struct Gesture {
     pub mask: u64,
     pub following: bool,
     pub contour: Option<(Point, Point, i64)>,
-    prior: Vec<Id>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -29,6 +31,8 @@ pub(super) struct Options {
     pub via: route_pick::WidthMode,
     pub sizes: [String; 3],
     pub pickup: bool,
+    pub terminate: bool,
+    pub protect_locked: bool,
     pub lookahead: bool,
     pub gloss: u8,
     pub neighbor: u8,
@@ -42,6 +46,8 @@ impl Default for Options {
             via: route_pick::WidthMode::Preferred,
             sizes: ["0.25".into(), "0.6".into(), "0.3".into()],
             pickup: false,
+            terminate: true,
+            protect_locked: false,
             lookahead: true,
             gloss: 0,
             neighbor: 0,
@@ -85,9 +91,10 @@ impl DesktopApp {
     }
     pub(super) fn route_command(&self, path: &[Point]) -> Option<Command> {
         let start = *path.first()?;
-        let first = self
-            .gesture
-            .clicks
+        // Keep every click for Backspace, but only pass copper placed
+        // since the last rejoin to the next replacement candidate.
+        let pending = self.gesture.clicks.rsplit(|c| c.rejoined).next()?;
+        let first = pending
             .first()
             .map_or((start, self.layer), |c| (c.start, c.layer));
         let transition = if let Some(target) = self.gesture.transition
@@ -127,7 +134,10 @@ impl DesktopApp {
                     .then(|| (self.radius_mm * 1000.).round() as u32),
                 transition,
                 origin: first,
-                prior: self.gesture.prior.clone(),
+                prior: pending
+                    .iter()
+                    .flat_map(|c| c.placed.iter().copied())
+                    .collect(),
                 loop_removal: self.loop_mode(),
                 trim: self.remove_antennas,
                 walk: self.routing_mode.walks(),
@@ -223,7 +233,18 @@ impl DesktopApp {
                 .chain(s.pcb.board.primitives.iter().map(|p| p.id))
                 .collect::<HashSet<_>>()
         };
-        let old = ids(self.state.as_ref().unwrap());
+        let board = self.state.as_ref().unwrap();
+        let rejoined = self.net.is_some_and(|net| {
+            let end = *path.last().unwrap();
+            // A via placed in place at a free waypoint touches the previous
+            // click by construction. Only the destination layer can rejoin.
+            (path.len() > 1
+                && eda_engine::commands::interactive::rejoins(board, net, end, self.layer))
+                || self.gesture.transition.is_some_and(|target| {
+                    eda_engine::commands::interactive::rejoins(board, net, end, target)
+                })
+        });
+        let old = (!rejoined && !finish).then(|| ids(board));
         let revision = self.revision;
         if !self.execute_result(cmd) || self.revision == revision {
             return;
@@ -249,14 +270,25 @@ impl DesktopApp {
             transaction: action.transaction_id,
             start: path[0],
             layer: self.layer,
-            prior: self.gesture.prior.len(),
+            rejoined,
+            placed: old
+                .map(|old| {
+                    ids(self.state.as_ref().unwrap())
+                        .difference(&old)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default(),
             width: self.width.clone(),
             source: self.width_mode,
             picked: self.picked_width,
+            sizes: [
+                self.user_width.clone(),
+                self.via_diameter.clone(),
+                self.via_drill.clone(),
+            ],
+            via_mode: self.via_mode,
         });
-        self.gesture
-            .prior
-            .extend(ids(self.state.as_ref().unwrap()).difference(&old).copied());
         self.gesture.revision = self.revision;
         self.gesture.following = false;
         self.gesture.contour = None;
@@ -286,10 +318,12 @@ impl DesktopApp {
                     transaction_id: click.transaction,
                 })
             {
-                self.gesture.prior.truncate(click.prior);
                 self.gesture.revision = self.revision;
                 self.path = vec![click.start];
                 self.layer = click.layer;
+                self.activate_layer(click.layer);
+                [self.user_width, self.via_diameter, self.via_drill] = click.sizes;
+                self.via_mode = click.via_mode;
                 self.width = click.width;
                 self.width_mode = click.source;
                 self.picked_width = click.picked;
@@ -586,6 +620,7 @@ impl DesktopApp {
     pub(super) fn allowed_copper(&self, s: &ProjectState, id: Id) -> bool {
         let f = self.pcb_ui.filter;
         self.allows(id)
+            && !self.protected_route(s, id)
             && ((f.tracks
                 && (s.pcb.tracks.iter().any(|t| t.id == id)
                     || s.pcb
@@ -646,6 +681,50 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejoin_starts_a_new_bypass_and_backspace_restores_the_previous_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let state = eda_format::project_io::load_project(&fixture).unwrap();
+        let track = &state.pcb.tracks[0];
+        let start = track.vertices[0];
+        let end = track.vertices[1];
+        let mid = Point::new(start.x.midpoint(end.x), start.y);
+        let turn = Point::new(start.x.midpoint(mid.x), start.y + 400000);
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.tab = Tab::Pcb;
+        app.tool = Tool::Route;
+        app.net = Some(track.net_id);
+        app.layer = track.layer;
+        app.width = selection::width_mm(track.width);
+        app.path = vec![start];
+        app.remove_loops = false;
+        let command = |app: &DesktopApp, target| {
+            let Command::RouteStep { step } = app.route_command(&[app.path[0], target]).unwrap()
+            else {
+                unreachable!()
+            };
+            (step.origin, step.prior)
+        };
+        app.place_run(&[start, turn], false);
+        assert_eq!(app.path, [turn], "{}", app.status);
+        let before = command(&app, mid);
+        assert_eq!(before.0, (start, track.layer));
+        assert_eq!(before.1.len(), 1);
+        app.place_run(&[turn, mid], false);
+        assert_eq!(app.path, [mid], "{}", app.status);
+        app.toggle_loops();
+        assert_eq!(command(&app, end), ((mid, track.layer), vec![]));
+        app.retract_run();
+        assert_eq!(command(&app, mid), before);
+        app.place_run(&[turn, mid], false);
+        assert_eq!(command(&app, end), ((mid, track.layer), vec![]));
+    }
+
     #[test]
     fn routing_clicks_are_independent_history_entries() {
         let dir = tempfile::tempdir().unwrap();
@@ -736,6 +815,11 @@ mod tests {
         app.place_run(&run, false);
         assert_eq!(app.state.as_ref().unwrap().pcb.tracks, before_via);
         assert_eq!(app.layer, Layer::BottomCopper, "{}", app.status);
+        let Command::RouteStep { step } = app.route_command(&[mid, end]).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(step.origin, (start, track.layer));
+        assert_eq!(step.prior.len(), 2);
         assert_eq!(
             app.state
                 .as_ref()

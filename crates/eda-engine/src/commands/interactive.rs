@@ -28,7 +28,165 @@ pub struct Step {
     pub neighbor_gloss: u8,
 }
 
+/// A rejoin ends the current bypass, even if loop removal was disabled
+/// on that click. Use centerline contacts, not proximity to the old width.
+pub fn rejoins(s: &ProjectState, net: Id, p: Point, layer: Layer) -> bool {
+    contact(s, &crate::geometry::lands(s), net, p, layer)
+}
+
+fn contact(
+    s: &ProjectState,
+    lands: &[crate::geometry::Copper],
+    net: Id,
+    p: Point,
+    layer: Layer,
+) -> bool {
+    s.pcb.tracks.iter().any(|t| {
+        t.net_id == net
+            && t.layer == layer
+            && t.vertices
+                .windows(2)
+                .any(|w| crate::connectivity::on_segment(p, w[0], w[1]))
+    }) || lands.iter().any(|land| {
+        land.net_id == Some(net) && land.layers & layer.bit() != 0 && land.shape.center() == p
+    })
+}
+
+type PriorPath = Vec<(Id, (Point, Layer))>;
+
 impl Step {
+    /// The caller's prior IDs and origin are hints, not permission to cut
+    /// arbitrary spans. Prove a unique directed walk to this click first.
+    fn prior_path(&self, s: &ProjectState, net: Id, start: Point) -> Option<PriorPath> {
+        let prior: HashSet<_> = self.prior.iter().copied().collect();
+        let mut pieces = Vec::new();
+        for t in s
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| prior.contains(&t.id) && t.net_id == net)
+        {
+            pieces.push((t.id, t.layer, *t.vertices.first()?, *t.vertices.last()?));
+        }
+        for o in s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|o| prior.contains(&o.id) && o.routed && o.net_id == Some(net))
+        {
+            let path = o.path();
+            let layer = s
+                .pcb
+                .board
+                .layers()
+                .into_iter()
+                .find(|l| l.bit() == o.layers())?;
+            pieces.push((o.id, layer, *path.first()?, *path.last()?));
+        }
+        let mut vias: Vec<_> = s
+            .pcb
+            .vias
+            .iter()
+            .filter(|v| prior.contains(&v.id) && v.net_id == net)
+            .collect();
+        if pieces.len() + vias.len() != self.prior.len() {
+            return None;
+        }
+        let mut path = Vec::new();
+        let mut site = self.origin;
+        while site != (start, self.layer) {
+            if let Some(index) = vias.iter().position(|v| v.position == site.0) {
+                let v = vias.swap_remove(index);
+                let mask = s.pcb.board.expand(v.layer_mask);
+                if mask & site.1.bit() == 0 {
+                    return None;
+                }
+                let layer = if site.0 == start {
+                    self.layer
+                } else {
+                    let mut exits = pieces
+                        .iter()
+                        .filter(|(_, l, p, _)| *p == site.0 && mask & l.bit() != 0);
+                    let layer = exits.next()?.1;
+                    if exits.next().is_some() {
+                        return None;
+                    }
+                    layer
+                };
+                if mask & layer.bit() == 0 || site.1 == layer {
+                    return None;
+                }
+                site.1 = layer;
+                path.push((v.id, site));
+            } else {
+                let mut candidates = pieces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, l, a, _))| (*a, *l) == site);
+                let index = candidates.next()?.0;
+                if candidates.next().is_some() {
+                    return None;
+                }
+                let (id, _, _, b) = pieces.swap_remove(index);
+                site.0 = b;
+                path.push((id, site));
+            }
+        }
+        // Older clients included the surviving split tail in their ID
+        // delta. It is old copper at this rejoin, never part of the walk.
+        if path.is_empty()
+            || !vias.is_empty()
+            || pieces.len() > 1
+            || pieces
+                .iter()
+                .any(|(_, l, a, b)| *l != self.layer || (*a != start && *b != start))
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn replacement(
+        &self,
+        s: &ProjectState,
+        net: Id,
+        start: Point,
+        end: Point,
+    ) -> Option<(crate::unroute::Connection, Vec<Id>)> {
+        if self.loop_removal == LoopRemoval::Off || !s.pcb.board.signal(self.origin.1) {
+            return None;
+        }
+        let mut old = std::borrow::Cow::Borrowed(s);
+        let mut active = Vec::new();
+        let mut origin = self.origin;
+        if !self.prior.is_empty() {
+            let path = self.prior_path(s, net, start)?;
+            let walked: HashSet<_> = path.iter().map(|(id, _)| *id).collect();
+            old.to_mut().pcb.tracks.retain(|t| !walked.contains(&t.id));
+            old.to_mut().pcb.vias.retain(|v| !walked.contains(&v.id));
+            let lands = crate::geometry::lands(&old);
+            for (id, site) in path {
+                active.push(id);
+                if contact(&old, &lands, net, site.0, site.1) {
+                    origin = site;
+                    active.clear();
+                }
+            }
+        } else if origin != (start, self.layer) {
+            return None;
+        }
+        let plan = crate::unroute::replacement(
+            &old,
+            net,
+            origin,
+            (end, self.layer),
+            self.loop_removal,
+            self.trim,
+        )?;
+        Some((plan, active))
+    }
+
     pub(super) fn commit(self, s: &mut ProjectState) -> Result<ApplyEffects, EngineError> {
         let bad = EngineError::InvalidGeometry;
         let width = parse_length(&self.width, Unit::Millimeter)
@@ -92,23 +250,11 @@ impl Step {
         if !s.pcb.nets.iter().any(|n| n.id == net) {
             return Err(EngineError::UnknownId);
         }
-        let mut removed = Vec::new();
-        if self.loop_removal != LoopRemoval::Off && points.len() > 1 {
-            let mut old = s.clone();
-            let prior: HashSet<_> = self.prior.into_iter().collect();
-            old.pcb.tracks.retain(|t| !prior.contains(&t.id));
-            old.pcb.vias.retain(|v| !prior.contains(&v.id));
-            if let Some(plan) = crate::unroute::replacement(
-                &old,
-                net,
-                self.origin,
-                (end, layer),
-                self.loop_removal,
-                self.trim,
-            ) {
-                removed = plan.apply(s);
-            }
-        }
+        let replacement = if points.len() > 1 {
+            self.replacement(s, net, points[0], end)
+        } else {
+            None
+        };
         if points.len() > 1 {
             let id = Id::new_v4();
             s.pcb.tracks.push(Track {
@@ -161,6 +307,9 @@ impl Step {
         if self.auto_neck {
             crate::neck::apply(s, &mut ids)?
         }
+        let removed = replacement
+            .map(|(plan, active)| crate::unroute::replace_if_wide(s, Some(plan), &ids, &active))
+            .unwrap_or_default();
         let created = ids.len();
         finish_route(s, &mut ids, self.walk, self.push, self.push_vias)?;
         for (set, effort) in [

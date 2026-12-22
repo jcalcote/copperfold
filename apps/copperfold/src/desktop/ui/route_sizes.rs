@@ -28,7 +28,53 @@ fn dimensions(
     Ok((d, h))
 }
 
+// Keep incomplete numeric edits out of the route command and saved choices.
+fn size_field(
+    ui: &mut egui::Ui,
+    name: &str,
+    current: &str,
+    valid: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let id = ui.make_persistent_id(name);
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_owned());
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .desired_width(90.),
+    );
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    if !valid(&text) {
+        ui.colored_label(Color32::LIGHT_RED, "Outside routing limits");
+        return None;
+    }
+    (response.lost_focus() && text != current && !ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        .then_some(text)
+}
+
 impl DesktopApp {
+    pub(super) fn width_field(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
+        let rules = eda_engine::checks::physical::settings(
+            state,
+            self.net.unwrap_or_default(),
+            self.layer.bit(),
+        );
+        if let Some(width) = size_field(ui, "routing width", &self.width, |text| {
+            mm(text).is_ok_and(|w| {
+                w >= rules.default_track_width
+                    && rules.maximum_track_width.is_none_or(|max| w <= max)
+            })
+        }) {
+            self.user_width = width;
+            self.set_width_mode(WidthMode::User);
+        }
+    }
+
     pub(super) fn routing_via(&self, state: &ProjectState) -> Result<(i64, i64), String> {
         self.via_on(
             state,
@@ -107,12 +153,21 @@ impl DesktopApp {
                 self.net.unwrap_or_default(),
                 self.layer.bit(),
             );
+            let via_rules = eda_engine::checks::physical::settings(
+                state,
+                self.net.unwrap_or_default(),
+                if self.gesture.transition.is_some() {
+                    state.pcb.board.expand(self.gesture.mask)
+                } else {
+                    self.layer.bit()
+                },
+            );
             for [w, d, h] in favorites.clone() {
                 ui.horizontal(|ui| {
                     let valid = mm(&w).is_ok_and(|v| {
                         v >= rules.default_track_width
                             && rules.maximum_track_width.is_none_or(|max| v <= max)
-                    }) && dimensions(&d, &h, &rules).is_ok();
+                    }) && dimensions(&d, &h, &via_rules).is_ok();
                     if ui
                         .add_enabled(valid, egui::Button::new(format!("{w} · Ø{d} / {h} mm")))
                         .on_disabled_hover_text("Outside the applicable routing limits")
@@ -153,14 +208,27 @@ impl DesktopApp {
                 }
             });
         if self.via_mode == WidthMode::User {
-            egui::Grid::new("via size fields").show(ui, |ui| {
-                for (name, v) in [
-                    ("Diameter mm", &mut self.via_diameter),
-                    ("Drill mm", &mut self.via_drill),
-                ] {
-                    ui.label(name);
-                    ui.add(egui::TextEdit::singleline(v).desired_width(84.));
-                    ui.end_row();
+            let mask = if self.gesture.transition.is_some() {
+                state.pcb.board.expand(self.gesture.mask)
+            } else {
+                self.layer.bit()
+            };
+            let rules =
+                eda_engine::checks::physical::settings(state, self.net.unwrap_or_default(), mask);
+            ui.horizontal(|ui| {
+                ui.label("Diameter mm");
+                if let Some(d) = size_field(ui, "routing diameter", &self.via_diameter, |d| {
+                    dimensions(d, &self.via_drill, &rules).is_ok()
+                }) {
+                    self.via_diameter = d;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Drill mm");
+                if let Some(h) = size_field(ui, "routing drill", &self.via_drill, |h| {
+                    dimensions(&self.via_diameter, h, &rules).is_ok()
+                }) {
+                    self.via_drill = h;
                 }
             });
         }
@@ -235,7 +303,21 @@ impl DesktopApp {
                         max.map(|x| format!(" · maximum {} mm", selection::width_mm(x)))
                             .unwrap_or_default()
                     ));
+                    ui.label(format!(
+                        "Source · {}",
+                        if self.picked_width {
+                            "Picked up"
+                        } else {
+                            self.width_mode.label()
+                        }
+                    ));
                     let mut widths = vec![min];
+                    widths.extend(
+                        self.preferences
+                            .route_favorites
+                            .iter()
+                            .filter_map(|[w, _, _]| mm(w).ok()),
+                    );
                     widths.extend(rules.preferred_track_width);
                     widths.extend(max);
                     widths.extend(
@@ -280,7 +362,14 @@ impl DesktopApp {
                 Picker::Via(d, h) => {
                     ui.heading("Choose Via Size");
                     ui.label("Through via · diameter / drill (mm)");
+                    ui.label(format!("Source · {}", self.via_mode.label()));
                     let mut sizes = vec![];
+                    sizes.extend(
+                        self.preferences
+                            .route_favorites
+                            .iter()
+                            .filter_map(|[_, d, h]| Some((mm(d).ok()?, mm(h).ok()?))),
+                    );
                     for (a, b) in [
                         ("0.45", "0.2"),
                         ("0.6", "0.3"),

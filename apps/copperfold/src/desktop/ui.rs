@@ -628,7 +628,7 @@ pub struct DesktopApp {
     via_mode: route_pick::WidthMode,
     via_diameter: String,
     via_drill: String,
-    unlock_copper: Option<(Id, &'static str)>,
+    unlock_copper: Option<(Id, &'static str, ProjectRevision)>,
     size_picker: Option<route_sizes::Picker>,
     snap_to_copper: bool,
     route_line: Option<route_pick::Connection>,
@@ -713,6 +713,7 @@ pub struct DesktopApp {
     unroute_pending: Option<net_tools::Pending>,
     styles: Option<symbol_styles::Styles>,
     colors: colors::Colors,
+    edit_loops: Option<(Id, bool, ProjectRevision)>,
     highlight_net: Option<Id>,
     library: Option<Box<footprint_library::Editor>>,
     symbol_library: Option<Box<symbol_library::Editor>>,
@@ -1037,6 +1038,7 @@ impl DesktopApp {
             unroute_pending: None,
             styles: None,
             colors: Default::default(),
+            edit_loops: None,
             highlight_net: None,
             library: None,
             symbol_library: None,
@@ -4124,7 +4126,22 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     ui.checkbox(&mut self.zero_miter, "Allow 90° slide corners").on_hover_text("Let the two adjoining legs meet when a sliding segment runs out of length.");
                     if self.tool == Tool::Route {
                         ui.checkbox(&mut self.snap_to_copper, "Snap to routed copper and pads");
-                        ui.checkbox(&mut self.pickup_width,"Pickup From Existing Routes").on_hover_text("Start with the width of the track you click. The next pad start uses the selected source.");
+                        if ui.checkbox(&mut self.pickup_width,"Pickup From Existing Routes")
+                            .on_hover_text("Start with the width of the track you click. The next pad start uses the selected source.").changed(){
+                            let mut draft=self.preferences.clone();
+                            draft.routing.pickup=self.pickup_width;
+                            self.save_routing(draft);
+                        }
+                        let mut draft = self.preferences.clone();
+                        if ui
+                            .checkbox(
+                                &mut draft.routing.terminate,
+                                "Automatically Terminate Routing",
+                            )
+                            .changed()
+                        {
+                            self.save_routing(draft);
+                        }
                         let mut mode = self.width_mode;
                         egui::ComboBox::from_label("Width source (3)")
                             .selected_text(if self.picked_width {
@@ -4142,11 +4159,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                         ui.label("Track width mm");
 
-                        if ui.text_edit_singleline(&mut self.width).changed() {
-                            self.picked_width = false;
-                            self.width_mode = route_pick::WidthMode::User;
-                            self.user_width.clone_from(&self.width);
-                        }
+                        self.width_field(ui, &state);
                         self.routing_properties(ui, &state);
                         self.loop_properties(ui);
                     }
@@ -6056,6 +6069,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     PcbPick {
                         active: self.layer,
                         filter: self.pcb_ui.filter,
+                        protect_locked: self.preferences.routing.protect_locked,
                         selected: self.selection.single(),
                     },
                 )
@@ -6260,6 +6274,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.layer,
                 )
                 .into_iter()
+                .filter(|(t, _, _)| !(self.preferences.routing.protect_locked && t.locked))
                 .map(|(t, index, _)| eda_engine::unwind::Pick {
                     object_id: t.id,
                     segment_index: index,
@@ -6408,6 +6423,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         PcbPick {
                             active: self.layer,
                             filter: self.pcb_ui.filter,
+                            protect_locked: self.preferences.routing.protect_locked,
                             selected: self.selection.single(),
                         },
                     )
@@ -6678,7 +6694,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         } else {
                             self.place_run(
                                 &live,
-                                copper_target.is_some() && self.gesture.transition.is_none(),
+                                self.preferences.routing.terminate
+                                    && copper_target.is_some()
+                                    && self.gesture.transition.is_none(),
                             );
                         }
                     }
@@ -7131,6 +7149,7 @@ impl DesktopApp {
             || self.footprint_batch.is_some()
             || self.package_wizard.is_some()
             || self.route_edit.is_some()
+            || self.edit_loops.is_some()
             || self.unlock_copper.is_some()
             || self.unroute_pending.is_some()
             || self.net_name_query.is_some()
@@ -8069,6 +8088,7 @@ impl eframe::App for DesktopApp {
         self.route_edit_dialog(ui.ctx());
         self.via_types_dialog(ui.ctx());
         self.size_dialog(ui.ctx());
+        self.edit_loop_dialog(ui.ctx());
         self.unlock_dialog(ui.ctx());
         self.drill_group_dialog(ui.ctx());
         self.graphic_dialog(ui.ctx());
@@ -8549,6 +8569,7 @@ fn schematic_component_at(
 
 #[derive(Clone, Copy)]
 struct PcbPick {
+    protect_locked: bool,
     active: Layer,
     filter: SelectionFilter,
     selected: Option<Id>,
@@ -8571,13 +8592,18 @@ fn route_handle_at(
         });
     for via in &state.pcb.vias {
         let gap = view.screen(via.position).distance_sq(pos);
-        if pick.filter.vias && state.pcb.board.expand(via.layer_mask) & mask != 0 && gap < best {
+        if pick.filter.vias
+            && !(pick.protect_locked && via.locked)
+            && state.pcb.board.expand(via.layer_mask) & mask != 0
+            && gap < best
+        {
             best = gap;
             handle = Some(RouteHandle::Via(via.id, via.position));
         }
     }
     for track in state.pcb.tracks.iter().filter(|t| {
         pick.filter.tracks
+            && !(pick.protect_locked && t.locked)
             && (Some(t.id) == pick.selected || t.layer == pick.active)
             && ((t.layer == pick.active && t.layer.bit() > 2)
                 || (top && t.layer == Layer::TopCopper)
@@ -8605,7 +8631,8 @@ fn route_handle_at(
     if !pick.filter.tracks {
         return None;
     }
-    let hits = track_hits(state, view, pos, top, bottom, pick.active);
+    let mut hits = track_hits(state, view, pos, top, bottom, pick.active);
+    hits.retain(|(t, _, _)| !(pick.protect_locked && t.locked));
     hits.iter()
         .find(|(track, _, _)| Some(track.id) == pick.selected)
         .or_else(|| hits.first().filter(|_| !at_component))

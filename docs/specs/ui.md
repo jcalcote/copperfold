@@ -497,3 +497,7 @@ Public references checked 2026-12-10. Altium documents Tab, the canvas pause con
 ## Project source control
 
 Use Project → History & Version Control or right-click a project or source document in Projects. The [project version control specification](version-control.md) records the Altium documentation checked on 2026-12-14, project-wide action scope, Git setup, status feedback, comparison, recovery and release behavior. Local History remains available for individual document recovery.
+
+### PCB routing preferences and recovery
+
+[Public references and acceptance checks, 2026-12-22](retro-v03-routing.md). Under Preferences → PCB Editor, General controls Protect Locked Objects for tracks and vias. Interactive Routing controls Pickup From Existing Routes and Automatically Terminate Routing. The [routing specification](pcb-routing.md) covers size sources, connection pickup, preserving loops and recovering earlier clicks. Double-click a PCB → Nets row to edit loop protection.

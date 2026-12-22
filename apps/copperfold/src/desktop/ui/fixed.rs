@@ -604,6 +604,7 @@ impl DesktopApp {
                             PcbPick {
                                 active: self.layer,
                                 filter: self.pcb_ui.filter,
+                                protect_locked: self.preferences.routing.protect_locked,
                                 selected: self.selection.single(),
                             },
                         )

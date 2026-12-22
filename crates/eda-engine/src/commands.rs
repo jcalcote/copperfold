@@ -6178,16 +6178,14 @@ fn apply_with_binding(
             if width <= 0 || points.len() < 2 || points.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err(EngineError::InvalidGeometry);
             }
-            let removed = crate::unroute::replacement(
+            let plan = crate::unroute::replacement(
                 state,
                 net_id,
                 (points[0], layer),
                 (*points.last().unwrap(), layer),
                 loop_removal,
                 remove_antennas,
-            )
-            .map(|plan| plan.apply(state))
-            .unwrap_or_default();
+            );
             let id = Id::new_v4();
             state.pcb.tracks.push(Track {
                 locked: false,
@@ -6201,6 +6199,7 @@ fn apply_with_binding(
             if auto_neck {
                 crate::neck::apply(state, &mut changed)?;
             }
+            let removed = crate::unroute::replace_if_wide(state, plan, &changed, &[]);
             let created = changed.len();
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             if let Some(radius) = radius_um {
@@ -6273,7 +6272,7 @@ fn apply_with_binding(
             }
             let first = &parsed[0];
             let last = parsed.last().unwrap();
-            let removed = crate::unroute::replacement(
+            let plan = crate::unroute::replacement(
                 state,
                 net_id,
                 (first.1[0], first.0),
@@ -6288,9 +6287,7 @@ fn apply_with_binding(
                             .windows(2)
                             .any(|pair| pair[0].0 != pair[1].0 && pair[1].1[0] == v.position)
                 })
-            })
-            .map(|plan| plan.apply(state))
-            .unwrap_or_default();
+            });
             let mut changed = Vec::new();
             for (index, (layer, vertices, leg_width)) in parsed.iter().enumerate() {
                 let id = Id::new_v4();
@@ -6349,6 +6346,7 @@ fn apply_with_binding(
             if auto_neck {
                 crate::neck::apply(state, &mut changed)?;
             }
+            let removed = crate::unroute::replace_if_wide(state, plan, &changed, &[]);
             let created = changed.len();
             finish_route(state, &mut changed, walkaround, push_obstacles, push_vias)?;
             if let Some(radius) = radius_um {

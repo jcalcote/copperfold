@@ -516,7 +516,10 @@ impl Preferences {
     fn restore_page(&mut self, page: PreferencePage) {
         let defaults = Self::default();
         match page {
-            PreferencePage::Scene => self.scene_steps = defaults.scene_steps,
+            PreferencePage::Scene => {
+                self.scene_steps = defaults.scene_steps;
+                self.routing.protect_locked = false;
+            }
             PreferencePage::Navigation => {
                 self.navigation_dim = defaults.navigation_dim;
                 self.cross_select = false;
@@ -560,7 +563,11 @@ impl Preferences {
                 self.iec_symbols = defaults.iec_symbols;
                 self.hide_sheet_colors = false;
             }
-            PreferencePage::Routing => self.pin_swapping = true,
+            PreferencePage::Routing => {
+                self.pin_swapping = true;
+                self.routing.pickup = false;
+                self.routing.terminate = true;
+            }
             PreferencePage::Wiring => {
                 self.wiring = defaults.wiring;
                 self.components_cut_wires = defaults.components_cut_wires;
@@ -718,6 +725,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                 );
                             } else if dialog.page == PreferencePage::Scene {
                                 ui.heading("PCB Editor · General");
+                                ui.checkbox(&mut draft.routing.protect_locked,"Protect Locked Objects").on_hover_text("Ignore locked tracks and vias during graphical selection. Use All Locked to inspect or unlock them.");
                                 for (value,label) in draft.scene_steps.iter_mut().zip(["3D Scene Rotation (°)", "3D Scene Panning (mil)"]) {
                                     ui.label(label);
                                     ui.text_edit_singleline(value);
@@ -727,6 +735,8 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                                 }
                             } else if dialog.page == PreferencePage::Routing {
                                 ui.heading("Interactive Routing");
+                                ui.checkbox(&mut draft.routing.pickup,"Pickup From Existing Routes");
+                                ui.checkbox(&mut draft.routing.terminate,"Automatically Terminate Routing");
                                 ui.checkbox(&mut draft.pin_swapping,"Pin Swapping");
                             } else if dialog.page == PreferencePage::Wiring {
                                 ui.heading("Schematic wiring");
@@ -793,6 +803,7 @@ ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History
                 return;
             }
             dialog.error = None;
+            self.pickup_width = draft.routing.pickup;
             self.preferences = draft.clone();
             if let Err(e) = dialog.desktop.apply(&mut self.free.docks) {
                 dialog.error = Some(format!("{e:#}"));

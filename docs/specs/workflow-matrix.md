@@ -2310,3 +2310,11 @@ SCH-004, W03-04 · [Design and public reference](retro-v02-buses.md) · [Evidenc
 **Design result.** Synchronized Receiver to parent, generated four scalar nets by ECO, routed all four, revised the trunk and reopened with the correct named pin pairs, clean ERC and DRC and empty ECO. Checked bad ranges and wrong object types, entry and branch editing, KiCad width and RGB with reported substitutions, and stdio split behavior.
 
 **Interaction.** Linux X11 on Bus Demo and Receiver copies. Main menu, context, wiring long press, Tab, Shift+Space, Enter, Insert and Delete, endpoint and entry pickup, Ctrl+Space, X/Y, Break Wire, Undo and Redo. Applied and cleared bus colors, F5 and Alt+click across sheets. Full blank-sheet hand drawing and all alternate preference combinations unverified. See DC-186, DC-202 and DC-203.
+
+## 2026-12-22 · V03 interactive routing
+
+LAY-004, W08-08–12 · [Design and public sources](retro-v03-routing.md) · [Evidence](../verification/retro-v03-routing.md).
+
+**Design result.** Power IO copies. Preserved 0.75 mm VIN12 under narrower bypass and replaced equal-width copper. Checked widths through mixed legs, locks, push and via controls, stale revision, Undo, native reopen and DRC. Verified 0.50/0.25 Top to 0.30 Bottom with one 0.80/0.40 via. Independent CAM readback within 0.001 mm. Four-layer KiCad import retained segment, arc and blind via locks.
+
+**Interaction.** Linux X11. Ctrl+W, connection-line pickup, 9, 7, Ctrl+click, Shift+Space four times for Any Angle, Shift+W/V, keypad *, Shift+D, Backspace, Esc, PCB → Nets double-click, Preferences and lock drag cancellation, unlock, retry. See W08 for earlier menu, alternate target and via push checks. Full alternate combinations unverified this pass. DC-204 and DC-205 track adjacent work.

@@ -8,7 +8,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | --- | --- | --- |
 | V01 | 26cde0b, 41cc695, 05487e5, b338c95, 9ec1324, 5176e61. Connected lead refit, labels, parallel drags, bus entry protection and MCP segment target. | Accepted |
 | V02 | fe74f20, 358bbe6. Bus authoring, terminals, child mapping, edits, highlighting and KiCad. DC-061, DC-186. | Accepted |
-| V03 | 2f870bd, 99f41fd, 727400f, dbb9eb6, 75164b7. Interactive route start, per-leg settings, through-via shove, locks and loop replacement. | Queued |
+| V03 | 2f870bd, 99f41fd, 727400f, dbb9eb6, 75164b7. Interactive route start, per-leg settings, through-via shove, locks and loop replacement. | Accepted |
 | V04 | c7fd0fa, 5a2f480, 1f6845c, fe8e862. Stub repair, antenna checks, redundant copper and selective unroute. | Queued |
 | V05 | 6edf583, fb1c4cb, 2d13e6f, 201cdf5. Net fills, regions and patterned pours. DC-125. | Queued |
 | V06 | 8b9d592, ecaba43, 43a9c3e, e4d81ae. Free pads, vias, lines, arcs, keepouts and route pickup. DC-079. | Queued |
@@ -33,3 +33,7 @@ Baseline e740124. [Design](../specs/retro-v01-leads.md) 54414013 · [Review](../
 ## V02 · Indexed bus authoring and revision
 
 Baseline a506c0a. [Contract](../specs/retro-v02-buses.md) 4b8d29a5 · [Evidence](../verification/retro-v02-buses.md). Design approved. Returned 9be08695 for grouped corrections. Independent retest approved 4e1adfd9, v02A passed. Next V03.
+
+## V03 · Start and revise routed copper
+
+Baseline 88f457d. [Contract](../specs/retro-v03-routing.md) 9fb674f6 · [Evidence](../verification/retro-v03-routing.md). Wider path protection missing on baseline. Independent design approved. Returned c2332492 for grouped R4 corrections. Independent retest approved 41e06d7e. v03A passed. DC-204–206 remain open. Next V04.

@@ -653,7 +653,7 @@ impl DesktopApp {
                 .into_iter()
                 .map(|c| (c.id, format!("Component · {}", c.designator))),
         );
-        hits.retain(|r| self.allows(r.0));
+        hits.retain(|r| self.allows(r.0) && !self.protected_route(state, r.0));
         hits
     }
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {

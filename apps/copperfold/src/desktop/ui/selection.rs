@@ -603,7 +603,20 @@ impl DesktopApp {
             Color32::from_rgb(190, 78, 0)
         };
         let active = self.documents.filters.get(&self.tab);
-        let allowed = |id: &Id| active.is_none_or(|f| f.allows(*id));
+        let protected: HashSet<_> =
+            if self.tab == Tab::Pcb && self.preferences.routing.protect_locked {
+                state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .filter(|t| t.locked)
+                    .map(|t| t.id)
+                    .chain(state.pcb.vias.iter().filter(|v| v.locked).map(|v| v.id))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+        let allowed = |id: &Id| !protected.contains(id) && active.is_none_or(|f| f.allows(*id));
         geom.handles(painter, &self.selection.ids, color);
         if started && let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
             let target = Rect::from_center_size(origin, Vec2::splat(7.));

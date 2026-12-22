@@ -12,6 +12,11 @@ fn items(state: &ProjectState) -> impl Iterator<Item = (Id, &'static str, bool)>
 }
 
 impl DesktopApp {
+    pub(super) fn protected_route(&self, state: &ProjectState, id: Id) -> bool {
+        self.preferences.routing.protect_locked
+            && items(state).any(|(object, _, locked)| object == id && locked)
+    }
+
     pub(super) fn select_locked(&mut self) {
         let Some(s) = &self.state else { return };
         let mut ids: Vec<_> = items(s).filter(|t| t.2).map(|t| t.0).collect();
@@ -75,7 +80,7 @@ impl DesktopApp {
 
     pub(super) fn confirm_locked_drag(&mut self, state: &ProjectState, id: Id) -> bool {
         if let Some((_, kind, true)) = items(state).find(|t| t.0 == id) {
-            self.unlock_copper = Some((id, kind));
+            self.unlock_copper = self.revision.map(|revision| (id, kind, revision));
             true
         } else {
             false
@@ -83,9 +88,14 @@ impl DesktopApp {
     }
 
     pub(super) fn unlock_dialog(&mut self, ctx: &egui::Context) {
-        let Some((id, kind)) = self.unlock_copper else {
+        let Some((id, kind, revision)) = self.unlock_copper else {
             return;
         };
+        if self.revision != Some(revision) || self.tab != Tab::Pcb {
+            self.unlock_copper = None;
+            self.status = "Board changed · inspect the lock again".into();
+            return;
+        }
         let mut unlock = false;
         let mut cancel = false;
         let modal = surface::dialog(ctx, "unlock copper").show(ctx, |ui| {
@@ -106,6 +116,59 @@ impl DesktopApp {
             {
                 self.status = format!("{kind} unlocked · drag to move");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_preselected_tracks_and_vias_do_not_offer_drag_handles() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let mut state = eda_format::project_io::load_project(&fixture).unwrap();
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
+            camera: Camera {
+                center: Vec2::ZERO,
+                scale: 100.,
+                vertical: -1.,
+            },
+        };
+        let via = &mut state.pcb.vias[0];
+        via.locked = true;
+        let via_pick = (via.id, via.position);
+        let t = &mut state.pcb.tracks[0];
+        t.locked = true;
+        let [a, b] = [t.vertices[0], t.vertices[1]];
+        let track_pick = (t.id, Point::new((a.x + b.x) / 2, (a.y + b.y) / 2));
+        let active = t.layer;
+        for (id, at) in [via_pick, track_pick] {
+            let pick = |protect_locked| {
+                route_handle_at(
+                    &state,
+                    &view,
+                    view.screen(at),
+                    true,
+                    true,
+                    PcbPick {
+                        protect_locked,
+                        active,
+                        selected: Some(id),
+                        filter: SelectionFilter {
+                            components: false,
+                            tracks: id == track_pick.0,
+                            vias: id == via_pick.0,
+                            ..Default::default()
+                        },
+                    },
+                )
+                .map(RouteHandle::id)
+            };
+            assert_eq!(pick(false), Some(id));
+            assert_ne!(pick(true), Some(id));
         }
     }
 }

@@ -13,6 +13,43 @@ fn preserve_control(ui: &mut egui::Ui, net: &eda_model::Net) -> Option<Command> 
 }
 
 impl DesktopApp {
+    pub(super) fn edit_loop_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, mut enabled, revision)) = self.edit_loops.take() else {
+            return;
+        };
+        if self.revision != Some(revision) || self.tab != Tab::Pcb {
+            self.status = "Board changed · inspect net settings again".into();
+            return;
+        }
+        let Some(net) = self
+            .state
+            .as_ref()
+            .and_then(|s| s.pcb.nets.iter().find(|n| n.id == id))
+        else {
+            return;
+        };
+        let mut apply = false;
+        let mut cancel = false;
+        let modal = surface::dialog(ctx, "edit net loops").show(ctx, |ui| {
+            ui.heading(format!("Edit Net · {}", net.name));
+            ui.checkbox(&mut enabled, "Preserve Loops");
+            ui.horizontal(|ui| {
+                apply = ui.button("OK").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if apply {
+            if net.preserve_loops != enabled {
+                self.execute(Command::SetPreserveLoops {
+                    net_id: id,
+                    enabled,
+                });
+            }
+        } else if !cancel && !modal.should_close() {
+            self.edit_loops = Some((id, enabled, revision));
+        }
+    }
+
     pub(super) fn board_nets_panel(&mut self, ui: &mut egui::Ui) {
         self.timing_button(ui);
         self.signal_button(ui, signal_tools::Page::Pairs, "Differential Pairs Editor…");
@@ -62,6 +99,11 @@ impl DesktopApp {
             let row = ui.selectable_label(self.highlight_net == Some(net.id), &net.name);
             if row.clicked() {
                 self.highlight_net = Some(net.id);
+            }
+            if row.double_clicked() {
+                self.edit_loops = self
+                    .revision
+                    .map(|revision| (net.id, net.preserve_loops, revision));
             }
             let mut change = None;
             row.context_menu(|ui| {
