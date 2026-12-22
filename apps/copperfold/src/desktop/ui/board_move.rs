@@ -17,6 +17,14 @@ pub(super) struct Pickup {
 }
 impl DesktopApp {
     pub(super) fn move_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Move").clicked() {
+            self.reset_editor_interaction();
+            self.primitive.detached = true;
+            self.status =
+                "Move · pick free pad or drawing, then click destination · leaves routes in place"
+                    .into();
+            ui.close();
+        }
         for (label, drag) in [("Move Component", false), ("Drag Component", true)] {
             if ui.button(label).clicked() {
                 self.reset_editor_interaction();

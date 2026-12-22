@@ -210,12 +210,23 @@ impl DesktopApp {
     fn pick_start_width(&mut self, target: RouteTarget) {
         self.set_width_mode(self.width_mode);
         if self.pickup_width
-            && let Some(track) = self
-                .state
-                .as_ref()
-                .and_then(|s| s.pcb.tracks.iter().find(|t| t.id == target.object))
+            && let Some(width) = self.state.as_ref().and_then(|s| {
+                s.pcb
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == target.object)
+                    .map(|t| t.width)
+                    .or_else(|| {
+                        s.pcb
+                            .board
+                            .primitives
+                            .iter()
+                            .find(|o| o.id == target.object && o.stroke())
+                            .map(|o| o.width)
+                    })
+            })
         {
-            self.width = selection::width_mm(track.width);
+            self.width = selection::width_mm(width);
             self.picked_width = true;
             self.status = format!(
                 "Picked up {} mm from track · 3 changes width source",
@@ -458,7 +469,34 @@ impl DesktopApp {
     }
 }
 
+// A direct stroke has no routed vertex to split. Project to its physical
+// centerline and round once, even when only the endpoints are lattice points.
+fn stroke_snap(view: &View, pointer: Pos2, edge: &[Point]) -> Option<(f32, Point)> {
+    let a = edge[0];
+    let b = edge[1];
+    let p = view.native(pointer, 0.);
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let t = (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / (dx * dx + dy * dy).max(1.))
+        .clamp(0., 1.);
+    let at = Point::new(a.x + (dx * t).round() as i64, a.y + (dy * t).round() as i64);
+    let gap = view.screen(at).distance_sq(pointer);
+    (gap <= 25.).then_some((gap, at))
+}
 impl DesktopApp {
+    pub(super) fn route_overlap(
+        &self,
+        state: &ProjectState,
+        view: &View,
+        pointer: Pos2,
+        target: RouteTarget,
+    ) -> bool {
+        if self.tool != Tool::Route || !self.path.is_empty() || target.kind == "Connection" {
+            return false;
+        }
+        let mut nets = fixed::pick_nets(state, target.layer, view.native(pointer, 0.).into());
+        nets.insert(target.net);
+        nets.len() > 1
+    }
     pub(super) fn route_target(
         &self,
         state: &ProjectState,
@@ -543,73 +581,67 @@ impl DesktopApp {
         if nearest.is_some() {
             return nearest.map(|(target, _, _)| target);
         }
-        state
-            .pcb
-            .tracks
-            .iter()
-            .filter(|t| (self.tool != Tool::Route || self.snap_tracks) && eligible_net(t.net_id))
-            .filter(|t| {
-                layers.contains(&t.layer) && !(self.preferences.routing.protect_locked && t.locked)
-            })
-            .flat_map(|t| {
-                t.vertices.windows(2).filter_map(move |edge| {
-                    segment_snap(view, pointer, self.grid, edge).map(|(gap, position)| {
-                        (
-                            RouteTarget {
-                                object: t.id,
-                                net: t.net_id,
-                                position,
-                                layer: t.layer,
-                                kind: "Track",
-                                connection: None,
-                            },
-                            gap,
-                        )
+
+        let mut hits = Vec::new();
+        if self.tool != Tool::Route || self.snap_tracks {
+            let mut stroke = |id, net, layer, locked, kind, path: &[Point]| {
+                if !eligible_net(net)
+                    || !layers.contains(&layer)
+                    || self.preferences.routing.protect_locked && locked
+                {
+                    return;
+                }
+                if let Some((gap, position)) = path
+                    .windows(2)
+                    .filter_map(|w| {
+                        if kind == "Track" {
+                            segment_snap(view, pointer, self.grid, w)
+                        } else {
+                            stroke_snap(view, pointer, w)
+                        }
                     })
-                })
-            })
-            .min_by(|(a, x), (b, y)| {
-                (Some(a.net) != self.net && !starting)
-                    .cmp(&(Some(b.net) != self.net && !starting))
-                    .then_with(|| x.total_cmp(y))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                {
+                    hits.push((
+                        gap,
+                        RouteTarget {
+                            object: id,
+                            net,
+                            layer,
+                            position,
+                            kind,
+                            connection: None,
+                        },
+                    ));
+                }
+            };
+            for t in &state.pcb.tracks {
+                stroke(t.id, t.net_id, t.layer, t.locked, "Track", &t.vertices)
+            }
+            for o in state.pcb.board.primitives.iter().filter(|o| o.stroke()) {
+                if let Some(net) = o.net_id
+                    && let Some(&layer) = layers.iter().find(|l| o.layers() == l.bit())
+                {
+                    stroke(
+                        o.id,
+                        net,
+                        layer,
+                        o.locked,
+                        if o.arc() { "Arc" } else { "Line" },
+                        &o.path(),
+                    )
+                }
+            }
+        }
+        hits.into_iter()
+            .min_by(|(x, a), (y, b)| {
+                x.total_cmp(y)
                     .then((a.layer != self.layer).cmp(&(b.layer != self.layer)))
             })
-            .map(|(target, _)| target)
+            .map(|(_, target)| target)
             .or_else(|| {
                 if self.tool != Tool::Route {
                     return None;
-                }
-                let bit = self.layer.bit();
-                if self.pick_layer(self.layer)
-                    && let Some((_, target)) = state
-                        .pcb
-                        .board
-                        .primitives
-                        .iter()
-                        .filter(|o| o.stroke() && o.layers() == bit)
-                        .filter_map(|o| {
-                            let net = o.net_id.filter(|n| eligible_net(*n))?;
-                            o.path()
-                                .windows(2)
-                                .filter_map(|w| segment_snap(view, pointer, self.grid, w))
-                                .min_by(|a, b| a.0.total_cmp(&b.0))
-                                .map(|(gap, position)| {
-                                    (
-                                        gap,
-                                        RouteTarget {
-                                            object: o.id,
-                                            net,
-                                            position,
-                                            layer: self.layer,
-                                            kind: "Fixed copper",
-                                            connection: None,
-                                        },
-                                    )
-                                })
-                        })
-                        .min_by(|a, b| a.0.total_cmp(&b.0))
-                {
-                    return Some(target);
                 }
                 let position = view.native(pointer, self.grid);
                 state.pcb.board.fixed_copper.iter().rev().find_map(|f| {
@@ -816,6 +848,66 @@ mod tests {
             let hit = app.route_target(&s, &view, view.screen(point)).unwrap();
             assert_eq!((hit.object, hit.net), (id, net));
         }
+        let hit = app.route_target(&s, &view, view.screen(at(12))).unwrap();
+        app.pickup_width = true;
+        app.start_route_at(hit);
+        assert_eq!(app.width, selection::width_mm(stroke.width));
+        app.clear_draft();
+        app.snap_tracks = false;
+        app.view_connections = false;
+        assert!(app.route_target(&s, &view, view.screen(at(12))).is_none());
+        app.snap_tracks = true;
+        let arc = Primitive {
+            id: Id::new_v4(),
+            kind: Kind::Arc,
+            points: vec![at(20), at(22), at(22), at(18)],
+            ..stroke.clone()
+        };
+        let mid = Point::new(at(20).x, at(20).y + 2 * 393701);
+        s.pcb.board.primitives.push(arc.clone());
+        assert_eq!(
+            app.route_target(&s, &view, view.screen(mid))
+                .unwrap()
+                .object,
+            arc.id
+        );
+        assert!(app.route_target(&s, &view, view.screen(at(20))).is_none());
+        let origin = at(26);
+        let end = Point::new(origin.x + 2000000, origin.y + 1000001);
+        let mid = Point::new(origin.x + 1000000, origin.y + 500000);
+        let oblique = Primitive {
+            id: Id::new_v4(),
+            points: vec![origin, end],
+            ..stroke.clone()
+        };
+        s.pcb.board.primitives.push(oblique.clone());
+        let zoom = View {
+            rect: view.rect,
+            camera: Camera {
+                center: Vec2::new(mid.x as f32, mid.y as f32) / NATIVE_PER_MM,
+                scale: 8000.,
+                vertical: -1.,
+            },
+        };
+        let pointer = zoom.screen(mid);
+        let hit = app.route_target(&s, &zoom, pointer).unwrap();
+        assert_eq!(hit.object, oblique.id);
+        assert!(hit.position.x.abs_diff(mid.x) <= 2 && hit.position.y.abs_diff(mid.y) <= 2);
+        let foreign = s.pcb.nets.iter().find(|n| n.id != net).unwrap().id;
+        let region = eda_model::pcb::FixedCopper {
+            id: Id::new_v4(),
+            net_id: Some(foreign),
+            layer: app.layer,
+            kind: eda_model::pcb::CopperKind::Region,
+            locked: false,
+            vertices: eda_model::pcb::FixedCopper::rectangle(
+                Point::new(mid.x - 100000, mid.y - 100000),
+                Point::new(mid.x + 100000, mid.y + 100000),
+            ),
+        };
+        assert!(!app.route_overlap(&s, &zoom, pointer, hit));
+        s.pcb.board.fixed_copper.push(region);
+        assert!(app.route_overlap(&s, &zoom, pointer, hit));
         assert_eq!(
             completion_target(&s, net, at(10), app.layer, app.layer, at(7)),
             Some(at(7))

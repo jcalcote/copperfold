@@ -48,10 +48,7 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
                     .via_type(v.layer_mask)
                     .is_some_and(|t| !t.lands_um.is_empty())
         })
-        || board
-            .primitives
-            .iter()
-            .any(|p| p.kind == eda_model::primitive::Kind::Pad)
+        || board.primitives.iter().any(|p| p.land())
     {
         return Err(ExportError::Netlist(
             "IPC requires two foils, uniform through vias, round bores and component pads".into(),

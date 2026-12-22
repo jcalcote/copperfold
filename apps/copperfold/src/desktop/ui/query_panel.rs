@@ -557,7 +557,8 @@ impl DesktopApp {
             SetBoardGraphic {
                 previous: Some(g), ..
             } => self.allows(g.id),
-            EditPrimitive {
+            DragFreePad { id, .. }
+            | EditPrimitive {
                 object_id: Some(id),
                 ..
             } => {

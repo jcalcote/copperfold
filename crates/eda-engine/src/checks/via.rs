@@ -82,6 +82,26 @@ pub fn validate(rules: &RuleSettings, diameter: i64, drill: i64) -> Result<(), E
 }
 
 pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut Vec<Finding>) {
+    for item in state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.kind == eda_model::primitive::Kind::Via)
+    {
+        if let Some((actual, required, why)) = violation(rules, item.width, item.drill) {
+            let mut hit = measured_finding(
+                "DRC_ROUTING_VIA_STYLE",
+                state.pcb.id,
+                vec![item.id],
+                actual as f64,
+                required,
+                why,
+            );
+            hit.position = Some(item.points[0]);
+            findings.push(hit)
+        }
+    }
     for via in &state.pcb.vias {
         let effective = super::physical::resolve_process(
             state,

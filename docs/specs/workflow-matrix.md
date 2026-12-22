@@ -242,6 +242,9 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved and reopened a GND via, surface pad and plated pad with unchanged PCB data. Gerbonara counted 21 plated holes, up from 19. DRC reported the isolated GND via. Engine tests connect two pours with a free via, check mask/paste, reject a collapsed annulus and confirm empty ECO. MCP placed and removed a pad.
 - **Interaction.** Place → Via, click, right-click, P then P, repeated placement with Tab and Properties → Multi-Layer, Escape, pad drag and Save All exercised. Active Bar, context entry, Enter and other platforms unverified. Free vias require a net.
 
+- **V06 result.** Through via retained copper and drill through No Net → GND → No Net, including tenting, native ID and Undo.
+- **V06 interaction.** P V adopted VIN12 on its trace and remained unassigned on empty board. Active Bar pad, Tab, GND, Resume, Esc. [Linux X11 and reference review, 2026-12-22](../verification/retro-v06-primitives.md).
+
 ### W08-19
 
 **Direct line and center arc** · Linux X11, routed Power IO copy, 2026-12-16. [Altium tracks and arcs](https://www.altium.com/documentation/altium-designer/pcb/tracks-arcs) and [scope](pcb-primitives.md).
@@ -249,12 +252,18 @@ The supported junction and via drags reshape nearby connected track segments. A 
 - **Design result.** Saved an unassigned top line and a 270° arc crossing existing copper. DRC reported clearance conflicts. Gerbonara parsed 180 top copper objects. Tests check net contact, sweep reversal, bottom overlay separation and native round trip.
 - **Interaction.** Used Place → Line, two clicks and right-click, then Place → Arc (Center), four clicks, Esc and Save All. The cursor preview completed the chosen sweep. Context, alternate keys, handles and other platforms unverified.
 
+- **V06 result.** Independent film points distinguish quarter, reverse and full circle from overlay. Rounded chain undone in one step.
+- **V06 interaction.** Place → Arc (Edge · 90°), Full Circle, center, sweep and radius handles. Place → Line, Shift+Space, 1, Escape, Undo and Redo. [Linux X11 and reference review, 2026-12-22](../verification/retro-v06-primitives.md).
+
 ### W08-20
 
 **Selective keepouts** · Linux X11 on routed Power IO copy, 2026-12-16. [Altium keepouts](https://www.altium.com/documentation/altium-designer/pcb/object-specific-keepouts) and [scope](pcb-primitives.md).
 
 - **Design result.** Placed an all-layer via-only fill around the added via. One board keepout finding, unchanged top Gerber. Engine tests check tracks remain allowed, top vs bottom enforcement, route warning, pour exclusion and native reopen.
 - **Interaction.** Place → Keepout → Fill, Tab, toggled restrictions, Resume, two clicks, Escape and Save All. Magenta area remained visible. Alternate entries, other shapes and platforms unverified in the GUI.
+
+- **V06 result.** Via-only restriction catches 0.10 and 0.19 mm gaps under 0.20 mm clearance and permits 0.21. The keepout alone changed no films.
+- **V06 interaction.** Place → Keepout → Fill, Tab, Vias only, Resume, rotation handle and corner resize. Esc completed Solid Region. [Linux X11 and reference review, 2026-12-22](../verification/retro-v06-primitives.md).
 
 ### W08-21
 
@@ -276,6 +285,9 @@ The supported junction and via drags reshape nearby connected track segments. A 
 
 - **Design result.** The desktop placed a free pad and assigned GND in Properties. MCP added a second pad. Routing added one top track, 35 to 36. Saved and reopened PCB data matched. Gerbonara measured the new path from (40, 4) to (34, 4) mm. The accumulated copy retained deliberate keepout, unconnected and clearance violations. This is a geometry check, not a production board. Separate MCP readback tested lock/unlock on all placed board primitive kinds and creation/removal of a via and keepout track, arc and region.
 - **Interaction.** Used Active Bar Pad, Esc, click, Properties net dropdown and Apply. Active Bar Interactive Routing picked up the first free pad at its center and completed at the other on click. Save All and reopen preserved it. Desktop test pickup_matches_free_pad_and_fixed_stroke_geometry covers a free terminal and direct stroke. Other platforms, alternate routing entries and arc pickup by hand unverified.
+
+- **V06 result.** GND track 36 retained both terminal contacts through drag and Undo. Independent film confirmed continuous copper between pad centers and unchanged 19 plated hits.
+- **V06 interaction.** Picked up and completed via Active Bar. Drag retained connection. Edit → Move → Move left copper and triggered the antenna check. [Linux X11 and reference review, 2026-12-22](../verification/retro-v06-primitives.md).
 
 ### W08-24
 

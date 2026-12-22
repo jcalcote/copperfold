@@ -27,7 +27,7 @@ pub(super) fn translate(v: &mut [Point], a: Point, b: Point) {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Dimensions {
+pub(in super::super) struct Dimensions {
     pub center: Point,
     pub width: i64,
     pub height: i64,
@@ -63,7 +63,7 @@ impl Dimensions {
 
 // Project the cursor diagonal onto one side. The other displacement is
 // its perpendicular complement, leaving the far corner exactly in place.
-fn resize(v: &mut [Point], i: usize, at: Point) {
+pub(in super::super) fn resize(v: &mut [Point], i: usize, at: Point) {
     let far = v[(i + 2) % 4];
     let (x, y) = vector(far, v[(i + 1) % 4]);
     let (u, w) = vector(far, at);
@@ -76,7 +76,7 @@ fn resize(v: &mut [Point], i: usize, at: Point) {
 
 // The stored short sides can have slightly different slopes after rounding.
 // Derive both new corners from one common normal to the retained edge.
-fn slide_fill(v: &mut [Point], i: usize, at: Point) {
+pub(in super::super) fn slide_fill(v: &mut [Point], i: usize, at: Point) {
     let a = v[(i + 3) % 4];
     let b = v[(i + 2) % 4];
     let (x, y) = vector(a, b);
@@ -89,7 +89,7 @@ fn slide_fill(v: &mut [Point], i: usize, at: Point) {
 
 // Intersect the parallel through the pointer with each neighboring side.
 // A straight vertex has no unique intersection, so move it by the normal.
-fn slide(v: &mut [Point], i: usize, at: Point) {
+pub(in super::super) fn slide(v: &mut [Point], i: usize, at: Point) {
     let n = v.len();
     let j = (i + 1) % n;
     let (x, y) = vector(v[i], v[j]);

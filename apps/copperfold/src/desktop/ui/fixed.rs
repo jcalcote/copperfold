@@ -2,7 +2,7 @@
 use super::*;
 use eda_model::pcb::{CopperKind, FixedCopper};
 
-mod transform;
+pub(super) mod transform;
 use transform::{Dimensions, center, translate};
 
 #[derive(Default)]
@@ -693,7 +693,7 @@ impl DesktopApp {
             }
         }
     }
-    fn hits_fixed(&self, item: &FixedCopper, v: &View, pos: Pos2) -> bool {
+    pub(super) fn hits_fixed(&self, item: &FixedCopper, v: &View, pos: Pos2) -> bool {
         self.allows(item.id)
             && self.pcb_ui.filter.fixed
             && item.layer == self.layer
@@ -770,56 +770,7 @@ impl DesktopApp {
                 && let Some(pos) = r.hover_pos()
             {
                 let at = v.native(pos, 0.).into();
-                let mut nets = HashSet::new();
-                for c in eda_engine::geometry::copper(s) {
-                    if c.layers & self.layer.bit() != 0
-                        && let Some(net) = c.net_id
-                        && eda_engine::geometry::separation(
-                            c.shape,
-                            eda_engine::geometry::Shape::Circle(at, 0.),
-                        ) == 0.
-                    {
-                        nets.insert(net);
-                    }
-                }
-                for f in &s.pcb.board.fixed_copper {
-                    if f.layer == self.layer
-                        && let Some(net) = f.net_id
-                        && eda_engine::geometry::inside_polygon(
-                            at,
-                            &f.vertices
-                                .iter()
-                                .copied()
-                                .map(Into::into)
-                                .collect::<Vec<_>>(),
-                        )
-                    {
-                        nets.insert(net);
-                    }
-                }
-                for island in eda_engine::pours::fill(s)
-                    .iter()
-                    .filter(|i| i.bit == self.layer.bit())
-                {
-                    if island
-                        .contours
-                        .iter()
-                        .filter(|ring| {
-                            eda_engine::geometry::inside_polygon(
-                                at,
-                                &ring
-                                    .iter()
-                                    .map(|&[x, y]| eda_engine::geometry::P { x, y })
-                                    .collect::<Vec<_>>(),
-                            )
-                        })
-                        .count()
-                        % 2
-                        == 1
-                    {
-                        nets.insert(island.net);
-                    }
-                }
+                let nets = pick_nets(s, self.layer, at);
                 if nets.len() == 1 {
                     let net = nets.into_iter().next();
                     if let Some(place) = &mut self.fixed.placement {
@@ -1018,4 +969,62 @@ impl DesktopApp {
         }
         false
     }
+}
+
+pub(super) fn pick_nets(
+    s: &ProjectState,
+    layer: Layer,
+    at: eda_engine::geometry::P,
+) -> HashSet<Id> {
+    let mut nets = HashSet::new();
+    for c in eda_engine::geometry::copper(s) {
+        if c.layers & layer.bit() != 0
+            && let Some(net) = c.net_id
+            && eda_engine::geometry::separation(
+                c.shape,
+                eda_engine::geometry::Shape::Circle(at, 0.),
+            ) == 0.
+        {
+            nets.insert(net);
+        }
+    }
+    for f in &s.pcb.board.fixed_copper {
+        if f.layer == layer
+            && let Some(net) = f.net_id
+            && eda_engine::geometry::inside_polygon(
+                at,
+                &f.vertices
+                    .iter()
+                    .copied()
+                    .map(Into::into)
+                    .collect::<Vec<_>>(),
+            )
+        {
+            nets.insert(net);
+        }
+    }
+    for island in eda_engine::pours::fill(s)
+        .iter()
+        .filter(|i| i.bit == layer.bit())
+    {
+        if island
+            .contours
+            .iter()
+            .filter(|ring| {
+                eda_engine::geometry::inside_polygon(
+                    at,
+                    &ring
+                        .iter()
+                        .map(|&[x, y]| eda_engine::geometry::P { x, y })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .count()
+            % 2
+            == 1
+        {
+            nets.insert(island.net);
+        }
+    }
+    nets
 }

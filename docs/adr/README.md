@@ -138,3 +138,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0133](0133-manual-terminal-marks.md) | Preserve existing placements when correcting terminal marks on manual arrays. |
 | [0134](0134-package-mark-validation.md) | Check polarity and clear directions for explicit package marks. |
 | [0135](0135-fixed-fill-geometry.md) | Preserve four physical corners and the fill constraint through rotation. |
+| [0136](0136-unassigned-through-vias.md) | Preserve physical through vias independently of net assignment. |

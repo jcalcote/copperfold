@@ -283,6 +283,13 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
     };
     let p = &s.pcb;
     let policy = &p.board.routing;
+    if p.board.primitives.iter().any(|o| o.keepout())
+        && crate::keepout::board_violations(s, &copper(s))
+            .iter()
+            .any(|(_, id, _)| ids.contains(id))
+    {
+        return Err(SlideBlocked("Board keepout clearance"));
+    }
     if !policy.planning.empty()
         && let Some(f) = super::planning::inspect(s, Some(&ids.iter().copied().collect())).first()
     {

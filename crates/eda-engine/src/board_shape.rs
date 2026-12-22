@@ -228,24 +228,25 @@ pub(crate) fn translate_board(
     }
     for item in &mut pcb.board.primitives {
         use eda_model::primitive::Kind;
-        let (path, closed, width) = if matches!(item.kind, Kind::Pad | Kind::Mask | Kind::Paste) {
-            let p = item.points[0];
-            let (w, h) = (item.width / 2, item.height / 2);
-            (
-                eda_model::pcb::FixedCopper::rectangle(
-                    Point::new(p.x - w, p.y - h),
-                    Point::new(p.x + w, p.y + h),
-                ),
-                true,
-                0,
-            )
-        } else {
-            (
-                item.path(),
-                item.cut() || item.points.len() > 2 && !item.arc(),
-                if item.cut() { 0 } else { item.width },
-            )
-        };
+        let (path, closed, width) =
+            if matches!(item.kind, Kind::Via | Kind::Pad | Kind::Mask | Kind::Paste) {
+                let p = item.points[0];
+                let (w, h) = (item.dimensions().0 / 2, item.dimensions().1 / 2);
+                (
+                    eda_model::pcb::FixedCopper::rectangle(
+                        Point::new(p.x - w, p.y - h),
+                        Point::new(p.x + w, p.y + h),
+                    ),
+                    true,
+                    0,
+                )
+            } else {
+                (
+                    item.path(),
+                    item.cut() || item.points.len() > 2 && !item.arc(),
+                    if item.cut() { 0 } else { item.width },
+                )
+            };
         if member(&path, closed, width)? {
             if item.locked && offset != Point::default() {
                 return Err(crate::copper_lock::LOCKED);

@@ -11,7 +11,7 @@ Baseline e740124. 58 commits and 297 changed paths from 13a3817 through 5176e61.
 | V03 | 2f870bd, 99f41fd, 727400f, dbb9eb6, 75164b7. Interactive route start, per-leg settings, through-via shove, locks and loop replacement. | Accepted |
 | V04 | c7fd0fa, 5a2f480, 1f6845c, fe8e862. Stub repair, antenna checks, redundant copper and selective unroute. | Accepted |
 | V05 | 6edf583, fb1c4cb, 2d13e6f, 201cdf5. Net fills, regions and patterned pours. DC-125. | Accepted |
-| V06 | 8b9d592, ecaba43, 43a9c3e, e4d81ae. Free pads, vias, lines, arcs, keepouts and route pickup. DC-079. | Queued |
+| V06 | 8b9d592, ecaba43, 43a9c3e, e4d81ae. Free pads, vias, lines, arcs, keepouts and route pickup. DC-079. | Accepted |
 | V07 | 4e539d8, e2166ed. Cutouts, slots, perimeter, text, dimensions and process apertures. | Queued |
 | V08 | 60641cc, 331f4de. Via spans and lamination with multilayer foundation. DC-010–014, DC-089. | Queued |
 | V09 | ac96f3c, 4f748e9, 8b02409, 96a8e6c. Scoped routing policy, net classes, KiCad copper and drill technology, CAM. | Queued |
@@ -45,3 +45,7 @@ Baseline 5fe6d8e. [Contract](../specs/retro-v04-cleanup.md) 082ae210 · [Evidenc
 ## V05 · Fixed and patterned copper
 
 Baseline fdac0f5. [Contract](../specs/retro-v05-fixed-pattern.md) a2329e5e · [Evidence](../verification/retro-v05-fixed-pattern.md). Independent design approved after F1–4 amendments. Returned b9b1e8b2 for F2–4 fixes. Independent retest approved ba019aa6. v05A passed. Next V06.
+
+## V06 · Free terminals, strokes and keepouts
+
+Baseline 5662c05. [Contract](../specs/retro-v06-primitives.md) 354b1471 · [Evidence](../verification/retro-v06-primitives.md). Independent design approved after P1–4 amendments. Returned 8420b85b for grouped fixes. Independent retest approved 905033b9. v06A passed. Next V07.

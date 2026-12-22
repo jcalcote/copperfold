@@ -48,7 +48,7 @@ pub fn openings(
                 .primitives
                 .iter()
                 .filter(|p| {
-                    p.kind == eda_model::primitive::Kind::Pad && !p.tented[usize::from(layer == 2)]
+                    (p.land() || p.stroke() && p.mask_expansion.is_some()) && !p.tented[side]
                 })
                 .map(|p| (p.id, p.mask_expansion.unwrap_or(expansion))),
         )
@@ -140,9 +140,7 @@ pub fn variant_paste_openings(
                 .board
                 .primitives
                 .iter()
-                .filter(|p| {
-                    p.kind == eda_model::primitive::Kind::Pad && !p.tented[usize::from(layer == 2)]
-                })
+                .filter(|p| p.kind == eda_model::primitive::Kind::Pad && p.drill == 0)
                 .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion))),
         )
         .collect();
@@ -452,7 +450,7 @@ pub(crate) fn offset(shape: Shape, amount: f64) -> Option<Shape> {
                 Some(Shape::Rect(lo, hi))
             }
         }
-        Shape::Capsule(..) => None,
+        Shape::Capsule(a, b, r) => (r + amount > 0.).then_some(Shape::Capsule(a, b, r + amount)),
     }
 }
 #[cfg(test)]

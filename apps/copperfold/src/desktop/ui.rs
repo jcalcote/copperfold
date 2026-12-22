@@ -3988,6 +3988,36 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.collapsing("Testpoint", |ui| {
                             self.testpoint_properties(ui, &state, via.id)
                         });
+                        egui::ComboBox::from_id_salt("edit-via-net")
+                            .selected_text(net)
+                            .show_ui(ui, |ui| {
+                                for n in std::iter::once(None)
+                                    .chain(state.pcb.nets.iter().map(|n| Some(n.id)))
+                                {
+                                    if ui
+                                        .selectable_label(
+                                            n == Some(via.net_id),
+                                            fixed::label(&state, n),
+                                        )
+                                        .clicked()
+                                        && n != Some(via.net_id)
+                                    {
+                                        self.execute(Command::EditPrimitive {
+                                            object_id: Some(via.id),
+                                            item: Some(eda_model::primitive::Primitive {
+                                                kind: eda_model::primitive::Kind::Via,
+                                                face: eda_model::primitive::Face::Multi,
+                                                net_id: n,
+                                                points: vec![via.position],
+                                                width: via.diameter,
+                                                drill: via.drill,
+                                                tented: via.tented,
+                                                ..Default::default()
+                                            }),
+                                        });
+                                    }
+                                }
+                            });
                         self.via_dimensions(ui, via);
                         self.via_tenting(ui, &[via]);
                     }
@@ -6681,7 +6711,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                         if self.path.is_empty() {
                             if let Some(target) = copper_target {
-                                self.start_route_at(target)
+                                if self.route_overlap(&state, &view, pointer, target) {
+                                    self.status =
+                                        "Several nets under cursor · choose an unambiguous start"
+                                            .into()
+                                } else {
+                                    self.start_route_at(target)
+                                }
                             } else {
                                 self.net = None;
                                 self.selection.replace(None);
@@ -9929,7 +9965,7 @@ fn draw_pcb_components(
                     .board
                     .primitives
                     .iter()
-                    .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
+                    .filter(|p| p.land())
                     .filter_map(|p| by_id.get(&p.id)),
             )
     };

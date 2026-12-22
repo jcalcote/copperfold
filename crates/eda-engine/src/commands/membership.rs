@@ -679,6 +679,8 @@ impl Command {
             | Self::SetDesignatorStroke { .. }
             | Self::SetDesignatorStyle { .. }
             | Self::SetViaDimensions { .. }
+            | Self::DragFreePad { .. }
+            | Self::DrawStroke { .. }
             | Self::EditPrimitive { .. }
             | Self::SetFixedCopper { .. }
             | Self::RemoveFixedCopper { .. }

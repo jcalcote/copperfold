@@ -78,7 +78,7 @@ pub fn violations(state: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point
                 .map(|o| o.id),
         )
         .collect();
-    let vias: HashSet<_> = state.pcb.vias.iter().map(|v| v.id).collect();
+    let vias: HashSet<_> = state.pcb.via_ids().collect();
     let pads: HashSet<_> = state.pcb.terminal_pad_ids().collect();
     let definitions: HashMap<_, _> = state
         .footprints
@@ -147,10 +147,36 @@ pub(crate) fn areas(o: &Primitive) -> Vec<Vec<[f64; 2]>> {
         })
         .collect()
 }
-fn rings(o: &Primitive) -> impl Iterator<Item = Vec<P>> {
-    areas(o)
-        .into_iter()
-        .map(|r| r.into_iter().map(|[x, y]| P { x, y }).collect())
+struct Boundary {
+    ring: Vec<P>,
+    radius: Option<f64>,
+    clearance: f64,
+}
+impl Boundary {
+    fn new(s: &ProjectState, o: &Primitive) -> Self {
+        Self {
+            ring: o.path().into_iter().map(Into::into).collect(),
+            radius: (!o.region()).then_some(o.width as f64 / 2.),
+            clearance: crate::checks::constraints(s).copper_clearance as f64,
+        }
+    }
+    fn blocks(&self, shape: Shape) -> bool {
+        let close = |gap: f64| gap <= 0. || gap < self.clearance;
+        if let Some(r) = self.radius {
+            self.ring
+                .windows(2)
+                .any(|w| close(geometry::separation(shape, Shape::Capsule(w[0], w[1], r))))
+        } else {
+            close(crate::fixed_copper::gap(&self.ring, shape))
+        }
+    }
+    fn blocks_fill(&self, ring: &[P]) -> bool {
+        geometry::inside_polygon(self.ring[0], ring)
+            || ring
+                .iter()
+                .zip(ring.iter().cycle().skip(1))
+                .any(|(&a, &b)| self.blocks(Shape::Capsule(a, b, 0.)))
+    }
 }
 pub(crate) fn blocks_track(s: &ProjectState, shape: Shape, mask: u64) -> bool {
     s.pcb
@@ -158,18 +184,24 @@ pub(crate) fn blocks_track(s: &ProjectState, shape: Shape, mask: u64) -> bool {
         .primitives
         .iter()
         .filter(|o| o.keepout() && o.restrictions[0] && s.pcb.board.expand(o.layers()) & mask != 0)
-        .any(|o| rings(o).any(|r| intersects(shape, &r)))
+        .any(|o| Boundary::new(s, o).blocks(shape))
 }
-fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)> {
+pub(crate) fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)> {
     let mut hits = vec![];
     let mut seen = HashSet::new();
     if !s.pcb.board.primitives.iter().any(|o| o.keepout()) {
         return hits;
     }
     let pad_ids: HashSet<_> = s.pcb.terminal_pad_ids().collect();
-    let via_ids: HashSet<_> = s.pcb.vias.iter().map(|v| v.id).collect();
+    let via_ids: HashSet<_> = s.pcb.via_ids().collect();
+    // Wider stack lands have their own shapes, but only the common barrel carries a drill.
+    let drilled: HashSet<_> = copper
+        .iter()
+        .filter(|c| c.drill.is_some())
+        .map(|c| c.object_id)
+        .collect();
     for o in s.pcb.board.primitives.iter().filter(|o| o.keepout()) {
-        let paths = rings(o).collect::<Vec<_>>();
+        let boundary = Boundary::new(s, o);
         for c in copper
             .iter()
             .filter(|c| c.layers & s.pcb.board.expand(o.layers()) != 0)
@@ -178,14 +210,11 @@ fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)>
             let category = if via_ids.contains(&id) {
                 1
             } else if pad_ids.contains(&id) {
-                if c.drill.is_some() { 3 } else { 2 }
+                if drilled.contains(&id) { 3 } else { 2 }
             } else {
                 0
             };
-            if o.restrictions[category]
-                && paths.iter().any(|r| intersects(c.shape, r))
-                && seen.insert((o.id, id))
-            {
+            if o.restrictions[category] && boundary.blocks(c.shape) && seen.insert((o.id, id)) {
                 hits.push((o.id, id, c.shape.center()));
             }
         }
@@ -197,12 +226,7 @@ fn board_violations(s: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point)>
                 .iter()
                 .filter(|f| f.bit() & s.pcb.board.expand(o.layers()) != 0)
             {
-                if paths.iter().any(|r| {
-                    crate::fixed_copper::meets(
-                        &crate::fixed_copper::outline(f),
-                        std::slice::from_ref(r),
-                    )
-                }) {
+                if boundary.blocks_fill(&crate::fixed_copper::outline(f)) {
                     hits.push((o.id, f.id, f.vertices[0]));
                 }
             }

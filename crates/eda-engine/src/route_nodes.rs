@@ -165,13 +165,18 @@ pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Re
         return Err(blocked("PCB keepout"));
     }
     let holes = crate::geometry::bore_obstacles(trial, rules.drill_copper_clearance);
-    if trial.pcb.vias.iter().any(|v| changed.contains(&v.id)) {
+    let mut bores = shapes
+        .iter()
+        .filter(|s| changed.contains(&s.object_id))
+        .filter_map(|s| s.drill.map(|(p, r)| (s.object_id, p, r)))
+        .peekable();
+    if bores.peek().is_some() {
         let art = crate::artwork::placed(trial);
         let gap = rules.hole_clearance.unwrap_or(0).max(1) as f64;
-        for via in trial.pcb.vias.iter().filter(|v| changed.contains(&v.id)) {
-            let bore = Shape::Circle(via.position.into(), via.drill as f64 / 2.);
+        for (id, p, r) in bores {
+            let bore = art.bore(id, p, r);
             if shapes.iter().any(|s| {
-                s.object_id != via.id
+                s.object_id != id
                     && s.drill
                         .is_some_and(|(p, r)| separation(bore, art.bore(s.object_id, p, r)) < gap)
             }) || holes.iter().any(|h| separation(bore, h.shape) < gap)
@@ -353,6 +358,45 @@ fn fit_arms(
         }
     }
     Err(last_error)
+}
+
+/// Move a free terminal with its routed arms. Validate all existing contacts
+/// against the trial board before accepting even a single changed endpoint.
+pub(crate) fn drag_pad(state: &mut ProjectState, id: Id, position: Point) -> Result<Vec<Id>> {
+    let i = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .position(|p| p.id == id && p.kind == eda_model::primitive::Kind::Pad)
+        .ok_or(EngineError::UnknownId)?;
+    let pad = &state.pcb.board.primitives[i];
+    if pad.locked {
+        return Err(crate::copper_lock::LOCKED);
+    }
+    let start = pad.points[0];
+    if position == start {
+        return Ok(vec![]);
+    }
+    let mask = state.pcb.board.expand(pad.layers());
+    let moves = state
+        .pcb
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            Some(t.net_id) == pad.net_id && mask & t.layer.bit() != 0 && contains(t, start)
+        })
+        .map(|(i, _)| (i, start, position))
+        .collect::<Vec<_>>();
+    let mut trial = state.clone();
+    trial.pcb.board.primitives[i].points[0] = position;
+    if !trial.pcb.board.primitives[i].valid() {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let changed = fit_arms(state, &mut trial, &moves, vec![id], Neighbors::default())?;
+    *state = trial;
+    Ok(changed)
 }
 
 pub fn drag_via(state: &mut ProjectState, id: Id, position: Point) -> Result<Vec<Id>> {

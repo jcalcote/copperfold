@@ -1,16 +1,44 @@
 use super::*;
 use eda_model::primitive::{Face, Kind, Primitive};
 use fixed::dimension;
+mod placement;
+use placement::ArcMode;
 
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) placing: bool,
     unplated: bool,
+    auto: bool,
+    assigning: bool,
+    pub(super) detached: bool,
+    arc_mode: ArcMode,
+    mode: usize,
+    forward: bool,
+    single: bool,
+    radius: i64,
+    steps: Vec<(Point, Option<Id>, Option<ProjectRevision>)>,
+    previous: Option<Id>,
+    vertex: Option<usize>,
+    split: bool,
+    anchor: Option<Point>,
+    flip_x: bool,
+    flip_y: bool,
+    turns: u16,
+    picker: bool,
+
     draft: Option<Primitive>,
     original: Option<Primitive>,
     drag: Option<(Point, bool, Option<usize>)>,
 }
 impl Editor {
+    pub(super) fn set_layer(&mut self, layer: Layer) {
+        if self.placing
+            && let Some(p) = &mut self.draft
+            && (p.keepout() || p.stroke() || p.kind == Kind::Pad)
+        {
+            p.face = face(layer);
+        }
+    }
     pub(super) fn pending_edit(&self) -> bool {
         self.placing || self.drag.is_some() || self.draft != self.original
     }
@@ -42,10 +70,10 @@ fn label(k: Kind) -> &'static str {
         Kind::Dimension => "Linear Dimension",
         Kind::Text => "String",
         Kind::Via => "Via",
-        Kind::KeepoutArc => "Arc",
+        Kind::KeepoutArc => "Arc (Center)",
         Kind::KeepoutTrack => "Track",
         Kind::KeepoutFill => "Fill",
-        Kind::KeepoutRegion => "Region",
+        Kind::KeepoutRegion => "Solid Region",
         Kind::Line => "Line",
         Kind::Arc => "Arc (Center)",
     }
@@ -65,10 +93,16 @@ fn optional(ui: &mut egui::Ui, name: &str, v: &mut Option<i64>) {
         dimension(ui, n);
     }
 }
-fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
+fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Option<&mut bool>) {
     if o.keepout() || o.stroke() || o.kind == Kind::Pad {
         ui.horizontal_wrapped(|ui| {
-            for l in s.pcb.board.layers().into_iter().filter(|l| l.bit() > 2) {
+            for l in s
+                .pcb
+                .board
+                .layers()
+                .into_iter()
+                .filter(|l| l.bit() > 2 && s.pcb.board.signal(*l))
+            {
                 ui.selectable_value(&mut o.face, face(l), s.pcb.board.title(l));
             }
         });
@@ -152,6 +186,15 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
             o.drill = 314961;
         }
         ui.checkbox(&mut o.rectangular, "Rectangular");
+        if ui.button(format!("Rotate · {}°", o.rotation)).clicked() {
+            o.rotation = (o.rotation + 90) % 360
+        }
+        if o.face != Face::Multi {
+            ui.checkbox(
+                &mut o.tented[usize::from(o.face == Face::Bottom)],
+                "Tent mask",
+            );
+        }
         length(ui, "Height", &mut o.height);
         if o.face == Face::Multi && !o.rectangular && o.width == o.height {
             ui.collapsing("Pad stack · diameters in µm", |ui| {
@@ -225,17 +268,38 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
             ui.checkbox(&mut o.clockwise, "Clockwise");
         }
     }
+    if o.stroke() && matches!(o.face, Face::Top | Face::Bottom) {
+        optional(ui, "Solder mask opening", &mut o.mask_expansion);
+    }
     if o.layers() == 0 {
         o.net_id = None;
     } else {
+        let automatic = auto.as_deref().copied().unwrap_or(false);
         egui::ComboBox::from_id_salt("primitive-net")
-            .selected_text(fixed::label(s, o.net_id))
+            .selected_text(if automatic {
+                "Auto · adopt on contact"
+            } else {
+                fixed::label(s, o.net_id)
+            })
             .show_ui(ui, |ui| {
-                if o.kind != Kind::Via {
-                    ui.selectable_value(&mut o.net_id, None, "No Net");
+                if let Some(a) = auto.as_deref_mut()
+                    && ui
+                        .selectable_label(automatic, "Auto · adopt on contact")
+                        .clicked()
+                {
+                    *a = true;
+                    o.net_id = None
                 }
-                for n in &s.pcb.nets {
-                    ui.selectable_value(&mut o.net_id, Some(n.id), &n.name);
+                for net in std::iter::once(None).chain(s.pcb.nets.iter().map(|n| Some(n.id))) {
+                    if ui
+                        .selectable_label(!automatic && net == o.net_id, fixed::label(s, net))
+                        .clicked()
+                    {
+                        if let Some(a) = auto.as_deref_mut() {
+                            *a = false
+                        }
+                        o.net_id = net;
+                    }
                 }
             });
     }
@@ -264,6 +328,93 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
     }
     ui.checkbox(&mut o.locked, "Locked");
 }
+// V05 fill handles are ordered as four corners, four edge midpoints,
+// and a rotation knob held off the first edge in screen coordinates.
+const ROTATE_FILL: usize = 8;
+fn rotation_knob(o: &Primitive, v: &View) -> Option<(Pos2, Pos2)> {
+    if o.kind != Kind::KeepoutFill {
+        return None;
+    }
+    let pts = o.path();
+    if pts.len() != 4 {
+        return None;
+    }
+    let center = v.screen(fixed::transform::Dimensions::read(&pts).center);
+    let side = v.screen(pts[0]).lerp(v.screen(pts[1]), 0.5);
+    Some((side, side + (side - center).normalized() * 24.))
+}
+fn handles(o: &Primitive) -> Vec<Point> {
+    if matches!(o.kind, Kind::KeepoutRegion | Kind::KeepoutFill) {
+        let mut v = o.path();
+        let n = v.len();
+        for i in 0..n {
+            let a = v[i];
+            let b = v[(i + 1) % n];
+            v.push(Point::new((a.x + b.x) / 2, (a.y + b.y) / 2))
+        }
+        return v;
+    }
+    if let Some((c, r, a, s)) = o.arc_geometry()
+        && o.points.len() == 4
+    {
+        let ray = |d: f64| {
+            Point::new(
+                c.x + (r * d.cos()).round() as i64,
+                c.y + (r * d.sin()).round() as i64,
+            )
+        };
+        return vec![c, ray(a + s / 2.), ray(a), ray(a + s)];
+    }
+    o.points.clone()
+}
+impl Editor {
+    fn transform(&self, o: &mut Primitive, anchor: Point, at: Point, handle: Option<usize>) {
+        if let Some(i) = handle {
+            if matches!(o.kind, Kind::KeepoutFill | Kind::KeepoutRegion) {
+                let mut v = o.path();
+                let n = v.len();
+                match (o.kind == Kind::KeepoutFill, i < n) {
+                    (true, false) if i == ROTATE_FILL => {
+                        let mut d = fixed::transform::Dimensions::read(&v);
+                        let angle =
+                            |p: Point| ((p.y - d.center.y) as f64).atan2((p.x - d.center.x) as f64);
+                        if at != d.center && at != anchor {
+                            d.degrees += (angle(at) - angle(anchor)).to_degrees();
+                            v = d.corners()
+                        }
+                    }
+                    (true, true) => fixed::transform::resize(&mut v, i, at),
+                    (true, false) => fixed::transform::slide_fill(&mut v, i - n, at),
+                    (false, true) => v[i] = at,
+                    (false, false) if self.split => v.insert(i - n + 1, at),
+                    (false, false) => fixed::transform::slide(&mut v, i - n, at),
+                }
+                o.points = v;
+            } else if o.arc() {
+                o.points[i] = at
+            } else {
+                o.points[i].x += at.x - anchor.x;
+                o.points[i].y += at.y - anchor.y
+            }
+            return;
+        }
+        if o.kind == Kind::Pad {
+            o.rotation = (o.rotation + self.turns * 90) % 360;
+        }
+        let center = if o.arc() { o.points[0] } else { anchor };
+        for q in &mut o.points {
+            let (mut x, mut y) = (q.x - center.x, q.y - center.y);
+            for _ in 0..self.turns {
+                (x, y) = (-y, x)
+            }
+            q.x = center.x + if self.flip_x { -x } else { x } + at.x - anchor.x;
+            q.y = center.y + if self.flip_y { -y } else { y } + at.y - anchor.y;
+        }
+        if o.arc() {
+            o.clockwise ^= self.flip_x ^ self.flip_y
+        }
+    }
+}
 fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
     if o.annotation() {
@@ -275,21 +426,19 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     }
     if o.stroke() || o.keepout() || o.cut() {
         paint(p, v, o, Color32::YELLOW);
-        for pt in &o.points {
+        if let Some((side, knob)) = rotation_knob(o, v) {
+            p.line_segment([side, knob], Stroke::new(1., Color32::YELLOW));
+            p.circle_stroke(knob, 4., Stroke::new(2., Color32::YELLOW));
+        }
+        for pt in &handles(o) {
             p.circle_filled(v.screen(*pt), 3., Color32::YELLOW);
         }
         return;
     }
     let pos = v.screen(a);
     let scale = v.camera.scale / NATIVE_PER_MM;
-    let size = Vec2::new(
-        o.width as f32,
-        if o.kind == Kind::Via {
-            o.width
-        } else {
-            o.height
-        } as f32,
-    ) * scale;
+    let (w, h) = o.dimensions();
+    let size = Vec2::new(w as f32, h as f32) * scale;
     p.rect_stroke(
         Rect::from_center_size(pos, size),
         if o.rectangular {
@@ -355,7 +504,8 @@ fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
                 < 4. + o.width as f32 / NATIVE_PER_MM * v.camera.scale / 2.
         });
     }
-    let size = Vec2::new(o.width as f32, o.height as f32) * v.camera.scale / NATIVE_PER_MM;
+    let (w, h) = o.dimensions();
+    let size = Vec2::new(w as f32, h as f32) * v.camera.scale / NATIVE_PER_MM;
     Rect::from_center_size(v.screen(o.points[0]), size)
         .expand(3.)
         .contains(pos)
@@ -437,11 +587,40 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
     }
 }
 impl DesktopApp {
+    pub(super) fn picked_primitive(&mut self, id: Id) -> bool {
+        let Some(p) = self
+            .state
+            .as_ref()
+            .and_then(|s| s.pcb.board.primitives.iter().find(|o| o.id == id))
+            .cloned()
+        else {
+            return false;
+        };
+        self.selection.replace(None);
+        self.fixed = Default::default();
+        self.graphics = Default::default();
+        self.primitive = Editor {
+            draft: Some(p.clone()),
+            original: Some(p),
+            ..Default::default()
+        };
+        self.reveal(PanelTab::Properties);
+        true
+    }
     pub(super) fn cutout_menu(&mut self, ui: &mut egui::Ui) {
         for k in [Kind::Cutout, Kind::Slot] {
             if ui.button(label(k)).clicked() {
                 self.start_primitive(k);
                 ui.close();
+            }
+        }
+    }
+    fn other_arcs(&mut self, ui: &mut egui::Ui, k: Kind) {
+        for mode in [ArcMode::Edge, ArcMode::Any, ArcMode::Circle] {
+            if ui.button(mode.label()).clicked() {
+                self.start_primitive(k);
+                self.primitive.arc_mode = mode;
+                ui.close()
             }
         }
     }
@@ -456,6 +635,9 @@ impl DesktopApp {
                 if ui.button(label(k)).clicked() {
                     self.start_primitive(k);
                     ui.close();
+                }
+                if k == Kind::KeepoutArc {
+                    self.other_arcs(ui, k);
                 }
             }
         });
@@ -472,6 +654,9 @@ impl DesktopApp {
             if ui.button(label(k)).clicked() {
                 self.start_primitive(k);
                 ui.close();
+            }
+            if k == Kind::Arc {
+                self.other_arcs(ui, k);
             }
         }
     }
@@ -523,19 +708,13 @@ impl DesktopApp {
             item.width = 314961;
             item.drill = 118110;
             item.tented = s.pcb.board.via_tenting;
-            item.net_id = s
-                .pcb
-                .nets
-                .iter()
-                .min_by_key(|n| n.name != "GND")
-                .map(|n| n.id);
-            if item.net_id.is_none() {
-                self.status = "Create a board net before placing a via".into();
-                return;
-            }
         }
         self.primitive = Editor {
             placing: true,
+            auto: item.land(),
+            single: k != Kind::KeepoutRegion,
+            forward: true,
+            radius: 196850,
             draft: Some(item),
             ..Default::default()
         };
@@ -546,6 +725,7 @@ impl DesktopApp {
         );
     }
     pub(super) fn primitive_properties(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> bool {
+        let style = self.primitive.style();
         let Some(o) = self.primitive.draft.as_mut() else {
             return false;
         };
@@ -572,7 +752,63 @@ impl DesktopApp {
             ui.checkbox(&mut o.tented[0], "Tent top");
             ui.checkbox(&mut o.tented[1], "Tent bottom");
         } else {
-            fields(ui, s, o);
+            if self.primitive.placing
+                && matches!(
+                    o.kind,
+                    Kind::KeepoutTrack | Kind::Line | Kind::KeepoutRegion
+                )
+            {
+                ui.label(format!(
+                    "{} · Shift+Space cycles · Space reverses",
+                    style.label()
+                ));
+                ui.checkbox(&mut self.primitive.single, "One edge + look-ahead (1)");
+                if style.curved() {
+                    length(ui, "Radius", &mut self.primitive.radius)
+                }
+            }
+            if self.primitive.placing && o.arc() {
+                ui.label(self.primitive.arc_mode.label());
+            }
+            if o.land() {
+                ui.toggle_value(&mut self.primitive.assigning, "Assign Net · pick object");
+                ui.collapsing("Local sizes", |ui| {
+                    if o.kind == Kind::Via {
+                        for (d, h) in [(600, 300), (800, 400), (1000, 500)] {
+                            if ui.button(format!("{d} / {h} µm")).clicked() {
+                                o.width = eda_model::stack::native_um(d);
+                                o.drill = eda_model::stack::native_um(h);
+                            }
+                        }
+                    } else {
+                        for (w, h) in [(1500, 1000), (1500, 1500), (1600, 1600)] {
+                            if ui.button(format!("{w} × {h} µm")).clicked() {
+                                o.width = eda_model::stack::native_um(w);
+                                o.height = eda_model::stack::native_um(h);
+                            }
+                        }
+                    }
+                });
+            }
+            if o.stroke() || matches!(o.kind, Kind::KeepoutTrack | Kind::KeepoutArc) {
+                ui.toggle_value(&mut self.primitive.picker, "Width picker · Shift+W");
+                if self.primitive.picker {
+                    ui.horizontal_wrapped(|ui| {
+                        for w in [150, 200, 250, 300, 500, 1000] {
+                            if ui.button(format!("{w} µm")).clicked() {
+                                o.width = eda_model::stack::native_um(w);
+                                self.primitive.picker = false
+                            }
+                        }
+                    });
+                }
+            }
+            fields(
+                ui,
+                s,
+                o,
+                (self.primitive.placing && o.land()).then_some(&mut self.primitive.auto),
+            );
         }
         if o.aperture() {
             let side = usize::from(o.face == Face::Bottom);
@@ -590,10 +826,23 @@ impl DesktopApp {
                 self.reset_editor_interaction();
             }
         } else {
-            for (i, p) in o.points.iter_mut().enumerate() {
-                ui.label(format!("Point {}", i + 1));
-                length(ui, "X", &mut p.x);
-                length(ui, "Y", &mut p.y);
+            if o.kind == Kind::KeepoutFill {
+                let mut d = fixed::transform::Dimensions::read(&o.path());
+                let old = (d.center, d.width, d.height, d.degrees);
+                length(ui, "Center X", &mut d.center.x);
+                length(ui, "Center Y", &mut d.center.y);
+                length(ui, "Width", &mut d.width);
+                length(ui, "Height", &mut d.height);
+                ui.add(egui::DragValue::new(&mut d.degrees).suffix("°"));
+                if (d.center, d.width, d.height, d.degrees) != old {
+                    o.points = d.corners()
+                }
+            } else {
+                for (i, p) in o.points.iter_mut().enumerate() {
+                    ui.label(format!("Point {}", i + 1));
+                    length(ui, "X", &mut p.x);
+                    length(ui, "Y", &mut p.y);
+                }
             }
             let id = o.id;
             let item = o.clone();
@@ -645,7 +894,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn primitive_keys(&mut self, ui: &egui::Ui) -> bool {
-        if self.tab != Tab::Pcb || self.primitive.draft.is_none() {
+        if self.tab != Tab::Pcb || (self.primitive.draft.is_none() && !self.primitive.detached) {
             return false;
         }
         if ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx()) {
@@ -653,14 +902,91 @@ impl DesktopApp {
         }
         let key = |k| ui.input(|i| i.key_pressed(k));
         if key(egui::Key::Escape) {
-            self.reset_editor_interaction();
-            self.status = "Select".into();
+            if self.primitive.assigning {
+                self.primitive.assigning = false
+            } else {
+                self.finish_primitive();
+            }
+            return true;
+        }
+        let shift = ui.input(|i| i.modifiers.shift);
+        if self.primitive.drag.is_some() {
+            self.primitive.flip_x ^= key(egui::Key::X);
+            self.primitive.flip_y ^= key(egui::Key::Y);
+            if key(egui::Key::Space)
+                && (self.primitive.detached
+                    || self.primitive.drag.is_some_and(|(_, copy, _)| copy)
+                    || self
+                        .primitive
+                        .original
+                        .as_ref()
+                        .is_none_or(|o| o.kind != Kind::Pad))
+            {
+                self.primitive.turns = (self.primitive.turns + if shift { 3 } else { 1 }) % 4
+            }
             return true;
         }
         if self.primitive.placing {
             if key(egui::Key::Backspace) {
-                self.primitive.draft.as_mut().unwrap().points.pop();
+                self.back_step();
+                return true;
             }
+            let o = self.primitive.draft.as_mut().unwrap();
+            if matches!(
+                o.kind,
+                Kind::Line | Kind::KeepoutTrack | Kind::KeepoutRegion
+            ) {
+                if key(egui::Key::Space) {
+                    if shift {
+                        self.primitive.mode = if o.kind == Kind::KeepoutRegion {
+                            (self.primitive.mode + 2) % 6
+                        } else {
+                            (self.primitive.mode + 1) % 5
+                        };
+                    } else {
+                        self.primitive.forward ^= true
+                    }
+                }
+                if key(egui::Key::Num1) {
+                    self.primitive.single ^= true
+                }
+                if key(egui::Key::Comma) || key(egui::Key::Period) {
+                    let step = if shift { 196850 } else { 19685 };
+                    self.primitive.radius = (self.primitive.radius
+                        + if key(egui::Key::Comma) { -step } else { step })
+                    .clamp(1, 400_000_000);
+                }
+            }
+            if shift && key(egui::Key::W) {
+                self.primitive.picker ^= true
+            }
+            if (o.stroke() || o.keepout() || o.kind == Kind::Pad)
+                && ((key(egui::Key::L) && (!o.arc() || o.points.is_empty()))
+                    || key(egui::Key::Plus)
+                    || key(egui::Key::Minus))
+                && let Some(s) = &self.state
+            {
+                let mut layers = s
+                    .pcb
+                    .board
+                    .layers()
+                    .into_iter()
+                    .filter(|l| s.pcb.board.signal(*l))
+                    .map(face)
+                    .collect::<Vec<_>>();
+                if o.keepout() {
+                    layers.push(Face::Multi)
+                }
+                let i = layers.iter().position(|l| *l == o.face).unwrap_or(0);
+                if !layers.is_empty() {
+                    o.face = layers[(i + if key(egui::Key::Minus) {
+                        layers.len() - 1
+                    } else {
+                        1
+                    }) % layers.len()]
+                }
+            }
+
             if let Some(o) = self.primitive.draft.as_mut()
                 && o.kind == Kind::Text
             {
@@ -682,9 +1008,11 @@ impl DesktopApp {
             }
             if key(egui::Key::Space) {
                 let o = self.primitive.draft.as_mut().unwrap();
-                if o.arc() {
+                if o.arc() && self.primitive.arc_mode != ArcMode::Circle {
                     o.clockwise = !o.clockwise;
-                } else if o.kind == Kind::Pad || o.aperture() {
+                } else if o.kind == Kind::Pad {
+                    o.rotation = (o.rotation + if shift { 270 } else { 90 }) % 360;
+                } else if o.aperture() {
                     std::mem::swap(&mut o.width, &mut o.height);
                 }
             }
@@ -697,7 +1025,15 @@ impl DesktopApp {
         if key(egui::Key::Delete)
             && let Some(p) = &self.primitive.original
         {
-            self.commit_primitive(Some(p.id), None);
+            if p.kind == Kind::KeepoutRegion
+                && let Some(index) = self.primitive.vertex
+            {
+                let mut next = p.clone();
+                next.points.remove(index);
+                self.commit_primitive(Some(p.id), Some(next));
+            } else {
+                self.commit_primitive(Some(p.id), None);
+            }
             return true;
         }
         false
@@ -718,23 +1054,59 @@ impl DesktopApp {
         {
             return false;
         }
+        if self.primitive.assigning {
+            if r.secondary_clicked() {
+                self.primitive.assigning = false
+            } else if r.clicked()
+                && let Some(pos) = r.hover_pos()
+            {
+                let nets = fixed::pick_nets(s, self.layer, v.native(pos, 0.).into());
+                if nets.len() == 1 {
+                    self.primitive.draft.as_mut().unwrap().net_id = nets.into_iter().next();
+                    self.primitive.auto = false;
+                    self.primitive.assigning = false;
+                    self.status = "Net selected · Apply or resume placement".into()
+                } else {
+                    self.status = "Pick a single assigned net".into()
+                }
+            }
+            return true;
+        }
         let cursor = r.hover_pos().map(|q| v.native(q, self.grid));
+        if (self.primitive.drag.is_some() || self.primitive.detached) && r.secondary_clicked() {
+            self.reset_editor_interaction();
+            return true;
+        }
         if self.primitive.placing {
             if self.placement_paused {
                 return true;
             }
             if r.secondary_clicked() {
                 let o = self.primitive.draft.clone().unwrap();
-                if o.polygon() && o.points.len() >= 3 && !self.commit_primitive(None, Some(o)) {
+                if o.kind == Kind::Cutout
+                    && o.points.len() >= 3
+                    && !self.commit_primitive(None, Some(o))
+                {
                     return true;
                 }
-                self.reset_editor_interaction();
-                self.status = "Select".into();
+                self.finish_primitive();
                 return true;
             }
-            if let Some(at) = cursor {
+            if let Some(mut at) = cursor {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                let click = r.clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !ui.ctx().text_edit_focused();
+                if self.place_path(p, v, at, click) {
+                    return true;
+                }
                 let mut item = self.primitive.draft.clone().unwrap();
+                if item.land()
+                    && ui.input(|i| i.modifiers.alt)
+                    && let Some(start) = self.primitive.anchor
+                {
+                    at = constrain(start, at)
+                }
                 item.points.push(at);
                 if self.primitive.unplated {
                     p.circle_stroke(
@@ -756,6 +1128,31 @@ impl DesktopApp {
                     }
                     return true;
                 }
+                let mut conflict = false;
+                if item.land() {
+                    let nets = eda_engine::primitive::touching_nets(s, &item);
+                    if self.primitive.auto {
+                        if nets.len() > 1 {
+                            self.status =
+                                "Multiple nets · choose a net or No Net in Properties".into();
+                            preview(p, v, &item);
+                            return true;
+                        }
+                        item.net_id = nets.into_iter().next();
+                    } else {
+                        conflict = nets.iter().any(|n| Some(*n) != item.net_id)
+                    }
+                    self.status = format!(
+                        "{} · {}{}",
+                        label(item.kind),
+                        fixed::label(s, item.net_id),
+                        if conflict {
+                            " · foreign copper contact · check DRC"
+                        } else {
+                            ""
+                        }
+                    );
+                }
                 preview(p, v, &item);
                 if r.clicked()
                     || ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -772,19 +1169,16 @@ impl DesktopApp {
                         self.status = match (item.kind, item.points.len()) {
                             (Kind::Dimension, 1) => "Choose second reference",
                             (Kind::Dimension, 2) => "Set dimension line offset",
-                            (Kind::Arc, 1) => "Set radius",
-                            (Kind::Arc, 2) => "Set start angle",
-                            (Kind::Arc, 3) => "Set end angle · Space reverses direction",
                             _ => "Click endpoint",
                         }
                         .into();
                         self.primitive.draft = Some(item);
-                    } else {
-                        let chain = matches!(item.kind, Kind::Line | Kind::KeepoutTrack);
-                        if self.commit_primitive(None, Some(item)) {
-                            self.primitive.draft.as_mut().unwrap().points =
-                                if chain { vec![at] } else { vec![] };
+                    } else if self.commit_primitive(None, Some(item)) {
+                        self.primitive.anchor = Some(at);
+                        if conflict {
+                            self.status = "Placed on foreign copper · check DRC".into()
                         }
+                        self.primitive.draft.as_mut().unwrap().points.clear();
                     }
                 }
             }
@@ -795,10 +1189,24 @@ impl DesktopApp {
                 self.primitive = Editor::default();
             } else {
                 preview(p, v, o);
+                if o.kind == Kind::KeepoutRegion
+                    && let Some(i) = self.primitive.vertex
+                {
+                    p.circle_filled(v.screen(o.points[i]), 5., Color32::RED);
+                }
             }
         }
         let drag = r.drag_started_by(egui::PointerButton::Primary);
-        if drag || r.clicked() {
+        if drag
+            && self.selection.ids.len() > 1
+            && ui
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|q| s.pcb.board.primitives.iter().any(|o| hit(o, v, q)))
+        {
+            self.status = "Select one free object before dragging".into();
+            return true;
+        }
+        if self.primitive.drag.is_none() && (drag || r.clicked()) {
             let pos = if drag {
                 ui.input(|i| i.pointer.press_origin())
             } else {
@@ -811,23 +1219,93 @@ impl DesktopApp {
                     Kind::Paste => self.paste_visible[side],
                     _ => {
                         o.layers() == 0
-                            || o.face == Face::Multi
+                            || (o.face == Face::Multi && (o.keepout() || self.pick_mask() != 0))
                             || (o.face == face(self.layer) && self.pick_layer(self.layer))
                     }
                 }
             };
             let handle = pos.and_then(|q| {
                 self.primitive.original.as_ref().and_then(|o| {
-                    (o.stroke() || o.keepout() || o.cut() || o.annotation())
-                        .then(|| {
-                            o.points
-                                .iter()
-                                .position(|pt| q.distance(v.screen(*pt)) < 6.)
-                                .map(|i| (o.id, i))
-                        })
-                        .flatten()
+                    (self.allows(o.id)
+                        && self.pcb_ui.filter.primitive(o.kind)
+                        && visible(o)
+                        && (o.stroke() || o.keepout() || o.cut() || o.annotation()))
+                    .then(|| {
+                        if rotation_knob(o, v).is_some_and(|(_, knob)| q.distance(knob) < 8.) {
+                            return Some((o.id, ROTATE_FILL));
+                        }
+                        handles(o)
+                            .iter()
+                            .position(|pt| q.distance(v.screen(*pt)) < 6.)
+                            .map(|i| (o.id, i))
+                    })
+                    .flatten()
                 })
             });
+            if let Some(q) = pos
+                && !drag
+                && handle.is_none()
+                && !self.primitive.detached
+                && self.pcb_ui.popup_enabled
+            {
+                let mut choices = s
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, o)| {
+                        self.allows(o.id)
+                            && self.pcb_ui.filter.primitive(o.kind)
+                            && visible(o)
+                            && hit(o, v, q)
+                    })
+                    .map(|(i, o)| {
+                        (
+                            o.id,
+                            format!(
+                                "{} {} · {}",
+                                label(o.kind),
+                                i + 1,
+                                if o.keepout() {
+                                    "Keepout"
+                                } else {
+                                    fixed::label(s, o.net_id)
+                                }
+                            ),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !choices.is_empty() {
+                    choices.extend(self.pick_candidates(s, v, q));
+                    choices.extend(
+                        s.pcb
+                            .board
+                            .fixed_copper
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| self.hits_fixed(f, v, q))
+                            .map(|(i, f)| {
+                                (
+                                    f.id,
+                                    format!(
+                                        "Fixed copper {} · {}",
+                                        i + 1,
+                                        fixed::label(s, f.net_id)
+                                    ),
+                                )
+                            }),
+                    );
+                    if choices.len() > 1 {
+                        self.primitive = Default::default();
+                        self.fixed = Default::default();
+                        self.pcb_ui.picker_toggle = false;
+                        self.pcb_ui.picker = Some((q, choices));
+                        return true;
+                    }
+                }
+            }
             let picked = pos.and_then(|q| {
                 s.pcb
                     .board
@@ -843,40 +1321,107 @@ impl DesktopApp {
                         })
                     })
             });
-            self.primitive = Editor::default();
+            let detached = self.primitive.detached;
+            if detached && picked.is_none() {
+                self.status = "Choose a free object · Esc cancels".into();
+                return true;
+            }
+            self.primitive = Editor {
+                detached,
+                ..Default::default()
+            };
             if let Some(pos) = pos
                 && let Some(o) = picked
             {
                 self.selection.replace(None);
                 self.fixed = Default::default();
                 self.graphics = Default::default();
+                self.primitive.vertex = handle.map(|h| h.1).filter(|i| *i < o.points.len());
                 self.primitive.original = Some(o.clone());
                 self.primitive.draft = Some(o.clone());
                 self.reveal(PanelTab::Properties);
-                if drag && !o.locked {
+                if (drag || detached) && !o.locked {
+                    self.primitive.split = ui.input(|i| i.modifiers.ctrl)
+                        && handle.is_some_and(|h| {
+                            o.kind == Kind::KeepoutRegion && h.1 >= o.points.len()
+                        });
                     self.primitive.drag = Some((
-                        v.native(pos, self.grid),
-                        ui.input(|i| i.modifiers.ctrl),
-                        handle.filter(|h| h.0 == o.id).map(|h| h.1),
+                        v.native(
+                            pos,
+                            if o.kind == Kind::KeepoutFill
+                                && handle.is_some_and(|h| h.1 == ROTATE_FILL)
+                            {
+                                0.
+                            } else {
+                                self.grid
+                            },
+                        ),
+                        ui.input(|i| i.modifiers.ctrl) && !self.primitive.split,
+                        handle
+                            .filter(|h| h.0 == o.id && !detached && !(o.arc() && h.1 == 0))
+                            .map(|h| h.1),
                     ));
                 }
-                self.status = "Drag to move · Ctrl+drag to copy · Delete to remove".into();
+                self.status = if o.locked {
+                    "Locked · unlock in Properties"
+                } else if detached {
+                    "Click destination · Esc cancels"
+                } else {
+                    "Drag to move · Ctrl+drag to copy · Delete to remove"
+                }
+                .into();
                 return true;
             }
         }
         if let Some((anchor, copy, handle)) = self.primitive.drag {
             let mut o = self.primitive.original.clone().unwrap();
-            if let Some(at) = r.interact_pointer_pos().map(|pos| v.native(pos, self.grid)) {
-                for (i, q) in o.points.iter_mut().enumerate() {
-                    if handle.is_none_or(|j| j == i) {
-                        q.x += at.x - anchor.x;
-                        q.y += at.y - anchor.y;
-                    }
+            if let Some(at) = r
+                .interact_pointer_pos()
+                .or_else(|| r.hover_pos())
+                .map(|pos| {
+                    v.native(
+                        pos,
+                        if o.kind == Kind::KeepoutFill && handle == Some(ROTATE_FILL) {
+                            0.
+                        } else {
+                            self.grid
+                        },
+                    )
+                })
+            {
+                let at = if ui.input(|i| i.modifiers.alt) {
+                    constrain(anchor, at)
+                } else {
+                    at
+                };
+                self.primitive.transform(&mut o, anchor, at, handle);
+                if o.kind == Kind::KeepoutFill && o.path().len() == 4 {
+                    let d = fixed::transform::Dimensions::read(&o.path());
+                    self.status = format!(
+                        "{} × {} mm · {:.3}°",
+                        selection::width_mm(d.width),
+                        selection::width_mm(d.height),
+                        d.degrees
+                    );
                 }
                 preview(p, v, &o);
-                if r.drag_stopped() {
+                if r.drag_stopped() || self.primitive.detached && r.clicked() {
+                    let attached = !copy
+                        && !self.primitive.detached
+                        && o.kind == Kind::Pad
+                        && o.rotation == self.primitive.original.as_ref().unwrap().rotation;
                     self.primitive.drag = None;
-                    self.commit_primitive((!copy).then_some(o.id), Some(o));
+                    self.primitive.detached = false;
+                    if attached {
+                        if self.execute_result(Command::DragFreePad {
+                            id: o.id,
+                            position: o.points[0],
+                        }) {
+                            self.primitive = Editor::default()
+                        }
+                    } else {
+                        self.commit_primitive((!copy).then_some(o.id), Some(o));
+                    }
                 }
             } else if r.drag_stopped() {
                 self.primitive.drag = None
@@ -885,6 +1430,17 @@ impl DesktopApp {
         }
         false
     }
+}
+fn constrain(a: Point, b: Point) -> Point {
+    corner_path(
+        a,
+        b,
+        CornerStyle::Track45,
+        (b.x - a.x).abs().min((b.y - a.y).abs()) * 2 > (b.x - a.x).abs().max((b.y - a.y).abs()),
+    )
+    .first()
+    .copied()
+    .unwrap_or(a)
 }
 pub(super) fn segment_distance([a, b]: [Pos2; 2], pos: Pos2) -> f32 {
     let d = b - a;
@@ -900,5 +1456,49 @@ impl SelectionFilter {
             Kind::KeepoutFill | Kind::KeepoutRegion => self.fixed,
             _ => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rotation_knob_keeps_rectangular_fill_and_rejects_collapsed_resize() {
+        let mut o = Primitive {
+            kind: Kind::KeepoutFill,
+            points: vec![Point::new(-200000, -100000), Point::new(200000, 100000)],
+            width: 1,
+            restrictions: [true; 5],
+            ..Default::default()
+        };
+        let d = fixed::transform::Dimensions::read(&o.path());
+        let view = View {
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
+            camera: Camera {
+                center: Vec2::ZERO,
+                scale: 100.,
+                vertical: -1.,
+            },
+        };
+        let (side, knob) = rotation_knob(&o, &view).unwrap();
+        assert!((side.distance(knob) - 24.).abs() < 0.01);
+        let anchor = view.native(knob, 0.);
+        let editor = Editor::default();
+        editor.transform(
+            &mut o,
+            anchor,
+            Point::new(-anchor.y, anchor.x),
+            Some(ROTATE_FILL),
+        );
+        assert!(o.valid());
+        let next = fixed::transform::Dimensions::read(&o.path());
+        assert_eq!(
+            (next.width, next.height, next.center),
+            (d.width, d.height, d.center)
+        );
+        assert!(((next.degrees - d.degrees).rem_euclid(360.) - 90.).abs() < 0.01);
+        let opposite = o.points[2];
+        editor.transform(&mut o, Point::default(), opposite, Some(0));
+        assert!(!o.valid());
     }
 }

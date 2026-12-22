@@ -314,6 +314,14 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    DragFreePad {
+        id: Id,
+        position: Point,
+    },
+    DrawStroke {
+        items: Vec<eda_model::primitive::Primitive>,
+        previous: Option<Id>,
+    },
     EditPrimitive {
         object_id: Option<Id>,
         item: Option<eda_model::primitive::Primitive>,
@@ -3516,6 +3524,16 @@ fn apply_with_binding(
             crate::checks::via::guard_resize(&before, state, &[via_id])?;
             Ok((vec![via_id], vec![state.pcb.id], vec![]))
         }
+        Command::DragFreePad { id, position } => Ok((
+            crate::route_nodes::drag_pad(state, id, position)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
+        Command::DrawStroke { items, previous } => Ok((
+            crate::primitive::draw(state, items, previous)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
         Command::EditPrimitive { object_id, item } => {
             let before = item
                 .as_ref()

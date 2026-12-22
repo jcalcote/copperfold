@@ -155,7 +155,7 @@ Read the PCB with `eda.document_get`. Preserve all polygons and IDs when calling
 
 ### Direct PCB placement · 2026-12-16
 
-Use [eda.pcb_edit_primitive](pcb-primitives.md#shared-commands-and-storage) to create, replace or explicitly delete one board primitive. Read assigned IDs back from board.primitives or, for vias, pcb.vias. Omit object_id only for creation. Replacing an item supplies its complete settings. Edits use expected_revision and the standard transaction history.
+Use [eda.pcb_edit_primitive](pcb-primitives.md#shared-commands-and-storage) to create, replace or explicitly delete one board primitive. Read assigned IDs back from board.primitives or, for assigned vias, pcb.vias. Assigning a through via transfers the same ID from board.primitives to pcb.vias. Omit object_id only for creation. Replacing an item supplies its complete settings. Edits use expected_revision and the standard transaction history.
 
 ### PCB physical rules · 2026-12-17
 

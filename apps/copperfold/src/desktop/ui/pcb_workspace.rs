@@ -233,6 +233,7 @@ impl DesktopApp {
             self.pcb_ui.mode = LayerMode::Normal;
         }
         self.set_fixed_layer(layer);
+        self.primitive.set_layer(layer);
         if self.path.is_empty() || self.layer == layer {
             if self.gesture.transition.take().is_some() {
                 self.gesture.mask = 0;
@@ -721,7 +722,7 @@ impl DesktopApp {
             {
                 if self.similar.picking {
                     self.similar_reference(id);
-                } else if self.allows(id) && !self.picked_fixed(id) {
+                } else if self.allows(id) && !self.picked_fixed(id) && !self.picked_primitive(id) {
                     self.selection
                         .canvas_pick(Some(id), self.pcb_ui.picker_toggle);
                 }

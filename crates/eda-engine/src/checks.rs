@@ -880,7 +880,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .map(P::from)
         .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
-    let via_ids: HashSet<_> = state.pcb.vias.iter().map(|via| via.id).collect();
+    let via_ids: HashSet<_> = state.pcb.via_ids().collect();
     let largest_override = physical::max_gap(&state.pcb);
     let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);

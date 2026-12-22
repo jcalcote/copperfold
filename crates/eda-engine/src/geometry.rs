@@ -320,11 +320,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
         }
     }
     let board = &state.pcb.board;
-    for p in board
-        .primitives
-        .iter()
-        .filter(|p| p.kind == eda_model::primitive::Kind::Pad)
-    {
+    for p in board.primitives.iter().filter(|p| p.land()) {
         let mut pad = crate::primitive::pad(p);
         pad.layers = board.expand(pad.layers);
         stack_land(&mut shapes, board, pad, &p.lands_um);
@@ -370,7 +366,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
 
 // The common annulus joins every foil and owns the sole drill. Wider lands
 // overlap it on just their own foil. CAM emits the largest disc per layer.
-fn stack_land(
+pub(crate) fn stack_land(
     out: &mut Vec<Copper>,
     board: &eda_model::pcb::Board,
     mut land: Copper,

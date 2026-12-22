@@ -28,6 +28,29 @@ const TIGHT: EngineError = EngineError::SlideBlocked(
 );
 
 fn bend(t: &Track, p: &[Point], radius: f64) -> Result<Option<Primitive>> {
+    let face = match t.layer {
+        Layer::TopCopper => Face::Top,
+        Layer::BottomCopper => Face::Bottom,
+        Layer::Inner(n) => Face::Inner(n),
+        _ => return Err(BAD),
+    };
+    let template = Primitive {
+        net_id: Some(t.net_id),
+        face,
+        width: t.width,
+        routed: true,
+        ..Default::default()
+    };
+    stroke_bend(&template, p, radius)
+}
+pub(crate) fn stroke_bend(
+    template: &Primitive,
+    p: &[Point],
+    radius: f64,
+) -> Result<Option<Primitive>> {
+    if p.len() != 3 {
+        return Err(BAD);
+    }
     let vector = |a: Point, b: Point| {
         let x = b.x as f64 - a.x as f64;
         let y = b.y as f64 - a.y as f64;
@@ -42,7 +65,7 @@ fn bend(t: &Track, p: &[Point], radius: f64) -> Result<Option<Primitive>> {
         return if dot > 0. { Ok(None) } else { Err(TIGHT) };
     }
     let trim = radius * cross.abs() / (1. + dot);
-    if !trim.is_finite() || trim >= l || trim >= r || radius * 2. < t.width as f64 {
+    if !trim.is_finite() || trim >= l || trim >= r || radius * 2. < template.width as f64 {
         return Err(TIGHT);
     }
     let at = |dx: f64, dy: f64| {
@@ -57,22 +80,17 @@ fn bend(t: &Track, p: &[Point], radius: f64) -> Result<Option<Primitive>> {
         -x * trim - y * radius * cross.signum(),
         -y * trim + x * radius * cross.signum(),
     );
-    let face = match t.layer {
-        Layer::TopCopper => Face::Top,
-        Layer::BottomCopper => Face::Bottom,
-        Layer::Inner(n) => Face::Inner(n),
-        _ => return Err(BAD),
-    };
+
     let arc = Primitive {
         id: Id::new_v4(),
-        net_id: Some(t.net_id),
-        kind: Kind::Arc,
-        routed: true,
-        face,
-        width: t.width,
+        kind: if template.keepout() {
+            Kind::KeepoutArc
+        } else {
+            Kind::Arc
+        },
         points: vec![c, a, a, b],
         clockwise: cross < 0.,
-        ..Default::default()
+        ..template.clone()
     };
     if a == b || !arc.valid() || arc.path().last() != Some(&b) {
         return Err(TIGHT);

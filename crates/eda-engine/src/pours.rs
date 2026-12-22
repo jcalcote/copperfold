@@ -464,7 +464,7 @@ fn build(s: &ProjectState, mut probes: Option<&mut Vec<Probe>>) -> Vec<Island> {
                 .into_iter()
                 .map(|r| vec![r])
                 .collect();
-            cuts.extend(offset(&areas, clearance));
+            cuts.extend(offset(&areas, clearance.max(rules.copper_clearance as f64)));
         }
         for k in crate::keepout::placed(s) {
             if k.layers & bit != 0 && k.rules.pours {

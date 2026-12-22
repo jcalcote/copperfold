@@ -8,7 +8,8 @@ use eda_model::{
 };
 pub fn pad(o: &Primitive) -> Copper {
     let at = P::from(o.points[0]);
-    let (x, y) = (o.width as f64 / 2., o.height as f64 / 2.);
+    let (w, h) = o.dimensions();
+    let (x, y) = (w as f64 / 2., h as f64 / 2.);
     let (a, b) = (
         P {
             x: at.x - x,
@@ -56,6 +57,7 @@ pub(crate) fn edit(
             })
             .and_then(|old| old.joined_from);
         if !p.valid()
+            || matches!(p.face,eda_model::primitive::Face::Inner(n) if !s.pcb.board.signal(eda_model::Layer::Inner(n)))
             || p.net_id
                 .is_some_and(|n| !s.pcb.nets.iter().any(|net| net.id == n))
         {
@@ -68,6 +70,10 @@ pub(crate) fn edit(
         .and_then(|p| p.span)
         .map(|[a, b]| pcb.board.span(a, b).ok_or(EngineError::InvalidGeometry))
         .transpose()?;
+    let ordinary_through = pcb
+        .board
+        .via_type(3)
+        .is_none_or(|v| !v.micro && v.lands_um.is_empty());
     let list = &mut pcb.board.primitives;
     if let Some(i) = list.iter().position(|p| p.id == id) {
         if list[i].locked
@@ -83,6 +89,15 @@ pub(crate) fn edit(
             None => {
                 list.remove(i);
             }
+            Some(p) if p.kind == Kind::Via && list[i].kind == Kind::Via && p.net_id.is_some() => {
+                if !ordinary_through || mask.is_some_and(|m| m != 3) {
+                    return Err(EngineError::SlideBlocked(
+                        "Assignment would change the via span, drill process or layer lands",
+                    ));
+                }
+                list.remove(i);
+                pcb.vias.push(named_via(p, mask));
+            }
             Some(p) if p.kind == list[i].kind => list[i] = p,
             _ => return Err(EngineError::InvalidGeometry),
         }
@@ -94,6 +109,20 @@ pub(crate) fn edit(
         if let Some(p) = item {
             if p.kind != Kind::Via {
                 return Err(EngineError::InvalidGeometry);
+            }
+            if p.net_id.is_none() {
+                if v.micro.is_some()
+                    || v.layer_mask != 3
+                    || v.testpoints.contains(&true)
+                    || !ordinary_through
+                {
+                    return Err(EngineError::SlideBlocked(
+                        "Only ordinary through vias can be unassigned",
+                    ));
+                }
+                pcb.vias.remove(i);
+                pcb.board.primitives.push(p);
+                return Ok(id);
             }
             if let Some(mask) = mask {
                 v.layer_mask = mask;
@@ -110,19 +139,8 @@ pub(crate) fn edit(
     } else if object_id.is_some() {
         return Err(EngineError::UnknownId);
     } else if let Some(p) = item {
-        if p.kind == Kind::Via {
-            pcb.vias.push(eda_model::Via {
-                micro: None,
-                id,
-                net_id: p.net_id.unwrap(),
-                position: p.points[0],
-                diameter: p.width,
-                drill: p.drill,
-                layer_mask: mask.unwrap_or(3),
-                locked: p.locked,
-                tented: p.tented,
-                testpoints: [false; 4],
-            })
+        if p.kind == Kind::Via && p.net_id.is_some() {
+            pcb.vias.push(named_via(p, mask));
         } else {
             list.push(p)
         }
@@ -130,4 +148,115 @@ pub(crate) fn edit(
         return Err(EngineError::InvalidGeometry);
     }
     Ok(id)
+}
+
+fn named_via(p: Primitive, mask: Option<u64>) -> eda_model::Via {
+    eda_model::Via {
+        micro: None,
+        id: p.id,
+        net_id: p.net_id.unwrap(),
+        position: p.points[0],
+        diameter: p.width,
+        drill: p.drill,
+        layer_mask: mask.unwrap_or(3),
+        locked: p.locked,
+        tented: p.tented,
+        testpoints: [false; 4],
+    }
+}
+
+/// Candidate nets physically intercepted by the proposed pad or via.
+pub fn touching_nets(s: &ProjectState, p: &Primitive) -> std::collections::HashSet<Id> {
+    let mut result = std::collections::HashSet::new();
+    // The final net for a selected span is not known until after pickup.
+    let mut candidate = p.clone();
+    candidate.span = None;
+    if !candidate.land() || !candidate.valid() {
+        return result;
+    }
+    let board = &s.pcb.board;
+    let mask = p
+        .span
+        .and_then(|[a, b]| board.span(a, b))
+        .unwrap_or(p.layers());
+    let mut land = pad(p);
+    land.layers = board.expand(mask);
+    let overrides = if p.kind == Kind::Via {
+        board
+            .via_type(mask)
+            .map_or(&[][..], |v| v.lands_um.as_slice())
+    } else {
+        &p.lands_um
+    };
+    let mut shapes = vec![];
+    crate::geometry::stack_land(&mut shapes, board, land, overrides);
+    let copper = crate::geometry::copper(s);
+    let pours = crate::pours::fill(s);
+    for Copper { shape, layers, .. } in shapes {
+        for c in &copper {
+            if c.object_id != p.id
+                && c.layers & layers != 0
+                && let Some(n) = c.net_id
+                && crate::geometry::separation(shape, c.shape) == 0.
+            {
+                result.insert(n);
+            }
+        }
+        for f in &s.pcb.board.fixed_copper {
+            if f.bit() & layers != 0
+                && let Some(n) = f.net_id
+                && crate::fixed_copper::gap(&crate::fixed_copper::outline(f), shape) == 0.
+            {
+                result.insert(n);
+            }
+        }
+        for i in pours.iter() {
+            if i.bit & layers != 0 && crate::pours::touches(shape, &i.outline()) {
+                result.insert(i.net);
+            }
+        }
+    }
+    result
+}
+
+pub fn rounded_bend(
+    template: &Primitive,
+    p: [eda_model::Point; 3],
+    radius: i64,
+) -> Result<Primitive, EngineError> {
+    crate::route_edit::stroke_bend(template, &p, radius as f64)?.ok_or(EngineError::InvalidGeometry)
+}
+
+pub(crate) fn draw(
+    s: &mut ProjectState,
+    items: Vec<Primitive>,
+    mut previous: Option<Id>,
+) -> Result<Vec<Id>, EngineError> {
+    if !(1..=3).contains(&items.len()) {
+        return Err(EngineError::InvalidGeometry);
+    }
+    let mut changed = vec![];
+    for item in items {
+        if item.routed
+            || !(item.stroke() || matches!(item.kind, Kind::KeepoutArc | Kind::KeepoutTrack))
+        {
+            return Err(EngineError::InvalidGeometry);
+        }
+        let id = edit(s, None, Some(item))?;
+        let list = &mut s.pcb.board.primitives;
+        let (last, others) = list.split_last_mut().unwrap();
+        if let Some(prev) = previous.and_then(|v| others.iter().find(|o| o.id == v))
+            && last.stroke()
+            && last.layers() != 0
+            && last.net_id.is_none()
+        {
+            last.joined_from = Some(prev.id);
+            if !last.joined_to(prev) {
+                last.joined_from = None
+            }
+        }
+        previous = Some(id);
+        changed.push(id);
+    }
+    Ok(changed)
 }

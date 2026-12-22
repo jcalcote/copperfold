@@ -426,3 +426,390 @@ fn arc_clearance_is_one_finding_per_object_pair() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].measured, Some(0));
 }
+
+fn replace(e: &mut Engine, id: Id, item: Primitive) {
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(id),
+            item: Some(item),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn unassigned_through_via_keeps_bore_tenting_clearance_and_identity() {
+    let mut e = board();
+    let net = e.snapshot().pcb.nets[0].id;
+    let mut via = Primitive {
+        kind: Kind::Via,
+        face: Face::Multi,
+        points: vec![at(37, 4)],
+        width: 314960,
+        drill: 157480,
+        tented: [true, false],
+        ..Default::default()
+    };
+    assert!(eda_engine::primitive::touching_nets(e.snapshot(), &via).is_empty());
+    let id = place(&mut e, via.clone());
+    let s = e.snapshot();
+    let copper = geometry::copper(s);
+    let land = copper.iter().find(|c| c.object_id == id).unwrap();
+    assert!(land.drill.is_some() && land.net_id.is_none());
+    assert_eq!(land.layers, 3);
+    for bit in [1, 2] {
+        assert_eq!(
+            solder_mask::openings(s, &copper, bit, 0)
+                .iter()
+                .any(|c| c.object_id == id),
+            bit == 2
+        );
+        assert!(
+            !solder_mask::paste_openings(s, &copper, bit, 0)
+                .iter()
+                .any(|c| c.object_id == id)
+        );
+    }
+    reopen(&e);
+    via.net_id = Some(net);
+    replace(&mut e, id, via.clone());
+    assert!(
+        e.snapshot()
+            .pcb
+            .vias
+            .iter()
+            .any(|v| v.id == id && v.net_id == net)
+    );
+    assert!(!e.snapshot().pcb.board.primitives.iter().any(|v| v.id == id));
+    via.net_id = None;
+    replace(&mut e, id, via);
+    let mut area = Primitive {
+        kind: Kind::KeepoutFill,
+        face: Face::Multi,
+        points: vec![at(37, 3), at(39, 5)],
+        restrictions: [false, true, false, false, false],
+        width: 1,
+        ..Default::default()
+    };
+    let owner = place(&mut e, area.clone());
+    for (gap, blocked) in [(100, true), (210, false)] {
+        area.points[0].x = at(37, 3).x + 157480 + eda_model::stack::native_um(gap);
+        replace(&mut e, owner, area.clone());
+        assert_eq!(
+            eda_engine::checks::drc(e.snapshot())
+                .iter()
+                .any(|f| f.rule_id == "DRC_BOARD_KEEPOUT" && f.object_ids.contains(&id)),
+            blocked
+        );
+    }
+    reopen(&e);
+}
+
+fn route(net_id: Id) -> Command {
+    use eda_model::Unit;
+    Command::CommitRoute {
+        net_id,
+        layer: Layer::TopCopper,
+        width: "0.50".into(),
+        width_unit: Unit::Millimeter,
+        vertices: [at(34, 4), at(40, 4)]
+            .into_iter()
+            .map(|p| eda_engine::Coordinate {
+                x: p.x.to_string(),
+                y: p.y.to_string(),
+                unit: Unit::Native,
+            })
+            .collect(),
+        radius_um: None,
+        auto_neck: false,
+        remove_antennas: false,
+        loop_removal: eda_engine::LoopRemoval::Off,
+        push_vias: false,
+        push_obstacles: false,
+        walkaround: false,
+    }
+}
+
+#[test]
+fn keepout_preview_commit_and_batch_use_the_stroke_edge() {
+    let mut e = board();
+    let net = e
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "GND")
+        .unwrap()
+        .id;
+    let mut area = Primitive {
+        kind: Kind::KeepoutFill,
+        points: vec![at(36, 4), at(38, 6)],
+        restrictions: [true, false, false, false, false],
+        width: 1,
+        ..Default::default()
+    };
+    area.points[0].y += eda_model::stack::native_um(350);
+    let owner = place(&mut e, area.clone());
+    let blocked = |e: &Engine| {
+        eda_engine::checks::route_preview_warning(
+            e.snapshot(),
+            net,
+            Layer::TopCopper,
+            196850,
+            at(34, 4),
+            &[at(40, 4)],
+        )
+        .is_some_and(|r| r.contains("keepout"))
+    };
+    assert!(blocked(&e));
+    let rev = e.revision();
+    assert!(e.execute(rev, route(net)).is_err());
+    assert_eq!(rev, e.revision());
+    area.points[0].y += eda_model::stack::native_um(110);
+    replace(&mut e, owner, area.clone());
+    assert!(!blocked(&e));
+    let id = e
+        .execute(e.revision(), route(net))
+        .unwrap()
+        .changed_object_ids[0];
+    area.points[0].y -= eda_model::stack::native_um(110);
+    replace(&mut e, owner, area);
+    assert!(
+        eda_engine::checks::drc(e.snapshot())
+            .iter()
+            .any(|f| f.rule_id == "DRC_BOARD_KEEPOUT" && f.object_ids.contains(&id))
+    );
+}
+
+#[test]
+fn pad_auto_and_connected_drag_retain_route_and_refuse_locked_arm() {
+    let mut e = board();
+    let net = e
+        .snapshot()
+        .pcb
+        .nets
+        .iter()
+        .find(|n| n.name == "GND")
+        .unwrap()
+        .id;
+    let track = e
+        .execute(e.revision(), route(net))
+        .unwrap()
+        .changed_object_ids[0];
+    let pad = Primitive {
+        kind: Kind::Pad,
+        points: vec![at(40, 4)],
+        width: 590550,
+        height: 393700,
+        rotation: 90,
+        rectangular: true,
+        net_id: Some(net),
+        ..Default::default()
+    };
+    assert_eq!(
+        eda_engine::primitive::touching_nets(e.snapshot(), &pad),
+        [net].into()
+    );
+    let id = place(&mut e, pad);
+    let mask_geometry = |e: &Engine| {
+        let s = e.snapshot();
+        let mask = solder_mask::openings(s, &geometry::copper(s), 1, 0);
+        let land = mask.iter().find(|c| c.object_id == id).unwrap();
+        let geometry::Shape::Rect(a, b) = land.shape else {
+            panic!("expected rectangular aperture")
+        };
+        assert_eq!((b.x - a.x, b.y - a.y), (393700., 590550.));
+        land.shape.center()
+    };
+    assert_eq!(mask_geometry(&e), at(40, 4));
+    e.execute(
+        e.revision(),
+        Command::DragFreePad {
+            id,
+            position: at(40, 5),
+        },
+    )
+    .unwrap();
+    let t = e
+        .snapshot()
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .unwrap();
+    assert_eq!(*t.vertices.last().unwrap(), at(40, 5));
+    assert_eq!(mask_geometry(&e), at(40, 5));
+    assert!(geometry::connected_copper(e.snapshot(), id).contains(&track));
+    let mut state = e.snapshot().clone();
+    state
+        .pcb
+        .tracks
+        .iter_mut()
+        .find(|t| t.id == track)
+        .unwrap()
+        .locked = true;
+    let mut locked = Engine::new(state);
+    let rev = locked.revision();
+    assert!(
+        locked
+            .execute(
+                rev,
+                Command::DragFreePad {
+                    id,
+                    position: at(40, 6)
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(locked.revision(), rev);
+    reopen(&e);
+}
+
+fn through_pad() -> Primitive {
+    Primitive {
+        kind: Kind::Pad,
+        points: vec![at(37, 4)],
+        face: Face::Multi,
+        width: 393701,
+        height: 393701,
+        drill: 118110,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn drag_checks_only_changed_bores_including_free_pads() {
+    let mut e = board();
+    let pad = Primitive {
+        net_id: Some(e.snapshot().pcb.nets[0].id),
+        ..through_pad()
+    };
+    let id = place(&mut e, pad.clone());
+    place(
+        &mut e,
+        Primitive {
+            kind: Kind::Via,
+            points: vec![at(40, 4)],
+            ..pad
+        },
+    );
+    let rev = e.revision();
+    assert!(
+        e.execute(
+            rev,
+            Command::DragFreePad {
+                id,
+                position: at(40, 4)
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(e.revision(), rev);
+    e.execute(
+        rev,
+        Command::DragFreePad {
+            id,
+            position: at(38, 4),
+        },
+    )
+    .unwrap();
+    reopen(&e);
+}
+#[test]
+fn wide_land_auto_and_restrictions_follow_actual_foil_and_owner() {
+    let mut e = board();
+    let nets = [e.snapshot().pcb.nets[0].id, e.snapshot().pcb.nets[1].id];
+    for (face, net) in [(Face::Top, nets[0]), (Face::Bottom, nets[1])] {
+        place(
+            &mut e,
+            Primitive {
+                kind: Kind::Line,
+                points: vec![at(38, 3), at(38, 5)],
+                width: 118110,
+                net_id: Some(net),
+                face,
+                ..Default::default()
+            },
+        );
+    }
+    let p = Primitive {
+        lands_um: vec![(Layer::TopCopper, 2400)],
+        ..through_pad()
+    };
+    assert_eq!(
+        eda_engine::primitive::touching_nets(e.snapshot(), &p),
+        [nets[0]].into()
+    );
+    let id = place(&mut e, p);
+    for (face, i, violation) in [
+        (Face::Top, 2, false),
+        (Face::Top, 3, true),
+        (Face::Bottom, 3, false),
+    ] {
+        let mut restrictions = [false; 5];
+        restrictions[i] = true;
+        let k = place(
+            &mut e,
+            Primitive {
+                kind: Kind::KeepoutFill,
+                points: vec![at(38, 3), at(39, 5)],
+                width: 1,
+                face,
+                restrictions,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            eda_engine::checks::drc(e.snapshot())
+                .iter()
+                .any(|f| f.object_ids.contains(&id)
+                    && f.object_ids.contains(&k)
+                    && f.rule_id == "DRC_BOARD_KEEPOUT"),
+            violation
+        );
+    }
+    reopen(&e);
+}
+#[test]
+fn net_assignment_cannot_change_via_process_or_lands() {
+    for micro in [true, false] {
+        let mut state = board().snapshot().clone();
+        state.pcb.board.stack = eda_model::stack::preset(2);
+        state.pcb.board.stack[0]
+            .via_types
+            .push(eda_model::stack::ViaType {
+                end: Layer::BottomCopper,
+                micro,
+                lands_um: if micro {
+                    vec![]
+                } else {
+                    vec![(Layer::TopCopper, 1200)]
+                },
+            });
+        let mut e = Engine::new(state);
+        let net = e.snapshot().pcb.nets[0].id;
+        for assigned in [true, false] {
+            let mut p = Primitive {
+                kind: Kind::Via,
+                net_id: assigned.then_some(net),
+                ..through_pad()
+            };
+            let id = place(&mut e, p.clone());
+            p.net_id = (!assigned).then_some(net);
+            let rev = e.revision();
+            assert!(
+                e.execute(
+                    rev,
+                    Command::EditPrimitive {
+                        object_id: Some(id),
+                        item: Some(p)
+                    }
+                )
+                .is_err()
+            );
+            assert_eq!(e.revision(), rev);
+            reopen(&e);
+        }
+    }
+}

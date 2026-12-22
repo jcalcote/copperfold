@@ -89,15 +89,21 @@ impl Primitive {
             && self.layers() != 0
             && [self, previous]
                 .iter()
-                .all(|p| p.kind == Kind::Line && p.net_id.is_none() && p.points.len() == 2)
-            && previous.points[1] == self.points[0]
-            && !retraces(previous.points[0], self.points[0], self.points[1])
+                .all(|p| p.stroke() && p.net_id.is_none() && p.points.len() == p.anchors())
+            && {
+                let before = previous.path();
+                let after = self.path();
+                before.len() >= 2
+                    && after.len() >= 2
+                    && before.last() == after.first()
+                    && !retraces(before[before.len() - 2], after[0], after[1])
+            }
     }
     pub fn valid(&self) -> bool {
         if self.joined_from.is_some_and(|id| {
             id == self.id
                 || id.is_nil()
-                || self.kind != Kind::Line
+                || !self.stroke()
                 || self.layers() == 0
                 || self.net_id.is_some()
         }) {
@@ -170,7 +176,7 @@ impl Primitive {
                     }
             }
             Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion => {
-                (self.kind != Kind::KeepoutFill || self.points.len() == 2)
+                (self.kind != Kind::KeepoutFill || matches!(self.points.len(), 2 | 4))
                     && self.layers() != 0
                     && self.net_id.is_none()
                     && self.restrictions.contains(&true)
@@ -191,12 +197,18 @@ impl Primitive {
             }
             Kind::Via => {
                 self.points.len() == 1
-                    && self.net_id.is_some()
+                    && !self.rectangular
+                    && self.mask_expansion.is_none()
+                    && self.paste_expansion.is_none()
+                    && (self.net_id.is_some() || self.span.is_none())
                     && self.face == Face::Multi
                     && (1..self.width).contains(&self.drill)
             }
             Kind::Line | Kind::Arc => {
                 self.face != Face::Multi
+                    && self
+                        .mask_expansion
+                        .is_none_or(|v| v.unsigned_abs() <= 400_000_000)
                     && (self.layers() != 0 || self.net_id.is_none())
                     && self.drill == 0
                     && self.valid_path()
@@ -204,6 +216,7 @@ impl Primitive {
             Kind::Pad => {
                 self.points.len() == 1
                     && self.layers() != 0
+                    && matches!(self.rotation, 0 | 90 | 180 | 270)
                     && size.contains(&self.height)
                     && [self.mask_expansion, self.paste_expansion]
                         .into_iter()
@@ -219,6 +232,16 @@ impl Primitive {
     }
 }
 impl crate::Pcb {
+    /// Includes unassigned through vias stored with board primitives.
+    pub fn via_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.vias.iter().map(|v| v.id).chain(
+            self.board
+                .primitives
+                .iter()
+                .filter(|o| o.kind == Kind::Via)
+                .map(|o| o.id),
+        )
+    }
     /// Terminal identities include free pads without adding logical component pins.
     pub fn terminal_pad_ids(&self) -> impl Iterator<Item = Id> + '_ {
         self.pads.iter().map(|p| p.id).chain(
@@ -230,9 +253,9 @@ impl crate::Pcb {
         )
     }
     pub fn valid_primitives(&self) -> bool {
-        let mut ids = std::collections::HashSet::new();
+        let mut ids: std::collections::HashSet<_> = self.vias.iter().map(|v| v.id).collect();
         self.board.primitives.iter().all(|p| {
-            p.kind != Kind::Via
+            (p.kind != Kind::Via || p.net_id.is_none())
                 && !p.id.is_nil()
                 && ids.insert(p.id)
                 && p.valid()
@@ -243,6 +266,18 @@ impl crate::Pcb {
 }
 
 impl Primitive {
+    pub fn land(&self) -> bool {
+        matches!(self.kind, Kind::Pad | Kind::Via)
+    }
+    pub fn dimensions(&self) -> (i64, i64) {
+        if self.kind == Kind::Via {
+            (self.width, self.width)
+        } else if self.kind == Kind::Pad && matches!(self.rotation, 90 | 270) {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
     pub fn keepout(&self) -> bool {
         matches!(
             self.kind,
@@ -265,7 +300,11 @@ impl Primitive {
             layer: crate::Layer::TopCopper,
             vertices,
             locked: false,
-            kind: crate::pcb::CopperKind::Region,
+            kind: if self.kind == Kind::KeepoutFill {
+                crate::pcb::CopperKind::Fill
+            } else {
+                crate::pcb::CopperKind::Region
+            },
             net_id: None,
         }
         .valid_geometry()
