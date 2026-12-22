@@ -2570,3 +2570,7 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 **Design result.** Routed Power IO and four-layer Dual copies. Open arc plus track measured across both after import and reopen. Batch exclusions retained raw findings. Faulty output contained the error in drc.json and release preparation refused. Verified trimmed rejoin, duplicate net and via scopes, selective unroute, lock handling, Undo and native readback.
 
 **Interaction.** Linux X11. Tools → Design Rule Check → Manufacturing → Net Antennae, Messages double-click, Delete and Connection. Ctrl+W, Tab, Remove Net Antennas, Shift+D twice and rejoin, two undos. Design → Netlist → Clean Single Nets and Enter, blank-click chooser, Escape, ambiguous text, ? and exact net. Route → Review Duplicate Vias and Un-Route All with both lock choices. See evidence for earlier and repeated entries. Room actions, online antenna checking, report navigation, broader trimming and per-net tolerances remain separate (DC-090, DC-098, DC-207–209).
+
+### ENV-002 · Linux backend qualification · 2026-12-22
+
+[Acceptance and dated reference](../verification/linux-desktop.md) · [DW5](retro-03-windows.md). Design result on disposable Power IO passed ownership, DRC, save and restart on X11 and native KWin Wayland. Interaction check on preview copies passed X11 detach and return. Native Wayland detached without a moving preview and missed exposed return targets. Merge All recovered the user session. DC-253 open. Earlier X11 coverage stands.

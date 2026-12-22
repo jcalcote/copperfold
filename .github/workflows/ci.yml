@@ -49,13 +49,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers xvfb xauth ngspice
+          sudo apt-get install -y libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers xvfb xauth ngspice kwin-wayland dbus-daemon
       - name: Verify ngspice DC, AC and transient response
         if: runner.os == 'Linux'
         run: cargo test --locked -p eda-engine --test simulation --test generic -- --include-ignored
-      - name: Exercise visible desktop ownership on Linux
+      - name: Exercise visible desktop ownership on Linux X11
         if: runner.os == 'Linux'
-        run: xvfb-run -a env WGPU_BACKEND=vulkan python3 scripts/smoke_desktop.py
+        run: xvfb-run -a env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u WINIT_UNIX_BACKEND XDG_SESSION_TYPE=x11 WGPU_BACKEND=vulkan python3 scripts/smoke_desktop.py
+      - name: Exercise visible desktop ownership on native Wayland
+        if: runner.os == 'Linux'
+        run: WGPU_BACKEND=vulkan python3 scripts/smoke_wayland.py
       - name: Exercise visible desktop ownership on Windows and macOS
         if: runner.os != 'Linux'
         run: python scripts/smoke_desktop.py
