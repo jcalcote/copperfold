@@ -2648,3 +2648,13 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | W04a | R1 selected, wrong-value search result flagged. Cancelling left the order intact. | Both Project temporary review and project context creation, R1 context Supplier Links, Panels → Manufacturer Part Search → offline offer → Add Supplier Link. Also BC547C by Enter. File, + Create and Library Updates not replayed here. |
 | W04b | Preferred A-1 withdrawn, B-2 persisted after library-only save. Forced stale B-2 blocked order CSV through MCP. DNP suspended it and refitting rechecked. | Both Approve, Prefer, Withdraw, Ctrl+Z, Ctrl+Y, confirm library save and close via tab. X11 independent stale draft recovery. Local approval and Prefer substitute for star ranking. |
 | W04c | Five required, 12 ordered, USD 0.600000. All 17 fitted rows in filtered desktop CSV matched reopened MCP bytes. Changed SKU, source and price retained approval. | Both Export order review → cancel then retry with native chooser. Local cards, readable checks and manual refresh. Broader goals DC-038, DC-102 and DC-264–272 remain open. |
+
+### 2026-12-22 · W05 portable revisions
+
+[CMP-008 contract](retro-w05-revisions.md) · [tutorial, review and limitations](../verification/retro-w05-revisions.md). Linux X11 and native Wayland.
+
+| Task | Result | Interaction |
+| --- | --- | --- |
+| W05a | Both published r2 with expected parent, reusable candidate only. Saved file alone left basis unchanged. | Properties → Configure Generic → Save new revision, native GTK chooser on both. Team publication DC-038/DC-191. |
+| W05b | Two repeated instances retained r1 independently after save/reopen. | Both P P, directory refresh, row context Place and drag review, Tab, Resume, rotate, flip, repeat and right-click. X11 independent Enter and double-click. |
+| W05c | C72 alone reached r2. Bound MCP rejected target changes. Attached track blocked incompatible ECO until removed. | Both Properties → Configure Generic → Open revision → comparison and Apply. Local proposed preview and parameter deltas. Archive drill-down DC-273. |

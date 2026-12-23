@@ -405,3 +405,66 @@ fn corrected_relay_pitch_reaches_both_channels_but_skips_parent() {
     assert_eq!(e.snapshot().pcb.components.len(), 3);
     assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
 }
+
+#[test]
+fn revision_comparison_guards_both_models_and_preserves_redo() {
+    let mut e = Engine::new(fixture::empty_project("revision"));
+    let sheet = e.snapshot().schematic.sheets[0].id;
+    let mut spec = generic::family("electro").unwrap().draft();
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+    spec.ratings.voltage_mv = 25000;
+    let first = capture(e.snapshot(), spec.clone(), None, None).unwrap();
+    let id = place(&mut e, sheet, "C1", 30, &first);
+    place(&mut e, sheet, "C2", 50, &first);
+    spec.ratings.voltage_mv = 35000;
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 20000)));
+    let next = capture(e.snapshot(), spec.clone(), Some(id), None).unwrap();
+    let diff = next.compare(e.snapshot(), Some(id)).unwrap().join("\n");
+    for field in [
+        "25000 -> 35000",
+        "12500 -> 20000",
+        "ECO",
+        &first.identity.digest,
+        &next.identity.digest,
+    ] {
+        assert!(diff.contains(field), "{diff}");
+    }
+    let mut modified = e.snapshot().clone();
+    let fp = first.spec.footprint().unwrap().id;
+    modified
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|p| p.id == fp)
+        .unwrap()
+        .pads[0]
+        .width += 1;
+    assert!(next.compare(&modified, Some(id)).is_err());
+    assert!(capture(&modified, spec.clone(), Some(id), None).is_err());
+    let other = generic::family("r").unwrap().draft();
+    assert!(capture(e.snapshot(), other, None, Some(&first)).is_err());
+    let use_next = |component_id| Command::UseRevision {
+        entry: Box::new(next.clone()),
+        target: Target::Edit {
+            component_id,
+            reselected_order: false,
+        },
+    };
+    let before = e.revision();
+    let transaction_id = run(&mut e, use_next(id)).transaction_id.unwrap();
+    run(&mut e, Command::Undo { transaction_id });
+    let rev = e.revision();
+    assert!(e.execute(before, use_next(id)).is_err());
+    assert!(e.execute(rev, use_next(Id::new_v4())).is_err());
+    assert_eq!(e.revision(), rev);
+    run(&mut e, Command::Redo { transaction_id });
+    let rows = &e.snapshot().schematic.components;
+    assert_eq!(
+        rows[0].part_options.library_revision.as_deref(),
+        Some(&next.identity)
+    );
+    assert_eq!(
+        rows[1].part_options.library_revision.as_deref(),
+        Some(&first.identity)
+    );
+}

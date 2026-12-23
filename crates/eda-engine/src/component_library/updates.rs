@@ -29,7 +29,7 @@ fn footprint(s: &ProjectState, id: Id) -> Result<&Footprint> {
         .find(|v| v.id == id)
         .context("Footprint missing")
 }
-fn same_symbol(old: &Symbol, new: &Symbol) -> bool {
+pub(super) fn same_symbol(old: &Symbol, new: &Symbol) -> bool {
     old.id == new.id
         && old.pins == new.pins
         && old.artwork == new.artwork

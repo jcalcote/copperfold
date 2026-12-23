@@ -9,7 +9,7 @@
 | W02 | 184b08c8. Add generated bodies, inspect orientation and fit, change alignment and export STEP. | 66cc98e · reviewed 29931cb8 · 6cd54f58 · I1 fixed · next W03 · [contract](../specs/retro-w02-bodies.md) · [review](../verification/retro-w02-bodies.md) |
 | W03 | 458ea817. Map dimension tables, preview project batches, resolve errors and regenerate selected footprints. | 23ffaf8 · reviewed 4d3cc908 · 341972f0 · I1 fixed · DC-263 open · next W04 · [contract](../specs/retro-w03-batches.md) · [review](../verification/retro-w03-batches.md) |
 | W04 | 153689d8, 822f254f. Placed component to ActiveBOM choices, approval, supplier alternatives and procurement CSV. Recheck changes, fitted BOM and revoked approval. | 0e63294f · reviewed 8c7a0655 · 09a12285 · I1–4 fixed · DC-039 local · next W05 · [contract](../specs/retro-w04-solutions.md) · [review](../verification/retro-w04-solutions.md) |
-| W05 | 26389607. Publish immutable generic revision, browse and reuse in second project, compare successor and update. | Queued |
+| W05 | 26389607. Publish immutable generic revision, browse and reuse in second project, compare successor and update. | c8c33e4 · reviewed 6b6ba956 · 6f92c544 · I1–4 fixed · next W06 · [contract](../specs/retro-w05-revisions.md) · [review](../verification/retro-w05-revisions.md) |
 | W06 | 98e2a50c, 25515ff9. Review drawing evidence in UI and MCP, correct fields and follow through generation and BOM. | Queued |
 | W07 | 7957f28e. Update From Libraries across sheets and review before applying. Verify rollback and board consequences. | Queued |
 | W08 | 7957f28e. Replace a placed single-part symbol, revise terminal mapping, check connections and ECO. | Queued |

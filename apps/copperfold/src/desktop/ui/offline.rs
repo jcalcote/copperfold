@@ -75,6 +75,23 @@ fn physical_placement_keeps_title_and_rechecks_changed_value() {
 
 pub(super) type Owner = (Option<ProjectRevision>, Tab);
 
+pub(super) fn basis(ui: &mut egui::Ui, link: &eda_model::sourcing::RevisionRef) {
+    ui.strong(format!(
+        "Based on revision {} · local snapshot",
+        link.number
+    ));
+    ui.small(format!("{} · {}", link.family_id, link.digest));
+}
+
+pub(super) struct RevisionDrop(Owner, std::path::PathBuf, String);
+
+struct Selected {
+    owner: Owner,
+    path: std::path::PathBuf,
+    entry: Entry,
+    summary: Vec<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     draft_owner: Option<Owner>,
@@ -83,6 +100,10 @@ pub(super) struct Browser {
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
     pub(super) reselected_order: bool,
     pub(super) directory: String,
+    selected: Option<Selected>,
+    source: String,
+    saved: String,
+    failed_load: bool,
     files: Vec<std::path::PathBuf>,
     library_status: String,
     filter: String,
@@ -112,6 +133,9 @@ impl Browser {
         self.raise_draft = true;
         self.entry = None;
         self.evidence = Default::default();
+        self.source.clear();
+        self.saved.clear();
+        self.failed_load = false;
         self.summary.clear();
         self.reselected_order = false;
         self.review = None;
@@ -200,6 +224,21 @@ fn rating(ui: &mut egui::Ui, name: &str, n: &mut u32) {
 }
 impl DesktopApp {
     pub(super) fn generic_dialog(&mut self, ctx: &egui::Context) {
+        if self.offline.pending_entry.is_some()
+            && self.offline.pending.is_some()
+            && self.offline.pending_owner != Some((self.revision, self.tab))
+        {
+            if self.tool == Tool::Component {
+                self.tool = Tool::Select;
+                self.symbol = None;
+                self.placement_paused = false;
+                self.status =
+                    "Revision placement canceled · project or sheet changed. Reload the revision."
+                        .into();
+            }
+            self.offline.pending = None;
+            self.offline.pending_entry = None;
+        }
         let Some(mut spec) = self.offline.draft.take() else {
             return;
         };
@@ -235,22 +274,43 @@ impl DesktopApp {
                 // A click also raises the originating flyout. egui preserves
                 // the old stacking order for layers raised in the same pass.
                 // Raise the draft alone after release, then let menus take focus.
-                if self.offline.raise_draft {
+                let reset_scroll=self.offline.raise_draft;
+                if reset_scroll {
+                    ui.scroll_to_cursor_animation(Some(egui::Align::Min),egui::style::ScrollAnimation::none());
                     ctx.move_to_top(ui.layer_id());
                     self.offline.raise_draft = ctx.input(|i| i.pointer.any_released());
                     ctx.request_repaint();
                 }
                 ui.horizontal(|ui|{
                     load=ui.button("Open revision…").clicked();
-                    if ui.button("Save new revision…").on_hover_text("Export a portable generic design and reusable Part Choices. Use a new file.").clicked(){
+                    if ui.add_enabled(!self.offline.failed_load,egui::Button::new("Save new revision…")).on_hover_text("Export the design and reusable Part Choices to a new file. Approval, checks, ordering and supplier quotes stay local.").clicked(){
                         self.offline.error.clear();
+                        self.offline.saved.clear();
                         if let Err(e)=self.offline.save_revision(state,&spec){self.offline.error=e.to_string();}
                     }
                 });
                 if let Some(link)=editing.and_then(|id|state.schematic.components.iter().find(|c|c.id==id)).and_then(|c|c.part_options.library_revision.as_ref()){
-                    ui.small(format!("Based on revision {} · {}",link.number,link.family_id));
+                    basis(ui,link);
                 }
-                for line in &self.offline.summary{ui.label(line);}
+                if !self.offline.saved.is_empty(){ui.label(&self.offline.saved);}
+                if !self.offline.error.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.offline.error);}
+                if self.offline.failed_load{
+                    ui.label("Choose Open revision to retry or cancel.");
+                    cancel=ui.button("Cancel").clicked();
+                    return;
+                }
+                if self.offline.entry.is_some(){
+                    ui.label(format!("Pinned snapshot · {} · Open revision to reload",self.offline.source));
+                    ui.strong("Current -> Proposed");
+                    let mut comparison=egui::ScrollArea::vertical().id_salt("revision comparison").max_height(188.);
+                    if reset_scroll{comparison=comparison.vertical_scroll_offset(0.);}
+                    comparison.show(ui,|ui|{
+                        for line in &self.offline.summary{
+                            if line.contains("->") || line.starts_with("Local wins"){ui.colored_label(Color32::YELLOW,line);}else{ui.label(line);}
+                        }
+                    });
+                }
+                if self.offline.entry.is_some(){ui.small("Save exports reusable choices only. Approval, checks, ordering and supplier quotes stay local.");}
                 if self.offline.entry.as_ref().is_some_and(|e|e.spec!=spec){ui.colored_label(Color32::ORANGE,"Changed draft · applying as a local edit without importing library choices.");}
                 if family.mode_available_for(state, editing) {
                     mode(ui, &mut spec, self.preferences.iec_symbols);
@@ -540,6 +600,7 @@ impl DesktopApp {
                     "I reviewed the value, ratings, dimensions and pin mapping",
                 );
                 ui.weak("Unchecked parts stay red and fail validation. Verify the exact device before manufacture.");
+                if self.offline.entry.as_ref().is_some_and(|e|e.spec!=spec){ui.colored_label(Color32::ORANGE,"Local edit · revision link will not advance. No revision choices will be imported.");}
                 let validation = spec.validate().and_then(|_| spec.check_geometry_for(state, editing));
                 if let Err(err) = &validation {
                     ui.colored_label(Color32::LIGHT_RED, err.to_string());
@@ -652,55 +713,179 @@ impl DesktopApp {
     }
 }
 impl Browser {
+    pub(super) fn placement_notice(&self, ui: &mut egui::Ui) {
+        if let (Some((spec, _)), Some(e)) = (&self.pending, &self.pending_entry) {
+            if e.spec != *spec {
+                ui.colored_label(
+                    Color32::ORANGE,
+                    "Local edit · no revision or choices will be imported.",
+                );
+            } else {
+                ui.small(format!(
+                    "Pinned revision {} · {}",
+                    e.identity.number, e.identity.family_id
+                ));
+            }
+        }
+    }
+
+    fn reset_selection(&mut self) {
+        self.selected = None;
+        if self.entry.is_some() || self.failed_load {
+            self.clear_draft();
+        }
+        if self.pending_entry.is_some() {
+            self.pending_owner = None;
+        }
+    }
+    fn refresh(&mut self) -> anyhow::Result<()> {
+        self.reset_selection();
+        self.files.clear();
+        let mut paths = Vec::new();
+        for row in std::fs::read_dir(&self.directory)? {
+            let p = row?.path();
+            if revision_path(&p) && p.is_file() {
+                paths.push(p);
+            }
+        }
+        paths.sort();
+        self.files = paths;
+        self.library_status = format!("{} revisions", self.files.len());
+        Ok(())
+    }
+
     pub(super) fn library(&mut self, ui: &mut egui::Ui, state: &ProjectState, owner: Owner) {
         ui.collapsing("Component revisions", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.directory).hint_text("Library directory"));
+            if self.selected.as_ref().is_some_and(|s| s.owner != owner) {
+                self.selected = None;
+            }
+            if ui
+                .add(egui::TextEdit::singleline(&mut self.directory).hint_text("Library directory"))
+                .changed()
+            {
+                self.files.clear();
+                self.reset_selection();
+                self.library_status = "Refresh to list files".into();
+            }
             ui.horizontal(|ui| {
-                let choose = ui.button("Browse…").clicked();
-                if choose && let Some(p) = rfd::FileDialog::new().pick_folder() {
+                let folder = ui
+                    .button("Browse…")
+                    .clicked()
+                    .then(|| rfd::FileDialog::new().pick_folder())
+                    .flatten();
+                let picked = folder.is_some();
+                if let Some(p) = folder {
                     self.directory = p.display().to_string();
                 }
-                if (ui.button("Refresh").clicked() || choose) && !self.directory.trim().is_empty() {
-                    self.files.clear();
-                    self.library_status.clear();
-                    match std::fs::read_dir(&self.directory) {
-                        Err(e) => self.library_status = e.to_string(),
-                        Ok(list) => {
-                            self.files = list
-                                .flatten()
-                                .map(|p| p.path())
-                                .filter(|p| {
-                                    p.extension().is_some_and(|ext| ext == "edarev") && p.is_file()
-                                })
-                                .collect();
-                            self.files.sort();
-                            self.library_status = format!("{} revisions", self.files.len());
-                        }
-                    }
+                if (ui.button("Refresh").clicked() || picked)
+                    && let Err(e) = self.refresh()
+                {
+                    self.library_status = format!("Check directory · {e}");
                 }
             });
             ui.small(&self.library_status);
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by file name"));
-            let mut selected = None;
+            if ui
+                .add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by file name"))
+                .changed()
+            {
+                self.reset_selection();
+            }
+            let mut pick = None;
+            let mut review = false;
+            let filter = self.filter.to_lowercase();
             egui::ScrollArea::vertical()
                 .id_salt("revision_list")
                 .max_height(128.)
                 .show(ui, |ui| {
+                    let mut any = false;
                     for p in &self.files {
                         let name = p.file_name().unwrap_or_default().to_string_lossy();
-                        if name.to_lowercase().contains(&self.filter.to_lowercase())
-                            && ui.button(name.as_ref()).clicked()
-                        {
-                            selected = Some(p.clone());
+                        if !name.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        any = true;
+                        let selected = self.selected.as_ref().is_some_and(|s| s.path == *p);
+                        let row = ui.add(
+                            egui::Button::selectable(selected, name.as_ref())
+                                .sense(egui::Sense::click_and_drag())
+                                .wrap(),
+                        );
+                        let mut place = false;
+                        row.context_menu(|ui| {
+                            if ui.button("Place").clicked() {
+                                place = true;
+                                ui.close();
+                            }
+                        });
+                        let enter =
+                            row.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if row.clicked() || row.drag_started() || place || enter {
+                            row.request_focus();
+                            pick = Some((p.clone(), row.drag_started()));
+                            review = place || enter || row.double_clicked();
                         }
                     }
+                    if !any {
+                        ui.weak("No matching revisions");
+                    }
                 });
-            if let Some(path) = selected
-                && let Err(e) = self.read_revision(state, None, &path, owner)
-            {
-                self.library_status = e.to_string();
+            if let Some((path, drag)) = pick {
+                if self.selected.as_ref().is_none_or(|s| s.path != path) {
+                    self.reset_selection();
+                    match Selected::read(state, None, path.clone(), owner) {
+                        Ok(s) => {
+                            self.library_status = format!("{} revisions", self.files.len());
+                            self.selected = Some(s);
+                        }
+                        Err(e) => self.library_status = format!("{} · {e}", path.display()),
+                    }
+                }
+                if drag && let Some(sel) = &self.selected {
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        RevisionDrop(owner, path, sel.entry.identity.digest.clone()),
+                    );
+                }
+            }
+            if let Some(s) = &self.selected {
+                ui.strong("Details");
+                ui.label(&s.summary[0]);
+                ui.small(format!(
+                    "Pinned snapshot · {} · Refresh to reload",
+                    s.path.display()
+                ));
+                ui.small(&s.summary[1]);
+                review |= ui
+                    .button("Place…")
+                    .on_hover_text("Review before placement")
+                    .clicked();
+                if review {
+                    self.open_selected();
+                }
             }
         });
+    }
+
+    fn open_selected(&mut self) {
+        if let Some(s) = self.selected.take() {
+            self.open_snapshot(s, None);
+        }
+    }
+    fn open_snapshot(&mut self, s: Selected, id: Option<Id>) {
+        self.edit(s.entry.spec.clone(), id, s.owner);
+        self.source = s.path.display().to_string();
+        self.entry = Some(s.entry);
+        self.summary = s.summary;
+    }
+    pub(super) fn review_drop(&mut self, drop: &RevisionDrop, owner: Owner) {
+        if let Some(s) = &self.selected
+            && (owner, &s.path, &s.entry.identity.digest) == (drop.0, &drop.1, &drop.2)
+            && s.owner == owner
+        {
+            self.open_selected();
+        } else {
+            self.library_status = "Destination changed. Select the revision again.".into();
+        }
     }
     pub(super) fn load_revision(
         &mut self,
@@ -714,20 +899,15 @@ impl Browser {
         else {
             return Ok(());
         };
-        self.read_revision(state, id, &path, owner)
-    }
-    fn read_revision(
-        &mut self,
-        state: &ProjectState,
-        id: Option<Id>,
-        path: &std::path::Path,
-        owner: Owner,
-    ) -> anyhow::Result<()> {
-        let entry = read_entry(path)?;
-        let changes = entry.compare(state, id)?;
-        self.edit(entry.spec.clone(), id, owner);
-        self.entry = Some(entry);
-        self.summary = changes;
+        self.selected = None;
+        self.saved.clear();
+        if self.pending_entry.is_some() {
+            self.pending_owner = None;
+        }
+        self.entry = None;
+        self.failed_load = true;
+        let snapshot = Selected::read(state, id, path, owner)?;
+        self.open_snapshot(snapshot, id);
         Ok(())
     }
     fn save_revision(&mut self, state: &ProjectState, spec: &Spec) -> anyhow::Result<()> {
@@ -744,16 +924,14 @@ impl Browser {
         else {
             return Ok(());
         };
-        let bytes = serde_json::to_vec_pretty(&entry)?;
-        anyhow::ensure!(bytes.len() <= 4_000_000, "Revision exceeds 4 MB");
-        use std::io::Write;
-        let mut f = std::fs::File::create_new(&path)?;
-        f.write_all(&bytes)?;
-        self.summary = vec![format!(
-            "Saved revision {} · {}",
+        write_entry(&path, &entry)?;
+        self.saved = format!(
+            "Saved revision {} · {} · {} · {}",
             entry.identity.number,
+            entry.identity.family_id,
+            entry.identity.digest,
             path.display()
-        )];
+        );
         Ok(())
     }
     pub(super) fn command(&self, spec: Spec, target: Target) -> Command {
@@ -778,13 +956,58 @@ impl Browser {
     }
 }
 
+impl Selected {
+    fn read(
+        state: &ProjectState,
+        id: Option<Id>,
+        path: std::path::PathBuf,
+        owner: Owner,
+    ) -> anyhow::Result<Self> {
+        let entry = read_entry(&path)?;
+        let summary = entry.compare(state, id)?;
+        Ok(Self {
+            owner,
+            path,
+            entry,
+            summary,
+        })
+    }
+}
+fn revision_path(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "edarev")
+}
+fn write_entry(path: &std::path::Path, entry: &Entry) -> anyhow::Result<()> {
+    use std::io::Write;
+    anyhow::ensure!(
+        revision_path(path),
+        "Use a new file with the .edarev suffix"
+    );
+    let bytes = serde_json::to_vec_pretty(entry)?;
+    anyhow::ensure!(bytes.len() <= 4_000_000, "Revision exceeds 4 MB");
+    let mut staged =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
+    staged.write_all(&bytes)?;
+    staged.as_file().sync_all()?;
+    staged.persist_noclobber(path).map_err(|e| {
+        anyhow::anyhow!(
+            "Cannot publish {} · {}. Choose a new file.",
+            path.display(),
+            e.error
+        )
+    })?;
+    Ok(())
+}
 pub(super) fn read_entry(path: &std::path::Path) -> anyhow::Result<Entry> {
     use std::io::Read;
+    anyhow::ensure!(revision_path(path), "Choose a .edarev file");
+    anyhow::ensure!(path.is_file(), "Choose a regular .edarev file");
     let mut text = String::new();
     let f = std::fs::File::open(path)?;
     anyhow::ensure!(f.metadata()?.len() <= 4_000_000, "Revision exceeds 4 MB");
     f.take(4_000_001).read_to_string(&mut text)?;
+    anyhow::ensure!(text.len() <= 4_000_000, "Revision exceeds 4 MB");
     let entry: Entry = serde_json::from_str(&text)?;
+    entry.validate()?;
     Ok(entry)
 }
 
@@ -794,4 +1017,57 @@ impl Browser {
         assert_eq!(self.editing, id);
         assert_eq!(self.draft.as_ref().unwrap().ratings.order_code, code);
     }
+}
+
+#[test]
+fn revision_snapshot_and_file_recovery() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("r.edarev");
+    let state = eda_engine::fixture::empty_project("snapshot");
+    let spec = generic::family("r").unwrap().draft();
+    let entry = eda_engine::component_library::capture(&state, spec.clone(), None, None)?;
+    assert!(write_entry(&path.with_extension("txt"), &entry).is_err());
+    write_entry(&path, &entry)?;
+    let bytes = std::fs::read(&path)?;
+    assert!(write_entry(&path, &entry).is_err());
+    assert_eq!(std::fs::read(&path)?, bytes);
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+    let mut padded = bytes;
+    padded.resize(4_000_000, b' ');
+    std::fs::write(&path, &padded)?;
+    let owner = (Some(ProjectRevision::new_session()), Tab::Schematic);
+    let mut b = Browser {
+        directory: dir.path().display().to_string(),
+        ..Default::default()
+    };
+    b.refresh()?;
+    b.selected = Some(Selected::read(&state, None, path.clone(), owner)?);
+    padded.push(b' ');
+    std::fs::write(&path, padded)?;
+    assert!(read_entry(&path).is_err());
+    std::fs::write(&path, "not a revision")?;
+    assert!(read_entry(&path).is_err());
+    let drop = RevisionDrop(owner, path, entry.identity.digest.clone());
+    b.review_drop(&drop, (owner.0, Tab::Child(Id::new_v4())));
+    assert!(b.draft.is_none());
+    b.review_drop(&drop, owner);
+    assert_eq!(b.entry.as_ref(), Some(&entry));
+    let target = Target::Edit {
+        component_id: Id::new_v4(),
+        reselected_order: false,
+    };
+    assert!(matches!(
+        b.command(entry.spec.clone(), target.clone()),
+        Command::UseRevision { .. }
+    ));
+    let mut changed = entry.spec;
+    changed.ratings.voltage_mv += 1;
+    assert!(matches!(
+        b.command(changed, target),
+        Command::PutGeneric { .. }
+    ));
+    b.directory.clear();
+    assert!(b.refresh().is_err());
+    assert!(b.files.is_empty() && b.entry.is_none() && b.draft.is_none());
+    Ok(())
 }

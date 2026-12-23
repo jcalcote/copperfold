@@ -657,14 +657,28 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     ) {
         let names = match tool {
             "eda.library_capture_revision" => vec!["spec"],
-            "eda.library_compare_revision" => vec!["entry"],
             _ => vec!["entry", "target"],
         };
         for key in names {
             properties.insert(key.into(), json!({"type":"object"}));
         }
         if tool != "eda.library_use_revision" {
-            properties.insert("component_id".into(), json!({"type":"string"}));
+            properties.insert(
+                "component_id".into(),
+                json!({"type":"string","format":"uuid"}),
+            );
+        } else {
+            properties.insert("review".into(),json!({"type":"string","description":"Review returned by eda.library_compare_revision for this exact entry and target."}));
+        }
+        if tool != "eda.library_capture_revision" {
+            let id = json!({"type":"string","format":"uuid"});
+            properties.insert("target".into(),json!({"type":"object","oneOf":[
+                {"required":["action","sheet_id","position","designator"],"additionalProperties":false,"properties":{
+                  "action":{"const":"place"},"sheet_id":id,"position":coordinate_schema("Placement"),
+                  "designator":{"type":"string"},"rotation":{"enum":[0,90,180,270]},"mirrored":{"type":"boolean"},
+                  "cut_wire":{"type":["string","null"],"format":"uuid"}}},
+                {"required":["action","component_id"],"additionalProperties":false,"properties":{
+                  "action":{"const":"edit"},"component_id":id,"reselected_order":{"type":"boolean"}}}]}));
         }
     }
     if matches!(
@@ -956,8 +970,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_preview_updates","Preview selected updates or project library replacements. Map every old pin number to a new one. Reports before/after, ERC and project-wide PCB ECO impact without applying.",vec!["plan"]),
         ("eda.library_apply_updates","Apply the reviewed plan at the preview revision as one undoable schematic change. Review ActiveBOM and propose PCB ECO separately.",vec!["expected_revision","plan"]),
         ("eda.library_capture_revision","Return a portable generic revision from a spec or placed component_id. Supply both to derive an updated draft.",vec![]),
-        ("eda.library_compare_revision","Validate an entry and compare against optional component_id before applying.",vec!["entry"]),
-        ("eda.library_use_revision","Apply a reviewed library entry using the same place/edit target as eda.schematic_put_generic. Choices require local approval.",vec!["expected_revision","entry","target"]),
+        ("eda.library_compare_revision","Compare a revision. Supply a place or edit target for a review token. Without target, inspect only, optionally against component_id.",vec!["entry"]),
+        ("eda.library_use_revision","Apply after eda.library_compare_revision. Return its review and project_revision as expected_revision with the unchanged entry and target. Older clients must compare again with target.",vec!["expected_revision","entry","target","review"]),
         ("eda.datasheet_dimensions","Read-only. Pass a generic spec with physical package for field names. Map relevant datasheet rows into evidence.table, one field = nominal, field = nominal ± tolerance or field = min nominal max per line, - for missing. Identify document, drawing, page, unit and optional revision. Returns unconfirmed draft, retained fields and fit review. Inspect against source before placing.",vec!["spec"]),
         ("eda.active_bom","Read current output variant, sourcing choices, compatibility blockers, recommended orders and CSV. Omit boards to use document quantity (one without a document). Explicit boards overrides this read only. Choices use zero-based indices. Prices in millionths.",vec![]),
         ("eda.set_active_bom","Replace the ActiveBOM document settings returned by eda.active_bom.",vec!["expected_revision","settings"]),("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
@@ -1040,6 +1054,28 @@ fn arg_id(args: &Map<String, Value>, name: &str) -> Result<Id, String> {
         .ok_or_else(|| format!("missing {name}"))?
         .parse()
         .map_err(|_| format!("invalid {name}"))
+}
+
+const REVIEW_RETRY: &str = "Missing or mismatched revision review. Run eda.library_compare_revision with entry and target, then pass review and project_revision as expected_revision with that same entry and target.";
+
+fn revision_review(
+    project: Id,
+    revision: ProjectRevision,
+    entry: &eda_engine::component_library::Entry,
+    target: &eda_engine::generic::Target,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    // Bind this acknowledgement to the MCP process as well as the host session.
+    static INSTANCE: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    let bytes = serde_json::to_vec(&(
+        INSTANCE.get_or_init(Id::new_v4),
+        project,
+        revision,
+        entry,
+        target,
+    ))
+    .map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 fn arg_revision(args: &mut Map<String, Value>) -> Result<ProjectRevision, String> {
@@ -1334,16 +1370,33 @@ impl EdaMcp {
  },
  "eda.library_capture_revision"|"eda.library_compare_revision"=>{
  use eda_engine::component_library as lib;
- let s=self.client.snapshot().map_err(|e|e.to_string())?;
+ let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+ let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
  let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
  let out=if name=="eda.library_capture_revision"{
  let spec=if let Some(raw)=args.remove("spec"){serde_json::from_value(raw).map_err(|e|e.to_string())?}else{
  s.schematic.components.iter().find(|c|Some(c.id)==id).and_then(|c|eda_engine::generic::Spec::from_component(&s,c)).ok_or("Supply a generic component or spec")?
  };
- json!({"entry":lib::capture(&s,spec,id,None).map_err(|e|e.to_string())?})
+ json!({"project_revision":snapshot.project_revision,"entry":lib::capture(&s,spec,id,None).map_err(|e|e.to_string())?})
  }else{
  let entry:lib::Entry=serde_json::from_value(args.remove("entry").ok_or("Missing entry")?).map_err(|e|e.to_string())?;
- json!({"changes":entry.compare(&s,id).map_err(|e|e.to_string())?})
+ let target:Option<eda_engine::generic::Target>=args.get("target").map(strict::decode).transpose()?;
+ let component=match &target {
+    Some(eda_engine::generic::Target::Edit{component_id,..})=>Some(*component_id),
+    Some(eda_engine::generic::Target::Place{sheet_id,..})=>{
+        if !s.schematic.sheets.iter().any(|sheet|sheet.id==*sheet_id){return Err("Unknown target sheet".into());}
+        None
+    }
+    None=>id,
+ };
+ if id.is_some() && component!=id{return Err("component_id does not match the comparison target".into());}
+ let changes=entry.compare(&s,component).map_err(|e|e.to_string())?;
+ let mut result=json!({"project_revision":snapshot.project_revision,"identity":entry.identity,"component_id":component,"changes":changes});
+ if let Some(target)=target{
+    result["review"]=json!(revision_review(self.client.record.project_id,snapshot.project_revision,&entry,&target)?);
+    result["target"]=json!(target);
+ }
+ result
  };
  return Ok(CallToolResult::structured(out))
  },
@@ -1735,12 +1788,17 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                         }
                     }
                 }
+                let review=if name=="eda.library_use_revision"{Some(args.remove("review").ok_or(REVIEW_RETRY)?)}else{None};
                 let payload = json!({"operation":command_name,"args":args});
-                let mut command: Command = if matches!(name,"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"){
+                let mut command: Command = if matches!(name,"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"|"eda.library_use_revision"){
                     strict::decode(&payload)?
                 }else{
                     serde_json::from_value(payload).map_err(|error|error.to_string())?
                 };
+                if let Command::UseRevision{entry,target}=&command {
+                    let expected=revision_review(self.client.record.project_id,expected_revision,entry,target)?;
+                    if review.as_ref().and_then(Value::as_str)!=Some(expected.as_str()){return Err(REVIEW_RETRY.into());}
+                }
                 if matches!(name,"eda.routing_apply"|"eda.routing_apply_guided")
                     && let Some(session)=self.routing.lock().map_err(|_|"Routing worker unavailable")?.as_ref() && session.requires_review{
                     session.job.check_review(expected_revision,&command)?;
@@ -1927,6 +1985,64 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn revision_compare_pins_session_and_sequence() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Compare.edaproj");
+        let state = eda_engine::fixture::empty_project("Compare");
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+        };
+        let spec = eda_engine::generic::family("r").unwrap().draft();
+        let capture = invoke(&mcp, "eda.library_capture_revision", json!({"spec":spec}));
+        let entry = &capture["entry"];
+        let inspect = invoke(&mcp, "eda.library_compare_revision", json!({"entry":entry}));
+        assert!(inspect.get("review").is_none());
+        let target = json!({"action":"place","designator":"R1","sheet_id":state.schematic.sheets[0].id,
+                        "position":{"x":"25","y":"25","unit":"millimeter"}});
+        let comparison = invoke(
+            &mcp,
+            "eda.library_compare_revision",
+            json!({"entry":entry,"target":target}),
+        );
+        let revision = &comparison["project_revision"];
+        assert_eq!(*revision, capture["project_revision"]);
+        assert_eq!(comparison["identity"], entry["identity"]);
+        let request = json!({"expected_revision":revision,"entry":entry,"target":target,"review":comparison["review"]});
+        let other = invoke(&mcp, "eda.library_capture_revision", json!({"spec":spec}));
+        for (path, value) in [
+            ("/target/sheet_id", json!(Id::new_v4())),
+            ("/target/designator", json!("R2")),
+            ("/target/position/x", json!("26")),
+            ("/entry", other["entry"].clone()),
+            ("/expected_revision/session_id", json!(Id::new_v4())),
+            ("/expected_revision/sequence", json!(42)),
+            ("/review", Value::Null),
+        ] {
+            let mut bad = request.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            if path == "/review" {
+                bad.as_object_mut().unwrap().remove("review");
+            }
+            assert_eq!(
+                mcp.call("eda.library_use_revision", bad.as_object().unwrap().clone())
+                    .unwrap_err(),
+                REVIEW_RETRY
+            );
+        }
+        assert!(mcp.client.snapshot()?.schematic.components.is_empty());
+        assert!(invoke(&mcp, "eda.library_use_revision", request.clone())["error_code"].is_null());
+        assert_eq!(
+            invoke(&mcp, "eda.library_use_revision", request)["error_code"],
+            "StaleRevision"
+        );
+        assert_eq!(mcp.client.snapshot()?.schematic.components.len(), 1);
+        Ok(())
     }
 
     #[test]

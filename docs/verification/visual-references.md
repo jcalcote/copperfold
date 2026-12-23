@@ -27,3 +27,5 @@ REF-09 · 2026-12-22 · [W02 inventory](retro-w02-bodies.md#independent-discover
 REF-10 · 2026-12-22 · [W03 inventory](retro-w03-batches.md#independent-discovery). File-based footprint library and batch creation, static public frames. Distinguish list and options from the single-package wizard.
 
 REF-11 · 2026-12-22 · [W04 inventory](retro-w04-solutions.md#independent-discovery). ActiveBOM and solution controls in public static illustrations.
+
+REF-12 · 2026-12-22 · [W05 inventory](retro-w05-revisions.md#independent-discovery). Component revision publication, comparison and placement. Static public documentation.

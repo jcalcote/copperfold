@@ -1388,11 +1388,18 @@ impl DesktopApp {
             .and_then(|state| state.schematic.sheets.first())
             .map(|sheet| sheet.id)
         {
-            self.execute(Command::SetSchematicGrid {
+            let pending = self.tool == Tool::Component
+                && self.offline.pending.is_some()
+                && self.offline.pending_owner == Some((self.revision, self.tab));
+            let next = self.revision.map(ProjectRevision::next);
+            if self.execute_result(Command::SetSchematicGrid {
                 sheet_id,
                 snap_grid_native: grid_native_step(self.grid),
                 visible_grid: self.show_schematic_grid,
-            });
+            }) && pending
+            {
+                self.offline.pending_owner = Some((next, self.tab));
+            }
         }
     }
 
@@ -3355,7 +3362,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         id: Id,
         spec: eda_engine::generic::Spec,
     ) -> bool {
-        if !ui.button("Configure Generic…").clicked() {
+        if let Some(link) = self
+            .state
+            .as_ref()
+            .and_then(|s| s.schematic.components.iter().find(|c| c.id == id))
+            .and_then(|c| c.part_options.library_revision.as_deref())
+        {
+            offline::basis(ui, link);
+        }
+        if !ui
+            .button("Configure Generic…")
+            .on_hover_text("Open revision to compare a local file")
+            .clicked()
+        {
             return false;
         }
         self.offline.edit(spec, Some(id), (self.revision, self.tab));
@@ -4016,6 +4035,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     {
                         offline::placement_value(spec, &self.value);
                     }
+                    self.offline.placement_notice(ui);
                     caption_options(ui, &mut self.placement_options);
                 }
             }
@@ -5054,6 +5074,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.wire_vertex_drag = None;
                 self.wire_segment_drag = None;
                 self.insert_vertex(&w, span, &view, at);
+                return;
+            }
+            if let Some(dropped) = response.dnd_release_payload::<offline::RevisionDrop>() {
+                self.offline
+                    .review_drop(&dropped, (self.revision, self.tab));
                 return;
             }
             if let Some(dropped) = response.dnd_release_payload::<ComponentDrop>()

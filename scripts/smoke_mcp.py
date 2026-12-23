@@ -548,9 +548,11 @@ def main():
         assert "CAP-1" in call("eda.active_bom", {"boards":5})["csv"]
         entry = call("eda.library_capture_revision", {"component_id":can_id})["entry"]
         assert entry["candidates"][0]["mpn"] == "CAP-1"
-        assert call("eda.library_compare_revision", {"entry":entry,"component_id":can_id})["changes"]
-        updated = variant_call("eda.library_use_revision", updated["project_revision"],entry=entry,
-                               target=dict(action="edit",component_id=can_id))
+        target = dict(action="edit",component_id=can_id)
+        comparison = call("eda.library_compare_revision", {"entry":entry,"target":target})
+        assert comparison["changes"] and comparison["project_revision"] == updated["project_revision"]
+        updated = variant_call("eda.library_use_revision", comparison["project_revision"],entry=entry,
+                               target=target, review=comparison["review"])
         assert updated["error_code"] is None, updated
         successor = call("eda.library_capture_revision", {"component_id":can_id,
                          "spec":dict(entry["spec"],value="680uF")})["entry"]
