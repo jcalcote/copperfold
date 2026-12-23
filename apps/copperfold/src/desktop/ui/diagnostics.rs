@@ -50,6 +50,8 @@ pub(super) struct Diagnostics {
     parameters: Option<parameters::Draft>,
     waiver: Option<(String, String, ProjectRevision)>,
     filter: String,
+    erc_filter: String,
+    erc_clean: bool,
     hide_waived: bool,
     reports: [Option<Report>; 2],
     board: BoardReview,
@@ -58,6 +60,8 @@ pub(super) struct Diagnostics {
     pub(super) eco_errors: Vec<String>,
     pub(super) eco_revision: Option<ProjectRevision>,
     eco_active: bool,
+    pub(super) marker_channel: Option<Id>,
+    scroll_message: bool,
     pub(super) marker: Option<(Tab, Point, ProjectRevision)>,
 }
 
@@ -188,6 +192,8 @@ impl DesktopApp {
                 }
                 if check == Check::Erc {
                     self.diagnostics.detail = None;
+                    self.diagnostics.erc_filter.clear();
+                    self.diagnostics.erc_clean = findings.is_empty();
                     let result = if findings.is_empty() {
                         "Validation successful"
                     } else if findings.iter().any(|f| f.severity == Severity::Fatal) {
@@ -518,19 +524,18 @@ impl DesktopApp {
                 self.status = "No drawing target available".into();
                 return;
             };
-            let (object, channel) = self
+            let Some(s) = self
                 .documents
                 .full_schematic
                 .as_ref()
-                .and_then(|s| {
-                    eda_engine::channels::locate(s, t.object_id)
-                        .map(|(part, channel, _)| (part.id, channel))
-                        .or_else(|| {
-                            eda_engine::channels::locate_terminal(s, t.sheet_id, t.object_id)
-                                .map(|(id, channel)| (id, Some(channel)))
-                        })
-                })
-                .unwrap_or((t.object_id, None));
+                .or_else(|| self.state.as_ref().map(|s| &s.schematic))
+            else {
+                return;
+            };
+            let Some((object, channel)) = eda_engine::channels::locate_target(s, t) else {
+                self.status = "Drawing target unavailable. Validate again.".into();
+                return;
+            };
             let tab = self.tab_for_object(object);
             if self.document_id(tab) != Some(t.document_id) {
                 self.status = "Drawing target unavailable. Validate again.".into();
@@ -544,6 +549,7 @@ impl DesktopApp {
             self.documents.hierarchy.compiled = channel;
             self.selection.replace(Some(object));
             self.focused = Some((tab, t.position));
+            self.diagnostics.marker_channel = channel;
             self.diagnostics.marker = self.revision.map(|r| (tab, t.position, r));
             self.status = target_text(t);
             return;
@@ -699,15 +705,6 @@ impl DesktopApp {
                 if !draft.error.is_empty() {
                     ui.colored_label(Color32::LIGHT_RED, &draft.error);
                 }
-                ui.horizontal(|ui| {
-                    apply = ui
-                        .add_enabled(
-                            valid.is_ok() && draft.revision == revision,
-                            egui::Button::new("OK"),
-                        )
-                        .clicked();
-                    cancel = ui.button("Cancel").clicked();
-                });
                 if self.diagnostics.page == 4 {
                     ui.checkbox(&mut draft.net_colors.generate, "Generate net color changes");
                     ui.label("Net colors transfer only when comparison and ECO generation are both enabled.");
@@ -725,6 +722,15 @@ impl DesktopApp {
                     erc_controls(ui, draft, self.diagnostics.page == 1, &mut self.preferences);
                 }
                 ui.separator();
+                ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    cancel = ui.button("Cancel").clicked();
+                    apply = ui
+                        .add_enabled(
+                            valid.is_ok() && draft.revision == revision,
+                            egui::Button::new("OK"),
+                        )
+                        .clicked();
+                }));
                 ui.small(
                     "OK applies parameters, ERC and net color options together. Save the project to persist them.",
                 );
@@ -816,6 +822,219 @@ fn stage(d: &mut parameters::Draft, key: String, mode: ReportMode) {
         d.modes.insert(key, mode);
     }
 }
+fn draw_matrix(ui: &mut egui::Ui, d: &mut parameters::Draft, keys: &[String]) {
+    use eda_model::ElectricalType::*;
+    let rows = [
+        Input,
+        Bidirectional,
+        Output,
+        OpenCollector,
+        Passive,
+        TriState,
+        OpenEmitter,
+        PowerInput,
+        PowerOutput,
+        Free,
+        Unspecified,
+    ];
+    let names = [
+        "Input",
+        "Bidirectional",
+        "Output",
+        "Open Collector",
+        "Passive",
+        "Tri-State",
+        "Open Emitter",
+        "Power Input",
+        "Power Output",
+        "Free",
+        "Unspecified",
+        "Unconnected",
+    ];
+    let ink = ui.visuals().text_color();
+    let font = egui::FontId::proportional(12.);
+    let pitch = 21.;
+    let mut feedback = None;
+    egui::ScrollArea::horizontal()
+        .id_salt("matrix")
+        .show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(
+                egui::vec2(365., 102. + pitch * rows.len() as f32),
+                egui::Sense::hover(),
+            );
+            let origin = area.left_top() + egui::vec2(0., 102.);
+            for (i, &name) in names.iter().enumerate() {
+                let text = ui.painter().layout_no_wrap(name.into(), font.clone(), ink);
+                let at = origin
+                    + egui::vec2(
+                        (i as f32 + 0.5) * pitch + text.size().y * 0.5,
+                        -text.size().x - 4.,
+                    );
+                ui.painter().add(
+                    egui::epaint::TextShape::new(at, text, ink)
+                        .with_angle(std::f32::consts::FRAC_PI_2),
+                );
+            }
+            for (i, &a) in rows.iter().enumerate() {
+                let y = (i as f32 + 0.5) * pitch;
+                ui.painter().text(
+                    origin + egui::vec2(names.len() as f32 * pitch + 3., y),
+                    egui::Align2::LEFT_CENTER,
+                    names[i],
+                    font.clone(),
+                    ink,
+                );
+                for (j, &name) in names.iter().enumerate().skip(i) {
+                    let ((mode, custom), key) = if let Some(&b) = rows.get(j) {
+                        (
+                            reporting::pair_mode(&d.manifest, a, b),
+                            reporting::pair_key(a, b),
+                        )
+                    } else {
+                        (
+                            reporting::unconnected(&d.manifest, a),
+                            reporting::unconnected_key(a),
+                        )
+                    };
+                    let (mark, color, next) = cell_style(mode);
+                    let center = origin + egui::vec2((j as f32 + 0.5) * pitch, y);
+                    let rect = egui::Rect::from_center_size(center, egui::vec2(18., 18.));
+                    let cell = ui.interact(rect, ui.scope_id().with(&key), egui::Sense::click());
+                    ui.painter().rect_filled(rect, 2., color);
+                    ui.painter().text(
+                        center,
+                        egui::Align2::CENTER_CENTER,
+                        mark,
+                        font.clone(),
+                        Color32::BLACK,
+                    );
+                    if custom {
+                        ui.painter().circle_filled(
+                            rect.right_top() + egui::vec2(-3., 3.),
+                            1.7,
+                            Color32::BLACK,
+                        );
+                    }
+                    if cell.hovered() || cell.has_focus() || cell.context_menu_opened() {
+                        ui.painter().rect_stroke(
+                            rect.expand(1.),
+                            2.,
+                            Stroke::new(1., ink),
+                            egui::StrokeKind::Outside,
+                        );
+                        feedback = Some(format!(
+                            "{} × {name} · {} ({})",
+                            names[i],
+                            mode.label(),
+                            if custom { "override" } else { "inherited" }
+                        ));
+                    }
+                    if cell.clicked() {
+                        stage(d, key.clone(), next);
+                    }
+                    cell.context_menu(|ui| {
+                        ui.label(format!("{} × {name}", names[i]));
+                        if ui.button("Inherit this cell").clicked() {
+                            stage(d, key.clone(), ReportMode::Inherit);
+                            ui.close();
+                        }
+                        ui.separator();
+                        for (label, mode) in [
+                            "All Off",
+                            "All Warning",
+                            "All Error",
+                            "All Fatal",
+                            "Default (inherit all)",
+                        ]
+                        .into_iter()
+                        .zip(MODES)
+                        {
+                            if ui.button(label).clicked() {
+                                for k in keys {
+                                    stage(d, k.clone(), mode);
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                    cell.on_hover_text(format!("{} × {name} · {}\n{key}", names[i], mode.label()));
+                }
+            }
+        });
+    ui.label(
+        feedback
+            .as_deref()
+            .unwrap_or("Click to cycle · right-click for defaults or inheritance"),
+    );
+    ui.horizontal_wrapped(|ui| {
+        for mode in MODES[..4].iter().rev() {
+            let (square, _) = ui.allocate_exact_size(egui::vec2(12., 12.), egui::Sense::hover());
+            ui.painter().rect_filled(square, 1., cell_style(*mode).1);
+            ui.small(mode.label());
+        }
+        ui.small("Dot = override");
+    });
+    ui.small("Ports, sheet entries and No Connect use separate checks.");
+}
+
+fn cell_style(mode: ReportMode) -> (&'static str, Color32, ReportMode) {
+    match mode {
+        ReportMode::Inherit | ReportMode::NoReport => {
+            ("–", Color32::LIGHT_GREEN, ReportMode::Warning)
+        }
+        ReportMode::Warning => ("W", Color32::YELLOW, ReportMode::Error),
+        ReportMode::Error => ("E", Color32::ORANGE, ReportMode::Fatal),
+        ReportMode::Fatal => ("F", Color32::LIGHT_RED, ReportMode::NoReport),
+    }
+}
+
+fn defaults(
+    ui: &mut egui::Ui,
+    d: &mut parameters::Draft,
+    keys: &[String],
+    prefs: &mut preferences::Preferences,
+) {
+    ui.menu_button("Defaults", |ui| {
+        ui.small("Applies to this page");
+        if ui.button("Installation Defaults").clicked() {
+            for key in keys {
+                stage(d, key.clone(), ReportMode::Inherit)
+            }
+            ui.close();
+        }
+        if let Some(defaults) = &prefs.erc_defaults
+            && keys.iter().any(|k| defaults.contains_key(k))
+            && ui.button("Restore User Defaults").clicked()
+        {
+            for key in keys {
+                if let Some(&mode) = defaults.get(key) {
+                    stage(d, key.clone(), mode)
+                }
+            }
+            ui.close();
+        }
+        if ui.button("Save User Defaults Now").clicked() {
+            let mut next = prefs.clone();
+            let defaults = next.erc_defaults.get_or_insert_with(Default::default);
+            for key in keys.iter() {
+                defaults.insert(
+                    key.clone(),
+                    d.manifest
+                        .extensions
+                        .get("extension.erc")
+                        .and_then(|m| m.get(key))
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or(ReportMode::Inherit),
+                );
+            }
+            match next.save_checked(prefs) {
+                Ok(()) => *prefs = next,
+                Err(e) => d.error = e.to_string(),
+            }
+            ui.close();
+        }
+    });
+}
 fn erc_controls(
     ui: &mut egui::Ui,
     d: &mut parameters::Draft,
@@ -823,6 +1042,26 @@ fn erc_controls(
     prefs: &mut preferences::Preferences,
 ) {
     let types = reporting::PIN_TYPES;
+    let mut rules = reporting::ERC_RULES.to_vec();
+    let group = |rule: &str| match rule {
+        "ERC_BUS" | "ERC_BUS_ORDER" | "ERC_BUS_SCALAR" => "Buses",
+        "ERC_PACKAGE_CONFLICT"
+        | "ERC_HIDDEN_NET"
+        | "ERC_PIN_VISIBILITY"
+        | "ERC_UNANNOTATED"
+        | "ERC_DUPLICATE_DESIGNATOR"
+        | "ERC_GENERIC_COMPONENT"
+        | "ERC_UNUSED_SUBPART"
+        | "ERC_MISSING_FOOTPRINT"
+        | "ERC_UNMAPPED_PIN" => "Components",
+        "ERC_SHEET_REFERENCE"
+        | "ERC_MULTIPLE_ROOTS"
+        | "ERC_SHEET_NAME"
+        | "ERC_SHEET_INTERFACE"
+        | "ERC_DUPLICATE_TERMINAL" => "Documents",
+        "ERC_OFF_GRID" | "ERC_OUTSIDE_SHEET" => "Others",
+        _ => "Nets",
+    };
     let mut keys = vec![];
     if matrix {
         for (i, &a) in types.iter().enumerate() {
@@ -832,7 +1071,8 @@ fn erc_controls(
             keys.push(reporting::unconnected_key(a));
         }
     } else {
-        keys.extend(reporting::ERC_RULES.iter().map(|(key, _)| key.to_string()));
+        rules.sort_by_key(|&(rule, name)| (group(rule), name));
+        keys.extend(rules.iter().map(|(key, _)| key.to_string()));
     }
     ui.horizontal_wrapped(|ui| {
         if !matrix {
@@ -866,127 +1106,26 @@ fn erc_controls(
                 }
             },
         );
-        ui.menu_button("Defaults", |ui| {
-            ui.small("Applies to this page");
-            if ui.button("Installation Defaults").clicked() {
-                for key in &keys {
-                    stage(d, key.clone(), ReportMode::Inherit)
-                }
-                ui.close();
-            }
-            if let Some(defaults) = &prefs.erc_defaults
-                && keys.iter().any(|k| defaults.contains_key(k))
-                && ui.button("Restore User Defaults").clicked()
-            {
-                for key in &keys {
-                    if let Some(&mode) = defaults.get(key) {
-                        stage(d, key.clone(), mode)
-                    }
-                }
-                ui.close();
-            }
-            if ui.button("Save User Defaults Now").clicked() {
-                let mut next = prefs.clone();
-                let defaults = next.erc_defaults.get_or_insert_with(Default::default);
-                for key in keys.iter() {
-                    defaults.insert(
-                        key.clone(),
-                        d.manifest
-                            .extensions
-                            .get("extension.erc")
-                            .and_then(|m| m.get(key))
-                            .and_then(|s| serde_json::from_str(s).ok())
-                            .unwrap_or(ReportMode::Inherit),
-                    );
-                }
-                match next.save_checked(prefs) {
-                    Ok(()) => *prefs = next,
-                    Err(e) => d.error = e.to_string(),
-                }
-                ui.close();
-            }
-        });
     });
     if matrix {
-        ui.small("Click to cycle · right-click to inherit · dot marks override. Ports, entries and No Connect use separate checks.");
-        egui::Grid::new("pin_matrix")
-            .spacing([4., 3.])
-            .show(ui, |ui| {
-                ui.strong("Pin type");
-                for (j, b) in types.iter().enumerate() {
-                    ui.label((j + 1).to_string())
-                        .on_hover_text(format!("{b:?}"));
-                }
-                ui.end_row();
-                for i in 0..=types.len() {
-                    let a = types.get(i).copied();
-                    let label = a.map_or("Unconnected".into(), |a| format!("{}  {a:?}", i + 1));
-                    ui.label(&label);
-                    for &b in types.iter().take(i + 1) {
-                        let ((current, custom), key) = match a {
-                            Some(a) => (
-                                reporting::pair_mode(&d.manifest, a, b),
-                                reporting::pair_key(a, b),
-                            ),
-                            None => (
-                                reporting::unconnected(&d.manifest, b),
-                                reporting::unconnected_key(b),
-                            ),
-                        };
-                        let (mark, color, next) = match current {
-                            ReportMode::Inherit | ReportMode::NoReport => {
-                                ("–", Color32::LIGHT_GREEN, ReportMode::Warning)
-                            }
-                            ReportMode::Warning => ("W", Color32::YELLOW, ReportMode::Error),
-                            ReportMode::Error => ("E", Color32::ORANGE, ReportMode::Fatal),
-                            ReportMode::Fatal => ("F", Color32::LIGHT_RED, ReportMode::NoReport),
-                        };
-                        let cell = ui
-                            .add_sized(
-                                [29., 20.],
-                                egui::Button::new(
-                                    egui::RichText::new(format!(
-                                        "{mark}{}",
-                                        if custom { "·" } else { "" }
-                                    ))
-                                    .color(Color32::BLACK),
-                                )
-                                .fill(color),
-                            )
-                            .on_hover_text(format!("{b:?} × {label} · {}", current.label()));
-                        if cell.clicked() || cell.secondary_clicked() {
-                            stage(
-                                d,
-                                key,
-                                if cell.secondary_clicked() {
-                                    ReportMode::Inherit
-                                } else {
-                                    next
-                                },
-                            );
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-        ui.small("– No Report     W Warning     E Error     F Fatal Error");
+        draw_matrix(ui, d, &keys);
+        defaults(ui, d, &keys, prefs);
         return;
     }
+    defaults(ui, d, &keys, prefs);
     ui.small("Ctrl/Shift-click violation names to select. Unused sub-part defaults to No Report in Copperfold.");
     egui::ScrollArea::vertical()
         .max_height(380.)
         .show(ui, |ui| {
-            for (group, start, end) in [
-                ("Hierarchy and nets", 0, 10),
-                ("Drawing and connectivity", 10, 18),
-                ("Components and electrical checks", 18, keys.len()),
-            ] {
-                egui::CollapsingHeader::new(group)
+            let mut start = 0;
+            for section in rules.chunk_by(|a, b| group(a.0) == group(b.0)) {
+                let title = group(section[0].0);
+                egui::CollapsingHeader::new(title)
                     .default_open(true)
                     .show(ui, |ui| {
-                        egui::Grid::new(group).striped(true).show(ui, |ui| {
-                            for i in start..end {
-                                let (rule, name) = reporting::ERC_RULES[i];
+                        egui::Grid::new(title).striped(true).show(ui, |ui| {
+                            for (offset, &(rule, name)) in section.iter().enumerate() {
+                                let i = start + offset;
                                 let row = ui
                                     .selectable_label(d.selected.contains(&i), name)
                                     .on_hover_text(rule);
@@ -1004,6 +1143,39 @@ fn erc_controls(
                                         }
                                     }
                                 }
+                                row.context_menu(|ui| {
+                                    for (label, mode) in [
+                                        "All Off",
+                                        "All Warning",
+                                        "All Error",
+                                        "All Fatal",
+                                        "Default",
+                                    ]
+                                    .into_iter()
+                                    .zip(MODES)
+                                    {
+                                        if ui.button(label).clicked() {
+                                            for key in &keys {
+                                                stage(d, key.clone(), mode);
+                                            }
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    ui.add_enabled_ui(!d.selected.is_empty(), |ui| {
+                                        for mode in MODES {
+                                            if ui
+                                                .button(format!("Selected · {}", mode.label()))
+                                                .clicked()
+                                            {
+                                                for i in d.selected.clone() {
+                                                    stage(d, keys[i].clone(), mode);
+                                                }
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
                                 let original = reporting::mode(&d.manifest, rule);
                                 let mut edited = original;
                                 egui::ComboBox::from_id_salt(rule)
@@ -1020,13 +1192,69 @@ fn erc_controls(
                             }
                         });
                     });
+                start += section.len();
             }
         });
 }
+fn erc_order(findings: &[Finding], filter: &str, group: bool, sort: usize) -> Vec<usize> {
+    let query = filter.trim().to_lowercase();
+    let mut order: Vec<_> = (0..findings.len())
+        .filter(|&i| query.is_empty() || message_text(&findings[i]).to_lowercase().contains(&query))
+        .collect();
+    order.sort_by_key(|&i| {
+        let f = &findings[i];
+        (
+            if group || sort == 0 {
+                &f.rule_id[..]
+            } else {
+                ""
+            },
+            if sort == 1 { f.severity as u8 } else { 0 },
+            if sort == 2 { &f.explanation[..] } else { "" },
+        )
+    });
+    order
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum MessageStep {
+    Next,
+    Previous,
+}
+
+pub(super) fn message_key(ui: &egui::Ui) -> Option<MessageStep> {
+    let chord = |m: egui::Modifiers| m.ctrl && m.shift && !m.alt;
+    if free::exact_key(ui, egui::Key::F3, chord) {
+        Some(MessageStep::Next)
+    } else if free::exact_key(ui, egui::Key::F4, chord) {
+        Some(MessageStep::Previous)
+    } else {
+        None
+    }
+}
+
+impl MessageStep {
+    fn index(self, order: &[usize], selected: Option<usize>) -> Option<usize> {
+        let position = selected.and_then(|i| order.iter().position(|&j| i == j));
+        match self {
+            Self::Next => order
+                .get(position.map_or(0, |i| i + 1))
+                .or_else(|| order.first()),
+            Self::Previous => position
+                .and_then(|i| i.checked_sub(1))
+                .map(|i| &order[i])
+                .or_else(|| order.last()),
+        }
+        .copied()
+    }
+}
+
 impl DesktopApp {
-    pub(super) fn previous_message(&mut self) {
-        self.reveal(PanelTab::Messages);
+    pub(super) fn step_message(&mut self, step: MessageStep) {
         let check = self.diagnostics.active;
+        if check == Check::Drc && step == MessageStep::Next {
+            return;
+        }
+        self.reveal(PanelTab::Messages);
         if self.diagnostics.eco_active {
             return;
         }
@@ -1036,11 +1264,26 @@ impl DesktopApp {
         if report.findings.is_empty() || Some(report.revision) != self.revision {
             return;
         }
-        let index = report
-            .selected
-            .unwrap_or(0)
-            .checked_sub(1)
-            .unwrap_or(report.findings.len() - 1);
+        let index = if check == Check::Erc {
+            let order = erc_order(
+                &report.findings,
+                &self.diagnostics.erc_filter,
+                self.diagnostics.group,
+                self.diagnostics.sort,
+            );
+            let Some(index) = step.index(&order, report.selected) else {
+                return;
+            };
+            self.diagnostics.detail = None;
+            self.diagnostics.scroll_message = true;
+            index
+        } else {
+            report
+                .selected
+                .unwrap_or(0)
+                .checked_sub(1)
+                .unwrap_or(report.findings.len() - 1)
+        };
         report.selected = Some(index);
         let finding = report.findings[index].clone();
         self.locate_finding(check, &finding, None)
@@ -1068,7 +1311,7 @@ impl DesktopApp {
         ui.horizontal_wrapped(|ui| {
             let project = self.state.as_ref().map_or("", |s| s.manifest.name.as_str());
             ui.label(format!(
-                "{project} · revision {} · {} shown",
+                "{project} · revision {} · {} messages",
                 report.revision.sequence,
                 report.findings.len()
             ))
@@ -1076,6 +1319,11 @@ impl DesktopApp {
                 "{} rules omitted. Clearing messages only changes this list.",
                 report.omitted
             ));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.diagnostics.erc_filter)
+                    .hint_text("Filter messages")
+                    .desired_width(125.),
+            );
             ui.menu_button("Messages…", |ui| {
                 menu(ui, &mut group, &mut sort);
                 if let Some(i) = report.selected {
@@ -1104,30 +1352,33 @@ impl DesktopApp {
                 "Project changed. Validate again before locating objects.",
             );
         }
-        let mut order = (0..report.findings.len()).collect::<Vec<_>>();
-        order.sort_by_key(|&i| {
-            let f = &report.findings[i];
-            (
-                if group || sort == 0 {
-                    &f.rule_id[..]
-                } else {
-                    ""
-                },
-                if sort == 1 { f.severity as u8 } else { 0 },
-                if sort == 2 { &f.explanation[..] } else { "" },
-            )
-        });
+        let order = erc_order(&report.findings, &self.diagnostics.erc_filter, group, sort);
+        if report.selected.is_some_and(|i| !order.contains(&i)) {
+            report.selected = None;
+            self.diagnostics.detail = None;
+        }
         let mut heading = None;
-        ui.columns(2, |columns| {
-            let [summary, details] = columns else {
-                unreachable!()
-            };
+        // The panel may clip the minimum height requested by Messages.
+        // Reserve a whole selectable row below the divider even then.
+        let visible = ui
+            .available_height()
+            .min(ui.clip_rect().bottom() - ui.cursor().top());
+        let height = (visible - 16.).max(44.);
+        let summary = (height * 0.55).min(height - 22.);
+        let scroll = std::mem::take(&mut self.diagnostics.scroll_message);
+        ui.scope(|ui| {
             egui::ScrollArea::vertical()
                 .id_salt("summary")
                 .min_scrolled_height(22.)
                 .auto_shrink([false, false])
-                .show(summary, |ui| {
-                    for i in order {
+                .max_height(summary)
+                .show(ui, |ui| {
+                    if fresh && self.diagnostics.erc_clean {
+                        ui.colored_label(Color32::LIGHT_GREEN, "Validation successful");
+                    } else if order.is_empty() && !report.findings.is_empty() {
+                        ui.weak("No matching messages");
+                    }
+                    for &i in &order {
                         let f = &report.findings[i];
                         if group && heading != Some(&f.rule_id) {
                             ui.strong(&f.rule_id);
@@ -1139,6 +1390,9 @@ impl DesktopApp {
                                 format!("{:?}   {}   {}", f.severity, f.rule_id, f.explanation),
                             )
                             .on_hover_text(message_text(f));
+                        if scroll && report.selected == Some(i) {
+                            row.scroll_to_me(None);
+                        }
                         if row.clicked() || row.secondary_clicked() {
                             report.selected = Some(i);
                         }
@@ -1168,10 +1422,12 @@ impl DesktopApp {
                 });
             self.diagnostics.sort = sort;
             self.diagnostics.group = group;
+            ui.separator();
             egui::ScrollArea::vertical()
-                .id_salt("objects")
+                .max_height(height - summary)
+                .id_salt(("objects", report.selected))
                 .min_scrolled_height(22.)
-                .show(details, |ui| {
+                .show(ui, |ui| {
                     if let Some(i) = report.selected {
                         let f = &report.findings[i];
                         if f.targets.is_empty() {
@@ -1207,7 +1463,8 @@ impl DesktopApp {
                 .set_file_name("validation.json")
                 .save_file()
         {
-            let data = serde_json::json!({"revision":report.revision,"findings":report.findings,"omitted_rules":report.omitted,"stale":!fresh});
+            let shown: Vec<_> = order.iter().map(|&i| &report.findings[i]).collect();
+            let data = serde_json::json!({"revision":report.revision,"findings":shown,"omitted_rules":report.omitted,"stale":!fresh});
             self.status = match std::fs::File::create_new(path)
                 .and_then(|f| serde_json::to_writer_pretty(f, &data).map_err(std::io::Error::other))
             {
@@ -1244,6 +1501,12 @@ impl DesktopApp {
             return;
         };
         let doc = self.document_id(self.tab);
+        let scope = self.documents.full_schematic.as_ref().and_then(|s| {
+            eda_engine::channels::drawing_scope(s, self.documents.hierarchy.compiled)
+        });
+        let Some(s) = self.state.as_ref().map(|s| &s.schematic) else {
+            return;
+        };
         let mut drawn = HashSet::new();
         // One hover target and one squiggle per anchor, highest severity first.
         for severity in [Severity::Fatal, Severity::Error, Severity::Warning] {
@@ -1254,7 +1517,12 @@ impl DesktopApp {
                 .filter(|(_, f)| f.severity == severity)
             {
                 for t in &f.targets {
-                    if Some(t.document_id) != doc {
+                    if Some(t.document_id) != doc
+                        || !s.sheets.iter().any(|p| {
+                            scope.map_or(p.id, |c| eda_engine::channels::scoped(c, p.id))
+                                == t.sheet_id
+                        })
+                    {
                         continue;
                     }
                     let p = view.screen(t.position);
@@ -1308,4 +1576,74 @@ fn message_text(f: &Finding) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     )
+}
+
+#[test]
+fn message_steps_follow_visible_rows_in_both_directions() {
+    use MessageStep::{Next, Previous};
+    let row = |rule: &str, text: &str, name: &str| Finding {
+        rule_id: rule.into(),
+        explanation: text.into(),
+        probe_rule: None,
+        measured: None,
+        required: None,
+        document_id: Id::nil(),
+        object_ids: vec![],
+        position: None,
+        severity: Severity::Warning,
+        targets: vec![eda_model::rules::FindingTarget {
+            document_id: Id::nil(),
+            sheet_id: Id::nil(),
+            object_id: Id::new_v4(),
+            pin_id: None,
+            position: Point::default(),
+            name: name.into(),
+        }],
+    };
+    let rows = [
+        row("A", "C1", "Receiver"),
+        row("A", "D1", "J2_Second"),
+        row("B", "A1", "J2_Second"),
+        row("C", "E1", "J2_Second"),
+    ];
+    let order = erc_order(&rows, "second", false, 2);
+    assert_eq!(order, [2, 1, 3]);
+    assert_eq!(erc_order(&rows, "SECOND", true, 2), [1, 2, 3]);
+    assert_eq!(Next.index(&order, None), Some(2));
+    assert_eq!(Previous.index(&order, None), Some(3));
+    assert_eq!(Previous.index(&order, Some(2)), Some(3));
+    assert_eq!(Next.index(&order, Some(3)), Some(2));
+    assert_eq!(Previous.index(&order, Some(1)), Some(2));
+    assert_eq!(Next.index(&order, Some(1)), Some(3));
+    for step in [Next, Previous] {
+        assert_eq!(step.index(&[], Some(2)), None);
+        assert_eq!(step.index(&[1], Some(1)), Some(1));
+    }
+    let ctx = egui::Context::default();
+    let shift_ctrl = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+    for (key, modifiers, step) in [
+        (egui::Key::F3, shift_ctrl, Some(Next)),
+        (egui::Key::F4, shift_ctrl, Some(Previous)),
+        (egui::Key::F4, egui::Modifiers::CTRL, None),
+        (egui::Key::F4, egui::Modifiers::SHIFT, None),
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat: false,
+                    physical_key: None,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(message_key(ui), step);
+                assert_eq!(message_key(ui), None);
+            },
+        )
+        .textures_delta
+        .clear();
+    }
 }

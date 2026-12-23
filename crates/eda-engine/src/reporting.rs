@@ -22,7 +22,7 @@ pub const ERC_RULES: &[(&str, &str)] = &[
         "ERC_MULTIPLE_ROOTS",
         "Multiple roots in a hierarchical project",
     ),
-    ("ERC_SHEET_NAME", "Duplicate source sheet names"),
+    ("ERC_SHEET_NAME", "Blank or duplicate source sheet names"),
     (
         "ERC_DUPLICATE_NET",
         "Separate compiled nets with identical names",

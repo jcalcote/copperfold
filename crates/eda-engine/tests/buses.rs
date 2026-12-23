@@ -1081,3 +1081,118 @@ fn power_symbols_keep_their_own_ink() {
         assert_eq!(e.snapshot().schematic.labels[0].color, Some([1; 3]));
     }
 }
+
+#[test]
+fn crossing_wire_is_not_a_scalar_interface_tap() {
+    let mut s = build();
+    let page = &mut s.schematic.sheets[1];
+    let terminal = &mut page.ports[0];
+    terminal.name = "D0".into();
+    let point = terminal.position;
+    let id = terminal.id;
+    let mut wire = s.schematic.wires[0].clone();
+    wire.id = Id::new_v4();
+    wire.sheet_id = page.id;
+    wire.vertices = vec![
+        Point::new(point.x - 100_000, point.y),
+        Point::new(point.x + 100_000, point.y),
+    ];
+    s.schematic.wires.push(wire);
+    let faults = |s: &ProjectState| {
+        checks::erc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "ERC_BUS_SCALAR")
+            .collect::<Vec<_>>()
+    };
+    let f = faults(&s);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].targets[0].object_id, id);
+    assert_eq!(f[0].targets[0].position, point);
+    assert_eq!(f[0].document_id, s.schematic.sheets[1].file.unwrap().0);
+    let mut label = s.schematic.labels[0].clone();
+    label.id = Id::new_v4();
+    let w = s.schematic.wires.last_mut().unwrap();
+    w.vertices[0] = point;
+    label.sheet_id = w.sheet_id;
+    label.position = w.vertices[1];
+    label.name = "D5".into();
+    s.schematic.labels.push(label);
+    assert_eq!(faults(&s).len(), 1);
+    s.schematic.labels.last_mut().unwrap().name = "D0".into();
+    assert!(faults(&s).is_empty());
+    s.schematic.wires.pop();
+    s.schematic.labels.pop();
+    s.schematic.sheets[1].ports[0].name = "D[0..3]".into();
+    assert!(checks::erc(&reopen(&s)).is_empty());
+}
+
+#[test]
+fn recursive_channel_reports_each_referencing_symbol_before_expansion() {
+    let mut s = build();
+    let mut back = s.schematic.sheets[0].symbols[0].clone();
+    back.child = s.schematic.sheets[0].id;
+    back.channel = Some("Loop".into());
+    back.id = Id::new_v4();
+    back.entries.clear();
+    s.schematic.sheets[1].symbols.push(back);
+    let report = checks::erc(&s);
+    let faults: Vec<_> = report
+        .iter()
+        .filter(|f| f.rule_id == "ERC_SHEET_REFERENCE")
+        .collect();
+    assert_eq!(faults.len(), 2);
+    for page in &s.schematic.sheets {
+        assert!(
+            faults.iter().any(|f| f.targets[0].sheet_id == page.id
+                && f.targets[0].object_id == page.symbols[0].id)
+        );
+    }
+    s.schematic.sheets[1].symbols.clear();
+    assert!(checks::erc(&s).is_empty());
+}
+
+#[test]
+fn duplicate_pinless_net_targets_are_stable_with_two_and_three_sheets() {
+    let mut s = build();
+    let mut third = s.schematic.sheets[1].clone();
+    third.file = Some((Id::new_v4(), third.file.unwrap().1));
+    third.id = Id::new_v4();
+    third.name = "Third".into();
+    third.ports.clear();
+    third.buses.clear();
+    s.schematic.sheets.push(third);
+    let mut ids = vec![];
+    for page in &s.schematic.sheets {
+        let mut label = s.schematic.labels[0].clone();
+        label.id = Id::new_v4();
+        label.sheet_id = page.id;
+        label.position = Point::new(120000, 700000);
+        label.name = "LOCAL".into();
+        ids.push(label.id);
+        s.schematic.labels.push(label);
+        if ids.len() < 2 {
+            continue;
+        }
+        let duplicates = || {
+            checks::erc(&s)
+                .into_iter()
+                .filter(|f| f.rule_id == "ERC_DUPLICATE_NET")
+                .collect::<Vec<_>>()
+        };
+        let expected = duplicates();
+        assert_eq!(expected.len(), ids.len() - 1);
+        let targets: std::collections::HashSet<_> = expected
+            .iter()
+            .flat_map(|f| {
+                assert_eq!(f.targets.len(), 2);
+                assert_eq!(f.document_id, f.targets[0].document_id);
+                assert_ne!(f.document_id, f.targets[1].document_id);
+                f.targets.iter().map(|t| t.object_id)
+            })
+            .collect();
+        assert_eq!(targets, ids.iter().copied().collect());
+        for _ in 0..32 {
+            assert_eq!(duplicates(), expected);
+        }
+    }
+}

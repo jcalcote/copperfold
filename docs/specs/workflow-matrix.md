@@ -2709,3 +2709,13 @@ CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public source
 | X01b | Local Top only. Bottom independent. Preferred 292 stored, 360 effective, parent 420 followed. | Upper selection, lower layer entry, Applicable Rules and return. Painted markers and live values on both. X11 narrow reflow. |
 | X01c | Disabled and shared sources, unknown KiCad exclusion, second net and reopen checked. Conflict and syntax errors blocked applying. | +, units, Enter, Escape, primary drag, right and middle guards, Ctrl+C/V, remove, undo/redo. DC-068 and 222 remain open. |
 | X01d | 360 µm yielded two narrower tracks. Reset, save, reopen and rerun clean without geometry change. | Ctrl+S or Apply PCB Rules, Save All, Tools → Design Rule Check, filter, double-click, Edit Rule, repair and rerun. DC-281–282 open. |
+
+### 2026-12-22 · X02 · Pin pairs and source repair
+
+[Reference and capture tutorial](retro-x02-sources.md) · [Independent review and replay](../verification/retro-x02-sources.md) · RUL-001. X11 and native Wayland. DC-063, 066, 067 and 283 remain separate.
+
+| Task | Design result | Interaction and recovery |
+| --- | --- | --- |
+| X02a | Seven Passive × Passive warnings reopened. Stale, unsorted and inherit checks via MCP, 77 matrix keys. | Project Options via menu, context and Projects gear. Hover, cycle, selected and bulk commands, cancel, OK, undo/redo. |
+| X02b | Three-capacitor GND wire deletion, seven results, Undo and reopen clean. Repeated receiver pin details stable and scoped. | Root Validate, menu, Panels → Messages, warning hover, double-click, Ctrl+Shift+F3/F4 on filtered and stale results. Optional dimming unverified. |
+| X02c | Removed out-of-bounds label on child, reopened clean. Repeated duplicate names, scalar tap, source graph and shared package controls. | Located from parent by double-click and Next. Deleted on child, checked stale guard and revalidated. Malformed graph cases engine only. |

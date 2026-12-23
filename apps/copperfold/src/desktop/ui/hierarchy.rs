@@ -140,7 +140,8 @@ impl DesktopApp {
                 s.sheets
                     .iter()
                     .find(|p| {
-                        p.ports.iter().any(|t| t.id == id)
+                        p.id == id
+                            || p.ports.iter().any(|t| t.id == id)
                             || p.symbols
                                 .iter()
                                 .any(|sym| sym.id == id || sym.entries.iter().any(|t| t.id == id))

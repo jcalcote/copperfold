@@ -126,7 +126,7 @@ Double-click a violation in Messages or choose Locate violation. A stub may shar
 
 ## 0.7.0 schematic validation
 
-[Altium project validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) reviewed 2026-12-18. Open Project → Project Options → Connection Matrix. Click a cell to cycle No Report, Warning, Error and Fatal. A dot identifies an override. Right-click to inherit. Output and power-output pair defaults follow Error Reporting. Other pairs default to No Report. No-connect, floating and undriven checks stay independent. Only pin pairs are configurable. Port and sheet-entry combinations remain open. Settings apply immediately, support Undo and persist in the manifest. MCP uses eda.project_set_erc_mode with pair_Input_Passive or another alphabetically ordered pair of electrical type names and mode inherit to clear a cell. Each compiled net yields at most one finding per active type pair, deduplicating repeated physical pins.
+[Altium project validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation) reviewed 2026-12-18. Open Project → Project Options → Connection Matrix. Click a cell to cycle No Report, Warning, Error and Fatal. A dot identifies an override. Right-click and choose **Inherit this cell**. Output and power-output pair defaults follow Error Reporting. Other pairs default to No Report. No-connect, floating and undriven checks stay independent. Pin pairs and pin-to-Unconnected combinations are configurable. Port and sheet-entry combinations remain open. OK applies the staged settings together. The change supports Undo and persists in the manifest after saving. MCP uses eda.project_set_erc_mode with pair_Input_Passive or another alphabetically ordered pair of electrical type names and mode inherit to clear a cell. Each compiled net yields at most one finding per active type pair, deduplicating repeated physical pins.
 
 Check sheet names and hierarchical roots before repeated-channel expansion. Compare placed package units for conflicting hidden supplies and visibility. Distinct compiled nets sharing an exact name are an error. A repeated label on one compiled net is valid. Power port scope review is opt-in because Copperfold retains global supply semantics. Drawing-page checks cover electrical object anchors and wire and bus vertices, excluding artwork extents. Off-grid is opt-in with one native unit tolerance.
 
@@ -166,7 +166,7 @@ In Design → Constraint Manager → Clearance & Escape, opt into either process
 
 ### R15 · Schematic integrity
 
-Project → Project Options → Error Reporting controls three additional checks, initially Error. ERC_SHEET_REFERENCE checks reachable missing targets and cycles before repeated-channel expansion. Some missing files prevent loading altogether. ERC_PACKAGE_CONFLICT checks units sharing a package for disagreement in family, reference, value or footprint and repeated non-shared slots. ERC_BUS_SCALAR flags scalar ports or sheet entries on a bus trunk without a scalar wire. Normal wired taps remain valid. Run Validate PCB Project again after repair.
+Project → Project Options → Error Reporting controls three additional checks, initially Error. ERC_SHEET_REFERENCE checks reachable missing targets and cycles before repeated-channel expansion. Some missing files prevent loading altogether. ERC_PACKAGE_CONFLICT checks units sharing a package for disagreement in family, reference, value or footprint and repeated non-shared slots. ERC_BUS_SCALAR flags scalar ports or sheet entries on a bus trunk without a resolved scalar member connection. A crossing wire alone does not supply a tap. Run Validate PCB Project again after repair.
 
 ### R16 · Topology and coupled routes
 
@@ -188,7 +188,7 @@ See [physical rules](physical-rules.md#source-and-board-editors--r01e) for the p
 
 ## Validation and source editing · 2026-12-21
 
-[R08](retro-08-validation.md) and [ADR 0122](../adr/0122-validation-targets.md). Project Options → Error Reporting supports grouped selection, Ctrl and Shift, selected and page-wide changes, installation reset and explicit personal defaults. Connection Matrix uses the same four report modes. Click to cycle or right-click to inherit. The additional Unconnected row has keys such as `pair_Passive_Unconnected`. Existing intentional no-connects retain their own check. Apply the complete draft with OK, then save the project.
+[R08](retro-08-validation.md) and [ADR 0122](../adr/0122-validation-targets.md). Project Options → Error Reporting supports grouped selection, Ctrl and Shift, selected and page-wide changes, installation reset and explicit personal defaults. Connection Matrix uses the same four report modes. Click to cycle or right-click for **Inherit this cell** and bulk commands. The additional Unconnected column has keys such as `pair_Passive_Unconnected`. Existing intentional no-connects retain their own check. Apply the complete draft with OK, then save the project.
 
 An error or fatal result opens Messages. A warning alone leaves the panel available through View and Panels. Select a message to inspect its affected objects. Double-click the message for the first target or a detail for its own target. Coordinates in the display use mm and report JSON uses native units. Copy, clear, group, sort and export operate on displayed results. The JSON export requires a new file. Revalidate after edits to enable navigation again.
 
@@ -216,3 +216,11 @@ Probe findings retain `DRC_TESTPOINT_ACCESS` or `DRC_TESTPOINT_USAGE` and add `p
 ### Contact at zero separation · 2026-12-22
 
 [T06](retro-t06-readiness.md). A different-net touch remains an error even at zero required spacing. DRC_CLEARANCE and DRC_POLYGON_CLEARANCE identify the short and involved objects. The final pour boundary check allows half a native unit for overlay rounding. This diagnostic tolerance does not join separate nets. Online and batch selection and waivers are independent of raw checks.
+
+### Connection Matrix and source correction · 2026-12-22
+
+[X02](retro-x02-sources.md) · [Altium validation](https://www.altium.com/documentation/altium-designer/schematic/design-validation). Read across a row and down a named column. Hover shows the active mode. Right-click for bulk actions, defaults or inheritance. Accept with OK and run **Validate PCB Project**. For warnings alone, open **Panels → Messages**. Double-click an affected object to locate its sheet and connection. Correct the source and rerun.
+
+Copperfold uses the batch result for its marker and hover. Altium also documents distinct online severity. Output × Open Collector appears as Error in the tutorial but inherits No Report here. Set Error explicitly to match that example. Hidden supply disagreement and visibility disagreement on a shared physical pin are independent findings. Review all contributing units. A correction to one may leave the other active.
+
+For schematic messages, **Ctrl+Shift+F3** goes to the next displayed result and **Ctrl+Shift+F4** goes to the previous one. These [shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys) follow the filtered list and wrap at either end in Copperfold. Run validation again after editing. Repeated instances keep their own markers and hover targets.

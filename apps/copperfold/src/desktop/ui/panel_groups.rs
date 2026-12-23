@@ -252,7 +252,7 @@ pub(super) struct DockState {
     pub close_document: bool,
     pub tile_document: bool,
     pub full_document: bool,
-    pub previous_message: bool,
+    pub message_step: Option<diagnostics::MessageStep>,
     pub document_window: Option<egui::ViewportId>,
     pub full: bool,
 }
@@ -411,8 +411,8 @@ impl DockState {
                 self.full_document = true;
                 return;
             }
-            if free::exact_key(ui, F4, |m| m.ctrl && m.shift && !m.alt) {
-                self.previous_message = true;
+            if let Some(step) = diagnostics::message_key(ui) {
+                self.message_step = Some(step);
                 return;
             }
         }
@@ -563,8 +563,8 @@ impl DesktopApp {
         }
         self.sync_manufacturer(docks.opened(Manufacturer) && editor != Editor::Free);
         self.free.docks = docks;
-        if std::mem::take(&mut self.free.docks.previous_message) {
-            self.previous_message()
+        if let Some(step) = self.free.docks.message_step.take() {
+            self.step_message(step)
         }
         if std::mem::take(&mut self.free.docks.close_document)
             && let Some(v) = self.active_view()

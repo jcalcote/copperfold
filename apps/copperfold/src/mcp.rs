@@ -1626,15 +1626,17 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
             "eda.erc_run" => self.client.request(Operation::ErcRun),
             "eda.pcb_gloss_tracks" => self.client.execute(arg_revision(&mut args)?, Command::GlossTracks),
             "eda.drc_review"=>{
-                let s=self.client.snapshot().map_err(|e|e.to_string())?;
+                let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+                let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
  s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
                 use eda_engine::{checks,reporting as r};
                 let base=checks::constraints(&s);
                 let findings:Vec<_>=checks::drc(&s).into_iter().map(|f|json!({"key":r::finding_key(&f),"finding":f})).collect();
                 let skipped:std::collections::BTreeMap<_,_>=r::DRC_RULES.iter().filter_map(|id|Some((*id,r::unavailable(&s,&base,id)?))).collect();
                 let erc:std::collections::BTreeMap<_,_>=r::ERC_RULES.iter().map(|(id,_)|(*id,r::mode(&s.manifest,id))).collect();
-                let pairs:std::collections::BTreeMap<_,_>=r::PIN_TYPES.iter().enumerate().flat_map(|(i,&a)|r::PIN_TYPES[..=i].iter().map(move|&b|(a,b))).map(|(a,b)|(r::pair_key(a,b),r::pair_mode(&s.manifest,a,b).0)).collect();
-                return Ok(CallToolResult::structured(json!({"findings":findings,"waivers":r::waivers(&s.manifest),"unavailable":skipped,"erc":erc,"matrix":pairs})));
+                let mut pairs:std::collections::BTreeMap<_,_>=r::PIN_TYPES.iter().enumerate().flat_map(|(i,&a)|r::PIN_TYPES[..=i].iter().map(move|&b|(a,b))).map(|(a,b)|(r::pair_key(a,b),r::pair_mode(&s.manifest,a,b).0)).collect();
+                pairs.extend(r::PIN_TYPES.iter().map(|&a|(r::unconnected_key(a),r::unconnected(&s.manifest,a).0)));
+                return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"findings":findings,"waivers":r::waivers(&s.manifest),"unavailable":skipped,"erc":erc,"matrix":pairs})));
             }
             "eda.drc_run" => self.client.request(Operation::DrcRun),
             "eda.project_save_all"|"eda.document_save" => {
@@ -2044,6 +2046,48 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn matrix_commands_guard_revisions_and_review_effective_modes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Matrix.edaproj");
+        save_all(&path, &eda_engine::fixture::power_io())?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+            update_review: Default::default(),
+        };
+        let review = || invoke(&mcp, "eda.drc_review", json!({}));
+        let first = review();
+        let rev = &first["project_revision"];
+        let tool = "eda.project_set_erc_mode";
+        let key = "pair_OpenCollector_Output";
+        let command = |rev: &Value, rule: &str, mode: &str| {
+            invoke(
+                &mcp,
+                tool,
+                json!({"expected_revision":rev,"rule_id":rule,"mode":mode}),
+            )
+        };
+        assert_eq!(first["matrix"][key], "no_report");
+        assert_eq!(first["matrix"]["pair_Passive_Unconnected"], "no_report");
+        assert!(!command(rev, "pair_Output_OpenCollector", "error")["error_code"].is_null());
+        assert_eq!(review(), first);
+        assert!(command(rev, key, "error")["error_code"].is_null());
+        assert_eq!(command(rev, key, "inherit")["error_code"], "StaleRevision");
+        let second = review();
+        assert_eq!(second["matrix"][key], "error");
+        let result = invoke(&mcp, "eda.erc_run", json!({}));
+        assert_eq!(result["project_revision"], second["project_revision"]);
+        assert_eq!(
+            result["result"],
+            json!(eda_engine::checks::erc(&mcp.client.snapshot()?))
+        );
+        assert!(command(&second["project_revision"], key, "inherit")["error_code"].is_null());
+        assert_eq!(review()["matrix"], first["matrix"]);
+        Ok(())
     }
 
     #[test]

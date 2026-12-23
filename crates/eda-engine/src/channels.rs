@@ -326,6 +326,65 @@ pub fn locate_terminal(s: &Schematic, sheet: Id, terminal: Id) -> Option<(Id, Id
         .map(|t| (t.id, path.instance))
 }
 
+/// Resolve a validation target on its exact source sheet or repeated instance.
+/// Several physical results can share a document and drawing coordinates.
+pub fn locate_target(
+    s: &Schematic,
+    t: &eda_model::rules::FindingTarget,
+) -> Option<(Id, Option<Id>)> {
+    let (source, channel) = if s.sheets.iter().any(|p| p.id == t.sheet_id) {
+        (t.sheet_id, None)
+    } else {
+        let path = paths(s)
+            .into_iter()
+            .find(|p| scoped(p.instance, p.symbol.child) == t.sheet_id)?;
+        (path.symbol.child, Some(path.instance))
+    };
+    let p = s
+        .sheets
+        .iter()
+        .find(|p| p.id == source && s.file_id(p) == t.document_id)?;
+    let matches = |&id: &Id| channel.map_or(id, |c| scoped(c, id)) == t.object_id;
+    let mut parts = s
+        .components
+        .iter()
+        .filter(|c| c.sheet_id == source)
+        .map(|c| c.id);
+    let object = if t.pin_id.is_some() {
+        parts.find(matches)
+    } else {
+        parts
+            .chain(std::iter::once(source))
+            .chain(p.ports.iter().map(|v| v.id))
+            .chain(
+                p.symbols
+                    .iter()
+                    .flat_map(|v| std::iter::once(v.id).chain(v.entries.iter().map(|t| t.id))),
+            )
+            .chain(p.buses.iter().map(|b| b.id))
+            .chain(
+                s.labels
+                    .iter()
+                    .filter(|v| v.sheet_id == source)
+                    .map(|v| v.id),
+            )
+            .chain(
+                s.wires
+                    .iter()
+                    .filter(|v| v.sheet_id == source)
+                    .map(|v| v.id),
+            )
+            .chain(
+                s.junctions
+                    .iter()
+                    .filter(|v| v.sheet_id == source)
+                    .map(|v| v.id),
+            )
+            .find(matches)
+    }?;
+    Some((object, channel))
+}
+
 /// Physical views use the project net names, including any parent overrides.
 pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> {
     let path = paths(&state.schematic)

@@ -637,8 +637,8 @@ impl Session<'_> {
                 let editor = a.panel_editor();
                 a.free.docks.document_window = Some(id);
                 a.free.docks.keys(ui, editor);
-                if std::mem::take(&mut a.free.docks.previous_message) {
-                    a.previous_message();
+                if let Some(step) = a.free.docks.message_step.take() {
+                    a.step_message(step);
                     return;
                 }
                 if std::mem::take(&mut a.free.docks.close_document)
@@ -650,8 +650,8 @@ impl Session<'_> {
                 if a.navigation_keys(ui) {
                     return;
                 }
-                if free::exact_key(ui, egui::Key::F4, |m| m.ctrl && m.shift && !m.alt) {
-                    a.previous_message();
+                if let Some(step) = diagnostics::message_key(ui) {
+                    a.step_message(step);
                     return;
                 }
                 if a.free.active.is_some() {

@@ -3,7 +3,7 @@ pub mod lamination;
 pub mod physical;
 pub mod planning;
 pub mod via;
-use crate::connectivity::compile;
+
 use crate::geometry::{P, Shape, board_distance, copper, gap_position, separation};
 use eda_model::units::parse_length;
 use eda_model::{ElectricalType, Finding, Id, ProjectState, RuleSettings, Severity, Unit};
@@ -33,7 +33,13 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
     }
     let mut findings = electrical::source(state);
     let mut pairs = Vec::new();
-    let physical = crate::channels::expanded(state);
+    // Invalid source graphs cannot be expanded safely. Keep other source
+    // diagnostics available even if a recursive edge is a repeated channel.
+    let physical = if findings.iter().any(|f| f.rule_id == "ERC_SHEET_REFERENCE") {
+        std::borrow::Cow::Borrowed(state)
+    } else {
+        crate::channels::expanded(state)
+    };
     let state = physical.as_ref();
     let document_id = state.schematic.id;
 
@@ -200,7 +206,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
     }
-    let nets = compile(state);
+    let nets = crate::connectivity::compile_islands(state, true);
     electrical::names(state, &nets, &mut findings);
     electrical::directives(state, &nets, &mut findings);
     let sheets: HashMap<_, _> = state
@@ -289,6 +295,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     let labels: HashMap<_, _> = state.schematic.labels.iter().map(|l| (l.id, l)).collect();
+    let owners = electrical::PinOwners::new(state);
     let physical: HashMap<_, _> = state
         .schematic
         .components
@@ -418,10 +425,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                 ),
                 contacts[0].position,
             );
-            undriven.targets = contacts
-                .iter()
-                .map(|p| electrical::pin_target(state, p))
-                .collect();
+            undriven.targets = contacts.iter().map(|p| owners.target(p)).collect();
             findings.push(undriven);
         }
 
@@ -445,7 +449,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
         }
 
-        electrical::connections(state, &net, &physical, &mut pairs);
+        electrical::connections(state, &net, &owners, &mut pairs);
         for pin in &net.pins {
             if (pin.electrical_type == ElectricalType::NoConnect
                 || intentional.contains(&(pin.component_id, pin.number.as_str())))

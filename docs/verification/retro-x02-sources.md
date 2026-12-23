@@ -1,0 +1,82 @@
+# X02 · Source diagnostics and pin pairs review
+
+2026-12-22 · e5de0f14 · [Contract](../specs/retro-x02-sources.md)
+
+## Independent discovery
+
+### X02 independent discovery · 2026-12-22
+
+Public Altium Designer desktop documentation only. No live application. Still images viewed at native resolution, no video timestamps. Page URLs relative to https://www.altium.com/documentation/altium-designer/ and image paths relative to https://files.doc.altium.com/sites/default/files/wiki_attachments/ (append .webp).
+
+- V [Validation and individual checks](https://www.altium.com/documentation/altium-designer/schematic/design-validation) · 324313/Dlg_ProjectOptions_ErrorReporting_ReportMode_AD22 (1020×619), Messages_with_Warnings (1122×413).
+- O [Project Options](https://www.altium.com/documentation/altium-designer/accessing-defining-managing-project-options) · 324317/Dlg_ProjectOptions_ConnectionMatrix_AD22_5 and Dlg_ProjectOptions_ErrorReporting_AD22_5 (1034×598).
+- T [Capture tutorial, configuring and validating](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic) · 323237/Tutorial_ followed by Dlg_ProjectOptions_Access_AD25_0 (1440×606), Dlg_ProjectOptions_ConnectionMatrix_PassivePin_Unconnected_NoReport_AD24 (1034×598), Pnl_Projects_Validate_AD25_0 (347×607), Pnl_Messages_NoErrors_AD24 (814×348), Pnl_Messages_ErrorWarnings (816×662).
+- E [Environment](https://www.altium.com/documentation/altium-designer/design-environment) · 323267/AD_Env_MainElements_DesignSpace_ADD (1200×830). P [Preferences](https://www.altium.com/documentation/altium-designer/preferences/schematic#compiler) · 322614/Prefs_Schematic_Compiler_AD23 (920×720). C [Connectivity](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity), K [shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors).
+
+1. E/P/C. Dark desktop, title/quick actions/search, menu row with Project between View and Place, left Projects dock with blue caption, icons, search, expanded source tree and highlighted current sheet, Navigator/SCH Filter tabs below. Document tabs above pale grid, framed drawing, floating Active Bar, Properties collapsed right. Editor and physical compiled tabs below, coordinates/grid at foot and Panels bottom right. Source edits update connectivity dynamically. Explicit validation checks project against settings. Use Editor to fix source, physical tab dims noncomponents. Orange outlines and arrows in instructional stills are annotations.
+2. O/V/T. Project » Project Options from editor, focused Projects toolbar gear or right-click project bottom Project Options. Centered project-specific title, close X, horizontal tabs General, Error Reporting, Connection Matrix, Class Generation and siblings. Bottom left Set To Installation Defaults for current tab, outlined OK and Cancel right. OK applies and closes, project context Save persists. Expect Cancel to discard (inference), verify after reopening and switching projects.
+3. O/V/T. Error Reporting scrollable two-column Violation Type Description / Report Mode, alphabetic collapsible gray group bands, indented checks, colored icons, blue selection, click mode for four-choice dropdown. Right-click All Off/Warning/Error/Fatal, Selected Off/To Warning/To Error/To Fatal, Default. Report Suppressed Violations in Messages Panel checkbox below grid shown clear. Distinguish reporting changes from physical repairs.
+4. O/V/T. Upper triangular Connection Matrix at upper left with vertical column text, horizontal row names right, small squares at ~18 px pitch, generous empty space. Legend bottom left red Fatal Error, orange Error, yellow Warning, green No Report. Click repeatedly cycles through levels. Context All Off/Warning/Error/Fatal, Default. Pin order Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power, then ports Input/Output/Bidirectional/Unspecified, sheet entries same order, Unconnected. O sample read rowwise from diagonal through Unconnected (N/W/E), excluding final green Unconnected self square of unknown function. T confirms Passive × Unconnected default N, Output × Open Collector E. Other illustrated values are evidence for proposed defaults, not proof across templates.
+
+       NNNNNNNNNNNWNNNWW
+       NWNNNNWWWNWNWNWN
+       EENEEEENEWNEEWN
+       NNNWEENNWNENWN
+       NNNNNNNNNNNNN
+       NNEENNWNENWN
+       WEENNWNENWN
+       NEEENNEENN
+       ENEWNEEWW
+       NEWNNEWN
+       NWNENWN
+       NWWWNN
+       NNNWW
+       EEWW
+       NWW
+       NW
+
+5. V/P. Compare electrical classes on resolved parent nets. Same class repeated reports net, class and list of all instances. Different classes report possible connection problems with both types and object references. Unconnected reports object and source hotspot. For these three checks matrix severity controls Messages independently of Error Reporting, which controls online severity. Matrix No Report also disables online for that combination. P shows Fatal and Error enabled red/orange, Warning disabled violet. Display controls are separate from validation.
+6. V/T/K. Project » Validate PCB Project <name>, project context first command or focused Projects toolbar control (V, absent as obvious dedicated icon in T). No dedicated validation shortcut established. Auto-open Messages for Error/Fatal only. Panels » Messages manually for warning or clean. Warning-only V still includes green Info success alongside warnings. Clean T reads “Compile successful, no errors found.” against project. Avoid false success for broken inputs.
+7. V/T. Blue Messages title with dropdown/close, dark split grid Class (colored icon and bracketed text), Document, Source (Compiler), Message, Time, Date, No. Focus dotted or blue row. Lower Details tree red-tinted root, object icon children, blank on clean. Sort by header, context grouping, copy/save/export, clear and cross-probe. Double-click summary zooms and pans to violation, detail targets specific object. System Navigation controls zoom and dim, click sheet clears dim. Hover offending object itself for tooltip with pin, type, net and violations near colored squiggle.
+8. T ordered acceptance. Project context Options, browse groups/dropdown, Passive Pin × Unconnected green to orange, Class Generation clear Component Classes (separate), OK, context Save, context validate clean. Click midpoint P1 to Q1/Q2 emitter GND wire, dotted selection and square vertices, Delete, revalidate. Still shows one-pin Q1-3 Error, three unconnected Errors P1-2/Q1-3/Q2-3 and floating GND label Warning. Inspect Wire and Pin children, double-click and hover Q1-3 (online unconnected Warning despite panel Error), Ctrl+Z restores wire, revalidate clean, Save to Server separate. Multi-sheet extensions below are derived scenarios.
+9. V. Distinguish bare input (also floating input), pin on stub or label with no other pin (one-pin), wholly floating line, detached label or power, duplicate net names, multiple identifiers on one net and off-sheet objects. No driving source lists pins, documented driver set IO, Output, Open Collector, HiZ, Open Emitter, Power. Test passive connector feeding Input. Passive-only treatment uncertain given clean tutorial. Reattach endpoints or rename at source, revise only relevant rule, repeat.
+10. O/C/V. Respect scope. Automatic picks Hierarchical with top entries, Flat with ports otherwise, Global without either. Flat ports global and labels local, hierarchical uses matching parent entry to child port and global power, strict hierarchy localizes power. Check circular dependency (illustrated Fatal), missing child, multiple hierarchical roots, same file name across folders (illustrated Error), duplicate entries on one symbol or ports on one sheet, unmatched flat port. Repair symbol File Name via Properties or Design » Create Sheet Symbol From Sheet. Name or I/O mismatch yields two reciprocal hotspot errors, missing counterpart one. Ctrl+double-click child port ascends, parent context Sheet Symbol Actions » Synchronize Sheet Entries and Ports to match, choose direction or create missing side. Recheck both sheets.
+11. O/V. Bus checks with sample levels in order. A8 outside A[0..7] W, A[0.1] or omitted endpoint syntax E, negative bound E, reversed ordering between identifiers on same slice W, differing widths W, bus identifier on wire or scalar on bus E, mixed numeric and generic A[0..b] W. Both numeric directions valid alone. Correct attached label/port/entry and check member connectivity after edits.
+12. O/V. Across sheets distinguish legitimate U9A/U9B from duplicate U9A (E, designator/library and both locations), unused unit (W, one-based number), duplicate part designators E, duplicate pin numbers W, mismatched common hidden net or visibility E, unannotated W once per distinct question-mark type. Edit » Increment Part Number repeated or part context Part Actions » Increment Part Number. Copy/paste and increment for missing unit, preserve root, wire as appropriate. Correct designators manually or Tools » Annotation. Verify surviving faults after each correction.
+13. Separate goals in V/O/T include local waiver via Messages » Place Specific No ERC for this violation (cross-probe, directive on cursor), class generation, cloud save, library/model/variant integrity, channel generation and report production. Unknowns include exact reset/cancel timing, stale row behavior, narrow layout, universal default modes and order of competing messages. Derived safety checks include source deletion after validation, no probing unrelated objects, repeat edits, undo/redo, save/reopen, independent severity changes and fresh results without duplicate history.
+
+## Design gate
+
+Independent comparison 9ff0822e. Discovery 1–3 to X02a/R08 D3, 4–5 to X02a/b, 6–8 to X02b/R08 D1/D4, 9–12 to X02c and earlier bus and hierarchy work, 13 to exclusions. REF-17 supplies layout, reporting and repair. Local choices cover sorted MCP keys, staging and batch severity, contact and pin identity, grid tolerance, differential membership and global supply semantics.
+
+D1 major separated batch markers from independent online reporting. D2 major added a source and recovery oracle for non-pin targets, crossing control and independent repairs. D3 minor transferred DC-067 to port and sheet entry matrix. DC-063, 066 remain open. DC-283 tracks continuous schematic checks. Independent recheck approved f6cc2446 including register entries.
+
+## Initial controls
+
+e5de0f14, private X11 and native Wayland 1280 × 800 at 1×. In Project → Project Options the Connection Matrix used numbered columns, reversed triangle and instant secondary-click reset. Compared with REF-17 O/T right-hand row labels and named vertical headers. Target captures target/retro/visual/{x,w}/x02pre. R08 regenerated three-capacitor example on the tagged routed fixture. GND spanning C1.2, C2.2 on a stub, C3.2. Passive × Unconnected Error, initially clean. Deleted ground wire, seven findings. Undo and recheck clean. On another hierarchical Power IO copy introduced REPAIR at (−5,55) mm on IO.edasch via MCP. Two findings, floating and out of bounds. Double-click outside from the root opened IO and highlighted the label. Delete and rerun clean (x02srcpre).
+
+target/retro/x02/probe, fresh hierarchical copy. Passive × Passive set to Error gave seven findings. Stale revision rejected, unsorted pair_Passive_Input rejected as UnknownId. Inherit restored zero. This qualifies an initial positive/negative control only.
+
+## Candidate 6fe20c37
+
+Focused 70 engine tests and MCP review control. Test development corrected the expected number of hidden contributors after all three units were hidden and shortened a test-only borrow. Source regressions include shared supplies and visibility after independent fixes, later vertices, hierarchy targets, crossing wire versus a named wire end and recursion with channel expansion. No format migration.
+
+On both private desktops (1280 × 800, 1×) x02b. Right-click project → Project Options, Error Reporting, Ctrl-select two bus rows and use Selected Warning. Then Connection Matrix, Passive × Unconnected context All Warning. Cancel, Projects gear and confirm the original Error. Context Inherit this cell, cycle to Warning then Error. Passive × Passive to Warning, OK, Save All. Project → Validate PCB Project left Messages closed. Panels → Messages opened seven warnings. Double-click LED_A, highlighted R1 pin 2, hover showed Warning with both R1 and D2 pins. Undo and Redo both invalidated the report. Fresh MCP after save returned seven. Numbered columns are now named vertical headers, the colored triangle reads across to labels at right, mode and override below, OK and Cancel lower right. Compared with O/T, native letters, more pin types, separate control for personal defaults and no port/entry axes. X11 920 × 690 still fit. Messages uses a split summary and details with fewer columns and only two visible results at the initial panel height.
+
+Both x02c, project context Validate, ground wire midpoint Delete, menu Validate. Seven results opened Messages. Double-click passive pin finding, C1.2 highlighted. Ctrl+Z, validate, save and fresh MCP clean. Both x02far, root validation, double-click outside finding, correct child IO.edasch and selected label outside left border. Delete, validate, save, fresh MCP clean. No unrelated document edited. Captures in target/retro/visual/{x,w}. Real MCP target/retro/x02/modes checked matching revision and 77 keys, seven each Warning/Error/Fatal then zero No Report/inherit, with stale and unsorted edits rejected on every iteration. Explicit Output × Output fallback and hidden-pin variants checked as engine cases. The warning hover scenario used Passive × Passive. No desktop claim for every severity, unsupported axes or malformed in-memory graphs.
+
+Independent review requested changes. Separate X11 at 1×, both public stills, matrix at ordinary and reduced sizes, contexts, All Warning, scrolling and ten focused cases. No independent Wayland, scaled desktop, real MCP or complete tutorial on this pass. /tmp/xrev202 captures and disposable generator.
+
+- I1 major. From a second compiled receiver, selecting J2_Second D1 omitted compiled markers and painted the source copy instead.
+- I2 major. Filter second, select first visible warning and use Ctrl+Shift+F4. Hidden Receiver replaces visible Second. Reproduced on both desktops (x02chanpre). The shortcut table also specifies Ctrl+Shift+F3 for Next.
+- I3 major. Same two detached LOCAL labels on different pages alternated primary document and detail order in repeated ERC.
+- I4 minor. A default Messages dock clipped the lower target row at 1280 × 800.
+- The design reviewer rechecked [recovery clarification](../specs/retro-x02-sources.md#x02b-recovery-clarification--2026-12-22) e0c02bc5 before correction, including the public shortcut reference and inferred filtered ordering.
+
+## Corrected 180a608f
+
+Independent pass, I1–4 fixed. X11 1280 × 800. Compiled pin squiggle and hover, isolated ring, complete detail row, both keys, wrap, sorting, filter and empty. Duplicate names stable for two and three sheets, 32 repeated runs each. Captures /tmp/xrev202/r*.png. Stale check inspected. Focused 71 engine tests and two desktop tests. The desktop used for retest preceded test-only additions and formatting. The workspace gate rebuilds the final sources.
+
+Architect on both private desktops, x02chan. From the parent, validate, filter second, select first visible row, Ctrl+Shift+F4 then Ctrl+Shift+F3. Second receiver scope only, highlighted two different pins. D1 hover named J2_Second and the full detail was readable at default size. Editor tab removed the instance ring. Empty xxx filter kept the same document. Repeated the outside label from the root in x02last using Next, deleted on the child, Previous while stale refused to jump, validated, saved and confirmed clean on both reopen reads. Optional dimming, detached Messages, alternate scale factors and other operating systems remain unverified here. X04 must cover both keys and visible ordering separately for DRC. No new DRC shortcut claim.
+
+Final grouped gates target/retro/x02g, 180a608f. Formatting, workspace build, all-target Clippy with warnings denied, 1508 passed and 33 ignored, MCP, X11 and native Wayland smoke, Windows GNU compile check, 142 parity tasks, 86 linked controls and local document links passed.

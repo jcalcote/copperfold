@@ -142,6 +142,8 @@ pub(crate) struct Analysis {
     pub joins: Vec<(Id, Id)>,
     pub errors: Vec<(Id, Id, Point, bool, String)>,
     pub taps: HashSet<(Id, Id)>,
+    /// Resolved direct wire ends, for scalar interface diagnostics only.
+    pub member_ends: HashSet<(Id, Point)>,
     // Direct contacts have no entry ID. Count them separately, using
     // the island label because an extension may replace the touching wire.
     direct: HashMap<(Id, Option<Id>), usize>,
@@ -481,6 +483,8 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             out.taps.insert((lines[i].id, label));
             if obj != wire {
                 out.taps.insert((obj, label));
+            } else {
+                out.member_ends.insert((page.id, p));
             }
             out.groups
                 .entry(graph.root(i))

@@ -753,9 +753,14 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     nets.sort_by_key(|net| {
-        net.pins
-            .first()
-            .map(|pin| (pin.component_id, pin.symbol_pin_id))
+        // Pinless islands also need a stable identity. Their order determines
+        // the primary and peer locations for duplicate-name diagnostics.
+        (
+            net.pins
+                .first()
+                .map(|pin| (pin.component_id, pin.symbol_pin_id)),
+            net.drawing_ids.first().copied(),
+        )
     });
     nets
 }

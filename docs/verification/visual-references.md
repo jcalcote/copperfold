@@ -37,3 +37,5 @@ REF-14 · 2026-12-22 · [W07 inventory](retro-w07-updates.md#independent-discove
 REF-15 · 2026-12-22 · [W08 inventory](retro-w08-replace.md#independent-discovery). Regular and generic component replacement.
 
 REF-16 · 2026-12-22 · [X01 inventory](retro-x01-width.md#independent-discovery). Physical width selection, layer table, verification and recovery.
+
+REF-17 · 2026-12-22 · [X02 inventory](retro-x02-sources.md#independent-discovery). Connection Matrix, Error Reporting and source repair.

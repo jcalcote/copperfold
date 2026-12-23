@@ -270,3 +270,9 @@ For `eda.signal_tools` with `spec.action` equal to `route`, `bundle.via_size` se
 Read [polygon behavior](polygon-pours.md) before replacing definitions. The optional polygon field `same_net` accepts `none`, `all` and `polygons_only`. Omission retains an existing policy by ID. A new signal polygon defaults to `polygons_only`.
 
 For `eda.copper_preview` and `eda.copper_tools`, legacy `stitch` and `shield` retain center measurements. Use `stitch_grid` for center pitch with lower-left offsets `x_um` and `y_um`. Use `shield_edges` for edge grid `pitch_um` and track-to-via gap `offset_um`. The optional `selected` array identifies tracks. Both new actions include `clearance_um` and `locked`. Recheck preview coordinates and retain the reviewed revision for apply. Island indices belong only to that revision.
+
+## Electrical reporting · 2026-12-22
+
+[Source diagnostics](retro-x02-sources.md). On projects with a PCB, read `eda.drc_review` for the project revision, PCB findings and unavailable checks, ERC report modes in `erc` and effective pair modes in `matrix`. The structured result includes 66 unordered type pairs and 11 Unconnected keys. Use `eda.erc_run` for schematic findings. Compare revisions when combining separate reads.
+
+For `eda.project_set_erc_mode`, provide `expected_revision`, the exact `rule_id` (such as `pair_Input_Passive` or `pair_Passive_Unconnected`) and `mode` (`warning`, `error`, `fatal`, `no_report` or `inherit`). Explicit suppression differs from removing an override. Unsupported or out-of-order keys fail. Recheck the project and save the manifest after an accepted edit.

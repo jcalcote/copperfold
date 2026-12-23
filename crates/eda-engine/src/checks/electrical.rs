@@ -5,14 +5,14 @@ use eda_model::Point;
 pub(super) fn connections(
     s: &ProjectState,
     net: &CompiledNet,
-    physical: &HashMap<Id, Id>,
+    owners: &PinOwners,
     out: &mut Vec<Finding>,
 ) {
     let mut seen = HashSet::new();
     let mut groups: Vec<(ElectricalType, Vec<_>)> = vec![];
     for pin in &net.pins {
         if pin.electrical_type == ElectricalType::NoConnect
-            || !seen.insert((physical[&pin.component_id], &pin.number))
+            || !seen.insert((owners.parts[&pin.component_id].physical_id(), &pin.number))
         {
             continue;
         }
@@ -56,7 +56,7 @@ pub(super) fn connections(
                 left[0].position,
             );
             for pin in left.iter().chain(right.iter().filter(|_| a != b)) {
-                f.targets.push(pin_target(s, pin));
+                f.targets.push(owners.target(pin));
             }
             f.severity = severity;
             out.push(f)
@@ -80,27 +80,42 @@ pub(super) fn names(s: &ProjectState, nets: &[CompiledNet], out: &mut Vec<Findin
     let power: HashMap<_, _> = sch
         .labels
         .iter()
-        .filter(|l| l.power.is_some() && !l.is_power_flag())
+        .filter(|l| l.global && l.power.is_some() && !l.is_power_flag())
         .map(|l| (l.id, l))
         .collect();
+    let identifiers: HashMap<_, _> = sch
+        .labels
+        .iter()
+        .map(|l| (l.id, &l.name))
+        .chain(
+            sch.sheets
+                .iter()
+                .flat_map(|p| {
+                    p.ports
+                        .iter()
+                        .chain(p.symbols.iter().flat_map(|q| &q.entries))
+                })
+                .map(|t| (t.id, &t.name)),
+        )
+        .collect();
     for net in nets {
-        if let Some((id, pos)) = net
-            .pins
-            .first()
-            .map(|p| (p.component_id, Some(p.position)))
-            .or_else(|| net.drawing_ids.first().map(|id| (*id, None)))
-        {
-            for name in &net.names {
-                if let Some(other) = names.insert(name, id) {
-                    let mut f = finding(
-                        "ERC_DUPLICATE_NET",
-                        sch.id,
-                        vec![other, id],
-                        format!("Separate compiled nets share the name {name}"),
-                    );
-                    f.position = pos;
-                    out.push(f)
-                }
+        for name in &net.names {
+            let anchor = net
+                .drawing_ids
+                .iter()
+                .find(|id| identifiers.get(*id) == Some(&name))
+                .copied()
+                .or_else(|| net.drawing_ids.first().copied())
+                .or_else(|| net.pins.first().map(|p| p.component_id));
+            if let Some(id) = anchor
+                && let Some(other) = names.insert(name, id)
+            {
+                out.push(finding(
+                    "ERC_DUPLICATE_NET",
+                    sch.id,
+                    vec![other, id],
+                    format!("Separate compiled nets share the name {name}"),
+                ));
             }
         }
         if let Some(port) = net.drawing_ids.iter().find(|id| ports.contains(id)) {
@@ -153,7 +168,14 @@ pub(super) fn source(s: &ProjectState) -> Vec<Finding> {
         .severity()
         .is_some();
     for page in &sch.sheets {
-        if let Some(old) = sheets.insert(page.name.to_lowercase(), page.id) {
+        if page.name.trim().is_empty() {
+            out.push(finding(
+                "ERC_SHEET_NAME",
+                sch.id,
+                vec![page.id],
+                "Blank source sheet name".into(),
+            ));
+        } else if let Some(old) = sheets.insert(page.name.trim().to_lowercase(), page.id) {
             out.push(finding(
                 "ERC_SHEET_NAME",
                 sch.id,
@@ -225,38 +247,80 @@ pub(super) fn source(s: &ProjectState) -> Vec<Finding> {
             }
         }
     }
+    // Compare visibility and hidden supplies separately. The first drawing
+    // of a common pin can be visible even when two others disagree on supply.
+    let owners = PinOwners::new(s);
     let mut shared = HashMap::new();
     for c in &sch.components {
         let Some(package) = c.package_id else {
             continue;
         };
-        let Some(sym) = s.symbols.symbols.iter().find(|d| d.id == c.symbol_id) else {
+        let Some(sym) = owners.symbols.get(&c.symbol_id) else {
             continue;
         };
         for pin in &sym.pins {
-            let (other, old) = *shared.entry((package, &pin.number)).or_insert((c.id, pin));
-            if other == c.id {
+            shared
+                .entry((package, &pin.number))
+                .or_insert_with(Vec::new)
+                .push((c, pin));
+        }
+    }
+    for pins in shared.values().filter(|v| v.len() > 1) {
+        let (part, first) = pins[0];
+        let hidden = pins.iter().find(|(_, p)| p.hidden);
+        for (key, bad) in [
+            (
+                "ERC_PIN_VISIBILITY",
+                pins.iter()
+                    .any(|(c, p)| c.id != part.id && p.hidden != first.hidden),
+            ),
+            (
+                "ERC_HIDDEN_NET",
+                hidden.is_some_and(|(c, p)| {
+                    pins.iter().any(|(other, q)| {
+                        other.id != c.id && q.hidden && q.hidden_net != p.hidden_net
+                    })
+                }),
+            ),
+        ] {
+            if !bad {
                 continue;
             }
-            let key = if old.hidden != pin.hidden {
-                "ERC_PIN_VISIBILITY"
-            } else if pin.hidden && old.hidden_net != pin.hidden_net {
-                "ERC_HIDDEN_NET"
-            } else {
-                continue;
-            };
-            out.push(located(
-                finding(
-                    key,
-                    sch.id,
-                    vec![c.id, other],
-                    format!(
-                        "{} shared pin {} differs across units",
-                        c.designator, pin.number
-                    ),
+            let mut f = finding(
+                key,
+                sch.id,
+                vec![],
+                format!(
+                    "{} shared pin {} has inconsistent {}",
+                    part.designator,
+                    first.number,
+                    if key == "ERC_HIDDEN_NET" {
+                        "hidden supplies"
+                    } else {
+                        "visibility"
+                    }
                 ),
-                c.position,
-            ));
+            );
+            for &(c, p) in pins {
+                if key == "ERC_HIDDEN_NET" && !p.hidden {
+                    continue;
+                }
+                f.object_ids.push(c.id);
+                let mut target = owners.anchor(
+                    c,
+                    p.id,
+                    &p.number,
+                    crate::connectivity::pin_position(c, p.position),
+                );
+                let state = if p.hidden {
+                    p.hidden_net.as_deref().unwrap_or("hidden")
+                } else {
+                    "visible"
+                };
+                target.name.push_str(&format!(" · {state}"));
+                f.targets.push(target);
+            }
+            out.push(f);
         }
     }
     out
@@ -265,6 +329,13 @@ pub(super) fn source(s: &ProjectState) -> Vec<Finding> {
 // Validate logical intent before an ECO creates any board nets.
 pub(super) fn directives(s: &ProjectState, nets: &[CompiledNet], out: &mut Vec<Finding>) {
     let mut used = HashMap::new();
+    let drawings: HashMap<_, _> = s
+        .schematic
+        .wires
+        .iter()
+        .map(|w| (w.id, w.sheet_id))
+        .chain(s.schematic.labels.iter().map(|l| (l.id, l.sheet_id)))
+        .collect();
     let anchors: HashMap<_, _> = nets
         .iter()
         .enumerate()
@@ -273,16 +344,28 @@ pub(super) fn directives(s: &ProjectState, nets: &[CompiledNet], out: &mut Vec<F
     for sheet in &s.schematic.sheets {
         for d in &sheet.pairs {
             for (role, id) in [("positive", d.positive), ("negative", d.negative)] {
+                let mut ids = vec![id];
                 let reason = match anchors.get(&id) {
+                    _ if drawings.get(&id) != Some(&sheet.id) => {
+                        ids.clear();
+                        "has no wire or label anchor on this sheet"
+                    }
                     None => "has no compiled net",
-                    Some(i) if used.insert(*i, id).is_some() => "reuses a differential member",
-                    _ => continue,
+                    Some(i) => {
+                        let Some(previous) = used.insert(*i, id) else {
+                            continue;
+                        };
+                        if previous != id {
+                            ids.push(previous);
+                        }
+                        "reuses a differential member"
+                    }
                 };
                 out.push(finding(
                     "ERC_PAIR_MEMBER",
-                    s.schematic.id,
-                    vec![id],
-                    format!("{} {role} member {reason}", d.name),
+                    s.schematic.file_id(sheet),
+                    ids,
+                    format!("{} · {} {role} member {reason}", sheet.name, d.name),
                 ));
             }
         }
@@ -293,6 +376,7 @@ pub(super) fn directives(s: &ProjectState, nets: &[CompiledNet], out: &mut Vec<F
 fn structure(s: &ProjectState, out: &mut Vec<Finding>) {
     let sch = &s.schematic;
     let sheets: HashMap<_, _> = sch.sheets.iter().map(|p| (p.id, p)).collect();
+    let members = crate::bus::analyze(s).member_ends;
     for page in &sch.sheets {
         let doc = sch.file_id(page);
         for sym in &page.symbols {
@@ -332,19 +416,17 @@ fn structure(s: &ProjectState, out: &mut Vec<Finding>) {
                     .buses
                     .iter()
                     .find(|b| !b.entry && crate::bus::hit(b, t.position))
-                && !sch.wires.iter().any(|w| {
-                    w.sheet_id == page.id
-                        && w.vertices
-                            .windows(2)
-                            .any(|v| crate::connectivity::on_segment(t.position, v[0], v[1]))
-                })
+                && !members.contains(&(page.id, t.position))
             {
                 out.push(located(
                     finding(
                         "ERC_BUS_SCALAR",
                         doc,
                         vec![t.id, bus.id],
-                        format!("{} needs a scalar wire or a matching bus range", t.name),
+                        format!(
+                            "{} needs a labeled member wire end or a matching bus range",
+                            t.name
+                        ),
                     ),
                     t.position,
                 ));
@@ -391,25 +473,48 @@ fn structure(s: &ProjectState, out: &mut Vec<Finding>) {
 }
 
 use eda_model::rules::FindingTarget;
-pub(super) fn pin_target(s: &ProjectState, p: &crate::connectivity::CompiledPin) -> FindingTarget {
-    let c = s
-        .schematic
-        .components
-        .iter()
-        .find(|c| c.id == p.component_id)
-        .unwrap();
-    let sheet = s
-        .schematic
-        .sheets
-        .iter()
-        .find(|sheet| sheet.id == c.sheet_id);
-    FindingTarget {
-        object_id: c.id,
-        sheet_id: c.sheet_id,
-        document_id: sheet.map_or(s.schematic.id, |sheet| s.schematic.file_id(sheet)),
-        pin_id: Some(p.symbol_pin_id),
-        position: p.position,
-        name: format!("{} pin {}", c.designator, p.number),
+pub(super) struct PinOwners<'a> {
+    parts: HashMap<Id, &'a eda_model::Component>,
+    symbols: HashMap<Id, &'a eda_model::Symbol>,
+    documents: HashMap<Id, Id>,
+}
+impl<'a> PinOwners<'a> {
+    pub(super) fn new(s: &'a ProjectState) -> Self {
+        Self {
+            parts: s.schematic.components.iter().map(|c| (c.id, c)).collect(),
+            symbols: s.symbols.symbols.iter().map(|d| (d.id, d)).collect(),
+            documents: s
+                .schematic
+                .sheets
+                .iter()
+                .map(|p| (p.id, s.schematic.file_id(p)))
+                .collect(),
+        }
+    }
+    pub(super) fn target(&self, p: &crate::connectivity::CompiledPin) -> FindingTarget {
+        self.anchor(
+            self.parts[&p.component_id],
+            p.symbol_pin_id,
+            &p.number,
+            p.position,
+        )
+    }
+    fn anchor(
+        &self,
+        c: &eda_model::Component,
+        pin: Id,
+        number: &str,
+        position: Point,
+    ) -> FindingTarget {
+        let label = self.symbols[&c.symbol_id].part_designator(&c.designator);
+        FindingTarget {
+            object_id: c.id,
+            sheet_id: c.sheet_id,
+            document_id: self.documents.get(&c.sheet_id).copied().unwrap_or_default(),
+            pin_id: Some(pin),
+            position,
+            name: format!("{label} pin {number}"),
+        }
     }
 }
 

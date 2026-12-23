@@ -4848,6 +4848,49 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         dest
     }
+    fn check_markers(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        view: &View,
+        painter: &egui::Painter,
+    ) {
+        if response.clicked() {
+            self.diagnostics.marker = None;
+        }
+        self.erc_markers(ui, view, painter);
+        self.drc_markers(view, painter);
+        if let Some((tab, position, revision)) = self.diagnostics.marker
+            && self.revision == Some(revision)
+            && self.tab == tab
+            && (!tab.is_schematic()
+                || self.diagnostics.marker_channel == self.documents.hierarchy.compiled)
+            && self.free.docks.opened(PanelTab::Messages)
+        {
+            let center = view.screen(position);
+            if self.preferences.probe_dim && tab.is_schematic() {
+                let r = painter.clip_rect();
+                let p = r.clamp(center);
+                for (min, max) in [
+                    (r.min, egui::pos2(r.max.x, p.y - 16.)),
+                    (egui::pos2(r.min.x, p.y + 16.), r.max),
+                    (egui::pos2(r.min.x, p.y - 16.), p + egui::vec2(-16., 16.)),
+                    (p + egui::vec2(16., -16.), egui::pos2(r.max.x, p.y + 16.)),
+                ] {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(min, max),
+                        0.,
+                        Color32::from_black_alpha(
+                            self.preferences.navigation_dim.saturating_mul(2),
+                        ),
+                    );
+                }
+            }
+            for (radius, color) in [(10., Color32::BLACK), (8., Color32::from_rgb(255, 144, 32))] {
+                painter.circle_stroke(center, radius, Stroke::new(2., color));
+            }
+        }
+    }
     fn editor(&mut self, ui: &mut egui::Ui) {
         if self.tab == Tab::Stackup {
             return self.stack_editor(ui, false);
@@ -5063,6 +5106,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if self.simulation_markers(&ui.painter_at(rect), &response, &view, &state) {
                     return;
                 }
+                self.check_markers(ui, &response, &view, &ui.painter_at(rect));
                 if let Some(pos) = response.hover_pos() {
                     if self.tool == Tool::Probe && response.clicked() {
                         self.probe_at(&state, &view, pos, ui.input(|i| i.modifiers.ctrl));
@@ -6391,39 +6435,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let at = view.screen(p);
             painter.circle_stroke(at, 9., Stroke::new(1.5, Color32::from_rgb(218, 109, 24)));
         }
-        if response.clicked() {
-            self.diagnostics.marker = None;
-        }
-        self.erc_markers(ui, &view, &painter);
-        self.drc_markers(&view, &painter);
-        if let Some((tab, position, revision)) = self.diagnostics.marker
-            && self.revision == Some(revision)
-            && self.tab == tab
-            && self.free.docks.opened(PanelTab::Messages)
-        {
-            let center = view.screen(position);
-            if self.preferences.probe_dim && tab.is_schematic() {
-                let r = painter.clip_rect();
-                let p = r.clamp(center);
-                for (min, max) in [
-                    (r.min, egui::pos2(r.max.x, p.y - 16.)),
-                    (egui::pos2(r.min.x, p.y + 16.), r.max),
-                    (egui::pos2(r.min.x, p.y - 16.), p + egui::vec2(-16., 16.)),
-                    (p + egui::vec2(16., -16.), egui::pos2(r.max.x, p.y + 16.)),
-                ] {
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(min, max),
-                        0.,
-                        Color32::from_black_alpha(
-                            self.preferences.navigation_dim.saturating_mul(2),
-                        ),
-                    );
-                }
-            }
-            for (radius, color) in [(10., Color32::BLACK), (8., Color32::from_rgb(255, 144, 32))] {
-                painter.circle_stroke(center, radius, Stroke::new(2., color));
-            }
-        }
+        self.check_markers(ui, &response, &view, &painter);
         if self.tab.is_schematic()
             && self.tool == Tool::Select
             && !self.dragging

@@ -711,6 +711,23 @@ fn channel_undo_and_navigator_follow_physical_identity() {
         Some((port.id, instance))
     );
     assert_eq!(target.document_id, view.id);
+    let locate = |t: &eda_model::rules::FindingTarget| {
+        eda_engine::channels::locate_target(&conflict.schematic, t)
+    };
+    assert_eq!(locate(target), Some((port.id, Some(instance))));
+    let mut wrong = (*target).clone();
+    wrong.document_id = conflict.schematic.id;
+    assert_eq!(locate(&wrong), None);
+    let mut other = (*target).clone();
+    for label in &view.labels {
+        other.object_id = eda_engine::channels::scoped(instance, label.id);
+        assert_eq!(locate(&other), Some((label.id, Some(instance))));
+    }
+    for pin in &input.pins {
+        other.object_id = pin.component_id;
+        other.pin_id = Some(pin.symbol_pin_id);
+        assert_eq!(locate(&other).unwrap().1, Some(instance));
+    }
     let nested = run(
         &mut e,
         Command::AddChildSheet {

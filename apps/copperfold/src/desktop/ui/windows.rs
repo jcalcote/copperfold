@@ -890,9 +890,9 @@ impl DesktopApp {
         if ui.is_enabled()
             && !ui.ctx().text_edit_focused()
             && ui.memory(|m| m.top_modal_layer().is_none())
-            && free::exact_key(ui, egui::Key::F4, |m| m.ctrl && m.shift && !m.alt)
+            && let Some(step) = diagnostics::message_key(ui)
         {
-            self.previous_message()
+            self.step_message(step)
         }
     }
 }

@@ -846,6 +846,13 @@ fn pair_members_require_distinct_compiled_nets() {
     assert_eq!(count(&s), 1);
     s.schematic.sheets[0].pairs[0].negative = Id::new_v4();
     assert_eq!(count(&s), 1);
+    s.schematic.sheets[0].pairs[0].negative = s.schematic.components[0].id;
+    let missing = checks::erc(&s)
+        .into_iter()
+        .find(|f| f.rule_id == "ERC_PAIR_MEMBER")
+        .unwrap();
+    assert!(missing.targets.is_empty());
+    assert!(missing.explanation.contains("anchor"));
     s.schematic.sheets[0].pairs[0].negative = s.schematic.wires[1].id;
     assert_eq!(count(&s), 0);
 }
@@ -1173,4 +1180,170 @@ fn lone_wired_no_connect_obeys_reporting_and_recovers() {
         s.schematic.wires.clear();
         assert!(result(&s).is_none());
     }
+}
+
+#[test]
+fn matrix_precedence_groups_contacts_and_keeps_projects_independent() {
+    let mut s = contacts(&[Output, Output, Output, OpenCollector, OpenCollector]);
+    let initial = s.clone();
+    let drivers = "pair_Output_Output";
+    let mixed = "pair_OpenCollector_Output";
+    assert_eq!(reporting::pair_key(Output, OpenCollector), mixed);
+    assert!(
+        reporting::set(
+            &mut s.manifest,
+            "pair_Output_OpenCollector",
+            ReportMode::Fatal
+        )
+        .is_err()
+    );
+    assert_eq!(checks::erc(&s).len(), 1);
+    mode(&mut s, mixed, ReportMode::Error);
+    for (setting, severity) in [
+        (ReportMode::Warning, Some(Severity::Warning)),
+        (ReportMode::NoReport, None),
+        (ReportMode::Inherit, Some(Severity::Error)),
+    ] {
+        mode(&mut s, drivers, setting);
+        let results = checks::erc(&s);
+        assert_eq!(results.len(), 1 + usize::from(severity.is_some()));
+        let mixed = results
+            .iter()
+            .find(|f| f.rule_id == "ERC_PIN_CONFLICT")
+            .unwrap();
+        assert_eq!(mixed.severity, Severity::Error);
+        assert_eq!(mixed.targets.len(), 5);
+        assert!(mixed.targets.iter().all(|t| t.pin_id.is_some()));
+        let outputs = results.iter().find(|f| f.rule_id == "ERC_OUTPUT_CONFLICT");
+        assert_eq!(outputs.map(|f| f.severity), severity);
+        if let Some(f) = outputs {
+            assert_eq!(f.targets.len(), 3);
+        }
+    }
+    mode(&mut s, drivers, ReportMode::Error);
+    mode(&mut s, "ERC_OUTPUT_CONFLICT", ReportMode::NoReport);
+    assert_eq!(checks::erc(&s).len(), 2);
+    mode(&mut s, drivers, ReportMode::Inherit);
+    assert_eq!(checks::erc(&s).len(), 1);
+    assert_eq!(checks::erc(&initial)[0].rule_id, "ERC_OUTPUT_CONFLICT");
+}
+
+#[test]
+fn shared_supplies_and_visibility_have_independent_transformed_targets() {
+    let mut s = contacts(&[PowerInput; 3]);
+    let package = Id::new_v4();
+    let family = Id::new_v4();
+    for (i, (part, sym)) in s
+        .schematic
+        .components
+        .iter_mut()
+        .zip(&mut s.symbols.symbols)
+        .enumerate()
+    {
+        part.designator = "U1".into();
+        part.package_id = Some(package);
+        part.rotation = 90;
+        part.mirrored = true;
+        sym.unit = Some(SymbolUnit {
+            style: 1,
+            number: i as u16 + 1,
+            locked_by_default: false,
+            family,
+        });
+        let pin = &mut sym.pins[0];
+        pin.shared = true;
+        pin.position = Point::new(2000, 4000);
+        pin.hidden = i != 0;
+        pin.hidden_net = [None, Some("VCC"), Some("VDD")][i].map(String::from);
+    }
+    let faults = |s: &ProjectState| {
+        let mut counts = [0; 2];
+        for f in checks::erc(s) {
+            let idx = match f.rule_id.as_str() {
+                "ERC_PIN_VISIBILITY" => 0,
+                "ERC_HIDDEN_NET" => 1,
+                "ERC_PACKAGE_CONFLICT" => panic!("{f:?}"),
+                _ => continue,
+            };
+            counts[idx] += 1;
+            let expected = s
+                .symbols
+                .symbols
+                .iter()
+                .filter(|d| idx == 0 || d.pins[0].hidden)
+                .count();
+            assert_eq!(f.targets.len(), expected);
+            for t in f.targets {
+                let part = s
+                    .schematic
+                    .components
+                    .iter()
+                    .find(|p| p.id == t.object_id)
+                    .unwrap();
+                let pin = &s
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|d| d.id == part.symbol_id)
+                    .unwrap()
+                    .pins[0];
+                assert_eq!(t.pin_id, Some(pin.id));
+                assert_eq!(
+                    t.position,
+                    eda_engine::connectivity::pin_position(part, pin.position)
+                );
+                assert!(idx == 0 || pin.hidden);
+            }
+        }
+        counts
+    };
+    assert_eq!(faults(&s), [1, 1]);
+    s.schematic.components.reverse();
+    assert_eq!(faults(&s), [1, 1]);
+    s.symbols.symbols[0].pins[0].hidden = true;
+    s.symbols.symbols[0].pins[0].hidden_net = Some("VCC".into());
+    assert_eq!(faults(&s), [0, 1]);
+    s.symbols.symbols[2].pins[0].hidden_net = Some("VCC".into());
+    assert_eq!(faults(&s), [0, 0]);
+    s.symbols.symbols[0].pins[0].hidden = false;
+    s.symbols.symbols[0].pins[0].hidden_net = None;
+    assert_eq!(faults(&s), [1, 0]);
+}
+
+#[test]
+fn blank_pages_and_later_wire_vertices_are_located_without_changing_sources() {
+    let mut s = contacts(&[Passive; 2]);
+    let page = &mut s.schematic.sheets[0];
+    page.name = "  ".into();
+    page.snap_grid_native = 100_000;
+    let outside = Point::new(-2, 1_000_000);
+    s.schematic.wires[0].vertices.push(outside);
+    mode(&mut s, "ERC_OFF_GRID", ReportMode::Fatal);
+    let report = checks::erc(&s);
+    for rule in ["ERC_OUTSIDE_SHEET", "ERC_OFF_GRID", "ERC_SHEET_NAME"] {
+        let f = report.iter().find(|f| f.rule_id == rule).unwrap();
+        let t = &f.targets[0];
+        if rule == "ERC_SHEET_NAME" {
+            assert_eq!(t.object_id, s.schematic.sheets[0].id);
+        } else {
+            assert_eq!(t.object_id, s.schematic.wires[0].id);
+            assert_eq!(t.position, outside);
+        }
+        assert_eq!(
+            eda_engine::channels::locate_target(&s.schematic, t),
+            Some((t.object_id, None))
+        );
+        let mut missing = t.clone();
+        missing.object_id = Id::new_v4();
+        assert_eq!(
+            eda_engine::channels::locate_target(&s.schematic, &missing),
+            None
+        );
+    }
+    s.schematic.sheets[0].name = "Control".into();
+    s.schematic.wires[0].vertices[2].x = 1;
+    assert!(!checks::erc(&s).iter().any(|f| matches!(
+        f.rule_id.as_str(),
+        "ERC_OFF_GRID" | "ERC_OUTSIDE_SHEET" | "ERC_SHEET_NAME"
+    )));
 }
