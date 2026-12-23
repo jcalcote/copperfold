@@ -1,5 +1,28 @@
-//! Orthogonal rectangular SMT reliefs on imported solid zones.
+//! Thermal centerline checks and orthogonal rectangular SMT reliefs on imported solid zones.
 use super::{Area, Areas, Difference, FillRule, P, Ring, SingleFloatOverlay, geometry, rect};
+
+/// The center may be missing from a generated island, e.g. where the
+/// polygon clears a same-net track. Require positive overlap just inside
+/// the actual convex land, independent of the faceted relief envelope.
+pub(super) fn land_contact(shape: geometry::Shape, center: P, end: P) -> P {
+    let (dx, dy) = (end.x - center.x, end.y - center.y);
+    let span = dx.hypot(dy);
+    let point = |d: f64| P {
+        x: center.x + dx * (d / span),
+        y: center.y + dy * (d / span),
+    };
+    let (mut lo, mut hi) = (0., span);
+    for _ in 0..48 {
+        let mid = (lo + hi) * 0.5;
+        if geometry::separation(shape, geometry::Shape::Circle(point(mid), 0.)) == 0. {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    // Resolve tangent-only contact conservatively, well below one native unit.
+    point(lo - 0.001)
+}
 
 #[derive(Default)]
 pub(super) struct Reliefs {

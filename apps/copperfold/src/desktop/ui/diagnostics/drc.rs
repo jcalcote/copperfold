@@ -441,8 +441,11 @@ impl DesktopApp {
         let labels: BTreeMap<_, _> = report
             .findings
             .iter()
-            .flat_map(|f| &f.object_ids)
-            .filter(|&&id| object_position(state, Tab::Pcb, id).is_some())
+            .flat_map(|f| {
+                f.object_ids
+                    .iter()
+                    .filter(move |&&id| finding_position(state, Tab::Pcb, f, id).is_some())
+            })
             .map(|&id| (id, object_name(state, id)))
             .collect();
         let rows: Vec<_> = report
@@ -1258,7 +1261,7 @@ impl DesktopApp {
                         for &id in &f.object_ids {
                             if ui
                                 .add_enabled(
-                                    object_position(s, Tab::Pcb, id).is_some(),
+                                    finding_position(s, Tab::Pcb, f, id).is_some(),
                                     egui::Link::new(format!("{} · {id}", object_name(s, id))),
                                 )
                                 .clicked()

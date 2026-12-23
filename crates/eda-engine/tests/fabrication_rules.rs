@@ -697,3 +697,64 @@ fn mounting_hole_sliver_follows_only_the_open_face_and_its_expansion() {
     s.pcb.vias[0].tented[0] = true;
     assert!(pair(&mut s).is_empty());
 }
+
+#[test]
+fn process_openings_follow_free_pad_and_via_faces() {
+    use eda_model::primitive::{Face, Kind, Primitive};
+    let mut s = board();
+    let id = Id::new_v4();
+    s.pcb.board.primitives.push(Primitive {
+        id,
+        kind: Kind::Pad,
+        face: Face::Top,
+        rectangular: true,
+        points: vec![eda_model::Point::new(2000000, 2000000)],
+        width: 200000,
+        height: 200000,
+        mask_expansion: Some(-100000),
+        paste_expansion: Some(-100000),
+        ..Default::default()
+    });
+    let check = |s: &ProjectState, id: Id, expected: &[&str]| {
+        assert!(s.pcb.board.primitives.last().unwrap().valid());
+        let hits: Vec<_> = checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_PROCESS_OPENING" && f.object_ids == [id])
+            .collect();
+        assert_eq!(hits.len(), expected.len(), "{hits:?}");
+        for prefix in expected {
+            assert!(hits.iter().any(|f| f.explanation.starts_with(prefix)));
+        }
+    };
+    check(&s, id, &[]);
+    s.pcb.board.routing.planning.check_apertures = true;
+    check(&s, id, &["top solder mask", "top paste"]);
+    s.pcb.board.primitives.last_mut().unwrap().face = Face::Bottom;
+    check(&s, id, &["bottom solder mask", "bottom paste"]);
+    let p = s.pcb.board.primitives.last_mut().unwrap();
+    p.mask_expansion = Some(-99999);
+    p.paste_expansion = Some(-99999);
+    check(&s, id, &[]);
+    let p = s.pcb.board.primitives.last_mut().unwrap();
+    p.kind = Kind::Via;
+    p.rectangular = false;
+    p.face = Face::Multi;
+    p.drill = 80000;
+    p.mask_expansion = None;
+    p.paste_expansion = None;
+    p.tented = [true, false];
+    check_rule(&mut s, "MASK_EXPANSION_TOP", "-0.254");
+    check_rule(&mut s, "MASK_EXPANSION_BOTTOM", "-0.254");
+    check(&s, id, &["bottom solder mask"]);
+    let p = s.pcb.board.primitives.last_mut().unwrap();
+    p.kind = Kind::Pad;
+    p.tented = [false, false];
+    p.lands_um = vec![(eda_model::Layer::TopCopper, 800)];
+    check(&s, id, &["bottom solder mask"]);
+    let via = s.pcb.vias[0].id;
+    s.pcb.vias[0].tented = [false, true];
+    check_rule(&mut s, "MASK_EXPANSION_TOP", "-1");
+    check(&s, via, &["top solder mask"]);
+    s.pcb.vias[0].tented = [true, true];
+    check(&s, via, &[]);
+}

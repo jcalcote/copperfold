@@ -1869,3 +1869,176 @@ fn oblique_region_matrix_keeps_clearance_on_micron_plot_grid() {
         assert!((min - 500.).abs() < 1e-6, "rise {rise} µm: {min}");
     }
 }
+
+#[test]
+fn plane_split_and_uncontacted_island_are_distinct() {
+    let mut s = board();
+    s.pcb.vias.truncate(2);
+    for v in &mut s.pcb.vias {
+        v.layer_mask = 15;
+    }
+    let b = &mut s.pcb.board;
+    b.stack = eda_model::stack::preset(4);
+    b.copper_layers = 4;
+    b.stack[1].plane = Some(s.pcb.nets[0].id);
+    b.pours.polygons.clear();
+    let check = |s: &ProjectState, expected: &[usize], unrouted: usize| {
+        let mut counts: Vec<_> = pours::report(s)
+            .iter()
+            .filter(|i| i.plane)
+            .map(|i| i.contacts)
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(counts, expected);
+        assert_eq!(
+            eda_engine::checks::drc(s)
+                .iter()
+                .filter(|f| f.rule_id == "DRC_UNROUTED")
+                .count(),
+            unrouted
+        );
+        assert_eq!(connected(s), unrouted == 0);
+    };
+    let cut = |x| Polygon::new(Layer::Inner(1), Zone::Cutout, rect(x, 0, x + 1, 20));
+    s.pcb.board.pours.polygons.push(cut(14));
+    check(&s, &[1, 1], 1);
+    s.pcb.board.pours.polygons.clear();
+    check(&s, &[2], 0);
+    s.pcb.board.pours.polygons.push(cut(2));
+    check(&s, &[0, 2], 0);
+    s.pcb.board.pours.polygons.clear();
+    check(&s, &[2], 0);
+}
+
+fn check_arms(s: &ProjectState, object: Id, surviving: usize, expected: usize) {
+    let hits: Vec<_> = eda_engine::checks::drc(s)
+        .into_iter()
+        .filter(|f| f.rule_id == "DRC_THERMAL_SPOKES" && f.object_ids.contains(&object))
+        .collect();
+    assert_eq!(hits.len(), usize::from(surviving < expected));
+    if let Some(f) = hits.first() {
+        assert!(f.object_ids.contains(&s.pcb.board.pours.polygons[0].id));
+        assert!(
+            f.explanation
+                .starts_with(&format!("Only {surviving} of {expected} ")),
+            "{}",
+            f.explanation
+        );
+    }
+}
+
+#[test]
+fn thermal_via_must_overlap_land_and_clear_entire_gap() {
+    let mut s = board();
+    let via = s.pcb.vias[0].id;
+    let p = s.pcb.vias[0].position;
+    s.pcb.board.routing.planning.check_thermals = true;
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.vias = Connect::Thermal;
+    z.neck = 0;
+    z.gap = 80000;
+    z.spokes = 2;
+    // A thin slit leaves the island connected around both ends.
+    let slit = |a, b| {
+        vec![
+            Point::new(p.x + a, p.y - 10000),
+            Point::new(p.x + b, p.y - 10000),
+            Point::new(p.x + b, p.y + 10000),
+            Point::new(p.x + a, p.y + 10000),
+        ]
+    };
+    for (a, b, count) in [
+        (150000, 199999, 2),
+        (150000, 200000, 1),
+        (150000, 200001, 1),
+        (200000, 200001, 1),
+        (230000, 230001, 1),
+        (280000 - mm(0.005), 290000, 1),
+        (279999, 280000, 1),
+        (280000, 280001, 1),
+        (280002, 290000, 2),
+    ] {
+        s.pcb.board.pours.polygons[0].voids = vec![slit(a, b)];
+        check_arms(&s, via, count, 2);
+    }
+    s.pcb.board.pours.polygons[0].voids.clear();
+    s.pcb.board.pours.polygons.push(Polygon::new(
+        Layer::BottomCopper,
+        Zone::Cutout,
+        rect(4, 9, 6, 11),
+    ));
+    check_arms(&s, via, 2, 2);
+    s.pcb.board.pours.polygons.pop();
+    use eda_model::primitive::{Face, Kind, Primitive};
+    s.pcb.board.primitives.push(Primitive {
+        kind: Kind::Cutout,
+        face: Face::Mechanical,
+        points: rect(4, 9, 6, 11),
+        ..Default::default()
+    });
+    check_arms(&s, via, 2, 2);
+}
+
+#[test]
+fn thermal_routed_tp2_counts_only_generated_arms() {
+    use eda_model::pcb::SameNet::*;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_preview/power_io.edaproj");
+    let mut s = eda_format::project_io::load_project(&path).unwrap();
+    let c = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "TP2")
+        .unwrap();
+    let pad = s.pcb.pads.iter().find(|p| p.component_id == c.id).unwrap();
+    let (object, land, net) = (pad.id, pad.footprint_pad_id, pad.net_id.unwrap());
+    s.pcb.board.routing.planning.check_thermals = true;
+    let outline = |x| vec![xy(x, 21.), xy(30., 21.), xy(30., 27.), xy(x, 27.)];
+    let mut z = Polygon::new(Layer::TopCopper, Zone::Pour(net), outline(24.));
+    z.neck = 0;
+    z.remove_dead = false;
+    z.clearance = mm(0.2);
+    z.gap = mm(0.2);
+    z.width = mm(0.25);
+    s.pcb.board.pours.polygons = vec![z];
+    for (mode, left, count) in [
+        (PolygonsOnly, 24., 2),
+        (PolygonsOnly, 26.8, 1),
+        (All, 26.8, 2),
+        (All, 24., 4),
+    ] {
+        let z = &mut s.pcb.board.pours.polygons[0];
+        z.same_net = Some(mode);
+        z.outline = outline(left);
+        check_arms(&reopen(&s), object, count, 4);
+    }
+    let c = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "TP2")
+        .unwrap();
+    c.rotation = 90;
+    let p = c.position;
+    let pad = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .flat_map(|f| &mut f.pads)
+        .find(|f| f.id == land)
+        .unwrap();
+    pad.shape = eda_model::PadShape::Obround;
+    pad.width = 600000;
+    pad.height = 300000;
+    // After rotation the +Y edge is 300000 units from the pad center.
+    for (end, count) in [(299999, 4), (300001, 3)] {
+        s.pcb.board.pours.polygons[0].voids = vec![vec![
+            Point::new(p.x - 10000, p.y + 200000),
+            Point::new(p.x + 10000, p.y + 200000),
+            Point::new(p.x + 10000, p.y + end),
+            Point::new(p.x - 10000, p.y + end),
+        ]];
+        check_arms(&s, object, count, 4);
+    }
+}

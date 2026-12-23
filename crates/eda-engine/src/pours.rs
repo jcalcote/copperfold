@@ -367,14 +367,13 @@ struct Probe {
     polygon: Id,
     object: Id,
     center: Point,
-    rays: Vec<P>,
+    rays: Vec<(P, P)>,
 }
 pub(crate) fn interrupted(s: &ProjectState) -> Vec<(Id, Id, Point, usize, usize)> {
     let mut probes = vec![];
     let islands = build(s, Some(&mut probes));
     let mut out = vec![];
     for probe in probes {
-        let start: P = probe.center.into();
         let contours: Vec<_> = islands
             .iter()
             .filter(|i| i.polygon == probe.polygon && i.contacts.contains(&probe.object))
@@ -383,7 +382,7 @@ pub(crate) fn interrupted(s: &ProjectState) -> Vec<(Id, Id, Point, usize, usize)
         let count = probe
             .rays
             .iter()
-            .filter(|&&end| {
+            .filter(|&&(start, end)| {
                 contours.iter().any(|rings| {
                     geometry::inside_polygon(start, &rings[0])
                         && !rings
@@ -803,12 +802,25 @@ fn build_pass(
                                 &ring.iter().copied().map(Into::into).collect::<Vec<_>>(),
                             )
                         };
-                        if inside(&z.outline) && !z.voids.iter().any(|v| inside(v)) {
+                        if inside(&z.outline)
+                            && !z.voids.iter().any(|v| inside(v))
+                            && !pcb
+                                .board
+                                .primitives
+                                .iter()
+                                .any(|o| o.cut() && inside(&o.path()))
+                            && !zones.iter().any(|q| {
+                                q.bit() == bit && q.zone == Zone::Cutout && inside(&q.outline)
+                            })
+                        {
                             checks.push(Probe {
                                 polygon: z.id,
                                 object: c.object_id,
                                 center: p,
-                                rays,
+                                rays: rays
+                                    .into_iter()
+                                    .map(|end| (thermal::land_contact(c.shape, center, end), end))
+                                    .collect(),
                             });
                         }
                     }

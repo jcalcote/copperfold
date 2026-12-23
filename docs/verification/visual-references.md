@@ -47,3 +47,5 @@ REF-19 · 2026-12-22 · [X04 inventory](retro-x04-waivers.md#independent-discove
 REF-20 · 2026-12-23 · [X05 inventory](retro-x05-widths.md#independent-discovery). Source physical settings, power class, ECO status.
 
 REF-21 · 2026-12-23 · [X06 inventory](retro-x06-spacing.md#independent-discovery). Binary scope, matrix, routing feedback, checks and repair.
+
+REF-22 · 2026-12-23 · [X07 inventory](retro-x07-process.md#independent-discovery). Mask, paste, relief, plane escape, review and release.

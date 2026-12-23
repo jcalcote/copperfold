@@ -199,7 +199,19 @@ pub(super) fn object_name(state: &ProjectState, id: Id) -> String {
         return c.designator.clone();
     }
     if let Some(z) = state.pcb.board.pours.polygons.iter().find(|z| z.id == id) {
-        return format!("Polygon {}", z.name);
+        return format!("{} · Polygon {}", state.pcb.board.title(z.layer), z.name);
+    }
+    if let Some(layer) = plane_layer(state, id) {
+        return format!("{} · Plane", state.pcb.board.title(layer));
+    }
+    if let Some(o) = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|o| o.id == id && (o.land() || o.aperture()))
+    {
+        return format!("Free {:?} · {:?}", o.kind, o.face);
     }
     if let Some(n) = state.pcb.nets.iter().find(|n| n.id == id) {
         return format!("Net {}", n.name);
@@ -601,7 +613,7 @@ impl DesktopApp {
                             let mut seen = HashSet::new();
                             for &id in &f.object_ids {
                                 if seen.insert(id)
-                                    && object_position(state, check.tab(), id).is_some()
+                                    && finding_position(state, check.tab(), f, id).is_some()
                                     && ui
                                         .link(object_name(state, id))
                                         .on_hover_text(id.to_string())
@@ -708,7 +720,12 @@ impl DesktopApp {
             self.status = "PCB changed · rerun DRC".into();
             return;
         }
-        let position_for = |id: Id| object_position(state, tab, id);
+        // A synthesized plane has no selectable polygon. Keep the via or
+        // pad selected and locate its interrupted connection on that plane.
+        let target = target.filter(|&id| {
+            finding.rule_id != "DRC_THERMAL_SPOKES" || plane_layer(state, id).is_none()
+        });
+        let position_for = |id: Id| finding_position(state, tab, finding, id);
         let mut ids = finding.object_ids.clone();
         selection::retain_present(&mut ids, state, tab);
         ids.sort_unstable();
@@ -1802,7 +1819,47 @@ fn message_steps_follow_visible_rows_in_both_directions() {
     }
 }
 
+fn plane_layer(state: &ProjectState, id: Id) -> Option<Layer> {
+    let board = &state.pcb.board;
+    board
+        .stack
+        .iter()
+        .find(|r| r.plane.is_some() && eda_engine::pours::plane_id(board.id, r.layer.bit()) == id)
+        .map(|r| r.layer)
+}
+
+fn finding_position(state: &ProjectState, tab: Tab, finding: &Finding, id: Id) -> Option<Point> {
+    // Locate the interruption, even when the polygon outline is far away.
+    if finding.rule_id == "DRC_THERMAL_SPOKES" && finding.object_ids.first() == Some(&id) {
+        return finding.position;
+    }
+    if tab == Tab::Pcb
+        && let Some(o) = state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|o| o.id == id && o.aperture())
+    {
+        return o.points.first().copied();
+    }
+    object_position(state, tab, id)
+}
+
 fn finding_layer(state: &ProjectState, finding: &Finding, target: Option<Id>) -> Option<Layer> {
+    if finding.rule_id == "DRC_THERMAL_SPOKES" {
+        // The first object is the pour. A via or through pad target alone
+        // cannot identify which foil lost a connection.
+        let polygon = *finding.object_ids.first()?;
+        let board = &state.pcb.board;
+        return board
+            .pours
+            .polygons
+            .iter()
+            .find(|z| z.id == polygon)
+            .map(|z| z.layer)
+            .or_else(|| plane_layer(state, polygon));
+    }
     // Surface checks and probe access encode the face in a fixed part of
     // the R9 explanation. Never infer a face from user-supplied object names.
     let mut words = finding.explanation.split_whitespace();
@@ -1857,4 +1914,53 @@ fn finding_layer(state: &ProjectState, finding: &Finding, target: Option<Id>) ->
                         .find(|l| l.bit() == arc.layers())
                 })
         })
+}
+
+#[test]
+fn thermal_navigation_uses_the_pour_even_when_targeting_a_via() {
+    use eda_model::pcb::{Connect, Polygon, Zone};
+    let mut s = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    let via = &s.pcb.vias[0];
+    let p = via.position;
+    let mut z = Polygon::new(
+        Layer::BottomCopper,
+        Zone::Pour(via.net_id),
+        [
+            (-1000, -500000),
+            (500000, -500000),
+            (500000, 500000),
+            (-1000, 500000),
+        ]
+        .map(|(x, y)| eda_model::Point::new(p.x + x, p.y + y))
+        .to_vec(),
+    );
+    z.vias = Connect::Thermal;
+    let polygon = z.id;
+    s.pcb.board.pours.polygons.push(z);
+    s.pcb.board.routing.planning.check_thermals = true;
+    let mut finding = eda_engine::checks::drc(&s)
+        .into_iter()
+        .find(|f| f.rule_id == "DRC_THERMAL_SPOKES" && f.object_ids == [polygon, via.id])
+        .unwrap();
+    assert!(object_name(&s, polygon).contains("Bottom Layer · Polygon"));
+    assert_eq!(finding_position(&s, Tab::Pcb, &finding, polygon), Some(p));
+    for target in [None, Some(via.id), Some(polygon)] {
+        assert_eq!(
+            finding_layer(&s, &finding, target),
+            Some(Layer::BottomCopper)
+        );
+    }
+    let b = &mut s.pcb.board;
+    b.stack = eda_model::stack::preset(4);
+    b.copper_layers = 4;
+    b.stack[1].plane = Some(via.net_id);
+    finding.object_ids[0] = eda_engine::pours::plane_id(b.id, Layer::Inner(1).bit());
+    assert_eq!(
+        finding_layer(&s, &finding, Some(via.id)),
+        Some(Layer::Inner(1))
+    );
 }

@@ -153,3 +153,7 @@ A configured numerical origin belongs to the direct profile or logical job. **Co
 The generated manifest's `checks` map contains the individual JSON report statuses for enabled checks. Missing entries in newly generated files indicate skipped checks. Any failed check gives `validation_failed`, otherwise any warning gives `warnings`. Clean DRC gives `passed` when every other enabled check is clean. Without DRC, a clean ERC alone or no checks gives `not_checked`. The desktop shows both the summary and the individual statuses. Generation is synchronous. Cancel setup before applying to discard a draft. An interrupted staging operation cannot publish a partial set.
 
 The manifest and any DRC and ERC JSON reports share one document revision vector. Each physical schematic document contributes its file UUID and revision, including child files whose edits leave the root unchanged. Reused sheet instances share the same file entry.
+
+### Process check precision
+
+[X07](../verification/retro-x07-process.md), 2026-12-23. Native paste bridge checks distinguish touching windows from a gap of one native unit (2.54 nm). Metric 4:3 Gerber rounding can close that gap. Inspect plotted webs even after native checks pass. DC-296 tracks validation at plot precision. An opening that rounds to zero size blocks generation.

@@ -2,8 +2,8 @@ use crate::geometry::{Copper, P, Shape};
 use eda_model::{Id, ProjectState, schematic::Aperture};
 use std::collections::HashMap;
 
-/// Resolve local pad faces after board-side placement. A missing map entry
-/// means deliberately closed, while a missing value means inherit.
+/// Shared by plotting and process DRC. Absent lands have no opening on
+/// this face. A missing value inherits the project expansion.
 pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<Id, Option<i64>> {
     let parents: HashMap<_, _> = state
         .pcb
@@ -11,7 +11,7 @@ pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<
         .iter()
         .map(|c| (c.id, c.bottom))
         .collect();
-    state
+    let mut lands: HashMap<_, _> = state
         .pcb
         .pads
         .iter()
@@ -28,7 +28,25 @@ pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<
             };
             Some((p.id, value))
         })
-        .collect()
+        .collect();
+    let side = usize::from(layer == 2);
+    for p in &state.pcb.board.primitives {
+        if paste {
+            if p.kind == eda_model::primitive::Kind::Pad && p.drill == 0 {
+                lands.insert(p.id, p.paste_expansion);
+            }
+        } else if p.land() && !p.tented[side] {
+            lands.insert(p.id, p.mask_expansion);
+        }
+    }
+    if !paste {
+        for via in &state.pcb.vias {
+            if !via.tented[side] {
+                lands.insert(via.id, None);
+            }
+        }
+    }
+    lands
 }
 /// The fabrication and inspection views use the same aperture geometry.
 pub fn openings(
@@ -47,18 +65,8 @@ pub fn openings(
                 .board
                 .primitives
                 .iter()
-                .filter(|p| {
-                    (p.land() || p.stroke() && p.mask_expansion.is_some()) && !p.tented[side]
-                })
+                .filter(|p| p.stroke() && p.mask_expansion.is_some() && !p.tented[side])
                 .map(|p| (p.id, p.mask_expansion.unwrap_or(expansion))),
-        )
-        .chain(
-            state
-                .pcb
-                .vias
-                .iter()
-                .filter(|v| !v.tented[side])
-                .map(|v| (v.id, expansion)),
         )
         .collect();
     let process = process_windows(state, false);
@@ -127,27 +135,18 @@ pub fn variant_paste_openings(
                 .map(|c| c.id)
         })
         .collect();
-    let margins = margins(state, layer, true);
-    let pads: HashMap<_, _> = state
-        .pcb
-        .pads
-        .iter()
-        .filter(|p| !omitted.contains(&p.component_id))
-        .filter_map(|p| Some((p.id, margins.get(&p.id)?.unwrap_or(expansion))))
-        .chain(
-            state
-                .pcb
-                .board
-                .primitives
-                .iter()
-                .filter(|p| p.kind == eda_model::primitive::Kind::Pad && p.drill == 0)
-                .map(|p| (p.id, p.paste_expansion.unwrap_or(expansion))),
-        )
-        .collect();
+    let mut pads = margins(state, layer, true);
+    if !omitted.is_empty() {
+        for p in &state.pcb.pads {
+            if omitted.contains(&p.component_id) {
+                pads.remove(&p.id);
+            }
+        }
+    }
     let process = process_windows(state, true);
     let mut apertures = offset_lands(shapes, layer, &process, false, |s| {
         if allows_paste(s, layer, &process) {
-            pads.get(&s.object_id).copied()
+            pads.get(&s.object_id).map(|v| v.unwrap_or(expansion))
         } else {
             None
         }

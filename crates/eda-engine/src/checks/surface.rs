@@ -277,6 +277,10 @@ pub(super) fn process(
         ] {
             let pads = crate::solder_mask::margins(s, bit, paste);
             let default = amount.unwrap_or_default();
+            // A via can contribute overlapping discs of different diameters
+            // on one foil. Only flag an owner if its whole aperture vanishes.
+            let mut surviving = HashSet::new();
+            let mut collapsed = Vec::new();
             for shape in shapes.iter().filter(|c| {
                 c.layers & bit != 0
                     && (!paste || crate::solder_mask::allows_paste(c, bit, &process))
@@ -291,7 +295,16 @@ pub(super) fn process(
                     continue;
                 }
                 let delta = local.unwrap_or(default);
-                if delta < 0 && offset(shape.shape, delta as f64).is_none() {
+                if delta < 0 {
+                    if offset(shape.shape, delta as f64).is_some() {
+                        surviving.insert(shape.object_id);
+                    } else {
+                        collapsed.push(shape);
+                    }
+                }
+            }
+            for shape in collapsed {
+                if surviving.insert(shape.object_id) {
                     let film = if paste { "paste" } else { "solder mask" };
                     out.push(located(
                         finding(

@@ -2765,3 +2765,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | X06b | Same winner in either direction, third-net control clean. | Context Applicable Binary Rules, track ↔ region, first and second owner. |
 | X06c | Gap 500 failed at 501, passed at 500. Two pad findings repaired, four mask findings retained. Twelve independent Gerber controls. | Ctrl+W shading, Messages → Edit Rule, correct cell, rerun, undo/redo. |
 | X06d | Dual Pad/Via 420 and front 380 preserved. Unsupported pair, mixed and fractional notices. | Disposable CLI import, native reopen, MCP policy and DRC. |
+
+### X07 · Fabrication checks · 2026-12-23
+
+[RUL-004 contract and public references](retro-x07-process.md) · [Review and limitations](../verification/retro-x07-process.md). Partial. KWin X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| X07a | Distinguish omitted checks from active results. | Tools → Design Rule Check, Batch Used On, report and Messages. |
+| X07b | U1 four slivers to two to zero. R1 mask and paste restored. Standalone pad correction independently retested. | Select Object → pad → Properties → Mask Expansion, Apply, rerun and save. |
+| X07c | TP2 surviving arms matched plotted copper. | T,D,R, Messages and violations panel on narrow client located Bottom relief. |
+| X07d | Dual margins retained. Six shared direct and job layers matched after repair. | File → Fabrication Outputs → Gerber Files and Output Job F9. DC-296 plot precision remains. |
