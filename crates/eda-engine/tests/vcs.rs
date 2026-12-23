@@ -23,6 +23,13 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(o.stdout).unwrap().trim().into()
 }
 fn setup(dir: &Path) -> PathBuf {
+    setup_in(dir, dir)
+}
+fn assert_test_root(root: &Path, dir: &Path) {
+    let top = git(dir, &["rev-parse", "--show-toplevel"]);
+    assert_eq!(fs::canonicalize(top).unwrap(), root.canonicalize().unwrap());
+}
+fn setup_in(root: &Path, dir: &Path) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/power_io_routed/power_io.edaproj");
     let mut state = load_project(&src).unwrap();
@@ -31,10 +38,21 @@ fn setup(dir: &Path) -> PathBuf {
     state.output_job.set_assembly_enabled(PickPlace, true);
     let path = dir.join("Power IO.edaproj");
     save_all(&path, &state).unwrap();
-    Repo::new(&path).init().unwrap();
-    git(dir, &["config", "user.name", "Copperfold Test"]);
-    git(dir, &["config", "user.email", "test@example.invalid"]);
-    git(dir, &["config", "commit.gpgsign", "false"]);
+    let repo = Repo::new(&path);
+    // Exercise fresh initialization unless we need a parent for a nested project
+    // or Repo::init would reuse an enclosing worktree containing TMPDIR.
+    if root != dir || repo.exists() {
+        git(root, &["init", "-b", "main"]);
+        assert_test_root(root, dir);
+    }
+    repo.init().unwrap();
+    assert_test_root(root, dir);
+    git(dir, &["config", "--local", "user.name", "Copperfold Test"]);
+    git(
+        dir,
+        &["config", "--local", "user.email", "test@example.invalid"],
+    );
+    git(dir, &["config", "--local", "commit.gpgsign", "false"]);
     path
 }
 fn run(p: &Path, engine: &mut Engine, a: Action) -> Report {
@@ -43,12 +61,29 @@ fn run(p: &Path, engine: &mut Engine, a: Action) -> Report {
     r.run(a, engine, &stamp, false, Origin::Desktop).unwrap()
 }
 #[test]
+fn setup_preserves_enclosing_repository_config() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path();
+    git(root, &["init", "-b", "main"]);
+    assert_test_root(root, root);
+    git(root, &["config", "--local", "user.name", "Outer sentinel"]);
+    let config = root.join(".git/config");
+    let before = fs::read(&config).unwrap();
+
+    let inner = tempfile::tempdir_in(root).unwrap();
+    setup(inner.path());
+    assert_eq!(fs::read(config).unwrap(), before);
+    assert_eq!(
+        git(inner.path(), &["config", "--local", "user.name"]),
+        "Copperfold Test"
+    );
+}
+#[test]
 fn scoped_commits_history_restore_and_release() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    git(root, &["init", "-b", "main"]);
     let folder = root.join("design with spaces");
-    let p = setup(&folder);
+    let p = setup_in(root, &folder);
     let mut e = Engine::new(load_project(&p).unwrap());
     fs::write(root.join("note"), "other work").unwrap();
     git(root, &["add", "note"]);
@@ -553,9 +588,8 @@ fn rename_refuses_missing_folded_index_paths_and_allows_own_case_change() {
 #[test]
 fn insight_status_distinguishes_ignored_from_tracked_in_nested_project() {
     let root = tempfile::tempdir().unwrap();
-    git(root.path(), &["init", "-b", "main"]);
     let dir = root.path().join("nested project");
-    let p = setup(&dir);
+    let p = setup_in(root.path(), &dir);
     let mut state = load_project(&p).unwrap();
     state
         .manifest

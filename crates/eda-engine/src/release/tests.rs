@@ -301,9 +301,14 @@ fn git_scope_head_and_index() -> Result<()> {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
     };
+    // Repo::init alone may reuse a worktree containing TMPDIR.
+    git(&["init", "-b", "main"]);
+    let top = git(&["rev-parse", "--show-toplevel"]);
+    assert_eq!(fs::canonicalize(top.trim())?, root.path().canonicalize()?);
     crate::vcs::Repo::new(&path).init()?;
-    git(&["config", "core.autocrlf", "true"]);
+    git(&["config", "--local", "core.autocrlf", "true"]);
     assert!(stage(&s, &path, &c).is_err());
     let setup_path = root.path().join("board.edasim");
     fs::write(
@@ -335,14 +340,14 @@ fn git_scope_head_and_index() -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        git(&["config", "core.filemode", "true"]);
+        git(&["config", "--local", "core.filemode", "true"]);
         let mut mode = fs::metadata(&setup_path)?.permissions();
         mode.set_mode(mode.mode() ^ 0o100);
         fs::set_permissions(&setup_path, mode)?;
         assert!(stage(&s, &path, &c).is_err());
-        git(&["config", "core.filemode", "false"]);
+        git(&["config", "--local", "core.filemode", "false"]);
         stage(&s, &path, &c)?;
-        git(&["config", "core.filemode", "true"]);
+        git(&["config", "--local", "core.filemode", "true"]);
         git(&["add", "board.edasim"]);
         assert!(error(&s, &path, &c).contains("staged"));
         git(&["restore", "--staged", "--worktree", "board.edasim"]);
