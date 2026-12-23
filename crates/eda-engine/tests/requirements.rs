@@ -665,3 +665,133 @@ fn migration_rechecks_every_saved_body_and_revision_capacity() {
         );
     }
 }
+
+#[test]
+fn source_groups_reject_pcb_only_members_before_eco() {
+    let mut e = Engine::new(sample());
+    transfer(&mut e);
+    let mut s = e.snapshot().clone();
+    s.schematic.labels.clear();
+    let pcb = s.pcb.nets.iter().find(|n| n.name == "IO_IN").unwrap().id;
+    assert!(!req::nets(&s).values().any(|n| n == "IO_IN"));
+    let mut e = Engine::new(s);
+    for single in [true, false] {
+        let group = Group {
+            name: "Input".into(),
+            nets: vec![pcb],
+            width: [Some(mm("0.5")), None, None],
+        };
+        let rows = vec![group.row(if single { pcb } else { Id::new_v4() }, single)];
+        let rev = e.revision();
+        assert!(
+            e.execute(rev, Command::ReplaceRequirements { rows })
+                .is_err()
+        );
+        assert_eq!(e.revision(), rev);
+    }
+}
+
+#[test]
+fn transferred_limits_guard_preview_and_commit_without_local_rules() {
+    use eda_engine::{Coordinate, commands::preview_route_tracks};
+    for scope in ["net", "source_net", "class"] {
+        for (slot, bad) in [(0, "0.501"), (2, "0.499")] {
+            let mut e = Engine::new(sample());
+            transfer(&mut e);
+            let net_id = e
+                .snapshot()
+                .pcb
+                .nets
+                .iter()
+                .find(|n| n.name == "IO_IN")
+                .unwrap()
+                .id;
+            let src = req::nets(e.snapshot())
+                .into_iter()
+                .find(|(_, n)| n == "IO_IN")
+                .unwrap()
+                .0;
+            let point = |x: &str| Coordinate {
+                x: x.into(),
+                y: "6".into(),
+                unit: Unit::Millimeter,
+            };
+            let route = Command::CommitRoute {
+                radius_um: None,
+                auto_neck: false,
+                remove_antennas: false,
+                loop_removal: Default::default(),
+                walkaround: false,
+                push_vias: false,
+                push_obstacles: false,
+                net_id,
+                layer: Layer::TopCopper,
+                width: "0.5".into(),
+                width_unit: Unit::Millimeter,
+                vertices: vec![point("10"), point("15")],
+            };
+            let set = |e: &mut Engine, value: &str| {
+                let mut width = [None; 3];
+                width[slot] = Some(mm(value));
+                let row = match scope {
+                    "net" => Constraint {
+                        id: Id::new_v4(),
+                        scope_kind: "net".into(),
+                        scope_id: net_id,
+                        rule_id: WIDTH[slot].into(),
+                        unit: "mm".into(),
+                        value: value.into(),
+                    },
+                    _ => Group {
+                        name: "Inputs".into(),
+                        nets: vec![src],
+                        width,
+                    }
+                    .row(
+                        if scope == "class" { Id::new_v4() } else { src },
+                        scope == "source_net",
+                    ),
+                };
+                e.execute(
+                    e.revision(),
+                    Command::ReplaceRequirements { rows: vec![row] },
+                )
+                .unwrap();
+                transfer(e);
+            };
+            set(&mut e, bad);
+            let rev = e.revision();
+            assert!(preview_route_tracks(e.snapshot(), route.clone()).is_err());
+            assert!(e.execute(rev, route.clone()).is_err());
+            assert_eq!(e.revision(), rev);
+            set(&mut e, "0.5");
+            assert_eq!(
+                preview_route_tracks(e.snapshot(), route.clone()).unwrap().1[0].width,
+                mm("0.5")
+            );
+            e.execute(e.revision(), route).unwrap();
+            let track = e.snapshot().pcb.tracks.last().unwrap().clone();
+            let hit = |e: &Engine| {
+                checks::drc(e.snapshot())
+                    .iter()
+                    .any(|f| f.rule_id == WIDTH[slot] && f.object_ids.contains(&track.id))
+            };
+            assert!(!hit(&e));
+            set(&mut e, bad);
+            assert!(hit(&e));
+            assert!(
+                eda_engine::reporting::unavailable(
+                    e.snapshot(),
+                    &checks::constraints(e.snapshot()),
+                    WIDTH[slot]
+                )
+                .is_none()
+            );
+            e.execute(e.revision(), Command::ReplaceRequirements { rows: vec![] })
+                .unwrap();
+            transfer(&mut e);
+            assert!(!hit(&e));
+            assert!(e.snapshot().pcb.tracks.contains(&track));
+        }
+    }
+}

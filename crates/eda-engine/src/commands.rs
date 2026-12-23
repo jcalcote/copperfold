@@ -1883,7 +1883,10 @@ impl Engine {
         {
             crate::requirements::board(&next).map_err(EngineError::Signal)?;
         }
-        if next.pcb.board.routing.active.is_some() || !next.pcb.board.routing.rules.is_empty() {
+        if next.pcb.board.routing.active.is_some()
+            || !next.pcb.board.routing.rules.is_empty()
+            || crate::checks::physical::has_source_bounds(&next.pcb)
+        {
             crate::checks::physical::guard_sizes(&self.state, &next, direct_copper)?;
         }
         if documents.contains(&Id::nil()) {
@@ -2944,6 +2947,9 @@ pub fn preview_route_copper(
     let mut trial = state.clone();
     let (ids, _, _) = apply(&mut trial, command)?;
     crate::copper_lock::check(&state.pcb, &trial.pcb)?;
+    if crate::checks::physical::has_source_bounds(&trial.pcb) {
+        crate::checks::physical::guard_sizes(state, &trial, false)?;
+    }
     let first = trial
         .pcb
         .tracks

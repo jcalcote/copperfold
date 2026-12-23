@@ -65,6 +65,16 @@ fn validate_groups(s: &ProjectState, board: bool) -> Result<(), String> {
         );
     }
     let mut map = nets(s);
+    // Only compiled identities may enter a group. The legacy PCB-only
+    // fallback below is for scalar limits and must never bind a stale group.
+    for g in s.manifest.constraints.iter().filter_map(group) {
+        if g.nets.iter().any(|id| !map.contains_key(id)) {
+            return Err(format!(
+                "{}: membership changed or missing. Review and reassign members",
+                g.name
+            ));
+        }
+    }
     // A PCB net can have a legacy width even when its source has no single
     // compiled name. Keep it in the inheritance check under its PCB identity.
     for net in &s.pcb.nets {

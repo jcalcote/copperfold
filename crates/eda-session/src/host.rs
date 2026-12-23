@@ -1414,7 +1414,23 @@ fn dispatch_editor(
             Response::ok(
                 request.request_id,
                 revision,
-                serde_json::json!({"project_id":s.manifest.id,"manifest_revision":s.manifest.revision,"schematic_revision":s.schematic.revision,"pcb_revision":s.pcb.revision,"mode":s.manifest.workflow(),"rows":s.manifest.constraints,"nets":eda_engine::requirements::nets(s)}),
+                serde_json::json!({
+                    "project_id": s.manifest.id,
+                    "manifest_revision": s.manifest.revision,
+                    "schematic_revision": s.schematic.revision,
+                    "pcb_revision": s.pcb.revision,
+                    "mode": s.manifest.workflow(),
+                    "rows": s.manifest.constraints,
+                    "nets": eda_engine::requirements::nets(s),
+                    "pcb_nets": s.pcb.nets.iter().map(|n| (n.id, &n.name)).collect::<std::collections::BTreeMap<_,_>>(),
+                    "applied_rows": s.pcb.applied_constraints,
+                    "scope_ids": {
+                        "project": "project_id",
+                        "net": "PCB UUID from pcb_nets (constraints_set or legacy rows)",
+                        "source_net": "compiled UUID from nets (constraints_replace)",
+                        "class": "unique class UUID with compiled members from nets (constraints_replace)"
+                    }
+                }),
             )
         }
         Operation::Identity | Operation::Ready => unreachable!(),

@@ -399,10 +399,10 @@ pub fn unavailable(
 ) -> Option<&'static str> {
     let b = &s.pcb.board;
     if id == "DRC_TRACK_WIDTH_MAX"
-        && s.pcb
-            .applied_constraints
-            .iter()
-            .any(|c| c.scope_kind == "net" && c.rule_id == id)
+        && s.pcb.applied_constraints.iter().any(|c| {
+            (c.scope_kind == "net" && c.rule_id == id)
+                || crate::requirements::group(c).is_some_and(|g| g.width[2].is_some())
+        })
     {
         return None;
     }

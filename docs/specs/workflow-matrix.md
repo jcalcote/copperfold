@@ -2743,3 +2743,14 @@ CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public source
 | X04c | C2.1 retained active edge and waived open on one pad. | Shift+V, click away, empty and Tools entry, T,M, Panels → PCB Rules And Violations → Electrical and lower list details. |
 | X04d | Individual decision 42→41 active, revoke 42, undo and rerun 41. | Wrong-row control, blocked background click, Escape, author, Tab, reason, Enter. Revoke from Details. |
 | X04e | Raw six retained, 6/5 → 4/3 → 0/0 raw/active on repair. Undo, redo and reopen preserved local attribution. Orphan revocation persisted. | MCP single-key lifecycle and stale input. No mapping of external design-rule exclusions into waivers. |
+
+### X05 · 2026-12-23 · [Source width contract and public references](retro-x05-widths.md) · [Evidence](../verification/retro-x05-widths.md)
+
+Private KWin X11 and native Wayland, Power IO Preview. RUL-003 remains partial. Graphical directives DC-054, source layer overrides DC-292, sets DC-068, bulk DC-222 and reverse DC-071 remain open.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| X05a | Explicit VIN12 held .50 as Power changed to .45. After removal and ECO, GND and VIN12 .45 on reopen. | Physical, Ctrl-select, class context menu, single member, red invalid interval, filter, reset, undo/redo, save. Compact diagram and checkbox list. |
+| X05b | Legacy IO_IN remained selected between preferred and max. Board unchanged until ECO. | Source Rules table replaces placing directives. Set Net Width and Save Source Rules. |
+| X05c | Two original .25 tracks unchanged. New .40 saved. No ECO on reopen. | Update and Import Changes, Check, Done, partial, refresh. Menu, Ctrl+W and Active Bar, 3, Shift+W, Escape and right-click. |
+| X05d | Distinct IDs, stale execution refused, limits and Dual control. | Real stdio and CLI import. No fabricated source class. |

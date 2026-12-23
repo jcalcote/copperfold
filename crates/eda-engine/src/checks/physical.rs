@@ -378,6 +378,42 @@ pub(super) fn inspect(s: &ProjectState, findings: &mut Vec<Finding>) {
     }
 }
 
+fn guard_width(
+    s: &ProjectState,
+    base: &RuleSettings,
+    net: Id,
+    mask: u64,
+    width: i64,
+) -> Result<(), crate::EngineError> {
+    let r = resolve(s, net, mask, base);
+    let rows = &s.pcb.applied_constraints;
+    let explicit_minimum = rows
+        .iter()
+        .any(|c| c.scope_kind == "project" && c.rule_id == "DRC_TRACK_WIDTH")
+        || crate::requirements::scoped(rows, net).map_err(crate::EngineError::Signal)?[0].is_some();
+    if ((explicit_minimum || r.width.is_some() || s.pcb.board.routing.active.is_some())
+        && width < r.settings.default_track_width)
+        || r.settings
+            .maximum_track_width
+            .is_some_and(|max| width > max)
+    {
+        return Err(crate::EngineError::SlideBlocked(
+            "Track width outside effective routing limits",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn has_source_bounds(p: &Pcb) -> bool {
+    p.applied_constraints.iter().any(|c| {
+        matches!(
+            c.rule_id.as_str(),
+            "DRC_TRACK_WIDTH" | "DRC_TRACK_WIDTH_MAX"
+        ) || crate::requirements::group(c)
+            .is_some_and(|g| g.width[0].is_some() || g.width[2].is_some())
+    })
+}
+
 pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineError> {
     use crate::{
         EngineError::SlideBlocked,
@@ -402,18 +438,7 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
     }
     let base = constraints(s);
     for t in p.tracks.iter().filter(|t| ids.contains(&t.id)) {
-        let r = resolve(s, t.net_id, t.layer.bit(), &base);
-        let explicit_minimum = p.applied_constraints.iter().any(|c| {
-            c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == t.net_id)
-        });
-        if ((explicit_minimum || r.width.is_some() || policy.active.is_some())
-            && t.width < r.settings.default_track_width)
-            || r.settings
-                .maximum_track_width
-                .is_some_and(|hi| t.width > hi)
-        {
-            return Err(SlideBlocked("Track width outside effective routing limits"));
-        }
+        guard_width(s, &base, t.net_id, t.layer.bit(), t.width)?;
     }
     if policy.rules.is_empty() && policy.active.is_none() {
         return Ok(());
@@ -501,18 +526,7 @@ pub(crate) fn guard_sizes(
     let old = &before.pcb;
     let p = &s.pcb;
     let base = constraints(s);
-    let check_width = |net, mask, width| {
-        let r = resolve(s, net, mask, &base);
-        if ((p.board.routing.active.is_some() || r.width.is_some())
-            && width < r.settings.default_track_width)
-            || r.settings
-                .maximum_track_width
-                .is_some_and(|max| width > max)
-        {
-            return Err(SlideBlocked("Track width outside effective routing limits"));
-        }
-        Ok(())
-    };
+    let local = p.board.routing.active.is_some() || !p.board.routing.rules.is_empty();
     if old.tracks != p.tracks {
         let previous: std::collections::HashMap<_, _> =
             old.tracks.iter().map(|t| (t.id, t)).collect();
@@ -526,8 +540,9 @@ pub(crate) fn guard_sizes(
             }) {
                 continue;
             }
-            check_width(t.net_id, t.layer.bit(), t.width)?;
-            if p.board.routing.planning.min_angle_deg.is_some()
+            guard_width(s, &base, t.net_id, t.layer.bit(), t.width)?;
+            if local
+                && p.board.routing.planning.min_angle_deg.is_some()
                 && previous.get(&t.id).is_none_or(|old| {
                     old.vertices != t.vertices || old.layer != t.layer || old.net_id != t.net_id
                 })
@@ -561,10 +576,10 @@ pub(crate) fn guard_sizes(
             }) {
                 continue;
             }
-            if direct_copper && o.layers() != 0 && (o.stroke() || o.land()) {
+            if local && direct_copper && o.layers() != 0 && (o.stroke() || o.land()) {
                 placed.push(o.id);
             }
-            if o.kind == eda_model::primitive::Kind::Via {
+            if local && o.kind == eda_model::primitive::Kind::Via {
                 let r = resolve(s, Id::nil(), p.board.mask(), &base);
                 super::via::validate(&r.settings, o.width, o.drill)?;
             }
@@ -590,11 +605,11 @@ pub(crate) fn guard_sizes(
                 }
             }
             if o.stroke() && o.layers() != 0 {
-                check_width(o.net_id.unwrap_or_default(), o.layers(), o.width)?;
+                guard_width(s, &base, o.net_id.unwrap_or_default(), o.layers(), o.width)?;
             }
         }
     }
-    if old.vias != p.vias {
+    if local && old.vias != p.vias {
         let previous: std::collections::HashMap<_, _> =
             old.vias.iter().map(|v| (v.id, v)).collect();
         for v in &p.vias {

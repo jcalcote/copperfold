@@ -158,6 +158,13 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             "vertices" if tool == "eda.pcb_set_board_outline" => {
                 *v = json!({"type":"array","minItems":3,"items":coordinate_schema("Board vertex")})
             }
+            "unit" if tool == "eda.constraints_set" => v["enum"] = json!(["mil", "millimeter"]),
+            "scope_id" if tool == "eda.constraints_set" => {
+                v["format"] = json!("uuid");
+                v["description"] = json!(
+                    "Use constraints_get.project_id for project, or a key from constraints_get.pcb_nets for net."
+                );
+            }
             "unit" | "width_unit" => v["enum"] = json!(["mil", "millimeter", "native"]),
             "mode" if tool == "eda.schematic_set_symbol_mode" => {
                 v["enum"] = json!(["inherit", "ansi", "iec"])
@@ -488,4 +495,18 @@ fn dimension_schema_checks_reference_objects_and_precision() {
     args["item"]["precision"] = json!(0);
     args["item"]["references"][0] = json!([id, 0]);
     assert!(check(&args).is_err());
+}
+
+#[test]
+fn requirements_set_advertises_and_accepts_only_decimal_units() {
+    let id = Id::new_v4();
+    for (unit, valid) in [("mil", true), ("millimeter", true), ("native", false)] {
+        let args = json!({"expected_revision":{"session_id":id,"sequence":1},
+            "scope_kind":"net","scope_id":id,"rule_id":"TRACK_WIDTH_PREFERRED",
+            "value":"0.4","unit":unit});
+        assert_eq!(
+            validate("eda.constraints_set", args.as_object().unwrap()).is_ok(),
+            valid
+        );
+    }
 }

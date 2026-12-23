@@ -282,3 +282,11 @@ For `eda.project_set_erc_mode`, provide `expected_revision`, the exact `rule_id`
 [X04](retro-x04-waivers.md) · [Storage and identity](../adr/0150-waiver-evidence.md). Use `eda.drc_review` to obtain `project_revision`, `raw_count`, `active_count`, and per-finding `key`, `finding` and `waived`. The `waivers` map still includes saved reasons after repair. Read `waiver_metadata` by key for `created_unix_ns` and local `author` when available. Older decisions may have no metadata. Use the per-finding flag to identify an applied decision.
 
 Call `eda.drc_set_waiver` with that revision as `expected_revision`, one unique current key, `enabled` true, a required reason, and optionally an author. Each field is one line up to 512 UTF-8 bytes after trimming. Revoke using false and an empty reason with no author. Read fresh evidence before each write. `eda.drc_run` returns every raw finding regardless of waiver. A waiver cannot certify release.
+
+### Source and PCB net IDs · [X05](retro-x05-widths.md)
+
+2026-12-23. Call `eda.constraints_get` for the session revision and current IDs. `nets` maps compiled schematic IDs to names. `pcb_nets` maps PCB IDs to names. `scope_ids` explains which namespace each row uses. Read proposed `rows` separately from `applied_rows`. Never assume matching names imply interchangeable UUIDs.
+
+- For `eda.constraints_set`, use project with project_id, or net with the **PCB** ID and a width rule. Supply a decimal string and millimeter or mil. The older stored scalar uses mm or mil.
+- For `eda.constraints_replace`, preserve unrelated rows in the complete replacement. SOURCE_WIDTHS uses native units. A source_net row uses the **compiled** ID as both scope and sole member. A class uses its own UUID and a list of compiled members.
+- Use the current expected_revision for each mutation. Save the source, propose, validate and execute the enabled ECO rows. Check effective settings with `eda.pcb_resolve_rules` for the PCB ID and layer. Save the board to retain transferred changes.
