@@ -65,3 +65,5 @@ REF-28 · 2026-12-23 · [Y04 inventory](retro-y04-harness.md#independent-discove
 REF-29 · 2026-12-23 · [Y05 inventory](retro-y05-snippets.md#independent-discovery). Local snippet discovery, panel layout and intervening states.
 
 REF-30 · 2026-12-23 · [Y06 inventory](retro-y06-drawing.md#independent-discovery). Decorative objects, sheet and template settings.
+
+REF-31 · 2026-12-23 · [Z01 inventory](retro-z01-print.md#independent-discovery). Schematic Print General and Drawings, Output Job distinction, preview and downstream handoff.

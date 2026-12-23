@@ -62,6 +62,108 @@ fn toggle<T: PartialEq>(ui: &mut Ui, values: &mut Vec<T>, key: T, label: &str) {
         }
     }
 }
+fn page_settings(ui: &mut Ui, p: &mut pubdoc::Print) {
+    ui.separator();
+    ui.strong("Page Settings");
+    ui.horizontal(|ui| {
+        ui.label("Color Set");
+        for (value, name) in [
+            (Color::Gray, "Gray"),
+            (Color::Mono, "Mono"),
+            (Color::Color, "Color"),
+        ] {
+            ui.selectable_value(&mut p.color, value, name);
+        }
+    });
+    let mut auto = p.paper.is_none();
+    if ui.checkbox(&mut auto, "Use design size").changed() {
+        p.paper = (!auto).then_some([297., 210.]);
+    }
+    if let Some(size) = &mut p.paper {
+        let papers = [
+            ("A4", [297., 210.]),
+            ("A3", [420., 297.]),
+            ("Letter", [279.4, 215.9]),
+            ("A2", [594., 420.]),
+            ("ANSI B", [431.8, 279.4]),
+        ];
+        let portrait = size[0] < size[1];
+        let mut landscape = if portrait { [size[1], size[0]] } else { *size };
+        let selected = papers
+            .iter()
+            .find(|(_, d)| *d == landscape)
+            .map_or("Custom", |(name, _)| *name);
+        ui.horizontal(|ui| {
+            ui.label("Page Size");
+            egui::ComboBox::from_id_salt("page size")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (name, d) in papers {
+                        ui.selectable_value(&mut landscape, d, name);
+                    }
+                });
+        });
+        *size = if portrait {
+            [landscape[1], landscape[0]]
+        } else {
+            landscape
+        };
+        pair(ui, "Paper", size, 10.);
+        ui.horizontal(|ui| {
+            ui.label("Orientation");
+            let portrait = size[0] < size[1];
+            if ui.selectable_label(portrait, "Portrait").clicked() && !portrait
+                || ui.selectable_label(!portrait, "Landscape").clicked() && portrait
+            {
+                size.swap(0, 1);
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Margins");
+        ui.add(
+            DragValue::new(&mut p.margin)
+                .range(0.0..=500.)
+                .suffix(" mm"),
+        );
+    });
+    ui.separator();
+    ui.strong("Scale & Position Settings");
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_label(p.scale.is_some(), "Actual Size")
+            .clicked()
+        {
+            p.scale.get_or_insert(1.);
+        }
+        if ui
+            .selectable_label(p.scale.is_none(), "Fit On Page")
+            .clicked()
+        {
+            p.scale = None;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Scale");
+        let active = p.scale.is_some();
+        let mut value = p.scale.unwrap_or(1.);
+        if ui
+            .add_enabled(
+                active,
+                DragValue::new(&mut value)
+                    .range(0.001..=100.)
+                    .speed(0.01)
+                    .suffix(" ×"),
+            )
+            .changed()
+        {
+            p.scale = Some(value);
+        }
+        if ui.add_enabled(active, egui::Button::new("1:1")).clicked() {
+            p.scale = Some(1.);
+        }
+    });
+}
 impl Editor {
     pub(super) fn print_controls(&mut self, ui: &mut Ui) {
         let pcb = self.mode == Mode::Board;
@@ -70,6 +172,11 @@ impl Editor {
         } else {
             (&mut self.book.schematic, &mut self.book.schematic_pdf)
         };
+        if !pcb && !self.job {
+            self.sheets.controls(ui, &self.source, &mut p.sheets);
+            page_settings(ui, p);
+            return;
+        }
         ui.heading(if pcb {
             "PCB Prints"
         } else {

@@ -2873,3 +2873,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y07a | Seven commits, 59 paths, all three added operations retained. | Local site, Atlas, wizard and progress pages exercised. |
 | Y07b | Shared U2 and TP4, eight physical drivers, eight separate interface nets. | Packaged Projects → IO → BankB_Zone4 → Editor, Interfaces and zoom. |
 | Y07c | All existing components and tracks retained. Reopened ERC and ECO clear. | Design → Update PCB Document, validate and execute 42, inspect, Save All and reopen. Shared edit and undo via MCP. |
+
+### Z01 · Direct schematic print
+
+[Contract and references](retro-z01-print.md) · [Independent reviews and tests](../verification/retro-z01-print.md) · 2026-12-23, Linux X11 and native Wayland. No real printer submission.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z01a | Selected the closed child without switching the shared editor. Stale output blocked after live edit and undo. | File Print and Print Preview, Projects Print and Print Preview, Ctrl+P, reload, narrow scrolling, X and Escape. |
+| Z01b | Four pages, four bookmarks and 15 links. Pages 2–3 renumbered and excluded links removed. | Current follows origin. Browsing excluded IO retained output subset. Pages From, checkboxes, clipping and recovery. |
+| Z01c | Moved J3 labels clear of wires in PDF, title headings, zones, shared filenames, explicit number and mixed page sizes retained. | Use design size, A4 portrait, Gray, Actual Size, Fit, context zoom and toolbar Fit. |
+| Z01d | Output snapshot retained through a range change. Existing PDF intact, fresh export verified. | Queue discovery, Refresh, no default, rejection, retry, Copies cancel, native Linux chooser cancel, overwrite and denied write. |

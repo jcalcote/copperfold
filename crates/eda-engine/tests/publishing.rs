@@ -1186,3 +1186,212 @@ fn dxf_outlines_preserve_coordinates_and_fail_atomically() {
         assert_eq!(other.items.len(), 5);
     }
 }
+
+#[test]
+fn print_set_order_titles_and_clipping_are_local_to_the_selection() {
+    let mut state = controller::build();
+    let sheets = &mut state.schematic.sheets;
+    assert_eq!(sheets.len(), 4);
+    sheets.sort_by_key(|sh| sh.file.is_some());
+    sheets[2].page.document_number = "DOC-73".into();
+    sheets[3].width = 230_000_000;
+    let oversized = sheets[3].name.clone();
+    let mut p = Print {
+        scale: Some(1.),
+        paper: Some([420., 297.]),
+        sheets: vec![sheets[2].id, sheets[1].id],
+        ..Default::default()
+    };
+    let expected = [sheets[2].name.clone(), sheets[1].name.clone()];
+    let all = Print {
+        sheets: vec![],
+        ..p.clone()
+    };
+    let selected = schematics(&state, &p).unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0].title, expected[0]);
+    assert_eq!(selected[1].title, expected[1]);
+    assert!(selected[0].svg.contains("DOC-73"));
+    for (index, page) in selected.iter().enumerate() {
+        assert_eq!(page.size, [420., 297.]);
+        assert!(page.svg.contains(&format!(">{} / 2<", index + 1)));
+        assert_eq!(schematic_page(&state, &p, index).unwrap().svg, page.svg);
+    }
+    assert!(schematic_page(&state, &all, 3).is_err());
+    assert!(
+        schematic_page(&state, &all, 1)
+            .unwrap()
+            .svg
+            .contains(">2 / 4<")
+    );
+    p.sheets.push(state.schematic.sheets[3].id);
+    let error = schematics(&state, &p).err().unwrap().to_string();
+    assert!(error.contains(&oversized) && error.contains("Fit"));
+    p.scale = None;
+    assert_eq!(schematics(&state, &p).unwrap().len(), 3);
+}
+
+#[test]
+fn label_auto_side_avoids_same_sheet_wires_and_symbol_bodies() {
+    let mut state = fixture::power_io();
+    state.schematic.wires.clear();
+    let mut l = state.schematic.labels[0].clone();
+    l.style = Default::default();
+    l.power = None;
+    l.name = "IO_IN".into();
+    l.position = Point::new(30_000_000, 30_000_000);
+    state.schematic.components.truncate(1);
+    let c = &mut state.schematic.components[0];
+    c.sheet_id = l.sheet_id;
+    c.position = Point::new(80_000_000, 60_000_000);
+    let right = |s: &ProjectState| LabelLayout::default().place(s, &l, &l.name).right;
+    state.schematic.wires.push(eda_model::Wire {
+        id: Id::new_v4(),
+        sheet_id: Id::new_v4(),
+        vertices: vec![
+            Point::new(31_000_000, 29_000_000),
+            Point::new(31_000_000, 31_000_000),
+        ],
+        color: None,
+        width_um: None,
+    });
+    assert!(!right(&state));
+    state.schematic.wires[0].sheet_id = l.sheet_id;
+    assert!(right(&state));
+    state.schematic.wires.clear();
+    let component = &mut state.schematic.components[0];
+    let sym = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == component.symbol_id)
+        .unwrap();
+    let corners = eda_engine::alignment::symbol_body_corners(sym)
+        .map(|p| eda_engine::connectivity::pin_position(component, p));
+    let dx = l.position.x + 300_000 - corners.iter().map(|p| p.x).min().unwrap();
+    let dy = l.position.y - 250_000 - corners.iter().map(|p| p.y).min().unwrap();
+    component.position.x += dx;
+    component.position.y += dy;
+    assert!(right(&state));
+    state.schematic.labels = vec![l];
+    let original = state.schematic.clone();
+    for scale in [None, Some(0.5)] {
+        let page = schematic_page(
+            &state,
+            &Print {
+                scale,
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert!(page.svg.contains("rotate(0)\" text-anchor=\"end\""));
+    }
+    assert_eq!(original, state.schematic);
+}
+
+#[test]
+fn explicit_net_label_overlines_render_at_each_rotated_anchor() {
+    let mut state = fixture::power_io();
+    state.schematic.components.clear();
+    state.schematic.wires.clear();
+    let mut label = state.schematic.labels[0].clone();
+    label.power = None;
+    label.name = "DATA".into();
+    label.position = Point::new(30_000_000, 30_000_000);
+    state.schematic.labels.clear();
+    for (rotation, right, below) in [
+        (0, false, false),
+        (90, true, false),
+        (180, false, true),
+        (270, true, true),
+    ] {
+        label.style = eda_model::schematic::LabelStyle {
+            rotation,
+            right: Some(right),
+            below,
+            height_um: Some(4000),
+            overline: true,
+        };
+        state.schematic.labels = vec![label.clone()];
+        let render = |s: &ProjectState| {
+            let page = schematic_page(s, &Print::default(), 0).unwrap();
+            let (w, _, pixels) = preview(&page, 1200).unwrap();
+            (w as usize, w as f64 / page.size[0], pixels)
+        };
+        let (w, z, with) = render(&state);
+        state.schematic.labels[0].style.overline = false;
+        let (_, _, without) = render(&state);
+        let mut diff = 0;
+        for (i, (a, b)) in with
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(without.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
+            if a == b {
+                continue;
+            }
+            let dx = (i % w) as f64 / z - 76.2;
+            let dy = (i / w) as f64 / z - 76.2;
+            let (along, across) = match rotation {
+                0 => (dx, dy),
+                90 => (dy, -dx),
+                180 => (-dx, -dy),
+                _ => (-dy, dx),
+            };
+            assert!((across - if below { 0. } else { -4. }).abs() < 0.6);
+            assert!(if right { along < 0.6 } else { along > -0.6 });
+            diff += 1;
+        }
+        assert!(diff > 30);
+    }
+}
+
+#[test]
+fn schematic_frame_and_sheet_symbols_retain_source_context_on_single_page() {
+    let mut s = controller::build();
+    let root = s
+        .schematic
+        .sheets
+        .iter()
+        .find(|sh| sh.file.is_none())
+        .unwrap();
+    let profile = Print {
+        sheets: vec![root.id],
+        ..Default::default()
+    };
+    let page = schematic_page(&s, &profile, 0).unwrap();
+    assert_eq!(page.svg.matches(">Bank.edasch<").count(), 2);
+    for value in [
+        "Bank",
+        "BankB",
+        "Interfaces.edasch",
+        "TITLE",
+        "REVISION",
+        "DOCUMENT",
+        "DRAWN BY",
+        "SHEET",
+        "1 / 1",
+    ] {
+        assert!(page.svg.contains(&format!(">{value}<")), "{value}");
+    }
+    let ticks = page.svg.matches("stroke-width=\"0.18\"").count();
+    let expected = usize::from(root.page.columns + root.page.rows - 2) * 2;
+    let root = s
+        .schematic
+        .sheets
+        .iter_mut()
+        .find(|sh| sh.file.is_none())
+        .unwrap();
+    root.page.show_zones = false;
+    root.page.document_number = "Board 73".into();
+    let alternate = schematic_page(&s, &profile, 0).unwrap();
+    assert_eq!(
+        ticks - alternate.svg.matches("stroke-width=\"0.18\"").count(),
+        expected
+    );
+    assert!(alternate.svg.contains(">NUMBER<") && alternate.svg.contains(">Board 73<"));
+    assert!(!alternate.svg.contains(">DOCUMENT<"));
+}

@@ -215,6 +215,8 @@ impl Page {
         self.svg.push_str("</g>")
     }
 }
+mod label_layout;
+pub use label_layout::{LabelLayout, LabelPlacement};
 mod schematic;
 pub use schematic::{schematic_page, schematics, title_lines};
 fn rgb([r, g, b]: [u8; 3]) -> String {

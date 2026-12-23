@@ -16,7 +16,7 @@ Complete and commit each release's review, fixes, regressions and evidence befor
 | [0.6.0](../releases/0.6.0.md) | 08f9b40 | Packages, revisions and sourcing | [Reviewed locally](../verification/retro-w09-exit.md) · 2026-12-22 |
 | [0.7.0](../releases/0.7.0.md) | 324f9df | Rule selection, violations and repair | [Reviewed locally](../verification/retro-x09-exit.md) · 2026-12-23 |
 | [0.8.0](../releases/0.8.0.md) | 0eedfc6 | Reuse, repeated channels and transfer | [Reviewed locally](../verification/retro-y07-exit.md) · 2026-12-23 |
-| [0.9.0](../releases/0.9.0.md) | 28e802f | Drawing creation, editing and publication | Queued |
+| [0.9.0](../releases/0.9.0.md) | 28e802f | Drawing creation, editing and publication | [In review](retro-0.9.0.md) |
 
 ## Review policy
 

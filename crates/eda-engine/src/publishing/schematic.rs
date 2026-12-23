@@ -45,7 +45,9 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             continue;
         }
         let dims = [sheet.width as f64 * MM, sheet.height as f64 * MM];
-        let (size, origin, z) = print.layout(dims)?;
+        let (size, origin, z) = print.layout(dims).map_err(|e| {
+            anyhow::anyhow!("{} — {e} Reduce margins or scale and retry.", sheet.name)
+        })?;
         let mut p = Page::new(sheet.name.clone(), size, print.color);
         p.id = Some(sheet.id);
         p.group(origin, z);
@@ -57,7 +59,13 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             .map(|d| d.path.rsplit('/').next().unwrap_or(&d.path))
             .unwrap_or("Schematic");
         let fields = s.manifest.sheet_title_block(sheet, file);
-        p.border(&fields, dims, i + 1, sheets.len());
+        p.border(
+            &fields,
+            dims,
+            i + 1,
+            sheets.len(),
+            sheet.page.document_number.is_empty(),
+        );
         for g in &sheet.graphics {
             let [x, y] = xy(g.start);
             let [a, b] = xy(g.end);
@@ -106,6 +114,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
             p.component(s, c, &leads)?;
         }
+        let mut layout = LabelLayout::default();
         for l in sch.labels.iter().filter(|l| l.sheet_id == sheet.id) {
             let [x, y] = xy(l.position);
             let mut at = [x, y - 0.45];
@@ -184,49 +193,57 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                     continue;
                 }
             }
-            let text = crate::bus::Harness::read(&l.name)
-                .map(|h| format!("{} · {}", h.link, h.kind))
-                .unwrap_or_else(|| l.name.clone());
             let color = l.color.map(rgb).unwrap_or_else(|| RED.into());
-            if l.power.is_some() || l.style.plain() {
-                p.text(at, &text, 2.2, &color)
-            } else {
-                let height = f64::from(l.style.height_um.unwrap_or(2000)) / 1000.;
-                let anchor = if l.style.right == Some(true) {
-                    "end"
-                } else {
-                    "start"
-                };
-                let over = if l.style.overline { "overline" } else { "none" };
-                let _ = write!(
-                    p.svg,
-                    r#"<g transform="translate({x} {y}) rotate({})" text-anchor="{anchor}" text-decoration="{over}">"#,
-                    l.style.rotation
-                );
-                p.text(
-                    [0., if l.style.below { height } else { -0.45 }],
-                    &text,
-                    height,
-                    &color,
-                );
-                p.end();
+            if l.power.is_some() {
+                p.text(at, &l.name, 2.2, &color);
+                continue;
             }
+            let text = crate::bus::Harness::fields(&l.name)
+                .map(|h| h.caption())
+                .unwrap_or_else(|| l.name.clone());
+            let LabelPlacement {
+                right,
+                gap,
+                width,
+                height,
+            } = layout.place(s, l, &text);
+            let anchor = if right { "end" } else { "start" };
+            let _ = write!(
+                p.svg,
+                r#"<g transform="translate({x} {y}) rotate({})" text-anchor="{anchor}">"#,
+                l.style.rotation
+            );
+            let top = if l.style.below { gap } else { -height - gap };
+            // An explicit stroke survives both SVG shaping and PDF conversion.
+            if l.style.overline {
+                p.line(
+                    [0., top],
+                    [if right { -width } else { width }, top],
+                    &color,
+                    height * 0.065,
+                );
+            }
+            p.text([0., top + height * 0.8], &text, height, &color);
+            p.end();
         }
         for sym in &sheet.symbols {
             let [x, y] = xy(sym.position);
             let [w, h] = xy(sym.dimensions());
             p.rect([x, y], [w, h], "#385837", "#dbebbc");
+            let child = sch.sheets.iter().find(|t| t.id == sym.child);
             let name = sym
                 .channel
                 .as_deref()
-                .or_else(|| {
-                    sch.sheets
-                        .iter()
-                        .find(|t| t.id == sym.child)
-                        .map(|t| t.name.as_str())
-                })
+                .or_else(|| child.map(|t| t.name.as_str()))
                 .unwrap_or("Missing");
-            p.text([x, y - 0.6], name, 2.5, INK);
+            p.text([x, y - 0.6], name, 1.9, INK);
+            // The instance designator and the shared source filename are
+            // separate captions, even when that page is omitted from output.
+            if let Some((id, _)) = child.and_then(|sheet| sheet.file)
+                && let Some(doc) = s.manifest.documents.iter().find(|doc| doc.id == id)
+            {
+                p.text([x, y + h + 1.7], &doc.path, 1.9, INK);
+            }
             p.links.push((
                 sym.child,
                 [origin[0] + x * z, origin[1] + y * z, w * z, h * z],
@@ -297,7 +314,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     }
     Ok(pages)
 }
-fn advance(c: char) -> f64 {
+pub(super) fn advance(c: char) -> f64 {
     static FACE: std::sync::LazyLock<ttf_parser::Face<'static>> = std::sync::LazyLock::new(|| {
         ttf_parser::Face::parse(epaint_default_fonts::UBUNTU_LIGHT, 0).expect("bundled Ubuntu")
     });
@@ -335,11 +352,19 @@ pub fn title_lines(text: &str, width: f64, height: f64, max_size: f64) -> (Vec<&
 }
 
 impl Page {
-    fn title_cell(&mut self, x: f64, center: f64, width: f64, text: &str, max_size: f64) {
-        let (lines, size) = title_lines(text, width, 6., max_size);
+    fn title_cell(
+        &mut self,
+        x: f64,
+        center: f64,
+        width: f64,
+        text: &str,
+        max_size: f64,
+        ink: &str,
+    ) {
+        let (lines, size) = title_lines(text, width, 4., max_size);
         let first = center + size * 0.33 - (lines.len() - 1) as f64 * size * 0.675;
         for (index, line) in lines.iter().enumerate() {
-            self.text([x, first + index as f64 * size * 1.35], line, size, INK);
+            self.text([x, first + index as f64 * size * 1.35], line, size, ink);
         }
     }
 
@@ -365,7 +390,14 @@ impl Page {
         self.text([0., v], &n.value, h, INK);
         self.end();
     }
-    fn border(&mut self, f: &eda_model::schematic::PageStyle, [w, h]: XY, i: usize, total: usize) {
+    fn border(
+        &mut self,
+        f: &eda_model::schematic::PageStyle,
+        [w, h]: XY,
+        i: usize,
+        total: usize,
+        file_number: bool,
+    ) {
         let [l, t, r, b] = f.margins.map(|n| n as f64 * MM);
         let (x, y) = (w - r, h - b);
         let font = f64::from(f.appearance.font_percent.unwrap_or(100)) / 100.;
@@ -378,47 +410,83 @@ impl Page {
             self.rect([l, t], [x - l, y - t], ink, "none");
         }
         if f.show_zones {
+            let column = (x - l) / f64::from(f.columns);
             for n in 0..f.columns {
                 let k = if matches!(f.origin, ZoneOrigin::TopRight | ZoneOrigin::BottomRight) {
                     f.columns - n
                 } else {
                     n + 1
                 };
-                let cx = l + (x - l) * (n as f64 + 0.5) / f.columns as f64;
-                for cy in [t / 2., y + b / 2.] {
-                    self.text([cx - 0.8, cy + 0.75], &k.to_string(), 2.4 * font, ink);
+                let left = l + column * f64::from(n);
+                for (top, bottom) in [(0., t), (y, h)] {
+                    if n > 0 {
+                        self.line([left, top], [left, bottom], ink, 0.18);
+                    }
+                    let size = (2.5 * font).min(0.8 * column.min(bottom - top));
+                    if size > 0. {
+                        self.manual_caption(
+                            [left + column / 2., (top + bottom) / 2.],
+                            0,
+                            &k.to_string(),
+                            size,
+                            ink,
+                        );
+                    }
                 }
             }
+            let row = (y - t) / f64::from(f.rows);
             for n in 0..f.rows {
                 let k = if matches!(f.origin, ZoneOrigin::BottomRight | ZoneOrigin::BottomLeft) {
                     f.rows - n - 1
                 } else {
                     n
                 };
-                let cy = t + (y - t) * (n as f64 + 0.5) / f.rows as f64;
-                for cx in [l / 2., x + r / 2.] {
-                    self.text(
-                        [cx - 0.8, cy + 0.75],
-                        &((b'A' + k as u8) as char).to_string(),
-                        2.4 * font,
-                        ink,
-                    );
+                let top = t + row * f64::from(n);
+                for (left, right) in [(0., l), (x, w)] {
+                    if n > 0 {
+                        self.line([left, top], [right, top], ink, 0.18);
+                    }
+                    let size = (2.5 * font).min(0.8 * row.min(right - left));
+                    if size > 0. {
+                        self.manual_caption(
+                            [(left + right) / 2., top + row / 2.],
+                            0,
+                            &((b'A' + k as u8) as char).to_string(),
+                            size,
+                            ink,
+                        );
+                    }
                 }
             }
         }
         if f.title_block {
-            self.group(
-                [x - (x - l).min(77.), y - (y - t).min(14.)],
-                ((x - l) / 77.).min((y - t) / 14.).min(1.),
-            );
+            let scale = ((x - l) / 77.).min((y - t) / 14.).min(1.);
+            self.group([x - 77. * scale, y - 14. * scale], scale);
             self.rect([0., 0.], [77., 14.], ink, "white");
             self.line([0., 7.], [77., 7.], ink, 0.15);
+            self.line([77. * 0.76, 0.], [77. * 0.76, 14.], ink, 0.15);
+            self.line([77. * 0.47, 7.], [77. * 0.47, 14.], ink, 0.15);
             self.svg.push_str(r#"<g xml:space="preserve">"#);
-            self.title_cell(1., 3.5, 56., &f.title, 3. * font);
-            self.title_cell(60., 3.5, 16., &format!("Rev {}", f.revision), 2.4 * font);
-            self.title_cell(1., 10.5, 34., &f.document_number, 2.4 * font);
-            self.title_cell(37., 10.5, 20., &f.drawn_by, 2.4 * font);
-            self.title_cell(60., 10.5, 16., &format!("{i} / {total}"), 2.4 * font);
+            let mut cell = |left: f64, right: f64, top: f64, label: &str, value: &str| {
+                let at = left * 77. + 0.9;
+                let width = (right - left) * 77. - 2.;
+                let caption = (1.8 * font)
+                    .min(2.1)
+                    .min(width / label.chars().map(advance).sum::<f64>());
+                self.text([at, top + 0.25 + caption * 0.82], label, caption, ink);
+                self.title_cell(at, top + 4.5, width, value, 3.1 * font, ink);
+            };
+            cell(0., 0.76, 0., "TITLE", &f.title);
+            cell(0.76, 1., 0., "REVISION", &f.revision);
+            cell(
+                0.,
+                0.47,
+                7.,
+                if file_number { "DOCUMENT" } else { "NUMBER" },
+                &f.document_number,
+            );
+            cell(0.47, 0.76, 7., "DRAWN BY", &f.drawn_by);
+            cell(0.76, 1., 7., "SHEET", &format!("{i} / {total}"));
             self.end();
             self.end();
         }
@@ -726,7 +794,7 @@ fn long_parameter_title_lines_preserve_spaces_and_stay_inside_each_cell() {
     for width in [16., 20., 34., 56.] {
         let mut page = Page::new("Title probe".into(), [77., 14.], Color::Color);
         page.svg.push_str(r#"<g xml:space="preserve">"#);
-        page.title_cell(1., 3.5, width, &value, 3.);
+        page.title_cell(1., 4.5, width, &value, 3., INK);
         page.end();
         let tree = pdf::output_tree(&page.finish()).unwrap();
         fn collect(node: &Node, width: f32, text: &mut String) {

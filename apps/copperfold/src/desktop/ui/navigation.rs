@@ -668,6 +668,17 @@ impl DesktopApp {
             self.activate_row(v);
             ui.close();
         }
+        if let Document(tab) = v
+            && tab.is_schematic()
+        {
+            for label in ["Print…", "Print Preview"] {
+                if ui.button(label).clicked() {
+                    self.print_schematic(tab);
+                    self.show_owner();
+                    ui.close();
+                }
+            }
+        }
         if open {
             if ui.button("Close").clicked() {
                 self.close_view(ui.ctx(), v);

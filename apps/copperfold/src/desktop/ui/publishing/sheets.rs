@@ -98,13 +98,17 @@ impl Sheets {
                 self.range = Some((1, n));
             }
         });
-        if let Some((a, b)) = &mut self.range {
+        let mut endpoints = self.range.unwrap_or((1, n));
+        ui.add_enabled_ui(self.range.is_some(), |ui| {
             ui.horizontal(|ui| {
-                ui.add(DragValue::new(a).range(1..=n));
+                ui.add(DragValue::new(&mut endpoints.0).range(1..=n));
                 ui.label("to");
-                *b = (*b).max(*a);
-                ui.add(DragValue::new(b).range(*a..=n));
+                endpoints.1 = endpoints.1.max(endpoints.0);
+                ui.add(DragValue::new(&mut endpoints.1).range(endpoints.0..=n));
             });
+        });
+        if let Some((a, b)) = &mut self.range {
+            (*a, *b) = endpoints;
             let range = &self.order[*a - 1..*b];
             if selected != range {
                 *selected = range.to_vec();
@@ -145,32 +149,53 @@ impl Sheets {
         if n == 0 {
             return;
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.cursor > 0, egui::Button::new("‹"))
-                .on_hover_text("Previous sheet")
-                .clicked()
-            {
-                self.cursor -= 1;
-            }
-            ui.label(format!("Page {} of {n}", self.cursor + 1));
-            if ui
-                .add_enabled(self.cursor + 1 < n, egui::Button::new("›"))
-                .on_hover_text("Next sheet")
-                .clicked()
-            {
-                self.cursor += 1;
-            }
+        let mut next = self.cursor;
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 152.) * 0.5).max(0.));
+                if ui
+                    .add_enabled(
+                        self.cursor > 0,
+                        egui::Button::new("‹").min_size(Vec2::splat(23.)),
+                    )
+                    .on_hover_text("Previous sheet")
+                    .clicked()
+                {
+                    next -= 1;
+                }
+                ui.label(format!("Page {} of {n}", self.cursor + 1));
+                if ui
+                    .add_enabled(
+                        self.cursor + 1 < n,
+                        egui::Button::new("›").min_size(Vec2::splat(23.)),
+                    )
+                    .on_hover_text("Next sheet")
+                    .clicked()
+                {
+                    next += 1;
+                }
+            });
             match self.page(selected) {
                 None => {
                     ui.colored_label(Color32::YELLOW, "Preview only · excluded from output");
                 }
-                Some(i) if !selected.is_empty() => {
-                    ui.label(format!("Output page {} of {}", i + 1, selected.len()));
+                Some(i) => {
+                    ui.label(format!(
+                        "Output page {} of {}",
+                        i + 1,
+                        if selected.is_empty() {
+                            n
+                        } else {
+                            selected.len()
+                        }
+                    ));
                 }
-                _ => {}
             }
         });
+        if self.cursor != next {
+            self.cursor = next;
+            ui.ctx().request_repaint();
+        }
     }
 }
 

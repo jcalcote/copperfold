@@ -66,6 +66,7 @@ fn sheet_label(sh: &DrawingSheet, index: usize, s: &ProjectState) -> String {
 pub(super) struct Editor {
     source: Arc<ProjectState>,
     focus: bool,
+    editing_field: bool,
     revision: Option<ProjectRevision>,
     mode: Mode,
     book: Book,
@@ -117,6 +118,7 @@ struct Preview {
     board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
     texture: egui::TextureHandle,
+    reduced: Vec<egui::TextureHandle>,
     size: [f64; 2],
     warnings: Vec<String>,
 }
@@ -137,6 +139,7 @@ impl DesktopApp {
             output: None,
             source: source.into(),
             focus: true,
+            editing_field: false,
             revision: self.revision,
             mode,
             original: book.clone(),
@@ -187,7 +190,13 @@ impl DesktopApp {
         };
         self.open_publication(mode, false);
     }
+    pub(super) fn print_schematic(&mut self, tab: Tab) {
+        self.open_target(Mode::Schematic, false, tab);
+    }
     fn open_publication(&mut self, mode: Mode, job: bool) {
+        self.open_target(mode, job, self.tab);
+    }
+    fn open_target(&mut self, mode: Mode, job: bool, target: Tab) {
         if !self.flush_drawing() {
             return;
         }
@@ -217,12 +226,19 @@ impl DesktopApp {
             e.book.board = defaults.board;
             e.book.schematic = defaults.schematic;
             e.sheets = sheets::Sheets::new(&e.source, &e.book.schematic);
-            e.print = Some(printer::Printer::open());
-            if mode == Mode::Schematic
-                && let Some(sh) = self.state.as_ref().and_then(|s| s.schematic.sheets.first())
-            {
+            if mode == Mode::Schematic {
+                let sch = &e.source.schematic;
+                let Some(sh) = sch
+                    .sheets
+                    .iter()
+                    .find(|sh| Some(sch.file_id(sh)) == self.document_id(target))
+                else {
+                    self.status = "Select an available schematic to print.".into();
+                    return;
+                };
                 e.sheets.open(sh.id);
             }
+            e.print = Some(printer::Printer::open());
         }
         if let Tab::Drawing(id) = self.tab
             && let Some(i) = self.drawing_index(id)
@@ -328,6 +344,11 @@ impl DesktopApp {
             &format!("{title} · {name} · {}", e.source.manifest.name),
             std::mem::take(&mut e.focus),
             |ui| {
+                let schematic = e.mode == Mode::Schematic && !e.job;
+                if schematic {
+                    ui.visuals_mut().widgets.active.bg_stroke =
+                        egui::Stroke::new(1.5, Color32::LIGHT_BLUE);
+                }
                 if stale {
                     ui.horizontal(|ui| {
                         ui.colored_label(
@@ -357,27 +378,40 @@ impl DesktopApp {
                     });
                 }
                 if !e.error.is_empty() {
-                    ui.label(&e.error);
+                    egui::ScrollArea::vertical()
+                        .id_salt("print status")
+                        .max_height(56.)
+                        .show(ui, |ui| {
+                            ui.label(&e.error);
+                        });
                 }
                 let height = (ui.available_height() - 46.).max(200.);
                 let mut available = false;
+                let controls = if schematic {
+                    (ui.available_width() * 0.36).clamp(310., 369.)
+                } else {
+                    305.
+                };
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), height),
                     egui::Layout::left_to_right(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(height);
                         ui.allocate_ui_with_layout(
-                            egui::vec2(305., height),
+                            egui::vec2(controls, height),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
                                 egui::ScrollArea::vertical()
                                     .id_salt("print controls")
                                     .max_height(height)
                                     .show(ui, |ui| {
-                                        ui.set_width(286.);
+                                        ui.set_width(controls - 19.);
                                         ui.spacing_mut().item_spacing.y = 6.;
                                         ui.heading("General");
                                         if let Some(printer) = &mut e.print {
+                                            if schematic {
+                                                ui.strong("Printer & Presets Settings");
+                                            }
                                             available = printer.settings(ui);
                                             ui.separator();
                                         }
@@ -421,8 +455,20 @@ impl DesktopApp {
                         ui.separator();
                         ui.vertical(|ui| {
                             e.zoom_bar(ui);
-                            let area = egui::vec2(ui.available_width().max(100.), height - 90.);
-                            ui.allocate_ui(area, |ui| e.canvas(ui, area));
+                            let area = egui::vec2(
+                                ui.available_width().max(100.),
+                                height - if schematic { 116. } else { 90. },
+                            );
+                            ui.allocate_ui(area, |ui| {
+                                if schematic {
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(ui.cursor().min, area),
+                                        0.,
+                                        Color32::from_gray(44),
+                                    );
+                                }
+                                e.canvas(ui, area);
+                            });
                             if e.mode == Mode::Schematic {
                                 e.sheets.pager(ui, &e.book.schematic.sheets);
                             } else if e.mode == Mode::Drawing {
@@ -459,6 +505,10 @@ impl DesktopApp {
                         e.publish(None);
                     }
                 });
+                if e.editing_field {
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                }
+                e.editing_field = ui.ctx().output(|o| o.ime.is_some());
             },
         );
         if apply
@@ -567,7 +617,16 @@ impl Editor {
             self.drag.is_some() || self.captions.dragging,
             &mut self.features,
         ) else {
-            ui.set_min_size(size);
+            ui.set_min_size(
+                size + egui::vec2(
+                    0.,
+                    if self.mode == Mode::Schematic {
+                        20.
+                    } else {
+                        0.
+                    },
+                ),
+            );
             return;
         };
         let c = c.clone();
@@ -588,10 +647,53 @@ impl Editor {
                 .max_height(size.y),
             self.zoom_offset.take(),
             |ui, viewport| {
-                let r = ui.add(
-                    egui::Image::new((c.texture.id(), paper_size))
-                        .sense(egui::Sense::click_and_drag()),
-                );
+                let r = if self.mode == Mode::Schematic {
+                    let (frame, _) =
+                        ui.allocate_exact_size(size.max(paper_size), egui::Sense::hover());
+                    let rect = Rect::from_center_size(frame.center(), paper_size);
+                    let pixels = paper_size.x.max(paper_size.y) * ui.ctx().pixels_per_point();
+                    let texture = c
+                        .reduced
+                        .iter()
+                        .rev()
+                        .find(|t| {
+                            let [w, h] = t.size();
+                            w.max(h) as f32 >= pixels * 0.85
+                        })
+                        .unwrap_or(&c.texture);
+                    ui.painter().image(
+                        texture.id(),
+                        rect,
+                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                    let r = ui.interact(
+                        frame,
+                        ui.scope_id().with("sheet preview"),
+                        egui::Sense::click(),
+                    );
+                    r.context_menu(|ui| {
+                        for (label, value) in [
+                            ("Zoom In", (self.zoom + 0.5).min(4.)),
+                            ("Zoom Out", (self.zoom - 0.5).max(1.)),
+                            ("Fit", 1.),
+                        ] {
+                            if ui
+                                .add_enabled(self.zoom != value, egui::Button::new(label))
+                                .clicked()
+                            {
+                                self.zoom = value;
+                                ui.close();
+                            }
+                        }
+                    });
+                    r
+                } else {
+                    ui.add(
+                        egui::Image::new((c.texture.id(), paper_size))
+                            .sense(egui::Sense::click_and_drag()),
+                    )
+                };
                 if !self.editable && self.mode == Mode::Drawing {
                     if self.preview_grid {
                         annotation::paint_grid(
@@ -1041,7 +1143,11 @@ impl Editor {
         if self.pick.is_some() {
             ui.label("Click a highlighted feature in the linked view. Right-click to cancel.");
         } else if refreshing {
-            ui.label("Updating drawing…");
+            if self.mode == Mode::Schematic {
+                rendering::loading(ui, "Updating preview…");
+            } else {
+                ui.label("Updating drawing…");
+            }
         } else if c.warnings.is_empty() && self.mode == Mode::Schematic {
             ui.label(format!("{w:.2} × {h:.2} mm"));
         } else if c.warnings.is_empty() {

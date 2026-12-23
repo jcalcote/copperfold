@@ -50,7 +50,7 @@ impl Queues {
 #[derive(Default, Clone)]
 pub(super) struct Request {
     #[cfg(unix)]
-    queue: String,
+    pub(super) queue: String,
     #[cfg(unix)]
     copies: u16,
 }
@@ -75,7 +75,10 @@ impl Request {
         let file = tmp.path().join("drawing.pdf");
         pubdoc::save_pdf(pages, &file)?;
         let result = self.command(&file).output().map_err(|e| {
-            anyhow::anyhow!("Cannot start CUPS lp ({e}). Use Export PDF to print from a viewer.")
+            anyhow::anyhow!(
+                "Cannot start CUPS lp for {} ({e}). Use Export PDF to print from a viewer.",
+                self.queue
+            )
         })?;
         anyhow::ensure!(
             result.status.success(),
@@ -85,14 +88,18 @@ impl Request {
             String::from_utf8_lossy(&result.stderr).trim()
         );
         Ok(format!(
-            "Submitted to {} · {}",
+            "Submitted to {} · {} {} · {}",
             self.queue,
+            self.copies,
+            if self.copies == 1 { "copy" } else { "copies" },
             String::from_utf8_lossy(&result.stdout).trim()
         ))
     }
 }
 pub(super) struct Printer {
     pub(super) request: Request,
+    #[cfg(unix)]
+    copies_before_edit: Option<u16>,
     #[cfg(unix)]
     queues: Queues,
     #[cfg(unix)]
@@ -111,6 +118,8 @@ impl Printer {
             #[cfg(not(unix))]
             request: Request::default(),
             #[cfg(unix)]
+            copies_before_edit: None,
+            #[cfg(unix)]
             queues: Queues::default(),
             #[cfg(unix)]
             search: Some(Job::start(Queues::discover)),
@@ -122,6 +131,22 @@ impl Printer {
     pub(super) fn settings(&mut self, ui: &mut Ui) -> bool {
         ui.label("Save the PDF, then choose Print in the viewer to select a printer and copies.");
         true
+    }
+    #[cfg(unix)]
+    fn copies_field(&mut self, ui: &mut Ui) -> egui::Response {
+        // DragValue writes each keystroke and can report lost focus for
+        // another frame. Roll back before any Print action reads the request.
+        let old = self.request.copies;
+        let response = ui.add(DragValue::new(&mut self.request.copies).range(1..=999));
+        if response.has_focus() {
+            self.copies_before_edit.get_or_insert(old);
+        } else if let Some(previous) = self.copies_before_edit.take()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.request.copies = previous;
+            ui.ctx().request_repaint();
+        }
+        response
     }
     #[cfg(unix)]
     pub(super) fn settings(&mut self, ui: &mut Ui) -> bool {
@@ -149,6 +174,7 @@ impl Printer {
             } else {
                 egui::ComboBox::from_id_salt("printer_queue")
                     .width(138.)
+                    .truncate()
                     .selected_text(if self.request.queue.is_empty() {
                         "Choose a printer…"
                     } else {
@@ -172,7 +198,7 @@ impl Printer {
         }
         ui.horizontal(|ui| {
             ui.label("Copies");
-            ui.add(DragValue::new(&mut self.request.copies).range(1..=999));
+            self.copies_field(ui);
         });
         ui.small("Print at the preview scale without additional printer scaling.");
         self.search.is_none() && self.queues.names.contains(&self.request.queue)
@@ -181,6 +207,74 @@ impl Printer {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn escape_in_copies_restores_the_previous_request_and_consumes_the_key() {
+        let ctx = egui::Context::default();
+        let mut printer = Printer {
+            request: Request {
+                queue: "Mock".into(),
+                copies: 1,
+            },
+            copies_before_edit: None,
+            queues: Queues::default(),
+            search: None,
+            error: String::new(),
+        };
+        let mut frame = |focus: bool, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = printer.copies_field(ui);
+                    if focus {
+                        r.request_focus();
+                    }
+                    assert!(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                },
+            )
+            .textures_delta
+            .clear();
+            printer.request.clone()
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let replace = |text: &str| {
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text(text.into()),
+            ]
+        };
+        frame(true, vec![]);
+        frame(false, vec![]);
+        assert_eq!(frame(false, replace("8")).copies, 8);
+        assert_eq!(frame(false, vec![key(egui::Key::Escape)]).copies, 1);
+        let request = frame(false, vec![]);
+        assert_eq!(
+            request
+                .command(std::path::Path::new("sample.pdf"))
+                .get_args()
+                .nth(3)
+                .unwrap(),
+            "1"
+        );
+        frame(true, vec![]);
+        frame(false, vec![]);
+        frame(false, replace("5"));
+        assert_eq!(frame(false, vec![key(egui::Key::Enter)]).copies, 5);
+    }
     #[test]
     fn no_default_requires_explicit_selection() {
         let q=Queues::parse("One accepting requests since today\nTwo accepting requests since today\nno system default destination").unwrap();

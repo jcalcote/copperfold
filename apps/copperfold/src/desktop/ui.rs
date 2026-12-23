@@ -2044,6 +2044,7 @@ impl DesktopApp {
                 }
                 if active && self.tab==Tab::Pcb {ui.menu_button((surface::gutter(""),"Export"),|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && self.tab!=Tab::Stackup && ui.add(egui::Button::new((surface::gutter(""),"Print…")).shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
+                if active && self.tab.is_schematic() && ui.button((surface::gutter(""),"Print Preview")).clicked(){self.print_active();ui.close();}
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
                 self.saved_menu(ui);
@@ -10153,6 +10154,7 @@ fn draw_schematic(
             );
         }
     }
+    let mut layout = eda_engine::publishing::LabelLayout::default();
     let mut hit_rects = Vec::with_capacity(state.schematic.labels.len());
     for label in &state.schematic.labels {
         let anchor = view.screen(label.position);
@@ -10207,21 +10209,15 @@ fn draw_schematic(
         } else {
             label_color
         };
+        let name = harness.as_deref().unwrap_or(&label.name);
+        let placement = layout.place(state, label, name);
         let text = sheet_text(
             painter,
-            harness.as_deref().unwrap_or(&label.name),
-            f32::from(label.style.height_um.unwrap_or(2000)) * view.camera.scale / 1000.,
+            name,
+            placement.height as f32 * view.camera.scale,
             label_color,
         );
-        // Leave the range text above the visible edge of a thick bus.
-        let gap = if eda_engine::bus::indexed(&label.name) {
-            buses::lines(state)
-                .filter(|b| !b.entry && eda_engine::bus::hit(b, label.position))
-                .map(|b| (b.width_um as f32 * view.camera.scale / 1000.).max(3.) / 2.)
-                .fold(0., f32::max)
-        } else {
-            0.
-        };
+        let gap = placement.gap as f32 * view.camera.scale;
         let rect = if harness.is_some() && label.style == Default::default() {
             let origin = buses::caption_origin(state, view, &placed_labels, anchor, text.size, gap);
             let rect = Rect::from_min_size(origin, text.size);
@@ -10229,9 +10225,9 @@ fn draw_schematic(
             rect
         } else {
             let gap = if harness.is_some() { gap.max(8.) } else { gap };
-            net_labels::paint(painter, text, anchor, label.style, gap, label_color, |r| {
-                label_ink_penalty(r, state, view, &placed_labels) as f32
-            })
+            let mut style = label.style;
+            style.right = Some(placement.right);
+            net_labels::paint(painter, text, anchor, style, gap, label_color, |_| 0.)
         };
         placed_labels.push(rect);
         hit_rects.push((label.id, rect));

@@ -113,13 +113,33 @@ impl Content<'_> {
                 Box::new(move |s| Ok((pubdoc::schematic_page(s, &p, index)?, Labels::new())))
             }
         };
+        let schematic = matches!(self, Self::Schematic(_));
         Job::start(move || {
             let (page, labels) = render(&s)?;
             let resolution = ctx.input(|i| i.max_texture_side.min(2150)) as u32;
             let (w, h, data) = pubdoc::preview(&page, resolution)?;
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
             let texture = ctx.load_texture("paper", img, egui::TextureOptions::LINEAR);
+            // Linear filtering samples only adjacent pixels. At Fit a wire can
+            // fall entirely between samples, so average ink on the worker.
+            let mut reduced = Vec::new();
+            if schematic {
+                let mut pixels = image::RgbaImage::from_raw(w, h, data).expect("RGBA page");
+                for _ in 0..3 {
+                    pixels = image::imageops::thumbnail(
+                        &pixels,
+                        (pixels.width() / 2).max(1),
+                        (pixels.height() / 2).max(1),
+                    );
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [pixels.width() as usize, pixels.height() as usize],
+                        &pixels,
+                    );
+                    reduced.push(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR));
+                }
+            }
             let preview = Preview {
+                reduced,
                 sheet,
                 captions: Arc::new(page.captions),
                 titles: Arc::new(page.titles),
@@ -192,8 +212,8 @@ impl Preview {
 }
 #[derive(Default)]
 pub(super) struct Renderer {
-    // Only a previously displayed editor page can bridge a redraw. Print
-    // requests and navigation to uncached sheets still use the loading state.
+    // Schematic output ordinals can change for the same source and vice versa.
+    displayed_sheet: Option<Id>,
     retained: Option<Preview>,
     displayed: Option<usize>,
     key: Vec<u8>,
@@ -233,6 +253,7 @@ impl Renderer {
     pub(super) fn forget_display(&mut self) {
         self.retained = None;
         self.displayed = None;
+        self.displayed_sheet = None;
     }
     pub(super) fn refreshing(&self) -> bool {
         self.retained.is_some()
@@ -246,7 +267,18 @@ impl Renderer {
         dragging: bool,
         features: &mut Option<Vec<Feature>>,
     ) -> Option<&Preview> {
-        if self.displayed != Some(index) || !matches!(content, Content::Editor(_)) {
+        let sheet = match content {
+            Content::Schematic(p) if p.sheets.is_empty() => {
+                let mut sheets = s.schematic.sheets.iter().collect::<Vec<_>>();
+                sheets.sort_by_key(|sh| sh.file.is_some());
+                sheets.get(index).map(|sh| sh.id)
+            }
+            Content::Schematic(p) => p.sheets.get(index).copied(),
+            _ => None,
+        };
+        if !(sheet.is_some() && sheet == self.displayed_sheet
+            || self.displayed == Some(index) && matches!(content, Content::Editor(_)))
+        {
             self.forget_display();
         }
         if dragging {
@@ -259,13 +291,13 @@ impl Renderer {
         }
         let key = content.key();
         if self.key != key {
-            if self.displayed == Some(index)
-                && let Content::Editor(d) = content
-            {
-                if let Some((_, Ok(v))) = self.pages.drain(..).find(|v| v.0 == index) {
+            if let Some(previous) = self.displayed {
+                if let Some((_, Ok(v))) = self.pages.drain(..).find(|v| v.0 == previous) {
                     self.retained = Some(v);
                 }
-                if let Some(v) = &mut self.retained {
+                if let Content::Editor(d) = content
+                    && let Some(v) = &mut self.retained
+                {
                     v.follow_dimensions(&d.sheets[index]);
                 }
             }
@@ -310,12 +342,14 @@ impl Renderer {
         match self.pages.iter().find(|p| p.0 == index).map(|p| &p.1) {
             Some(Ok(v)) => {
                 self.retained = None;
-                self.displayed = v.sheet.as_ref().map(|_| index);
+                self.displayed_sheet = sheet;
+                self.displayed = (sheet.is_some() || v.sheet.is_some()).then_some(index);
                 Some(v)
             }
             Some(Err(e)) => {
                 self.retained = None;
                 self.displayed = None;
+                self.displayed_sheet = None;
                 ui.colored_label(Color32::LIGHT_RED, e.to_string());
                 None
             }
@@ -354,7 +388,7 @@ impl Editor {
             && let Some(result) = j.poll(ctx)
         {
             self.output = None;
-            self.error = result.unwrap_or_else(|e| format!("Cannot publish · {e:#}"));
+            self.error = result.unwrap_or_else(|e| format!("Last output attempt failed · {e:#}"));
         }
     }
     pub(super) fn publish(&mut self, print: Option<printer::Request>) {
@@ -385,7 +419,24 @@ impl Editor {
         self.error.clear();
         self.output = Some(Job::start(move || {
             let pages = match mode {
-                Mode::Schematic => pubdoc::schematics(&s, &book.schematic)?,
+                Mode::Schematic => pubdoc::schematics(&s, &book.schematic).map_err(|error| {
+                    let selected = &book.schematic.sheets;
+                    let set = if selected.is_empty() {
+                        "All Pages".to_string()
+                    } else {
+                        selected
+                            .iter()
+                            .filter_map(|id| s.schematic.sheets.iter().find(|sh| sh.id == *id))
+                            .map(|sh| sh.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    #[cfg(unix)]
+                    let destination = print.as_ref().map_or("PDF", |r| r.queue.as_str());
+                    #[cfg(not(unix))]
+                    let destination = "PDF";
+                    anyhow::anyhow!("{destination} · {set} · {error:#}")
+                })?,
                 Mode::Board => pubdoc::pages(&s, "pcb", &book.board)?,
                 Mode::Drawing => {
                     let d = &book.documents[doc];
@@ -397,19 +448,41 @@ impl Editor {
                     .collect::<Result<Vec<_>>>()?
                 }
             };
+            let names = pages
+                .iter()
+                .map(|p| p.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             if let Some(path) = path {
-                pubdoc::save_pdf(&pages, &path)?;
+                pubdoc::save_pdf(&pages, &path).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{names} · {} · {e}. Choose a new filename in a writable folder.",
+                        path.display()
+                    )
+                })?;
                 #[cfg(windows)]
                 if print.is_some() {
                     std::process::Command::new("explorer.exe")
                         .arg(&path)
                         .spawn()?;
                 }
-                return Ok(format!("Saved {} pages · {}", pages.len(), path.display()));
+                return Ok(format!(
+                    "Saved {} {} · {names} · {}",
+                    pages.len(),
+                    if pages.len() == 1 { "page" } else { "pages" },
+                    path.display()
+                ));
             }
             #[cfg(unix)]
             if let Some(request) = print {
-                return request.submit(&pages);
+                return request
+                    .submit(&pages)
+                    .map(|msg| format!("{msg} · {names}"))
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "{e} · {names}. Check the printer and retry or use Export PDF."
+                        )
+                    });
             }
             anyhow::bail!("Missing PDF destination")
         }));
@@ -498,6 +571,55 @@ mod tests {
                     .is_none()
             );
             assert!(!renderer.refreshing());
+        })
+        .textures_delta
+        .clear();
+    }
+    #[test]
+    fn printing_retains_source_across_ordinal_changes_only() {
+        let ctx = egui::Context::default();
+        let mut state = eda_engine::fixture::power_io();
+        let mut child = state.schematic.sheets[0].clone();
+        child.id = Id::new_v4();
+        child.file = Some((Id::new_v4(), 0));
+        let id = child.id;
+        state.schematic.sheets.push(child);
+        let s = Arc::new(state);
+        let mut p = Print::default();
+        let content = Content::Schematic(&p);
+        let page = content
+            .start(s.clone(), 1, false, ctx.clone())
+            .0
+            .recv()
+            .unwrap()
+            .unwrap()
+            .preview;
+        assert!(!page.reduced.is_empty());
+        let texture = page.texture.id();
+        let (_tx, rx) = mpsc::channel();
+        let mut renderer = Renderer {
+            key: content.key(),
+            pages: vec![(1, Ok(page))],
+            pending: Some(Pending {
+                index: 0,
+                key: content.key(),
+                job: Job(rx),
+            }),
+            ..Default::default()
+        };
+        ctx.run_ui(Default::default(), |ui| {
+            let mut show = |p: &Print, i| {
+                renderer
+                    .show(ui, &s, Content::Schematic(p), i, false, &mut None)
+                    .map(|page| page.texture.id())
+            };
+            assert_eq!(show(&p, 1), Some(texture));
+            p.sheets = vec![id];
+            assert_eq!(show(&p, 0), Some(texture));
+            p.margin = 1.;
+            assert_eq!(show(&p, 0), Some(texture));
+            p.sheets = vec![s.schematic.sheets[0].id];
+            assert_eq!(show(&p, 0), None);
         })
         .textures_delta
         .clear();

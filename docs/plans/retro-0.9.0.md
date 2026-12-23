@@ -1,0 +1,17 @@
+# Requalifying 0.9.0
+
+[Policy](retrospective.md) · [prior exit](../verification/retro-y07-exit.md) · [release](../releases/0.9.0.md) · [delivery scope](0.9.0.md) · [original audit](draftsman-audit.md) · [register](deferred-capabilities.md).
+
+2026-12-23. Starting at ef227e9a. 32 commits and 158 changed paths from 0eedfc6..28e802f. Current main only. 80 app, 38 crate, 31 documentation, five script and four root paths. SetDocumentation and all three added MCP tools retained. Shared commits appear under each owning task.
+
+| ID | Tagged start, task, result and follow-on | Stage |
+| --- | --- | --- |
+| Z01 | 90f9cb6d, 43d6e91f, 60472f61, d11c4772, 94a7cc2d, fc2e46c6, 8728fbd1, ce65dc00, 2deb885d. Direct schematic print, ranges, scales, preview and device handoff. DC-050, DC-058 and DC-062. | ef227e9a · reviewed 8995041b · b15563a0 · I1–2 retested · next Z02 · [contract](../specs/retro-z01-print.md) · [review](../verification/retro-z01-print.md) |
+| Z02 | 90f9cb6d, ce65dc00. PCB prints, layer composition, scale, holes and reflection. | Queued |
+| Z03 | 106936c8, b3654948, ce65dc00. Create, rename, copy, undo and reopen drawing documents preserving project links, history and Git. | Queued |
+| Z04 | 90f9cb6d, eb9204ff, 1eced194, cbd20c5b. Place, title, refresh and revise source views, sections, details and captions. | Queued |
+| Z05 | c848f5ea, 73bf314b, 2dc80851, c4a283da, 9fee1f0c. Navigate, select, align, transform, copy and restore dependent objects. | Queued |
+| Z06 | 54258023, adbd1449, f847e640, b812379c, d0a3ed83, cef35008, 718c1d85. Place and repair linked measurements and tolerances, including projected dimensions and publication. | Queued |
+| Z07 | 5c0b49b3, e8cf9c8b. Draw and inspect, attach annotations, exchange graphics, embed pictures and verify outputs. | Queued |
+| Z08 | 90f9cb6d, 9ac90921. Table content, pagination, templates, output profiles and automation. | Queued |
+| Z09 | 0035461b, 2deb885d, 9c3d4824, 28e802fb. Release journey, conformance, site, audit and package reconciliation. | Queued |
