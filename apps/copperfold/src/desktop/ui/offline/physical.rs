@@ -206,10 +206,9 @@ pub(super) fn editor(
                 });
             }
             if old != *d {
-                r.source.confirmed = false;
-                if let Some(src) = &mut d.source {
-                    src.confirmed = false;
-                }
+                // A cleared override would silently inherit the package's
+                // (possibly confirmed) source for this new measurement.
+                d.source = Some(Source::default());
             }
             ui.push_id(name, |ui| {
                 ui.menu_button(
@@ -329,7 +328,11 @@ pub(super) fn editor(
         ui.label(b);
         number(ui, y, *mil);
     });
-    if original != r.housing {
+    if match (&original, &r.housing) {
+        (Housing::RadialCan(a), Housing::RadialCan(b)) => a.positive_right != b.positive_right,
+        (Housing::Pattern(a), Housing::Pattern(b)) => a.pins != b.pins,
+        _ => true,
+    } {
         r.source.confirmed = false;
     }
     ui.horizontal_wrapped(|ui| {

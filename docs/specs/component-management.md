@@ -64,6 +64,10 @@ For agent-assisted extraction call **eda.datasheet_dimensions** with a physical 
 
 Use one unit per proposal (mm, µm, mil or in). Lower limits round down, upper limits round up and nominals round to nearest µm. Mixed units, duplicate keys, unsupported dimensions, negative, unordered or excessive values and invalid generated geometry require correction. The workflow neither certifies the source nor changes the project during preview.
 
+[W06 evidence checks](retro-w06-drawings.md) · 2026-12-22. Page 1–100000. Use a single nominal, a nominal with ± or +/-, or three values in minimum, nominal, maximum order. Separate triples using spaces, pipes or tabs. Put a dash in every missing cell. Use at most six decimal places and 16384 bytes of table data. The stored drawing reference includes the row and unit, with tab separators normalized to pipes. Keep the combined reference within 256 bytes.
+
+Correct the highlighted row and preview again after any draft change. Inspect retained values before using the proposal. Editing a mapped number makes that field a manual, unconfirmed measurement. Correct inconsistent rows by remapping or replacing their source. For MCP use the project_revision from the proposal as expected_revision on the corresponding edit. After a concurrent change, request a fresh proposal.
+
 ## P10 · Cross-project acceptance
 
 Use two disposable projects. Map a height tolerance onto a radial capacitor, place it and save an approved Part Choice, a supplier offer and a project-only Manufacturer Link. Capture a revision and inspect it in the second project. Saving an opened design before placement retains its reusable candidates when the design key matches and no local group exists. A local group, including an explicitly emptied one, takes precedence. Neither path exports physical or pin review confirmations.

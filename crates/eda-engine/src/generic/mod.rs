@@ -490,6 +490,7 @@ impl Spec {
         );
         if self.physical.is_some() || !self.arrays.is_empty() {
             self.part()?;
+            evidence::check_rows(self)?;
         }
         ensure!(
             self.mode.is_default() || has_modes(f),

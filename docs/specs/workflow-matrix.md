@@ -2658,3 +2658,13 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | W05a | Both published r2 with expected parent, reusable candidate only. Saved file alone left basis unchanged. | Properties → Configure Generic → Save new revision, native GTK chooser on both. Team publication DC-038/DC-191. |
 | W05b | Two repeated instances retained r1 independently after save/reopen. | Both P P, directory refresh, row context Place and drag review, Tab, Resume, rotate, flip, repeat and right-click. X11 independent Enter and double-click. |
 | W05c | C72 alone reached r2. Bound MCP rejected target changes. Attached track blocked incompatible ECO until removed. | Both Properties → Configure Generic → Open revision → comparison and Apply. Local proposed preview and parameter deltas. Archive drill-down DC-273. |
+
+### 2026-12-22 · W06 manufacturer drawing evidence
+
+[CMP-013 and CMP-008 contract](retro-w06-drawings.md) · [drawing review](../verification/retro-w06-drawings.md). KWin X11 and native Wayland.
+
+| Task | Result | Interaction |
+| --- | --- | --- |
+| W06a | Preview did not mutate the project. Preset change invalidated Use and retained input. | Both Properties → Configure Generic → Review datasheet dimensions, Preview, selected bad row, corrected, changed preset, re-previewed and used in draft. |
+| W06b | MCP checked four units, precision, limits, missing target, invalid rows and eight calculated lands. | Both desktop radial cases used mm. SOIC adaptation used MCP. Inline fields and subsequent preview substitute for wizard pages. |
+| W06c | Reopened diameter Manual, height citation unconfirmed and intact, original revision basis preserved. Fresh MCP transfer required new approval and successor ECO. | Both changed one mapped dimension, inspected local source, applied, undid, redid and saved. Transfer and order comparison through MCP. |

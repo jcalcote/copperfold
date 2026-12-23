@@ -5,6 +5,7 @@ use super::{Id, Map, Value, coordinate_schema, definitions, json, revision_schem
 const CLOSED: &[&str] = &[
     "eda.generic_search",
     "eda.generic_preview",
+    "eda.datasheet_dimensions",
     "eda.schematic_put_generic",
     "eda.schematic_set_symbol_mode",
     // R02
@@ -158,11 +159,22 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             "mode" if tool == "eda.schematic_set_symbol_mode" => {
                 v["enum"] = json!(["inherit", "ansi", "iec"])
             }
-            "spec" if matches!(tool, "eda.schematic_put_generic" | "eda.generic_preview") => {
+            "spec"
+                if matches!(
+                    tool,
+                    "eda.schematic_put_generic"
+                        | "eda.generic_preview"
+                        | "eda.datasheet_dimensions"
+                ) =>
+            {
                 v["properties"] = json!({
                     "mode":{"enum":["inherit","ansi","iec"]},"family":text,"package":text,"value":text,
                     "physical":opt,"arrays":objects,"ratings":obj
-                })
+                });
+                if tool == "eda.datasheet_dimensions" {
+                    v["required"] = json!(["family", "package", "value", "physical"]);
+                    v["properties"]["physical"] = obj.clone();
+                }
             }
             "mode" => v["enum"] = json!(["inherit", "no_report", "warning", "error", "fatal"]),
             "scope_kind" => v["enum"] = json!(["project", "net"]),
@@ -382,7 +394,7 @@ fn first_release_inputs_are_closed_and_guarded() {
             .iter()
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        110
+        111
     );
     for name in CLOSED {
         let tool = tools.iter().find(|t| t.name == *name).unwrap();

@@ -316,7 +316,7 @@ impl DesktopApp {
                     mode(ui, &mut spec, self.preferences.iec_symbols);
                 }
                 let before = spec.clone();
-                self.offline.evidence.show(ui,&mut spec);
+                self.offline.evidence.show(ui,&mut spec,self.offline.mil);
                 ui.horizontal(|ui| {
                     ui.label("Value");
                     ui.add(egui::TextEdit::singleline(&mut spec.value).desired_width(128.));

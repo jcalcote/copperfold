@@ -701,7 +701,18 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.datasheet_dimensions" {
         properties.insert("spec".into(), json!({"type":"object"}));
         properties.insert("component_id".into(), json!({"type":"string"}));
-        properties.insert("evidence".into(),json!({"type":"object","required":["document","drawing","page","unit","table"],"properties":{"document":{"type":"string"},"revision":{"type":"string"},"drawing":{"type":"string"},"page":{"type":"integer","minimum":1},"unit":{"enum":["mm","mil","in","um","µm"]},"table":{"type":"string"}}}));
+        properties.insert("evidence".into(),json!({
+            "type":"object","required":["document","drawing","page","unit","table"],
+            "properties":{
+                "document":{"type":"string","minLength":1,"maxLength":256},
+                "revision":{"type":"string","maxLength":256},
+                "drawing":{"type":"string","minLength":1,"maxLength":256},
+                "page":{"type":"integer","minimum":1,"maximum":eda_engine::generic::evidence::MAX_PAGE},
+                "unit":{"enum":["mm","mil","in","um","µm"]},
+                "table":{"type":"string","minLength":1,"maxLength":eda_engine::generic::evidence::TABLE_BYTES,
+                    "description":"Up to 16384 UTF-8 bytes. Use decimal points, at most six fractional digits and 500 mm. Separate triples with spaces, pipes or tabs. Supply - for every missing cell. Document, revision and drawing with mapped row and unit must each fit 256 bytes without controls."}
+            }
+        }));
     }
     if tool == "eda.active_bom" {
         properties.insert(
@@ -972,7 +983,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.library_capture_revision","Return a portable generic revision from a spec or placed component_id. Supply both to derive an updated draft.",vec![]),
         ("eda.library_compare_revision","Compare a revision. Supply a place or edit target for a review token. Without target, inspect only, optionally against component_id.",vec!["entry"]),
         ("eda.library_use_revision","Apply after eda.library_compare_revision. Return its review and project_revision as expected_revision with the unchanged entry and target. Older clients must compare again with target.",vec!["expected_revision","entry","target","review"]),
-        ("eda.datasheet_dimensions","Read-only. Pass a generic spec with physical package for field names. Map relevant datasheet rows into evidence.table, one field = nominal, field = nominal ± tolerance or field = min nominal max per line, - for missing. Identify document, drawing, page, unit and optional revision. Returns unconfirmed draft, retained fields and fit review. Inspect against source before placing.",vec!["spec"]),
+        ("eda.datasheet_dimensions","Read-only. Pass a generic spec with physical package for field names. Map relevant datasheet rows into evidence.table, one field = nominal, field = nominal ± tolerance or field = min nominal max per line, - for missing. Identify document, drawing, page, unit and optional revision. Include component_id for placed fit. Returns unconfirmed draft, retained fields, fit review and project_revision for a separate guarded edit. Inspect against source before placing.",vec!["spec"]),
         ("eda.active_bom","Read current output variant, sourcing choices, compatibility blockers, recommended orders and CSV. Omit boards to use document quantity (one without a document). Explicit boards overrides this read only. Choices use zero-based indices. Prices in millionths.",vec![]),
         ("eda.set_active_bom","Replace the ActiveBOM document settings returned by eda.active_bom.",vec!["expected_revision","settings"]),("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
@@ -1402,13 +1413,24 @@ impl EdaMcp {
  },
  "eda.datasheet_dimensions"=>{
  use eda_engine::generic::{evidence,physical};
- let spec=serde_json::from_value(args.remove("spec").ok_or("Missing spec")?).map_err(|e|e.to_string())?;
- let Some(raw)=args.remove("evidence") else{return Ok(CallToolResult::structured(json!({"fields":evidence::keys(&spec).map_err(|e|e.to_string())?})))};
- let evidence=serde_json::from_value(raw).map_err(|e|e.to_string())?;
- let proposal=evidence::propose(&spec,&evidence).map_err(|e|format!("{e:#}"))?;
+ let spec:eda_engine::generic::Spec=strict::decode(&args["spec"])?;
  let id=args.contains_key("component_id").then(||arg_id(&args,"component_id")).transpose()?;
- let review=physical::review(&self.client.snapshot().map_err(|e|e.to_string())?,id,&proposal.spec).map_err(|e|e.to_string())?;
- return Ok(CallToolResult::structured(json!({"proposal":proposal,"review":review})))
+ let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+ let state:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
+ let Some(raw)=args.remove("evidence") else{
+    spec.validate().map_err(|e|e.to_string())?;
+    if let Some(id)=id {
+        let part=state.schematic.components.iter().find(|p|p.id==id).ok_or("Unknown component")?;
+        let old=eda_engine::generic::Spec::from_component(&state,part).ok_or("Choose a generic component")?;
+        if old.family!=spec.family{return Err("Different component family".into())}
+    }
+    return Ok(CallToolResult::structured(json!({"fields":evidence::keys(&spec).map_err(|e|e.to_string())?})))
+ };
+ let evidence=strict::decode(&raw)?;
+ let proposal=evidence::propose(&spec,&evidence).map_err(|e|format!("{e:#}"))?;
+ proposal.spec.check_geometry_for(&state,id).map_err(|e|e.to_string())?;
+ let review=physical::review(&state,id,&proposal.spec).map_err(|e|e.to_string())?;
+ return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"component_id":id,"proposal":proposal,"review":review})))
  },
  "eda.active_bom"=>{
  let response=self.client.request(Operation::BomSnapshot).map_err(|e|e.to_string())?;
@@ -1985,6 +2007,78 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn drawing_review_uses_current_snapshot_and_guarded_edit() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Drawing.edaproj");
+        let state = eda_engine::fixture::empty_project("Drawing");
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+        };
+        let mut spec = eda_engine::generic::family("electro").unwrap().draft();
+        spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+        let name = "eda.datasheet_dimensions";
+        let fields = invoke(&mcp, name, json!({"spec":spec}));
+        assert_eq!(fields["fields"][1], "height");
+        assert!(fields.get("proposal").is_none());
+        let evidence =
+            json!({"document":"RG","drawing":"C","page":4,"unit":"mm","table":"height = 12 ± 0.5"});
+        let args = json!({"spec":spec,"evidence":evidence});
+        for (path, bad) in [
+            ("/evidence/page", json!(100001)),
+            ("/evidence/unit", json!("mils")),
+            ("/spec/ratings", json!({"unknown":true})),
+            ("/evidence", json!(["RG", "B", 4, "C", "mm", "height = 12"])),
+        ] {
+            let mut invalid = args.clone();
+            *invalid.pointer_mut(path).unwrap() = bad;
+            assert!(
+                mcp.call(name, invalid.as_object().unwrap().clone())
+                    .is_err()
+            );
+        }
+        for mut invalid in [args.clone(), json!({"spec":spec})] {
+            invalid["component_id"] = json!(Id::new_v4());
+            assert!(
+                mcp.call(name, invalid.as_object().unwrap().clone())
+                    .is_err()
+            );
+        }
+        let out = invoke(&mcp, name, args.clone());
+        let rev = &out["project_revision"];
+        assert!(rev.is_object());
+        let target = json!({"action":"place","designator":"C1","sheet_id":state.schematic.sheets[0].id,"position":{"x":"25","y":"25","unit":"millimeter"}});
+        let placed = invoke(
+            &mcp,
+            "eda.schematic_put_generic",
+            json!({"expected_revision":rev,"target":target,"spec":spec}),
+        );
+        let id = &placed["result"]["changed_object_ids"][0];
+        let target = json!({"action":"edit","component_id":id});
+        let put = |preview: &Value| {
+            invoke(
+                &mcp,
+                "eda.schematic_put_generic",
+                json!({"expected_revision":preview["project_revision"],"target":target,"spec":preview["proposal"]["spec"]}),
+            )
+        };
+        assert_eq!(put(&out)["error_code"], "StaleRevision");
+        let fresh = invoke(
+            &mcp,
+            name,
+            json!({"spec":spec,"evidence":evidence,"component_id":id}),
+        );
+        assert_eq!(&fresh["component_id"], id);
+        assert_eq!(fresh["project_revision"], placed["project_revision"]);
+        assert!(fresh["review"]["unknown"].is_array());
+        let applied = put(&fresh);
+        assert!(applied["error_code"].is_null(), "{applied}");
+        Ok(())
     }
 
     #[test]
