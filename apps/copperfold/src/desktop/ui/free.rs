@@ -52,19 +52,7 @@ pub(super) fn shortcut(ui: &mut egui::Ui) -> bool {
     ctrl(ui, Key::O)
 }
 pub(super) fn quick(ui: &mut egui::Ui) -> bool {
-    let r = ui
-        .small_button("      Open")
-        .on_hover_text("Open file (Ctrl+O)");
-    let corner = r.rect.left_center() + egui::vec2(4., -4.);
-    let folder = Color32::from_rgb(226, 167, 59);
-    for (dx, dy, w, h) in [(0., -1., 6., 3.), (0., 1., 13., 8.)] {
-        ui.painter().rect_filled(
-            Rect::from_min_size(corner + egui::vec2(dx, dy), egui::vec2(w, h)),
-            1.,
-            folder,
-        );
-    }
-    r.clicked()
+    surface::quick(ui, "Open", "Open file (Ctrl+O)", true)
 }
 pub(super) fn menu(ui: &mut egui::Ui) -> bool {
     if ui
@@ -1145,11 +1133,11 @@ impl DesktopApp {
         if !self.free.windows.main_full() {
             egui::Panel::top("menu").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if quick(ui) {
-                        self.pick_files();
-                    }
                     self.free.quick_save(ui, true);
-                    self.group_save_button(ui);
+                    if surface::quick(ui, "Save All", "Save All Documents", true) {
+                        self.group.close = Some(group::Scope::Save)
+                    }
+                    self.quick_open(ui);
                 });
                 egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button("File", |ui| {

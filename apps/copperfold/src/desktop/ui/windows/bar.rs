@@ -1,4 +1,11 @@
 use super::*;
+pub(super) fn caption(i: &Item) -> String {
+    if i.label.contains(" *") {
+        format!("* {}", i.label.replacen(" *", "", 1))
+    } else {
+        i.label.clone()
+    }
+}
 use std::collections::BTreeMap;
 
 struct Button<'a> {
@@ -152,17 +159,23 @@ impl Bar<'_> {
             ui.allocate_exact_size(vec2((width - 21.).max(20.), 22.), Sense::click_and_drag());
         let icon = Rect::from_min_size(rect.min, vec2(24., rect.height()));
         let visuals = ui.style().interact_selectable(&face, selected);
-        ui.painter()
-            .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        let shade = if selected {
+            86
+        } else if face.hovered() {
+            73
+        } else {
+            53
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_max(rect.min, rect.max + vec2(20., 0.)),
+            0.,
+            Color32::from_gray(shade),
+        );
         face.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &i.label)
         });
         surface::document_icon(ui.painter(), icon.center(), i.kind, visuals.text_color());
-        let label = if i.label.contains(" *") {
-            format!("* {}", i.label.replacen(" *", "", 1))
-        } else {
-            i.label.clone()
-        };
+        let label = caption(i);
         let label = egui::WidgetText::from(label).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
@@ -202,7 +215,7 @@ impl Bar<'_> {
             }
         }
         let close = ui
-            .add_sized([20., 22.], egui::Button::new("×"))
+            .add_sized([20., 22.], egui::Button::new("×").frame(false))
             .on_hover_text("Close document");
         if close.clicked() || self.middle && face.middle_clicked() {
             self.action = Some(Close(v));
@@ -278,6 +291,7 @@ impl Bar<'_> {
             24.
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        ui.painter().rect_filled(rect, 0., Color32::from_gray(43));
         if zoom {
             let mut z = ui.new_child(
                 egui::UiBuilder::new()
@@ -287,6 +301,7 @@ impl Bar<'_> {
                     ))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
+            w.chrome.push((id, z.max_rect()));
             z.spacing_mut().item_spacing.x = 3.;
             for (label, value, tip) in [
                 ("Fit", None, "Fit Document"),

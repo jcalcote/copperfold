@@ -415,9 +415,7 @@ impl DesktopApp {
     }
     pub(super) fn power_bar(&mut self, ui: &mut egui::Ui) {
         for (name, style) in [("VCC", PowerStyle::Bar), ("GND", PowerStyle::Ground)] {
-            let button = ui
-                .button(name)
-                .on_hover_text("Place Power Port · right-click for presets");
+            let button = active_bar::power_icon(ui, name);
             if button.clicked() {
                 self.start_power(name, style);
             }

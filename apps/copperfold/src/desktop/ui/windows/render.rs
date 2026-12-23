@@ -63,7 +63,7 @@ fn x_monitor(at: Pos2, scale: f32) -> Option<Rect> {
         .copied()
 }
 impl Tree<ViewKey> {
-    fn minimum(&self) -> Vec2 {
+    pub(super) fn minimum(&self) -> Vec2 {
         match self {
             Tabs { .. } => vec2(210., 145.),
             Split {
@@ -78,7 +78,12 @@ impl Tree<ViewKey> {
             }
         }
     }
-    fn areas(&mut self, ui: &mut egui::Ui, rect: Rect, out: &mut Vec<(Id, Rect)>) {
+    pub(super) fn areas(
+        &mut self,
+        mut ui: Option<&mut egui::Ui>,
+        rect: Rect,
+        out: &mut Vec<(Id, Rect)>,
+    ) {
         match self {
             Tabs { region, .. } => out.push((*region, rect)),
             Split {
@@ -94,26 +99,28 @@ impl Tree<ViewKey> {
                 let mut divider = rect;
                 divider.min[axis] = cut;
                 divider.max[axis] = cut + 6.;
-                let r = ui
-                    .interact(divider, ui.next_auto_id(), Sense::drag())
-                    .on_hover_cursor(if *vertical {
-                        egui::CursorIcon::ResizeHorizontal
-                    } else {
-                        egui::CursorIcon::ResizeVertical
-                    });
-                ui.skip_ahead_auto_ids(1);
-                ui.painter()
-                    .rect_filled(divider, 0., ui.style().interact(&r).bg_fill);
-                if r.dragged()
-                    && let Some(p) = r.interact_pointer_pos()
-                {
-                    *fraction = (p[axis] - rect.min[axis]).clamp(lo, hi) / size;
+                if let Some(ui) = ui.as_deref_mut() {
+                    let r = ui
+                        .interact(divider, ui.next_auto_id(), Sense::drag())
+                        .on_hover_cursor(if *vertical {
+                            egui::CursorIcon::ResizeHorizontal
+                        } else {
+                            egui::CursorIcon::ResizeVertical
+                        });
+                    ui.skip_ahead_auto_ids(1);
+                    ui.painter()
+                        .rect_filled(divider, 0., ui.style().interact(&r).bg_fill);
+                    if r.dragged()
+                        && let Some(p) = r.interact_pointer_pos()
+                    {
+                        *fraction = (p[axis] - rect.min[axis]).clamp(lo, hi) / size;
+                    }
                 }
                 let mut a = rect;
                 let mut b = rect;
                 a.max[axis] = cut;
                 b.min[axis] = cut + 6.;
-                children[0].areas(ui, a, out);
+                children[0].areas(ui.as_deref_mut(), a, out);
                 children[1].areas(ui, b, out);
             }
         }
@@ -276,6 +283,15 @@ impl Windows {
             free::exact_key(ui, egui::Key::Escape, |_| true);
         }
         self.layout_host(ui, id, session, bar);
+        if self.drag.is_some() {
+            let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("active_bar"));
+            if let Some(rect) = ui.memory(|m| {
+                m.area_rect(layer.id)
+                    .filter(|_| m.areas().is_visible(&layer))
+            }) {
+                self.chrome.push((id, rect));
+            }
+        }
         self.track_drag(ui, id, bar);
     }
     fn layout_host(
@@ -324,7 +340,7 @@ impl Windows {
             }
             areas.push((h.current, ui.available_rect_before_wrap()));
         } else {
-            h.tree.areas(ui, rect, &mut areas)
+            h.tree.areas(Some(ui), rect, &mut areas)
         }
         let leaves: Vec<_> = h
             .tree
@@ -451,6 +467,7 @@ impl Session<'_> {
             surfaces: vec![],
         };
         w.targets.clear();
+        w.chrome.clear();
         w.draw_host(ui, MAIN, self, &mut bar);
         let blocked = !ui.is_enabled()
             || self.files().review.is_some()
@@ -564,11 +581,13 @@ impl Session<'_> {
         if blocked || bar.action.is_some() {
             w.drag = None;
         }
-        if let Some((v, target, point)) = w.finish_drag(&bar.surfaces)
+        if let Some((v, target, point, split)) = w.finish_drag(&bar.surfaces)
             && let Some(i) = items.iter().find(|i| i.key == v)
             && self.select(v)
         {
-            if matches!(target, Some((MAIN, MAIN, _))) {
+            if let Some(split) = split {
+                w.apply_split(v, split, i.kind);
+            } else if matches!(target, Some((MAIN, MAIN, _))) {
                 w.prune(|k| k != v);
                 w.hosts.push(Host::new(MAIN, v));
                 w.focus = Some(MAIN);

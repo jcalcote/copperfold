@@ -1840,10 +1840,21 @@ impl DesktopApp {
         }
     }
 
+    fn quick_open(&mut self, ui: &mut egui::Ui) {
+        if free::quick(ui) {
+            self.pick_files()
+        }
+        if surface::quick(ui, "Open Project", "Open Project…", true) {
+            self.picker = Some(project_picker::Picker::recent(Some(
+                &self.client.record.manifest_path,
+            )));
+        }
+    }
+
     fn history_controls(&mut self, ui: &mut egui::Ui, quick: bool) {
         for (index, verb) in ["Undo", "Redo"].into_iter().enumerate() {
             if self.tab == Tab::Stackup {
-                self.stack_ui.history_button(ui, index == 1);
+                self.stack_ui.history_button(ui, index == 1, quick);
                 continue;
             }
             let action = self.history_actions[index].as_ref();
@@ -1851,22 +1862,25 @@ impl DesktopApp {
                 || verb.to_string(),
                 |a| format!("{verb} {} ({})", a.label, a.origin.name()),
             );
-            if ui
-                .add_enabled(
+            let key = if index == 0 { "Ctrl+Z" } else { "Ctrl+Y" };
+            let transaction =
+                action.map_or_else(String::new, |a| format!("\n{}", a.transaction_id));
+            let clicked = if quick {
+                surface::quick(
+                    ui,
+                    verb,
+                    &format!("{label} ({key}){transaction}"),
                     action.is_some(),
-                    if quick {
-                        egui::Button::new(label).small()
-                    } else {
-                        egui::Button::new(label).shortcut_text(if index == 0 {
-                            "Ctrl+Z"
-                        } else {
-                            "Ctrl+Y"
-                        })
-                    },
                 )
-                .on_hover_text(action.map_or_else(String::new, |a| a.transaction_id.to_string()))
+            } else {
+                ui.add_enabled(
+                    action.is_some(),
+                    egui::Button::new((surface::gutter(verb), label)).shortcut_text(key),
+                )
+                .on_hover_text(transaction)
                 .clicked()
-            {
+            };
+            if clicked {
                 if !quick {
                     ui.close();
                 }
@@ -2016,7 +2030,7 @@ impl DesktopApp {
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
-                        egui::Button::new((surface::gutter(""),if self.tab==Tab::Stackup{"Save to PCB    Ctrl+S"}else{"Save    Ctrl+S"})),
+                        egui::Button::new((surface::gutter("Save"),if self.tab==Tab::Stackup{"Save to PCB    Ctrl+S"}else{"Save    Ctrl+S"})),
                     )
                     .clicked()
                 {
@@ -2039,7 +2053,7 @@ impl DesktopApp {
                     self.group.close=Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
-                if ui.button((surface::gutter(""),"Save All")).clicked() {
+                if ui.button((surface::gutter("Save All"),"Save All")).clicked() {
                     self.request(Operation::SaveAll);
                     ui.close();
                 }
@@ -8230,21 +8244,24 @@ impl eframe::App for DesktopApp {
                     ui.disable();
                 }
                 ui.horizontal(|ui| {
-                    if free::quick(ui) {
-                        self.pick_files();
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.documents.tabs.is_empty(),
-                            egui::Button::new("Save").small(),
-                        )
-                        .clicked()
-                    {
+                    ui.spacing_mut().item_spacing.x = 1.;
+                    ui.spacing_mut().button_padding.x = 3.;
+                    if surface::quick(
+                        ui,
+                        "Save",
+                        if self.tab == Tab::Stackup {
+                            "Save to PCB (Ctrl+S)"
+                        } else {
+                            "Save active document (Ctrl+S)"
+                        },
+                        !self.documents.tabs.is_empty(),
+                    ) {
                         self.save_tab(self.tab);
                     }
-                    if ui.small_button("Save All").clicked() {
+                    if surface::quick(ui, "Save All", "Save All Documents", true) {
                         self.request(Operation::SaveAll);
                     }
+                    self.quick_open(ui);
                     self.history_controls(ui, true);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if preferences::preferences_button(ui).clicked() {

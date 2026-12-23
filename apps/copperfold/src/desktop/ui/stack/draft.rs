@@ -268,14 +268,20 @@ impl Editor {
             self.clear_selection();
         }
     }
-    pub(in crate::desktop::ui) fn history_button(&mut self, ui: &mut egui::Ui, redo: bool) {
-        if ui
-            .add_enabled(
-                !(if redo { &self.redo } else { &self.undo }).is_empty(),
-                egui::Button::new(if redo { "Redo Stackup" } else { "Undo Stackup" }),
-            )
-            .clicked()
-        {
+    pub(in crate::desktop::ui) fn history_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        redo: bool,
+        quick: bool,
+    ) {
+        let enabled = !(if redo { &self.redo } else { &self.undo }).is_empty();
+        let title = if redo { "Redo Stackup" } else { "Undo Stackup" };
+        let clicked = if quick {
+            crate::desktop::surface::quick(ui, if redo { "Redo" } else { "Undo" }, title, enabled)
+        } else {
+            ui.add_enabled(enabled, egui::Button::new(title)).clicked()
+        };
+        if clicked {
             self.history(redo)
         }
     }
@@ -389,8 +395,8 @@ impl Editor {
     }
     pub(in crate::desktop::ui) fn controls(&mut self, ui: &mut egui::Ui, menu: bool) {
         if menu {
-            self.history_button(ui, false);
-            self.history_button(ui, true);
+            self.history_button(ui, false, false);
+            self.history_button(ui, true, false);
         }
         if self.draft.rows.is_empty() {
             return;

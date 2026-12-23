@@ -203,6 +203,7 @@ pub(super) struct Windows {
     normal: HashMap<Id, (Pos2, Rect)>,
     drag: Option<drag::Drag>,
     targets: Vec<Target>,
+    chrome: Vec<(Id, Rect)>,
     focus: Option<Id>,
     arrange: HashMap<Id, Rect>,
     relocate: HashMap<Id, (Rect, u8)>,

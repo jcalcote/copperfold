@@ -1102,17 +1102,15 @@ impl Files {
         }
     }
     pub(super) fn quick_save(&mut self, ui: &mut egui::Ui, mixed: bool) {
-        if ui
-            .add_enabled(
-                self.active.is_some_and(|id| self.design(id)),
-                egui::Button::new("Save").small(),
-            )
-            .on_hover_text("Save active document (Ctrl+S)")
-            .clicked()
-        {
+        if surface::quick(
+            ui,
+            "Save",
+            "Save active document (Ctrl+S)",
+            self.active.is_some_and(|id| self.design(id)),
+        ) {
             self.active_action(Save)
         }
-        if !mixed && ui.small_button("Save All").clicked() {
+        if !mixed && surface::quick(ui, "Save All", "Save All Documents", true) {
             self.save_all()
         }
     }

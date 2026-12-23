@@ -3,6 +3,13 @@ use super::*;
 // Original editor glyphs on a 20-unit canvas.
 #[derive(Clone, Copy)]
 enum Icon {
+    Save,
+    Selection,
+    Sheets,
+    Move,
+    Filter,
+    Power,
+    Ground,
     Fill,
     Region,
     Pointer,
@@ -32,7 +39,13 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     let p = ui.painter();
     let origin = rect.center() - Vec2::splat(10.);
     let at = |x: f32, y: f32| origin + Vec2::new(x, y);
-    let stroke = Stroke::new(1.65, visuals.fg_stroke.color);
+    let color = match kind {
+        Icon::Part => Color32::from_rgb(248, 212, 120),
+        Icon::Filter | Icon::Wire | Icon::Label | Icon::Sheets => Color32::from_rgb(147, 205, 241),
+        Icon::Power | Icon::Ground | Icon::Cancel => Color32::from_rgb(240, 144, 147),
+        _ => visuals.fg_stroke.color,
+    };
+    let stroke = Stroke::new(1.55, color);
     let line = |pts: &[(f32, f32)]| {
         p.add(egui::Shape::line(
             pts.iter().map(|&(x, y)| at(x, y)).collect(),
@@ -41,6 +54,55 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     };
     let pad = |x, y| p.circle_stroke(at(x, y), 2.35, stroke);
     match kind {
+        Icon::Save => surface::document_icon(p, rect.center(), "Save", color),
+        Icon::Selection => {
+            for i in [2., 8., 14.] {
+                for edge in [2., 18.] {
+                    line(&[(i, edge), (i + 4., edge)]);
+                    line(&[(edge, i), (edge, i + 4.)]);
+                }
+            }
+        }
+        Icon::Sheets => {
+            p.rect_filled(
+                Rect::from_two_pos(at(4., 3.), at(16., 17.)),
+                1.,
+                Color32::from_rgb(64, 144, 125),
+            );
+            line(&[(1., 8.), (7., 8.)]);
+            line(&[(13., 12.), (19., 12.)]);
+        }
+        Icon::Filter => {
+            line(&[
+                (2., 4.),
+                (18., 4.),
+                (11., 11.),
+                (11., 17.),
+                (9., 16.),
+                (9., 11.),
+                (2., 4.),
+            ]);
+        }
+        Icon::Move => {
+            for d in [-1., 1.] {
+                let a = 10. + 8. * d;
+                let b = 10. + 5. * d;
+                line(&[(10., 10.), (10., a)]);
+                line(&[(10., 10.), (a, 10.)]);
+                line(&[(7., b), (10., a), (13., b)]);
+                line(&[(b, 7.), (a, 10.), (b, 13.)]);
+            }
+        }
+        Icon::Power => {
+            line(&[(3., 5.), (17., 5.)]);
+            line(&[(10., 5.), (10., 18.)]);
+        }
+        Icon::Ground => {
+            line(&[(10., 2.), (10., 11.)]);
+            for n in [0., 1., 2.] {
+                line(&[(3. + n * 2., 11. + n * 3.), (17. - n * 2., 11. + n * 3.)]);
+            }
+        }
         Icon::Fill => {
             p.rect_filled(
                 Rect::from_two_pos(at(2., 4.), at(18., 16.)),
@@ -150,6 +212,20 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     r.on_hover_text(title)
 }
 
+pub(super) fn power_icon(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    icon(
+        ui,
+        if name == "GND" {
+            Icon::Ground
+        } else {
+            Icon::Power
+        },
+        &format!("Place Power Port · {name} · right-click for presets"),
+        false,
+        false,
+    )
+}
+
 impl DesktopApp {
     pub(super) fn bar_tool(&mut self, tool: Tool) {
         let prior = (tool == Tool::Probe).then(|| self.selection.ids.clone());
@@ -168,10 +244,14 @@ impl DesktopApp {
     pub(super) fn tool_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.;
-            if ui
-                .small_button("Save")
-                .on_hover_text("Save active document (Ctrl+S)")
-                .clicked()
+            if icon(
+                ui,
+                Icon::Save,
+                "Save active document (Ctrl+S)",
+                false,
+                false,
+            )
+            .clicked()
             {
                 self.save_tab(self.tab);
             }
@@ -200,13 +280,21 @@ impl DesktopApp {
             }
             let sheet = self.tab.is_schematic();
             if sheet {
-                ui.menu_button("Select", |ui| {
+                egui::Popup::menu(&icon(
+                    ui,
+                    Icon::Selection,
+                    "Select and Deselect",
+                    false,
+                    true,
+                ))
+                .show(|ui| {
                     self.selection_choices(ui, true);
                     ui.menu_button("Deselect", |ui| self.selection_choices(ui, false));
                 });
                 self.power_bar(ui);
-                ui.menu_button("Sheets", |ui| self.terminal_menu(ui));
-                ui.menu_button("Move", |ui| {
+                egui::Popup::menu(&icon(ui, Icon::Sheets, "Sheets", false, true))
+                    .show(|ui| self.terminal_menu(ui));
+                egui::Popup::menu(&icon(ui, Icon::Move, "Move and Drag", false, true)).show(|ui| {
                     for (name, keep) in [("Move", false), ("Drag", true)] {
                         if ui.button(name).clicked() {
                             self.arm_pickup(name, keep);
@@ -247,6 +335,10 @@ impl DesktopApp {
                             .press_start_time()
                             .is_some_and(|t| i.time - t >= 1.)
                 });
+            if r.is_pointer_button_down_on() && !held {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(25));
+            }
             if held || r.secondary_clicked() {
                 egui::Popup::open_id(ui.ctx(), id);
             }
@@ -326,9 +418,8 @@ impl DesktopApp {
             {
                 self.bar_tool(Tool::Probe);
             }
-            ui.menu_button("Filter", |ui| self.type_controls(ui))
-                .response
-                .on_hover_text("Selection Filter");
+            egui::Popup::menu(&icon(ui, Icon::Filter, "Selection Filter", false, true))
+                .show(|ui| self.type_controls(ui));
             if self.tool == Tool::Route
                 && !self.placement_paused
                 && icon(ui, Icon::Layer, "Change routing layer", false, false).clicked()

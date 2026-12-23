@@ -66,3 +66,37 @@ Independent review of e79c1b64 passed normal sizes, validation and recovery. At 
 d1b4445f corrected Tab scrolling but still lost initial typing in welcome and justified the short first line. Final c8b12851 (diff SHA256 faf35e79) passed independent X11 retest on both welcome paths and editor at 420 × 320 plus standard 1180 × 750 welcome. Clean wrap, immediate typing, Tab, Escape and expected directories, see v4r/final. Architect repeated native Wayland welcome button, typing test replaced the placeholder, Tab showed Folder and Escape cancelled (w/v4typed). X11 missing recent path error recovered when the temporary directory returned (x/v4missing and v4recover). No fresh OS picker, drop or remote coverage.
 
 Locked workspace build, fmt, Clippy with warnings denied, 1447 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.
+
+## V5 · independent discovery before disclosure
+
+### V5 independent discovery · 2026-12-22
+
+All sources inspected this date. [Tutorial](https://www.youtube.com/watch?v=mbP7m_QsJWI) identifiers below are local capture times. Playback timestamps unknown.
+
+1. **16:05:29, SchLib.** Dark desktop, compact sans text. Top title centered, Search and window controls right. Menus below with workspace controls right. Projects left, blue header and selected file. Tabs start above white gridded canvas beside Projects. Extensions, numbered SchDoc, PCB, PcbLib and active SchLib have colored type icons, small gaps and no persistent close crosses visible. Crosshairs, lower Models/preview area, status and Panels below.
+2. **16:05:49, schematic.** Medium-gray active tab with trailing asterisk against charcoal neighbors. Manufacturer Part Search docked right with blue header. Rounded dark Active Bar centered just inside remaining canvas top, wider than library version, tightly spaced colored symbols. [Editor tools](https://www.altium.com/documentation/altium-designer/design-environment-elements) show hover descriptions, click to execute, tiny white lower-right triangles for alternatives via one-second hold or right-click. Last choice becomes default.
+3. **Quick Access.** Upper left above menus, gold application mark, single and stacked disk, two folder variants, curved undo/redo arrows. White Save All Documents tooltip at 16:05:29. Undo brighter at 16:05:49. **16:31:20** cropped File > New > Project cascade with blue hover rows, one muted disk visible, both arrows muted. Editor tools document exit, Save, Save All, Open Project and history-dependent arrows. Exact configuration varies.
+4. [Activation](https://www.altium.com/documentation/altium-designer/opening-projects-documents) via Projects, tab, Window list (nine), Ctrl+Tab or reverse with Shift in opening order, [history](https://www.altium.com/documentation/altium-designer/shortcut-keys) Alt+Left/Right. [Preferences](https://www.altium.com/documentation/altium-designer/preferences/system) include last-active switching, grouping, multiline and remembering windows by kind. Projects follows focus.
+5. **Arrangement** per Activation. Right-click tab for Split Vertical/Horizontal or Tile All (Shift+F4). Window offers horizontal/vertical tiling. Drag between regions. Each displays one active document, one globally focused receives subsequent opens. Merge All reunites regions. Drag outside or Open In New Window detaches. Window can arrange separate windows horizontally/vertically.
+6. [Santos §§6–7](https://plopcon.org/proceedings/plop/2006/Connection_to_the_Earth/a25-santos.pdf) independently describes tab handles, four side splits or center stack, pointer/area feedback, release revalidation before removal, collapse empty source. Infer invalid drop preserves layout. Altium preview geometry, Escape, within-strip reorder, floating return and last-window closure remain unverified.
+7. **Derived recovery check.** Move dirty sheet beside PCB, refocus, place wire, undo/redo, merge, [save via tab](https://www.altium.com/documentation/altium-designer/saving-projects-documents), reopen and verify intended sheet changed alone. Challenge canceled drag and dirty close separately.
+
+### V5 comparison
+
+Inventory 1–3 mapped to V5a, 4–5 to DW1–5,7 and DC-253 G1–3, 6 to V5b/c, 7 to V5d. Reviewer compared 5bc39cf4 after discovery. Major D1 projected size after removal, D2 grouped alternatives and minor D3 explicit chrome comparison, D4 real subsequent edit added in 6af8fdee and independently approved. Directional document guides and fallback are proposals.
+
+### V5 live desktop
+
+Linux KWin Wayland and X11, private 1920 × 1080 displays 1×, f36cd52a. Disposable Power IO hierarchical, target/retro/visual/{x,w}/v5. Open IO after toggling visible grid. Drag inactive dirty main tab, Escape preserved IO focus. Held, left, projected and undo show guide anchored to right sibling with preview occupying the projected left half and actual result aligned. Right, top and bottom drops, center reunite, insertion cue and Escape, outside drop and return over exposed editor and over blank main passed. Named dual layout restored top and bottom panes after Window → Merge All. Fresh launch opened saved sheet.
+
+After split Quick Access Undo cleared dirty mark, Redo restored it. Save, toggle grid in moved pane, undo/redo and save. Reopened with visible grid off. sha256sum against v5/before showed only power_io.edasch changed among sheets. Quick Open Project chooser cancelled. Hover Save All Documents. Compared active gray/blue accent against dark tabs, asterisk, disk, folders, dim and enabled arrows with public captures. Active Bar secondary and one-second hold showed Wire/Junction/Net Label, last choice highlighted after selecting Junction. PCB secondary offered Route/Un-Route, selected Un-Route and cancelled, repeated click then Escape. Added approach retained local persistent close and native title.
+
+Review finding from architect: x/v5/returning.png has contradictory simultaneous Stack and New window cues at cross-window handoff. Native Wayland held the grab and displayed only the edge cue. Both correctly rejoined on release.
+
+Independent Xvfb v5r at 1× confirmed visible states including narrow toolbar overflow, guide eligibility, secondary cancel, Active Bar rejection and a wire edit after transfer with Undo, Redo, Save and explicit reopen. Focused tests cover nested and stale targets. Automatic startup restore with preference enabled, physical display crossings, mixed owners and disabled close not freshly observed. Earlier DW and DC-253 checks remain applicable to unchanged routes.
+
+Final 2b29571f KWin replay (return2, join2, panels) showed just Stack on X11, source-edge cue alone on native Wayland, one successful return each. Pinning Components centered the bar between docks on both.
+
+Independent X11 retest of 2b29571f passed moving back and forth across windows, outside and over arrow and body with one cue. Ten drag tests passed.
+
+Locked workspace build, fmt, Clippy with warnings denied, 1451 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.

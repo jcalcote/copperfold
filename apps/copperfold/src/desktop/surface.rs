@@ -74,6 +74,18 @@ fn desktop_style_preserves_theme_and_scale() {
     assert_eq!(ctx.zoom_factor(), 1.5);
 }
 
+pub(super) fn quick(ui: &mut egui::Ui, kind: &'static str, hint: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(gutter(kind))
+            .frame(false)
+            .min_size(vec2(23., 21.)),
+    )
+    .on_hover_text(hint)
+    .on_disabled_hover_text(hint)
+    .clicked()
+}
+
 pub(super) fn gutter(kind: &'static str) -> egui::Atom<'static> {
     egui::Atom::paint(vec2(17., 16.), move |ui, args| {
         if !kind.is_empty() {
@@ -221,6 +233,24 @@ pub(super) fn document_icon(p: &egui::Painter, center: Pos2, kind: &str, color: 
                 block(-2., 0., 10., 6., bronze);
                 block(-1., 1., 8., 4., gold);
             }
+        }
+        "Undo" | "Redo" => {
+            let d = if kind == "Undo" { 1. } else { -1. };
+            let tint = Color32::from_rgb(173, 207, 246);
+            p.line(
+                vec![
+                    at(-5. * d, -2.),
+                    at(0., -2.),
+                    at(4. * d, 0.),
+                    at(6. * d, 4.),
+                ],
+                (1.7, tint),
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![at(-7. * d, -2.), at(-2. * d, -6.), at(-2. * d, 2.)],
+                tint,
+                egui::Stroke::NONE,
+            ));
         }
         "Save" | "Save All" => {
             if kind == "Save All" {
@@ -530,6 +560,12 @@ fn file_menu_gutter_keeps_disabled_text_aligned_and_new_icons_distinct() {
     let mut icons = Vec::new();
     for kind in [
         "Library",
+        "Undo",
+        "Redo",
+        "Save",
+        "Save All",
+        "Open",
+        "Open Project",
         "Component",
         "PCB",
         "CAM",

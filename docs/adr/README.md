@@ -150,3 +150,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0145](0145-reviewed-assignment.md) | Check the exact reviewed optimizer action and support reversal of a pending exchange. |
 | [0146](0146-stock-terminals.md) | Separate new generic placements from saved earlier terminal artwork. |
 | [0147](0147-document-drop.md) | Resolve document drops using receiving-window input and local targets. |
+| [0148](0148-document-guides.md) | Preview pane collapse and insertion before committing a document drop. |

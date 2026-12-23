@@ -258,12 +258,20 @@ impl DesktopApp {
             egui::Area::new(egui::Id::unique("active_bar"))
                 .order(egui::Order::Middle)
                 .movable(false)
+                .constrain_to(canvas)
                 .pivot(egui::Align2::CENTER_TOP)
                 .fixed_pos(canvas.center_top() + Vec2::new(0., 4.))
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style())
-                        .inner_margin(3)
-                        .show(ui, |ui| self.toolbar(ui));
+                        .inner_margin(2)
+                        .fill(Color32::from_gray(66))
+                        .show(ui, |ui| {
+                            ui.set_max_width((canvas.width() - 8.).max(1.));
+                            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                            egui::ScrollArea::horizontal()
+                                .min_scrolled_width(0.)
+                                .show(ui, |ui| self.toolbar(ui));
+                        });
                 });
         }
         self.editor(ui);

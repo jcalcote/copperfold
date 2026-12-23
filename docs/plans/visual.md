@@ -15,7 +15,7 @@
 6456cd2 · [contract](../specs/visual-v4.md) 8250d33e · reviewed c8b12851 · local template and destination selection, creation and first document.
 
 ## V5 · Editor
-Pending V4 · tabs and floating editing commands, preserve DC-253.
+15f9216 · [contract](../specs/visual-v5.md) 6af8fdee · reviewed 2b29571f · tabs and floating editing commands, preserve DC-253.
 
 ## V6 · Properties
 Pending V5 · document and selection properties and page setup. Also rebuild Preferences navigation as a searchable, collapsible category tree with a selected settings page, per author reference 162052. Distinguish global user settings from document Properties.
