@@ -7,7 +7,7 @@ fn rules() -> impl Iterator<Item = &'static str> {
     reporting::DRC_RULES
         .iter()
         .copied()
-        .filter(|r| !r.starts_with("DRC_TESTPOINT_"))
+        .filter(|r| reporting::drc_control(r) == *r && !r.starts_with("DRC_TESTPOINT_"))
         .chain([
             Stage::Fabrication.style_key(),
             Stage::Fabrication.usage_key(),
@@ -16,10 +16,9 @@ fn rules() -> impl Iterator<Item = &'static str> {
         ])
 }
 fn key(f: &Finding) -> &str {
-    if f.rule_id == "DRC_INCOMPLETE_CONNECTION" {
-        return "DRC_UNROUTED";
-    }
-    f.probe_rule.as_deref().unwrap_or(&f.rule_id)
+    f.probe_rule
+        .as_deref()
+        .unwrap_or_else(|| reporting::drc_control(&f.rule_id))
 }
 fn category(id: &str) -> &'static str {
     match id {
@@ -1954,6 +1953,11 @@ mod tests {
     }
     #[test]
     fn original_batch_catalog_keeps_all_checks() {
+        assert_eq!(rules().filter(|r| *r == "DRC_UNROUTED").count(), 1);
+        assert!(!rules().any(|r| r == "DRC_INCOMPLETE_CONNECTION"));
+        assert!(!online_supported(reporting::drc_control(
+            "DRC_INCOMPLETE_CONNECTION"
+        )));
         for (id, class) in [
             ("DRC_UNROUTED", "Electrical"),
             ("DRC_UNCONNECTED_PIN", "Electrical"),

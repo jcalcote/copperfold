@@ -2129,9 +2129,14 @@ fn incomplete_connections_use_generated_copper_and_resolved_connect_style() {
 
 #[test]
 fn incomplete_connections_test_centers_on_common_foil_without_splitting_the_net() {
+    use eda_engine::{checks, reporting::unavailable};
     use eda_model::primitive::{Kind, Primitive};
     let mut s = board();
+    let limits = checks::constraints(&s);
+    assert!(unavailable(&s, &limits, "DRC_UNROUTED").is_none());
+    assert!(unavailable(&s, &limits, "DRC_INCOMPLETE_CONNECTION").is_some());
     s.pcb.board.routing.planning.check_incomplete = true;
+    assert!(unavailable(&s, &limits, "DRC_INCOMPLETE_CONNECTION").is_none());
     s.pcb.board.pours.polygons.clear();
     s.pcb.vias.truncate(2);
     let net = s.pcb.nets[0].id;

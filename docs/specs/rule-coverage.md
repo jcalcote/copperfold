@@ -13,7 +13,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB03 | Changed pour | Partial | Pours recomputed from state. No stale flag |
 | PCB04 | Electrical shorts | Partial | DRC_CLEARANCE also catches contact at zero configured gap. No permitted short scopes |
 | PCB05 | Unassigned pad | Partial | DRC_UNCONNECTED_PIN on component pads without a net or connecting track (including continuous pad extensions), opt-in |
-| PCB06 | Disconnected copper | Partial | DRC_UNROUTED groups tracks, lands, continuous filled pad extensions, fixed copper and assigned pours. Detached custom pad fragments need review |
+| PCB06 | Disconnected copper | Partial | DRC_UNROUTED groups tracks, lands, continuous filled pad extensions, fixed copper and assigned pours. [M03](011-m03.md), 2026-12-23, adds the optional batch diagnostic DRC_INCOMPLETE_CONNECTION under the same Un-Routed Net control. It reports poor contacts without splitting nets. Detached custom pad fragments need review |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
 | PCB08 | Daisy chain branch distance | Partial | DRC_DAISY_STUB measures a free end or terminal load to the first junction. A dangling extension past a load is excluded. No arc or via barrel length |
 | PCB09 | Total signal distance | Partial | DRC_HIGH_SPEED · Endpoint length including traversed barrels and supplied pin lengths |
@@ -213,6 +213,7 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `DRC_NET_ANTENNAE` | `polygons::net_antennae_follow_actual_pour_contacts_on_the_other_layer` |
 | `DRC_NET_ANTENNAE` | `routing_styles::net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via` |
 | `DRC_NET_ANTENNAE` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
+| `DRC_INCOMPLETE_CONNECTION` | `polygons::incomplete_connections_test_centers_on_common_foil_without_splitting_the_net` |
 | `DRC_UNROUTED` | `rule_coverage::pad_extension_needs_continuous_copper_to_the_land` |
 | `DRC_UNROUTED` | `reference_board::routed_power_io_reports_exact_faults_and_clears_after_repair` |
 | `DRC_UNROUTED` | `routed_board_revision::adding_a_surface_test_point_keeps_every_original_route_and_placement` |

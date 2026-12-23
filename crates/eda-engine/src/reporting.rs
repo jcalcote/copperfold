@@ -135,6 +135,8 @@ pub fn set(
     Ok(())
 }
 
+/// Raw diagnostic identifiers for audit and reporting. Several diagnostics
+/// may share a Rules to Check control.
 pub const DRC_RULES: &[&str] = &[
     "DRC_UNCONNECTED_PIN",
     "DRC_PROCESS_OPENING",
@@ -160,6 +162,7 @@ pub const DRC_RULES: &[&str] = &[
     "DRC_BOARD_EDGE",
     "DRC_OUTSIDE_BOARD",
     "DRC_UNROUTED",
+    "DRC_INCOMPLETE_CONNECTION",
     "DRC_NET_ANTENNAE",
     "DRC_ANNULAR_RING",
     "DRC_MIN_HOLE_SIZE",
@@ -172,6 +175,15 @@ pub const DRC_RULES: &[&str] = &[
     "DRC_TESTPOINT_ACCESS",
     "DRC_TESTPOINT_USAGE",
 ];
+
+/// Preserve raw finding identities in reports and waivers. The optional
+/// contact test follows the same batch selection as disconnected copper.
+pub fn drc_control(id: &str) -> &str {
+    match id {
+        "DRC_INCOMPLETE_CONNECTION" => "DRC_UNROUTED",
+        _ => id,
+    }
+}
 
 /// Optional numeric checks need an applied PCB constraint, even when selected in the dialog.
 pub fn has_limit(s: &eda_model::RuleSettings, rule: &str) -> bool {
@@ -398,6 +410,9 @@ pub fn unavailable(
     id: &str,
 ) -> Option<&'static str> {
     let b = &s.pcb.board;
+    if id == "DRC_INCOMPLETE_CONNECTION" && !b.routing.planning.check_incomplete {
+        return Some("Check for incomplete connections is off");
+    }
     if id == "DRC_TRACK_WIDTH_MAX"
         && s.pcb.applied_constraints.iter().any(|c| {
             (c.scope_kind == "net" && c.rule_id == id)
