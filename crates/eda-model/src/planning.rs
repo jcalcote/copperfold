@@ -111,6 +111,12 @@ pub struct Plan {
     pub costs: Costs,
 }
 impl Plan {
+    pub fn permits_layer(&self, net: Id, layer: Layer) -> bool {
+        self.nets
+            .get(&net)
+            .is_none_or(|intent| intent.allowed.is_empty() || intent.allowed.contains(&layer))
+    }
+
     pub fn empty(&self) -> bool {
         self == &Self::default()
     }

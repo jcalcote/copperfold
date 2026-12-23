@@ -409,6 +409,134 @@ fn board_move_tests_full_span() {
 use crate::geometry::{self, P, Shape};
 use eda_model::{ProjectState, pcb::Board};
 
+/// A zero unsigned separation can be either a valid tangent or copper crossing
+/// the profile. Only a contained object has a meaningful clearance.
+pub(crate) enum Edge {
+    Inside(f64, Shape),
+    Outside,
+    Crossing,
+}
+
+impl Edge {
+    pub(crate) fn clears(&self, minimum: i64) -> bool {
+        self.clears_with(minimum, geometry::Gap::Native)
+    }
+    pub(crate) fn clears_with(&self, minimum: i64, precision: geometry::Gap) -> bool {
+        matches!(self, Self::Inside(gap, _) if !precision.below(*gap,minimum))
+    }
+}
+
+pub(crate) fn edge(s: &ProjectState, outline: &[P], shape: Shape) -> Edge {
+    let center = match shape {
+        Shape::Circle(p, _) => p,
+        Shape::Capsule(a, b, _) | Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => P {
+            x: (a.x + b.x) / 2.,
+            y: (a.y + b.y) / 2.,
+        },
+    };
+    let mut closest = Edge::Outside;
+    let mut best = f64::INFINITY;
+    let mut inspect = |ring: &[P], cut: bool| {
+        let outside = geometry::inside_polygon(center, ring) == cut;
+        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let boundary = Shape::Capsule(a, b, 0.);
+            let d = geometry::separation(shape, boundary);
+            if d == 0. && geometry::penetrates(shape, a, b) {
+                return Some(Edge::Crossing);
+            }
+            if d < best {
+                best = d;
+                closest = Edge::Inside(d, boundary);
+            }
+        }
+        outside.then_some(Edge::Outside)
+    };
+    if let Some(result) = inspect(outline, false) {
+        return result;
+    }
+    for cut in s.pcb.board.primitives.iter().filter(|o| o.cut()) {
+        let ring = cut.path().into_iter().map(P::from).collect::<Vec<_>>();
+        if let Some(result) = inspect(&ring, true) {
+            return result;
+        }
+    }
+    closest
+}
+
+/// Unlike a stroked track, a filled contour has zero-width edges. A shared
+/// boundary is legal at zero clearance. Only positive area beyond it crosses.
+pub(crate) fn area_edge(s: &ProjectState, outline: &[P], poly: &[P]) -> (Edge, Point) {
+    use i_overlay::{
+        core::{fill_rule::FillRule, overlay_rule::OverlayRule},
+        float::single::SingleFloatOverlay,
+    };
+    let cuts: Vec<Vec<P>> = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|o| o.cut())
+        .map(|o| o.path().into_iter().map(P::from).collect())
+        .collect();
+    let rings = std::iter::once(outline).chain(cuts.iter().map(Vec::as_slice));
+    let edges = |p: &[P]| {
+        p.iter()
+            .zip(p.iter().cycle().skip(1))
+            .map(|(&a, &b)| Shape::Capsule(a, b, 0.))
+            .collect::<Vec<_>>()
+    };
+    let contours = edges(poly);
+    let mut best = f64::INFINITY;
+    let mut closest = (Edge::Outside, contours[0].center());
+    for ring in rings.clone() {
+        for boundary in edges(ring) {
+            for &segment in &contours {
+                let d = geometry::separation(segment, boundary);
+                if d < best {
+                    best = d;
+                    closest = (
+                        Edge::Inside(d, boundary),
+                        geometry::gap_position(segment, boundary),
+                    );
+                }
+            }
+        }
+    }
+    if best > 0. {
+        if !geometry::inside_polygon(poly[0], outline)
+            || cuts
+                .iter()
+                .any(|cut| geometry::inside_polygon(poly[0], cut))
+        {
+            return (Edge::Outside, contours[0].center());
+        }
+        if let Some(p) = rings
+            .filter_map(|ring| ring.first())
+            .find(|&&p| geometry::inside_polygon(p, poly))
+        {
+            return (Edge::Crossing, Shape::Circle(*p, 0.).center());
+        }
+        return closest;
+    }
+    let xy = |ring: &[P]| ring.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
+    let area = xy(poly);
+    let board = rings.map(xy).collect::<Vec<_>>();
+    if !area
+        .overlay(&board, OverlayRule::Difference, FillRule::EvenOdd)
+        .is_empty()
+    {
+        closest.0 = if area
+            .overlay(&board, OverlayRule::Intersect, FillRule::EvenOdd)
+            .is_empty()
+        {
+            Edge::Outside
+        } else {
+            Edge::Crossing
+        };
+    }
+    closest
+}
+
 pub(crate) fn cut_gap(s: &ProjectState, shape: Shape) -> f64 {
     s.pcb
         .board

@@ -29,15 +29,20 @@ fn category(id: &str) -> &'static str {
         | "DRC_DIFFERENTIAL_PAIR"
         | "DRC_VIA_LAMINATION" => "Routing",
         "DRC_BOARD_KEEPOUT" | "DRC_FOOTPRINT_KEEPOUT" | "DRC_PLACEMENT" => "Placement",
-        "DRC_HIGH_SPEED" | "DRC_ACUTE_ANGLE" | "DRC_DAISY_STUB" | "DRC_SMD_TO_PLANE" => {
-            "High Speed"
-        }
+        "DRC_HIGH_SPEED" | "DRC_DAISY_STUB" => "High Speed",
+        "DRC_SMD_TO_PLANE" => "SMT",
         _ if id.starts_with("TESTPOINT_") => "Testpoint",
         _ => "Manufacturing",
     }
 }
-fn name(r: &str) -> String {
+pub(super) fn name(r: &str) -> String {
     match r {
+        "DRC_ACUTE_ANGLE" => "Acute Angle · tracks only".into(),
+        "DRC_SMD_TO_PLANE" => "SMD To Plane".into(),
+        "DRC_UNCONNECTED_PIN" => "Un-Connected Pin".into(),
+        "DRC_UNROUTED" => "Un-Routed Net".into(),
+        "DRC_PLACEMENT" => "Placement · permitted layers and rooms".into(),
+        "DRC_BOARD_EDGE" => "Board Outline Clearance".into(),
         "DRC_NET_ANTENNAE" => "Net Antennae".into(),
         "TESTPOINT_FAB_STYLE" => "Fabrication Testpoint Style".into(),
         "TESTPOINT_FAB_USAGE" => "Fabrication Testpoint Usage".into(),
@@ -82,7 +87,7 @@ fn applies(s: &ProjectState, limits: &eda_model::RuleSettings, id: &str) -> Opti
     }
     unavailable(s, limits, id)
 }
-const CLASSES: [&str; 7] = [
+const CLASSES: [&str; 8] = [
     "All",
     "Electrical",
     "Routing",
@@ -90,6 +95,7 @@ const CLASSES: [&str; 7] = [
     "Testpoint",
     "Placement",
     "High Speed",
+    "SMT",
 ];
 impl Settings {
     fn grid(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
@@ -661,6 +667,54 @@ impl DesktopApp {
                 return;
             }
         }
+        match id {
+            "DRC_UNCONNECTED_PIN" | "DRC_ACUTE_ANGLE" | "DRC_SMD_TO_PLANE" => {
+                return self.edit_report_owner(6, 0);
+            }
+            "DRC_ROUTING_PLAN" => return self.edit_report_owner(5, 0),
+            "DRC_PLACEMENT" => {
+                let hit = finding.and_then(|f| f.object_ids.first().map(|&id| (id, 0)));
+                return self.open_layout(layout_tools::Mode::Rooms, hit);
+            }
+            "DRC_BOARD_EDGE" | "DRC_OUTSIDE_BOARD" => {
+                let Some(state) = &self.state else {
+                    return;
+                };
+                if self.flow.dirty(0) || self.flow.dirty(1) || self.show_constraints {
+                    self.status =
+                        "Finish or discard pending rule edits before opening the reported rule."
+                            .into();
+                    return;
+                }
+                let value = state
+                    .manifest
+                    .constraints
+                    .iter()
+                    .find(|c| c.rule_id == "DRC_BOARD_EDGE" && c.scope_kind == "project")
+                    .and_then(|c| {
+                        eda_model::units::parse_length(
+                            &c.value,
+                            if c.unit == "mm" {
+                                Unit::Millimeter
+                            } else {
+                                Unit::Mil
+                            },
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_else(|| eda_engine::checks::constraints(state).board_edge_clearance);
+                self.constraint_value = selection::width_mm(value);
+                self.constraint_net = None;
+                self.constraint_rule = "DRC_BOARD_EDGE".into();
+                self.physical_ui.tab = 4;
+                return self.open_electrical_rules();
+            }
+            "DRC_UNROUTED" => {
+                self.drc_dialog = true;
+                return;
+            }
+            _ => {}
+        }
         if id.starts_with("TESTPOINT_")
             && let Some(s) = &self.state
         {
@@ -684,7 +738,6 @@ impl DesktopApp {
                     | "DRC_SILK_CLEARANCE"
                     | "DRC_SILK_TEXT_WIDTH"
                     | "DRC_NET_ANTENNAE"
-                    | "DRC_BOARD_EDGE"
                     | "DRC_DRILL_COPPER"
             ) {
                 self.open_electrical_rules();
@@ -1227,6 +1280,48 @@ impl DesktopApp {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_edge_link_reloads_project_value_without_discarding_an_open_edit() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.edaproj");
+        let state = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/compat/0.1.0/power_io.edaproj"),
+        )?;
+        let hit = eda_engine::checks::drc(&state)
+            .into_iter()
+            .find(|f| f.rule_id == "DRC_BOARD_EDGE")
+            .unwrap();
+        eda_format::project_io::save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+        app.locate_finding(Check::Drc, &hit, None);
+        app.edit_check(&hit.rule_id, Some(&hit));
+        assert!(app.show_constraints);
+        assert_eq!(app.physical_ui.tab, 4);
+        assert_eq!(app.constraint_rule, "DRC_BOARD_EDGE");
+        assert_eq!(app.constraint_value, "0.25");
+        app.constraint_value = "9".into();
+        app.edit_check(&hit.rule_id, Some(&hit));
+        assert_eq!(app.constraint_value, "9");
+        app.show_constraints = false;
+        app.edit_check(&hit.rule_id, Some(&hit));
+        assert_eq!(app.constraint_value, "0.25");
+        app.show_constraints = false;
+        let s = app.state.as_mut().unwrap();
+        s.manifest.constraints.push(eda_model::Constraint {
+            id: Id::new_v4(),
+            rule_id: "DRC_BOARD_EDGE".into(),
+            scope_kind: "project".into(),
+            scope_id: s.manifest.id,
+            value: "10".into(),
+            unit: "mil".into(),
+        });
+        app.edit_check(&hit.rule_id, Some(&hit));
+        assert_eq!(app.constraint_value, "0.254");
+        Ok(())
+    }
+    #[test]
     fn probe_details_target_the_applied_override() -> anyhow::Result<()> {
         use eda_engine::{probe_rules, testpoints as tp};
         let mut s = eda_format::project_io::load_project(
@@ -1339,6 +1434,18 @@ mod tests {
     }
     #[test]
     fn original_batch_catalog_keeps_all_checks() {
+        for (id, class) in [
+            ("DRC_UNROUTED", "Electrical"),
+            ("DRC_UNCONNECTED_PIN", "Electrical"),
+            ("DRC_BOARD_EDGE", "Manufacturing"),
+            ("DRC_ACUTE_ANGLE", "Manufacturing"),
+            ("DRC_SMD_TO_PLANE", "SMT"),
+            ("DRC_PLACEMENT", "Placement"),
+        ] {
+            assert!(rules().any(|r| r == id));
+            assert!(CLASSES.contains(&class));
+            assert_eq!(category(id), class);
+        }
         for id in [
             "CLEARANCE",
             "TRACK_WIDTH",

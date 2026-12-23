@@ -732,3 +732,74 @@ fn retrace_finds_widest_clear_size_and_rejects_impossible_minimum() {
     assert!(e.execute(e.revision(), cmd).is_err());
     assert_eq!(e.snapshot().pcb, s.pcb);
 }
+
+#[test]
+fn width_search_fits_exact_gaps_even_when_manual_rounding_allows_one_more_unit() {
+    use eda_model::pcb::{CopperKind, FixedCopper};
+    for fixed in [false, true] {
+        let (mut s, mut t) = corridor(1);
+        let clearance = checks::constraints(&s).copper_clearance;
+        let ceiling = if fixed {
+            let v = s.pcb.vias.pop().unwrap();
+            s.pcb.board.fixed_copper.push(FixedCopper {
+                id: v.id,
+                kind: CopperKind::Fill,
+                layer: t.layer,
+                net_id: Some(v.net_id),
+                locked: false,
+                vertices: FixedCopper::rectangle(
+                    Point::new(7_900_000, 5_220_000),
+                    Point::new(8_100_000, 5_460_000),
+                ),
+            });
+            440_000 - 2 * clearance
+        } else {
+            // An odd obstacle diameter also permits an odd exact width.
+            s.pcb.vias[0].diameter += 1;
+            439_999 - 2 * clearance
+        };
+        s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+            name: "Resize".into(),
+            net: Some(t.net_id),
+            width: Some([Some(250), Some(950), Some(1100)]),
+            ..Default::default()
+        });
+        for extra in [1, 2] {
+            t.width = ceiling + extra;
+            let warning = checks::route_preview_warning(
+                &s,
+                t.net_id,
+                t.layer,
+                t.width,
+                t.vertices[0],
+                &t.vertices[1..],
+            );
+            assert_eq!(warning.is_some(), extra == 2);
+            let mut manual = s.clone();
+            manual.pcb.tracks.push(t.clone());
+            assert_eq!(
+                eda_engine::route_nodes::validate(&s, &manual, &[t.id]).is_err(),
+                extra == 2
+            );
+            assert_eq!(
+                checks::drc(&manual)
+                    .iter()
+                    .any(|f| f.rule_id == "DRC_CLEARANCE"),
+                extra == 2
+            );
+        }
+        t.width = 110_000;
+        s.pcb.tracks.push(t.clone());
+        let mut e = Engine::new(s);
+        e.execute(
+            e.revision(),
+            Command::ReviseRouting {
+                ids: vec![t.id],
+                vias: false,
+                effort: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(e.snapshot().pcb.tracks[0].width, ceiling);
+    }
+}

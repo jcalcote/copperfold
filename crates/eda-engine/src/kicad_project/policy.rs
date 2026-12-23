@@ -373,6 +373,7 @@ pub(super) fn read(
         .collect();
     if let [rule] = angle_rules.as_slice()
         && rule.items().len() == 3
+        && rule.atom(1).is_ok_and(|name| !name.trim().is_empty())
         && let Ok(c) = rule.one("constraint")
         && c.items().len() == 3
         && let Ok(min) = c.one("min")
@@ -383,6 +384,8 @@ pub(super) fn read(
     {
         p.planning.min_angle_deg = Some(angle);
         rule_notes.insert(format!("Track angle {angle}° transferred for straight track junctions. Review arcs and off-center contacts."));
+    } else if !angle_rules.is_empty() {
+        rule_notes.insert("Review track_angle rules. Only one unconditional integer minimum from 1 to 180 degrees can transfer.".into());
     }
     let mut classes: Vec<_> = settings["classes"]
         .as_array()

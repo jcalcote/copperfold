@@ -2719,3 +2719,15 @@ CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public source
 | X02a | Seven Passive × Passive warnings reopened. Stale, unsorted and inherit checks via MCP, 77 matrix keys. | Project Options via menu, context and Projects gear. Hover, cycle, selected and bulk commands, cancel, OK, undo/redo. |
 | X02b | Three-capacitor GND wire deletion, seven results, Undo and reopen clean. Repeated receiver pin details stable and scoped. | Root Validate, menu, Panels → Messages, warning hover, double-click, Ctrl+Shift+F3/F4 on filtered and stale results. Optional dimming unverified. |
 | X02c | Removed out-of-bounds label on child, reopened clean. Repeated duplicate names, scalar tap, source graph and shared package controls. | Located from parent by double-click and Next. Deleted on child, checked stale guard and revalidated. Malformed graph cases engine only. |
+
+### 2026-12-22 · X03 · Board integrity
+
+[Public sources and scenario](retro-x03-integrity.md) · [Independent review and replay](../verification/retro-x03-integrity.md) · RUL-004–005. X11 and native Wayland on private fixtures. DC-209, 222 and 284–289 cover separate capabilities.
+
+| ID | Design result | Interaction and limits |
+| --- | --- | --- |
+| X03a | One unassigned component pin added to 42 baseline findings. Same-layer extension contact and detached controls in engine. | Filter unco, double-click, Edit Rule, toggle, apply and rerun. No strict poor-contact analysis. |
+| X03b | C2 bottom-only added a finding. Top-only restored nine. Compatibility capture had 35 outside pads and seven open nets. | Design → Rooms → Define Rooms, yellow issue before commit, edit from finding. C2.2 edge jump and context. Independent containment at zero. |
+| X03c | Routed preview board exposed 45° junctions at 90°. Permitted layer guard rejected top before drawing. | Design → Constraint Manager, Save to PCB, Ctrl+W → top pad then bottom tab and through pad, Escape twice, Tools → Design Rule Check. No general copper contour check. |
+| X03d | Assigned plane path length, actual contact and bent routes tested in engine. No assignment yielded no distance violation. | Enabled 2500 µm, closed without applying a change and confirmed on reopen. Plane routing gestures unverified. |
+| X03e | Undo and redo invalidated prior list. 43 findings after reopen. MCP stale edit and 181° rejected. KiCad single 65° retained. | Apply PCB Rules on legacy fixture. Refresh cancelled on managed board. Dedicated tabs and value fields replace graphical editors. |

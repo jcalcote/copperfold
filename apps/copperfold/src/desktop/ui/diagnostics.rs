@@ -290,10 +290,10 @@ impl DesktopApp {
             return;
         }
         let check = self.diagnostics.active;
-        if check == Check::Drc {
-            self.diagnostics.board.notice(ui);
-        }
         let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
+            if check == Check::Drc {
+                self.diagnostics.board.notice(ui);
+            }
             ui.label(format!("Run {} to check this project.", check.name()));
             return;
         };
@@ -301,34 +301,23 @@ impl DesktopApp {
             self.erc_messages(ui);
             return;
         }
-        if report.omitted > 0 {
-            ui.label(format!(
-                "{} rules disabled, unconfigured or inapplicable",
-                report.omitted
-            ));
-        }
         let fresh = Some(report.revision) == self.revision;
-        if fresh {
-            ui.label(format!(
-                "{} {} at revision {}",
-                report.findings.len(),
-                if report.findings.len() == 1 {
-                    "violation"
-                } else {
-                    "violations"
-                },
-                report.revision.sequence
-            ));
-        } else {
-            ui.colored_label(
-                Color32::YELLOW,
-                format!(
-                    "Project changed since revision {}. Run {} again to locate current violations.",
+        ui.horizontal_wrapped(|ui| {
+            if fresh {
+                ui.label(format!(
+                    "{} violations · r{} · {} omitted",
+                    report.findings.len(),
                     report.revision.sequence,
-                    check.name()
-                ),
-            );
-        }
+                    report.omitted
+                ));
+            } else {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Project changed · rerun DRC to locate violations",
+                );
+            }
+            self.diagnostics.board.notice(ui);
+        });
         let mut edit = None;
         let mut jump = None;
         let stored = self
@@ -340,154 +329,160 @@ impl DesktopApp {
         if check == Check::Drc {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Filter");
-                ui.text_edit_singleline(&mut self.diagnostics.filter);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.diagnostics.filter).desired_width(150.),
+                );
                 ui.checkbox(&mut self.diagnostics.hide_waived, "Hide waived");
-                ui.small(format!(
-                    "{} saved waivers · raw totals include waived items",
-                    stored.len()
-                ));
+                ui.small(format!("{} saved waivers", stored.len()))
+                    .on_hover_text("Totals include waived items");
             });
         }
-        let query = self.diagnostics.filter.to_lowercase();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if check == Check::Drc && !stored.is_empty() {
-                ui.collapsing("Saved waivers", |ui| {
-                    for (key, reason) in &stored {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!(
-                                "{} · {reason}",
-                                key.chars().take(10).collect::<String>()
-                            ));
-                            if ui.small_button("Revoke").clicked() {
-                                revoke = Some(key.clone());
-                            }
-                        });
-                    }
-                });
-            }
-            for (index, finding) in report.findings.iter().enumerate() {
-                let key = if check == Check::Drc {
-                    finding_key(finding)
-                } else {
-                    String::new()
-                };
-                let reason = stored.get(&key);
-                if check == Check::Drc
-                    && ((reason.is_some() && self.diagnostics.hide_waived)
+        let query = self.diagnostics.filter.trim().to_lowercase();
+        let visible = (ui.clip_rect().bottom() - ui.cursor().top())
+            .min(ui.available_height())
+            .max(22.);
+        egui::ScrollArea::vertical()
+            .min_scrolled_height(22.)
+            .max_height(visible)
+            .show(ui, |ui| {
+                if !stored.is_empty() {
+                    ui.collapsing("Saved waivers", |ui| {
+                        for (key, reason) in &stored {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!(
+                                    "{} · {reason}",
+                                    key.chars().take(10).collect::<String>()
+                                ));
+                                if ui.small_button("Revoke").clicked() {
+                                    revoke = Some(key.clone());
+                                }
+                            });
+                        }
+                    });
+                }
+                let mut shown = false;
+                for (index, finding) in report.findings.iter().enumerate() {
+                    let key = finding_key(finding);
+                    let reason = stored.get(&key);
+                    if (reason.is_some() && self.diagnostics.hide_waived)
                         || (!query.is_empty()
                             && !format!(
-                                "{} {} {} {}",
+                                "{} {} {} {} {}",
+                                drc::name(&finding.rule_id),
                                 finding.rule_id,
                                 finding.probe_rule.as_deref().unwrap_or_default(),
                                 finding.explanation,
                                 reason.map_or("", String::as_str)
                             )
                             .to_lowercase()
-                            .contains(&query)))
-                {
-                    continue;
-                }
-                let badge = if reason.is_some() { "[Waived] " } else { "" };
-                let severity = match finding.severity {
-                    Severity::Fatal => "Fatal Error",
-                    Severity::Error => "Error",
-                    Severity::Warning => "Warning",
-                };
-                let row = ui.selectable_label(
-                    report.selected == Some(index),
-                    format!(
-                        "{badge}{severity}   {}   {}",
-                        finding.rule_id, finding.explanation
-                    ),
-                );
-                if fresh && check == Check::Drc {
-                    row.context_menu(|ui| {
-                        if reason.is_some() {
-                            if ui.button("Revoke Waiver").clicked() {
-                                revoke = Some(key.clone());
+                            .contains(&query))
+                    {
+                        continue;
+                    }
+                    shown = true;
+                    let badge = if reason.is_some() { "[Waived] " } else { "" };
+                    let severity = match finding.severity {
+                        Severity::Fatal => "Fatal Error",
+                        Severity::Error => "Error",
+                        Severity::Warning => "Warning",
+                    };
+                    let row = ui.selectable_label(
+                        report.selected == Some(index),
+                        format!(
+                            "{badge}{severity}   {}   {}",
+                            finding.rule_id, finding.explanation
+                        ),
+                    );
+                    if fresh {
+                        row.context_menu(|ui| {
+                            if ui.button("Edit Rule…").clicked() {
+                                edit = Some(finding.clone());
                                 ui.close();
                             }
-                        } else if ui.button("Waive Selected Violations…").clicked() {
-                            self.diagnostics.waiver =
-                                Some((key.clone(), String::new(), report.revision));
-                            ui.close();
-                        }
-                    });
-                }
-                if row.clicked() || row.double_clicked() {
-                    report.selected = Some(index);
-                }
-                if fresh && row.double_clicked() {
-                    jump = Some((finding.clone(), None));
-                }
-                if report.selected != Some(index) {
-                    continue;
-                }
-                ui.indent(index, |ui| {
-                    if fresh && check == Check::Drc {
-                        if let Some(reason) = reason {
-                            ui.label(format!("Waived · {reason}"));
-                            if ui.button("Revoke Waiver").clicked() {
-                                revoke = Some(key.clone());
-                            }
-                        } else if ui.button("Waive Violation…").clicked() {
-                            self.diagnostics.waiver =
-                                Some((key.clone(), String::new(), report.revision));
-                        }
-                    }
-                    if let Some(measured) = finding.measured {
-                        let mut info = format!("Measured {} mm", selection::width_mm(measured));
-                        if let Some(required) = finding.required {
-                            info.push_str(&format!(
-                                "   Required {} mm",
-                                selection::width_mm(required)
-                            ));
-                        }
-                        ui.label(info);
-                    }
-                    ui.add_enabled_ui(fresh, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some((_, tail)) = finding.explanation.split_once(" · Rule #")
-                                && let Some(row) = tail
-                                    .split_whitespace()
-                                    .next()
-                                    .and_then(|s| s.parse::<usize>().ok())
-                                && ui.button("Edit Rule").clicked()
-                            {
-                                edit = Some((0, row.saturating_sub(1)))
-                            } else if finding.explanation.contains(" · Profile · ")
-                                && ui.button("Edit Profile").clicked()
-                            {
-                                edit = Some((2, 0))
-                            }
-                            if ui.button("Locate violation").clicked() {
-                                jump = Some((finding.clone(), None));
-                            }
-                            let Some(state) = &self.state else {
-                                return;
-                            };
-                            let mut seen = HashSet::new();
-                            for &id in &finding.object_ids {
-                                if seen.insert(id)
-                                    && object_position(state, check.tab(), id).is_some()
-                                    && ui
-                                        .link(object_name(state, id))
-                                        .on_hover_text(id.to_string())
-                                        .clicked()
-                                {
-                                    jump = Some((finding.clone(), Some(id)));
+                            if reason.is_some() {
+                                if ui.button("Revoke Waiver").clicked() {
+                                    revoke = Some(key.clone());
+                                    ui.close();
                                 }
+                            } else if ui.button("Waive Selected Violations…").clicked() {
+                                self.diagnostics.waiver =
+                                    Some((key.clone(), String::new(), report.revision));
+                                ui.close();
                             }
-                        })
+                        });
+                    }
+                    if row.clicked() || row.double_clicked() {
+                        report.selected = Some(index);
+                    }
+                    if fresh && row.double_clicked() {
+                        jump = Some((finding.clone(), None));
+                    }
+                    if report.selected != Some(index) {
+                        continue;
+                    }
+                    ui.indent(index, |ui| {
+                        if fresh {
+                            if let Some(reason) = reason {
+                                ui.label(format!("Waived · {reason}"));
+                                if ui.button("Revoke Waiver").clicked() {
+                                    revoke = Some(key.clone());
+                                }
+                            } else if ui.button("Waive Violation…").clicked() {
+                                self.diagnostics.waiver =
+                                    Some((key.clone(), String::new(), report.revision));
+                            }
+                        }
+                        if let Some(measured) = finding.measured {
+                            let mut info = format!("Measured {} mm", selection::width_mm(measured));
+                            if let Some(required) = finding.required {
+                                info.push_str(&format!(
+                                    "   Required {} mm",
+                                    selection::width_mm(required)
+                                ));
+                            }
+                            ui.label(info);
+                        }
+                        ui.add_enabled_ui(fresh, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let label = if finding.explanation.contains(" · Profile · ") {
+                                    "Edit Profile"
+                                } else {
+                                    "Edit Rule"
+                                };
+                                if ui.button(label).clicked() {
+                                    edit = Some(finding.clone());
+                                }
+                                if ui.button("Locate violation").clicked() {
+                                    jump = Some((finding.clone(), None));
+                                }
+                                let Some(state) = &self.state else {
+                                    return;
+                                };
+                                let mut seen = HashSet::new();
+                                for &id in &finding.object_ids {
+                                    if seen.insert(id)
+                                        && object_position(state, check.tab(), id).is_some()
+                                        && ui
+                                            .link(object_name(state, id))
+                                            .on_hover_text(id.to_string())
+                                            .clicked()
+                                    {
+                                        jump = Some((finding.clone(), Some(id)));
+                                    }
+                                }
+                            })
+                        });
                     });
-                });
-            }
-        });
+                }
+                if !shown && !report.findings.is_empty() {
+                    ui.weak("No matching violations");
+                }
+            });
         if let Some(key) = revoke {
             self.apply_waiver(key, String::new(), false);
         }
-        if let Some((tab, row)) = edit {
-            self.edit_report_owner(tab, row);
+        if let Some(f) = edit {
+            self.edit_check(f.probe_rule.as_deref().unwrap_or(&f.rule_id), Some(&f));
         }
         if let Some((finding, target)) = jump {
             self.locate_finding(check, &finding, target);

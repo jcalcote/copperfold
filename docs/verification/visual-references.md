@@ -39,3 +39,5 @@ REF-15 · 2026-12-22 · [W08 inventory](retro-w08-replace.md#independent-discove
 REF-16 · 2026-12-22 · [X01 inventory](retro-x01-width.md#independent-discovery). Physical width selection, layer table, verification and recovery.
 
 REF-17 · 2026-12-22 · [X02 inventory](retro-x02-sources.md#independent-discovery). Connection Matrix, Error Reporting and source repair.
+
+REF-18 · 2026-12-22 · [X03 inventory](retro-x03-integrity.md#independent-discovery). Electrical, permitted sides, acute angle and SMD to plane screens.

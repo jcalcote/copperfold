@@ -171,6 +171,16 @@ impl DesktopApp {
     }
 
     pub(super) fn start_route_at(&mut self, target: RouteTarget) {
+        if self.state.as_ref().is_some_and(|s| {
+            !s.pcb
+                .board
+                .routing
+                .planning
+                .permits_layer(target.net, target.layer)
+        }) {
+            self.status = "Routing layer forbidden for this net · choose a permitted layer".into();
+            return;
+        }
         self.layer = target.layer;
         self.net = Some(target.net);
         self.selection.replace(None);
@@ -272,6 +282,16 @@ impl DesktopApp {
             self.status = "Connection start is on a hidden layer".into();
             return;
         };
+        if !state
+            .pcb
+            .board
+            .routing
+            .planning
+            .permits_layer(net, anchor.layer)
+        {
+            self.status = "Routing layer forbidden for this net · choose a permitted layer".into();
+            return;
+        }
         self.layer = anchor.layer;
         self.path[0] = anchor.position;
         self.route_line = Some(line);
@@ -786,6 +806,29 @@ mod tests {
         assert_eq!(app.width, selection::width_mm(track.width));
         assert!(app.picked_width);
         assert!(app.finish_connection_stage());
+        app.state
+            .as_mut()
+            .unwrap()
+            .pcb
+            .board
+            .routing
+            .planning
+            .nets
+            .entry(net)
+            .or_default()
+            .allowed = vec![Layer::BottomCopper];
+        app.start_route_at(target);
+        assert!(app.path.is_empty());
+        assert!(app.status.contains("forbidden"));
+        app.state
+            .as_mut()
+            .unwrap()
+            .pcb
+            .board
+            .routing
+            .planning
+            .nets
+            .remove(&net);
         app.start_route_at(target);
         assert_eq!(app.width, "0.75");
         assert!(!app.picked_width);

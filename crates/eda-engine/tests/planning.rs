@@ -285,6 +285,20 @@ fn track_angles_use_the_same_junctions_in_interactive_and_batch() {
         s.pcb.tracks.push(branch);
         assert_eq!(preview == Some("Below minimum track angle"), count > 0);
     }
+    s.pcb.board.routing.planning.min_angle_deg = Some(60);
+    s.pcb.tracks[1].vertices.reverse();
+    for (y, count) in [(262086, 1), (262087, 0), (262088, 0)] {
+        s.pcb.tracks[1].vertices[0] = Point::new(corner.x + 151316, corner.y + y);
+        let violations = tagged(&s, key);
+        assert_eq!(violations.len(), count);
+        if count == 1 {
+            assert!(violations[0].explanation.contains("59.999"));
+        }
+    }
+    s.pcb.tracks[1].vertices = vec![corner, p(21000, 16000)];
+    s.pcb.tracks[1].net_id = s.pcb.nets[1].id;
+    assert!(tagged(&s, key).is_empty());
+    s.pcb.tracks[1].net_id = net;
     s.pcb.tracks[1].layer = Layer::BottomCopper;
     assert!(tagged(&s, key).is_empty());
     s.pcb.tracks[1].layer = Layer::TopCopper;
@@ -382,6 +396,44 @@ fn plane_reach_counts_bends_and_requires_actual_contact() {
     assert!(tagged(&s, "DRC_SMD_TO_PLANE").is_empty());
     s.pcb.board.routing.planning.max_plane_um = Some(5079);
     assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
+    let mut via = s.pcb.vias[0].clone();
+    via.id = Id::new_v4();
+    via.position = Point::new(bend.x, bend.y - u(1800));
+    s.pcb.vias.push(via);
+    assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
+    s.pcb.vias[1].position = bend;
+    assert!(bad(&s).is_none());
+    s.pcb.board.routing.planning.max_plane_um = Some(2539);
+    assert_eq!(bad(&s).unwrap().measured, Some(u(2540)));
+    s.pcb.vias.truncate(1);
+    s.pcb.vias[0].layer_mask = 1;
+    assert!(bad(&s).unwrap().measured.is_none());
+    s.pcb.vias.clear();
+    s.pcb.board.primitives.push(primitive::Primitive {
+        kind: primitive::Kind::Pad,
+        face: primitive::Face::Multi,
+        id: Id::new_v4(),
+        net_id: Some(net),
+        width: u(800),
+        height: u(800),
+        drill: u(300),
+        points: vec![end],
+        ..Default::default()
+    });
+    assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
+    // No shared vertex. Turn from the horizontal run onto the intersecting trace.
+    s.pcb.tracks[0].vertices = vec![pos, Point::new(bend.x + u(1000), pos.y)];
+    s.pcb.tracks.push(test_track(
+        net,
+        vec![Point::new(bend.x, pos.y - u(2540)), end],
+    ));
+    assert_eq!(bad(&s).unwrap().measured, Some(u(5080)));
+    s.pcb.tracks[1].vertices[0].x += 1;
+    assert_eq!(bad(&s).unwrap().measured, Some(u(5080) + 1));
+    s.pcb.tracks[1].layer = Layer::BottomCopper;
+    assert!(bad(&s).unwrap().measured.is_none());
+    s.pcb.board.stack[1].plane = None;
+    assert!(bad(&s).is_none());
 }
 
 #[test]
@@ -576,4 +628,55 @@ fn reject_duplicate_allowlist_and_check_bends_across_records() {
     );
     s.pcb.tracks[1].vertices[0] = point(1400, 0);
     assert_eq!(count(&s, None), 0);
+}
+
+#[test]
+fn split_and_unsplit_crossings_share_a_single_violation_and_waiver() {
+    let mut s = fixture::build(4, false);
+    let net = s.pcb.nets[0].id;
+    let p = Point::new;
+    let mut t = test_track(net, vec![p(3_000_000, 3_000_000), p(5_000_000, 5_000_000)]);
+    let trunk = test_track(net, vec![p(2_000_000, 4_000_000), p(6_000_000, 4_000_000)]);
+    s.pcb.tracks.push(trunk.clone());
+    s.pcb.board.routing.planning.min_angle_deg = Some(60);
+    let mut keys = vec![];
+    for split in [false, true] {
+        if split {
+            t.vertices.insert(1, p(4_000_000, 4_000_000));
+        }
+        assert_eq!(
+            checks::route_preview_warning(
+                &s,
+                net,
+                t.layer,
+                t.width,
+                t.vertices[0],
+                &t.vertices[1..]
+            ),
+            Some("Below minimum track angle")
+        );
+        s.pcb.tracks.push(t.clone());
+        let f = tagged(&s, "DRC_ACUTE_ANGLE");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].position, Some(p(4_000_000, 4_000_000)));
+        for id in [trunk.id, t.id] {
+            assert_eq!(
+                checks::planning::inspect(&s, Some(&[id].into_iter().collect())),
+                f
+            );
+        }
+        keys.push(eda_engine::reporting::finding_key(&f[0]));
+        s.pcb.tracks.pop();
+    }
+    assert_eq!(keys[0], keys[1]);
+    t.vertices.remove(1);
+    t.vertices[1].x += 1;
+    t.vertices.reverse();
+    s.pcb.tracks.push(t.clone());
+    assert_eq!(tagged(&s, "DRC_ACUTE_ANGLE").len(), 1);
+    s.pcb.tracks[1].layer = Layer::BottomCopper;
+    assert!(tagged(&s, "DRC_ACUTE_ANGLE").is_empty());
+    s.pcb.tracks[1].layer = Layer::TopCopper;
+    s.pcb.tracks[1].net_id = s.pcb.nets[1].id;
+    assert!(tagged(&s, "DRC_ACUTE_ANGLE").is_empty());
 }

@@ -159,13 +159,22 @@ pub(crate) fn gap(ring: &[P], shape: Shape) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 pub(crate) fn obstructs(s: &ProjectState, c: Copper, rules: &eda_model::RuleSettings) -> bool {
+    obstructs_with(s, c, rules, geometry::Gap::Native)
+}
+pub(crate) fn obstructs_with(
+    s: &ProjectState,
+    c: Copper,
+    rules: &eda_model::RuleSettings,
+    precision: geometry::Gap,
+) -> bool {
     s.pcb.board.fixed_copper.iter().any(|item| {
         if item.bit() & c.layers == 0 || (item.net_id.is_some() && item.net_id == c.net_id) {
             return false;
         }
         let ring = outline(item);
-        gap(&ring, c.shape)
-            < crate::checks::physical::object_gap(
+        precision.violates(
+            gap(&ring, c.shape),
+            crate::checks::physical::object_gap(
                 &s.pcb,
                 c.net_id,
                 item.net_id,
@@ -178,11 +187,10 @@ pub(crate) fn obstructs(s: &ProjectState, c: Copper, rules: &eda_model::RuleSett
                     ]
                 },
             )
-            .0
-            .max(1) as f64
-            || c.drill.is_some_and(|(p, r)| {
-                gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
-            })
+            .0,
+        ) || c.drill.is_some_and(|(p, r)| {
+            gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
+        })
     })
 }
 pub(crate) fn attached(s: &ProjectState, shapes: &[Copper]) -> HashSet<(Id, Id)> {

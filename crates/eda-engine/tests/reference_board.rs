@@ -1373,6 +1373,20 @@ fn drc_rejects_track_crossing_outline_with_midpoint_inside() {
             .iter()
             .any(|f| f.rule_id == "DRC_OUTSIDE_BOARD")
     );
+    let state = engine.snapshot();
+    let outside = checks::drc(state)
+        .into_iter()
+        .filter(|f| f.rule_id == "DRC_BOARD_EDGE" && f.explanation.contains("outside"))
+        .collect::<Vec<_>>();
+    assert_eq!(outside.len(), 35);
+    for issue in outside {
+        assert_eq!(issue.measured, None);
+        let pad = eda_engine::geometry::lands(state)
+            .into_iter()
+            .find(|p| issue.object_ids == [p.object_id])
+            .unwrap();
+        assert_eq!(issue.position, Some(pad.shape.center()));
+    }
     let net_id = engine
         .snapshot()
         .pcb

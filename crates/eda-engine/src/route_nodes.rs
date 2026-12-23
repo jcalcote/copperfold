@@ -1,5 +1,5 @@
 //! Edit contacts on existing tracks without splitting their persistent identities.
-use crate::geometry::{Copper, P, Shape, board_distance, copper, separation};
+use crate::geometry::{Copper, Gap, P, Shape, copper, separation};
 use crate::{EngineError, checks};
 use eda_model::{Id, Layer, Point, ProjectState, Track};
 use std::collections::HashSet;
@@ -146,6 +146,14 @@ pub(crate) fn contacts(shapes: &[Copper], changed: &HashSet<Id>) -> HashSet<(Id,
 }
 
 pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Result<()> {
+    validate_with(original, trial, ids, Gap::Native)
+}
+pub(crate) fn validate_with(
+    original: &ProjectState,
+    trial: &ProjectState,
+    ids: &[Id],
+    precision: Gap,
+) -> Result<()> {
     crate::copper_lock::check(&original.pcb, &trial.pcb)?;
     let changed: HashSet<_> = ids.iter().copied().collect();
     let shapes = copper(trial);
@@ -187,10 +195,9 @@ pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Re
     }
     let joints = checks::line_joints(trial);
     for a in shapes.iter().filter(|s| changed.contains(&s.object_id)) {
-        let (inside, gap) = board_distance(a.shape, &outline);
-        let gap = gap.min(crate::board_shape::cut_gap(trial, a.shape));
-        let inside = inside && gap > 0.;
-        if !inside || gap < rules.board_edge_clearance as f64 {
+        if !crate::board_shape::edge(trial, &outline, a.shape)
+            .clears_with(rules.board_edge_clearance, precision)
+        {
             return Err(blocked("Board edge clearance"));
         }
         if holes
@@ -199,17 +206,16 @@ pub fn validate(original: &ProjectState, trial: &ProjectState, ids: &[Id]) -> Re
         {
             return Err(blocked("Mounting hole clearance"));
         }
-        if crate::fixed_copper::obstructs(trial, *a, &rules) {
+        if crate::fixed_copper::obstructs_with(trial, *a, &rules, precision) {
             return Err(blocked("Fixed copper clearance"));
         }
         if shapes.iter().any(|&b| {
             !joints.contains(&(a.object_id, b.object_id))
-                && crate::geometry::touches_other_net(
+                && precision.touches_other_net(
                     *a,
                     b,
-                    crate::checks::physical::between(&trial.pcb, a, &b, rules.copper_clearance)
-                        as f64,
-                    rules.drill_copper_clearance as f64,
+                    crate::checks::physical::between(&trial.pcb, a, &b, rules.copper_clearance),
+                    rules.drill_copper_clearance,
                 )
         }) {
             return Err(blocked("Copper or drill clearance"));

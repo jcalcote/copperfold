@@ -81,6 +81,20 @@ pub(super) fn batch(s: &ProjectState, shapes: &[Copper], out: &mut Vec<Finding>)
                 unassigned.remove(&pad.object_id);
             }
         }
+        if !unassigned.is_empty() && crate::artwork::has_extensions(s) {
+            let pins: Vec<_> = shapes
+                .iter()
+                .filter(|c| unassigned.contains_key(&c.object_id))
+                .collect();
+            for extension in crate::artwork::extensions(s, &pins) {
+                if index.copper.iter().any(|track| {
+                    track.layers & extension.bit != 0
+                        && crate::pours::touches(track.shape, std::slice::from_ref(&extension.ring))
+                }) {
+                    unassigned.remove(&extension.pad);
+                }
+            }
+        }
         for (id, pad) in unassigned {
             if let Some(&at) = positions.get(&id) {
                 out.push(located(
@@ -103,6 +117,92 @@ pub(super) fn batch(s: &ProjectState, shapes: &[Copper], out: &mut Vec<Finding>)
     }
 }
 
+// Network splits at authored vertices and land centers. Add only proper
+// intersections of those pieces here, without snapping or editing the tracks.
+// Keep both fractional parameters so a plane path can turn at a sub-grid X.
+fn crossings(
+    graph: &Network,
+    changed: Option<&HashSet<Id>>,
+    mut visit: impl FnMut(usize, usize, f64, f64),
+) {
+    let index = crate::planning::Index::new(
+        graph
+            .pieces
+            .iter()
+            .enumerate()
+            .map(|(i, e)| Copper {
+                // The index skips self hits. Distinct pieces of the same polyline can cross.
+                object_id: Id::from_u128(i as u128),
+                net_id: None,
+                layers: e.layer.bit(),
+                shape: Shape::Capsule(e.ends[0].into(), e.ends[1].into(), 0.),
+                clearance: 0,
+                drill: None,
+            })
+            .collect(),
+    );
+    let dirty = |i: usize| changed.is_none_or(|set| set.contains(&graph.pieces[i].track));
+    let delta = |a: Point, b: Point| (i128::from(b.x - a.x), i128::from(b.y - a.y));
+    let cross = |(x, y): (i128, i128), (u, v): (i128, i128)| x * v - y * u;
+    for (i, c) in index.copper.iter().enumerate() {
+        if !dirty(i) {
+            continue;
+        }
+        let [a, b] = graph.pieces[i].ends;
+        let ab = delta(a, b);
+        for j in index.query(c, 0) {
+            if j < i && dirty(j) {
+                continue;
+            }
+            let [p, q] = graph.pieces[j].ends;
+            let pq = delta(p, q);
+            let det = cross(ab, pq);
+            if det == 0 {
+                continue;
+            }
+            let ap = delta(a, p);
+            let t = cross(ap, pq) * det.signum();
+            let u = cross(ap, ab) * det.signum();
+            let d = det.abs();
+            if t > 0 && t < d && u > 0 && u < d {
+                visit(i, j, t as f64 / d as f64, u as f64 / d as f64);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Site {
+    Vertex(Point, u64),
+    Crossing(usize),
+}
+
+fn plane_graph(graph: &Network) -> HashMap<Site, Vec<(Site, f64)>> {
+    let mut cuts = vec![Vec::new(); graph.pieces.len()];
+    let mut next = 0;
+    crossings(graph, None, |i, j, t, u| {
+        let site = Site::Crossing(next);
+        next += 1;
+        cuts[i].push((t, site));
+        cuts[j].push((u, site));
+    });
+    let mut edges = HashMap::<_, Vec<_>>::new();
+    for (e, mut cuts) in graph.pieces.iter().zip(cuts) {
+        let [a, b] = e.ends;
+        let length = (a.x.abs_diff(b.x) as f64).hypot(a.y.abs_diff(b.y) as f64);
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        cuts.push((1., Site::Vertex(b, e.layer.bit())));
+        let mut last = (0., Site::Vertex(a, e.layer.bit()));
+        for (t, site) in cuts {
+            let d = length * (t - last.0);
+            edges.entry(site).or_default().push((last.1, d));
+            edges.entry(last.1).or_default().push((site, d));
+            last = (t, site);
+        }
+    }
+    edges
+}
+
 fn plane_paths(s: &ProjectState, net: Id, shapes: &[Copper], limit: i64, out: &mut Vec<Finding>) {
     let p = &s.pcb;
     let layers = p
@@ -116,18 +216,8 @@ fn plane_paths(s: &ProjectState, net: Id, shapes: &[Copper], limit: i64, out: &m
         .filter(|island| island.net == net && island.bit & layers != 0)
         .flat_map(|island| island.contacts.iter().copied())
         .collect();
-    let pads: HashSet<_> = p
-        .pads
-        .iter()
-        .filter(|c| c.net_id == Some(net))
-        .map(|c| c.id)
-        .collect();
-    let holes: HashSet<_> = p
-        .vias
-        .iter()
-        .filter(|v| v.net_id == net)
-        .map(|v| v.id)
-        .collect();
+    let pads: HashSet<_> = p.terminal_pad_ids().collect();
+    let holes: HashSet<_> = p.via_ids().collect();
     let lands: Vec<_> = shapes
         .iter()
         .filter(|a| {
@@ -136,24 +226,28 @@ fn plane_paths(s: &ProjectState, net: Id, shapes: &[Copper], limit: i64, out: &m
         .collect();
     let tracks: Vec<_> = p.tracks.iter().filter(|t| t.net_id == net).collect();
     let graph = Network::build(&tracks, lands.iter().copied(), HashMap::new(), None);
+    let edges = plane_graph(&graph);
+    // Supplemental annuli have no drill field. Their parent is still a drilled pad.
+    let drilled: HashSet<_> = lands
+        .iter()
+        .filter(|a| a.drill.is_some())
+        .map(|a| a.object_id)
+        .collect();
     let mut reported = HashSet::new();
     for bit in [1, 2] {
         // Stop at the first drilled land in contact with a filled plane on this net.
-        let mut distances = HashMap::<Point, f64>::new();
+        let mut distances = HashMap::<Site, f64>::new();
         let mut queue = std::collections::VecDeque::new();
         for a in &lands {
             if a.layers & bit != 0 && a.drill.is_some() && destinations.contains(&a.object_id) {
-                let pos = a.shape.center();
+                let pos = Site::Vertex(a.shape.center(), bit);
                 distances.insert(pos, 0.);
                 queue.push_back(pos);
             }
         }
         while let Some(pos) = queue.pop_front() {
-            for &i in graph.neighbors.get(&(pos, bit)).into_iter().flatten() {
-                let [a, b] = graph.pieces[i].ends;
-                let next = if a == pos { b } else { a };
-                let d =
-                    distances[&pos] + (a.x.abs_diff(b.x) as f64).hypot(a.y.abs_diff(b.y) as f64);
+            for &(next, length) in edges.get(&pos).into_iter().flatten() {
+                let d = distances[&pos] + length;
                 if distances.get(&next).is_none_or(|old| d < *old) {
                     distances.insert(next, d);
                     queue.push_back(next);
@@ -162,17 +256,23 @@ fn plane_paths(s: &ProjectState, net: Id, shapes: &[Copper], limit: i64, out: &m
         }
         for a in &lands {
             if a.layers & bit == 0
-                || a.drill.is_some()
+                || drilled.contains(&a.object_id)
                 || !pads.contains(&a.object_id)
                 || !reported.insert(a.object_id)
             {
                 continue;
             }
             let pos = a.shape.center();
-            let f=match distances.get(&pos){
-                Some(&d) if d>limit as f64=>measured_finding("DRC_SMD_TO_PLANE",p.id,vec![a.object_id],d,limit,"Surface pad exceeds the routed plane distance"),
-                None=>finding("DRC_SMD_TO_PLANE",p.id,vec![a.object_id],"No verified centerline path to a plane-connected via or drilled pad on this side".into()),
-                _=>continue
+            let f = match distances.get(&Site::Vertex(pos,bit)) {
+                Some(&d) if d.round() > limit as f64 => measured_finding(
+                    "DRC_SMD_TO_PLANE", p.id, vec![a.object_id], d, limit,
+                    "Surface pad exceeds the routed plane distance",
+                ),
+                None => finding(
+                    "DRC_SMD_TO_PLANE", p.id, vec![a.object_id],
+                    "No verified centerline path to a plane-connected via or drilled pad on this side".into(),
+                ),
+                _ => continue,
             };
             out.push(located(f, pos));
         }
@@ -187,44 +287,59 @@ fn inspect_angles(
     out: &mut Vec<Finding>,
 ) {
     let graph = Network::build(tracks, std::iter::empty(), HashMap::new(), None);
-    for (&(at, _), edges) in &graph.neighbors {
-        let arm = |i: usize| {
-            let e = &graph.pieces[i];
-            let [a, b] = e.ends;
-            let q = if a == at { b } else { a };
-            (e.track, (q.x - at.x) as i128, (q.y - at.y) as i128)
+    let mut seen = HashSet::new();
+    let mut check =
+        |at: Point, (first, x, y): (Id, i128, i128), (second, u, v): (Id, i128, i128)| {
+            if changed.is_some_and(|c| !c.contains(&first) && !c.contains(&second)) {
+                return;
+            }
+            let dot = x * u + y * v;
+            let cross = (x * v - y * u).abs();
+            // Coincident copper on the same ray has no angular corner.
+            if cross == 0 && dot > 0 {
+                return;
+            }
+            let angle = (cross as f64).atan2(dot as f64).to_degrees();
+            if angle + 1e-9 >= f64::from(limit) {
+                return;
+            }
+            let mut ids = vec![first, second];
+            ids.sort_unstable();
+            ids.dedup();
+            let message = if angle >= f64::from(limit) - 0.005 {
+                format!("Track angle {angle:.10}° below {limit}°")
+            } else {
+                format!("Track angle {angle:.2}° below {limit}°")
+            };
+            // Opposite corners of an X describe the same object pair, site and angle.
+            if seen.insert((at, ids.clone(), message.clone())) {
+                out.push(located(finding("DRC_ACUTE_ANGLE", doc, ids, message), at));
+            }
         };
+    let arm = |i: usize, from: Point| {
+        let e = &graph.pieces[i];
+        let [a, b] = e.ends;
+        let q = if from == a { b } else { a };
+        (e.track, i128::from(q.x - from.x), i128::from(q.y - from.y))
+    };
+    for (&(at, _), edges) in &graph.neighbors {
         for (i, &a) in edges.iter().enumerate() {
-            let (first, x, y) = arm(a);
             for &b in &edges[..i] {
-                let (second, u, v) = arm(b);
-                // Coincident copper on the same ray has no angular corner.
-                if x * v == y * u && x * u + y * v > 0 {
-                    continue;
-                }
-                if changed.is_some_and(|c| !c.contains(&first) && !c.contains(&second)) {
-                    continue;
-                }
-                let angle = ((x * v - y * u).abs() as f64)
-                    .atan2((x * u + y * v) as f64)
-                    .to_degrees();
-                if angle + 1e-9 < f64::from(limit) {
-                    let mut ids = vec![first, second];
-                    ids.sort();
-                    ids.dedup();
-                    out.push(located(
-                        finding(
-                            "DRC_ACUTE_ANGLE",
-                            doc,
-                            ids,
-                            format!("Track angle {angle:.2}° below {limit}°"),
-                        ),
-                        at,
-                    ));
-                }
+                check(at, arm(a, at), arm(b, at));
             }
         }
     }
+    crossings(&graph, changed, |i, j, t, _| {
+        let a = graph.pieces[i].ends[0];
+        let first = arm(i, a);
+        let at = Point::new(
+            (a.x as f64 + t * first.1 as f64).round() as i64,
+            (a.y as f64 + t * first.2 as f64).round() as i64,
+        );
+        for b in graph.pieces[j].ends {
+            check(at, first, arm(j, b));
+        }
+    });
 }
 pub(super) fn preview(s: &ProjectState, t: eda_model::Track, limit: u16) -> bool {
     let mut tracks: Vec<_> = s

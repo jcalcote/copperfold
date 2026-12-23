@@ -67,13 +67,8 @@ pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> 
             out.push(located(finding("DRC_ROUTING_PLAN", p.id, ids, msg), pos))
         }
     };
-    let allowed = |net: &Id, l| {
-        plan.nets
-            .get(net)
-            .is_none_or(|i| i.allowed.is_empty() || i.allowed.contains(&l))
-    };
     for t in &p.tracks {
-        if !allowed(&t.net_id, t.layer) {
+        if !plan.permits_layer(t.net_id, t.layer) {
             flag(
                 vec![t.id],
                 t.vertices[0],
@@ -87,7 +82,7 @@ pub fn inspect(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Finding> 
                 p.board
                     .layers()
                     .iter()
-                    .any(|&l| o.layers() & l.bit() != 0 && !allowed(&id, l))
+                    .any(|&l| o.layers() & l.bit() != 0 && !plan.permits_layer(id, l))
             })
         {
             flag(

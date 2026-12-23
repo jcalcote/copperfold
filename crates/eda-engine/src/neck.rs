@@ -1,7 +1,7 @@
 //! Local reductions on straight routing legs, before any obstacle displacement.
 use crate::{
     EngineError, checks,
-    geometry::{Copper, Shape, copper, touches_other_net},
+    geometry::{Copper, Gap, Shape, copper},
 };
 use eda_model::{Id, Point, ProjectState, Track};
 
@@ -23,7 +23,7 @@ impl Corridor<'_> {
         };
         !self.obstacles.iter().any(|o| {
             o.layers & edge.layers != 0
-                && touches_other_net(
+                && Gap::Exact.touches_other_net(
                     edge,
                     *o,
                     checks::physical::between(
@@ -32,10 +32,10 @@ impl Corridor<'_> {
                         o,
                         self.rules.copper_clearance,
                     )
-                    .max(1) as f64,
-                    self.rules.drill_copper_clearance as f64,
+                    .max(1),
+                    self.rules.drill_copper_clearance,
                 )
-        }) && !crate::fixed_copper::obstructs(self.state, edge, &self.rules)
+        }) && !crate::fixed_copper::obstructs_with(self.state, edge, &self.rules, Gap::Exact)
     }
     fn split(
         &mut self,

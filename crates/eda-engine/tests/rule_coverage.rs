@@ -933,6 +933,41 @@ fn pad_extension_needs_continuous_copper_to_the_land() {
     assert!(eda_engine::geometry::connected_copper(&s, pad).contains(&track));
     s.pcb.tracks[0].layer = eda_model::Layer::BottomCopper;
     assert!(open(&s));
+
+    s.pcb.board.routing.planning.check_unassigned = true;
+    s.pcb.pads[0].net_id = None;
+    s.pcb.nets.last_mut().unwrap().member_pad_ids.clear();
+    s.pcb
+        .board
+        .primitives
+        .push(eda_model::primitive::Primitive {
+            id: Id::new_v4(),
+            kind: eda_model::primitive::Kind::Pad,
+            face: eda_model::primitive::Face::Top,
+            width: 100_000,
+            height: 100_000,
+            points: vec![Point::new(2_000_000, 2_000_000)],
+            ..Default::default()
+        });
+    let spare = |s: &ProjectState| {
+        checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_UNCONNECTED_PIN")
+            .map(|f| f.object_ids[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(spare(&s), [pad]);
+    s.pcb.tracks[0].layer = eda_model::Layer::TopCopper;
+    assert!(spare(&s).is_empty());
+    assert!(s.pcb.pads[0].net_id.is_none());
+    s.footprints
+        .footprints
+        .last_mut()
+        .unwrap()
+        .details
+        .copper
+        .pop();
+    assert_eq!(spare(&s), [pad]);
 }
 
 #[test]
@@ -1346,4 +1381,211 @@ fn blank_pages_and_later_wire_vertices_are_located_without_changing_sources() {
         f.rule_id.as_str(),
         "ERC_OFF_GRID" | "ERC_OUTSIDE_SHEET" | "ERC_SHEET_NAME"
     )));
+}
+
+#[test]
+fn outline_and_cutout_distinguish_outside_crossing_touch_and_positive_gaps() {
+    use eda_model::{
+        pcb::BoardRules,
+        primitive::{Face, Kind},
+    };
+    for cut in [false, true] {
+        let mut s = fixture::empty_project("Clearance");
+        s.pcb.board.pours.imported_rules = Some(BoardRules {
+            internal: Default::default(),
+            clearance: 0,
+            hole: 0,
+            min_track: 0,
+            edge: 0,
+        });
+        let origin = if cut { 3_000_000 } else { 0 };
+        if cut {
+            s.pcb
+                .board
+                .primitives
+                .push(eda_model::primitive::Primitive {
+                    id: Id::new_v4(),
+                    kind: Kind::Cutout,
+                    face: Face::Mechanical,
+                    width: 1,
+                    points: eda_model::pcb::FixedCopper::rectangle(
+                        Point::new(1_000_000, 1_000_000),
+                        Point::new(origin, 7_000_000),
+                    ),
+                    ..Default::default()
+                });
+        }
+        let pad = put(&mut s, Primitive::Pad, 0);
+        let track = put(&mut s, Primitive::Track, 0);
+        let hole = put(&mut s, Primitive::Hole, 0);
+        let width = 200_000;
+        s.pcb.tracks[0].width = width;
+        let net = s.pcb.tracks[0].net_id;
+        for (limit, gap, issue) in [
+            (0, -700_000, Some("outside")),
+            (0, -1, Some("crosses")),
+            (0, 0, None),
+            (100, 0, Some("too close")),
+            (100, 99, Some("too close")),
+            (100, 100, None),
+            (100, 101, None),
+        ] {
+            s.pcb.board.pours.imported_rules.as_mut().unwrap().edge = limit;
+            s.pcb.components[0].position.x = origin + gap + 200_000;
+            s.pcb.board.mounting_holes[0].position = Point::new(origin + gap + 50_000, 6_000_000);
+            let x = origin + gap + width / 2;
+            let start = Point::new(x, 2_000_000);
+            let end = Point::new(x, 3_000_000);
+            s.pcb.tracks[0].vertices = vec![start, end];
+            let f = checks::drc(&s);
+            for id in [track, pad, hole] {
+                let found = f
+                    .iter()
+                    .find(|r| r.rule_id == "DRC_BOARD_EDGE" && r.object_ids == [id]);
+                assert_eq!(
+                    found.is_some(),
+                    issue.is_some(),
+                    "{cut} {gap} {limit} {found:?}"
+                );
+                if let Some(f) = found {
+                    assert!(f.explanation.contains(if id == hole && gap >= 0 {
+                        "approaches"
+                    } else {
+                        issue.unwrap()
+                    }));
+                    assert_eq!(f.measured, (gap >= 0).then_some(gap));
+                    assert_eq!(f.required, Some(limit));
+                    assert!(f.position.is_some());
+                }
+            }
+            let warning = checks::route_preview_warning(
+                &s,
+                net,
+                eda_model::Layer::TopCopper,
+                width,
+                start,
+                &[end],
+            );
+            assert_eq!(warning, issue.map(|_| "Board edge clearance"));
+        }
+    }
+}
+
+#[test]
+fn zero_and_half_native_unit_clearances_agree_on_route_and_batch() {
+    let mut s = fixture::empty_project("Rounded gap");
+    let id = put(&mut s, Primitive::Track, 4_000_000);
+    put(&mut s, Primitive::Track, 4_000_000);
+    let mut t = s.pcb.tracks.remove(0);
+    t.width = 200_001;
+    s.pcb.board.pours.imported_rules = Some(eda_model::pcb::BoardRules {
+        internal: Default::default(),
+        clearance: 0,
+        hole: 0,
+        min_track: 0,
+        edge: 0,
+    });
+    for (minimum, dy, blocked) in [
+        (0, 150000, true),
+        (0, 150001, false),
+        (100, 150100, false),
+        (100, 150099, true),
+    ] {
+        s.pcb.board.pours.imported_rules.as_mut().unwrap().clearance = minimum;
+        for v in &mut t.vertices {
+            v.y = 4_000_000 + dy;
+        }
+        let preview = checks::route_preview_warning(
+            &s,
+            t.net_id,
+            t.layer,
+            t.width,
+            t.vertices[0],
+            &t.vertices[1..],
+        );
+        assert_eq!(preview.is_some(), blocked);
+        let mut trial = s.clone();
+        trial.pcb.tracks.push(t.clone());
+        assert_eq!(
+            eda_engine::route_nodes::validate(&s, &trial, &[id]).is_err(),
+            blocked
+        );
+        assert_eq!(
+            checks::drc(&trial)
+                .iter()
+                .any(|f| f.rule_id == "DRC_CLEARANCE"),
+            blocked
+        );
+    }
+}
+
+#[test]
+fn pad_extension_containment_uses_filled_area_at_zero_and_positive_gaps() {
+    use eda_model::{
+        pcb::{BoardRules, FixedCopper},
+        primitive::{Face, Kind},
+        schematic::{CopperRegion, SymbolStroke},
+    };
+    for cut in [false, true] {
+        let mut s = fixture::empty_project("Extended land");
+        s.pcb.board.pours.imported_rules = Some(BoardRules {
+            internal: Default::default(),
+            edge: 0,
+            clearance: 0,
+            hole: 0,
+            min_track: 0,
+        });
+        let origin = if cut { 3_000_000 } else { 0 };
+        if cut {
+            s.pcb
+                .board
+                .primitives
+                .push(eda_model::primitive::Primitive {
+                    id: Id::new_v4(),
+                    kind: Kind::Cutout,
+                    face: Face::Mechanical,
+                    width: 1,
+                    points: FixedCopper::rectangle(
+                        Point::new(origin - 100_000, 3_950_000),
+                        Point::new(origin, 4_050_000),
+                    ),
+                    ..Default::default()
+                });
+        }
+        let pad = put(&mut s, Primitive::Pad, origin + 500_000);
+        for (minimum, gap) in [
+            (0, 1),
+            (0, 0),
+            (0, -1),
+            (10, 0),
+            (10, 9),
+            (10, 10),
+            (0, -150_000),
+        ] {
+            s.pcb.board.pours.imported_rules.as_mut().unwrap().edge = minimum;
+            let fp = s.footprints.footprints.last_mut().unwrap();
+            fp.details.copper = vec![CopperRegion {
+                pad: Some(fp.pads[0].id),
+                outline: SymbolStroke {
+                    id: Id::new_v4(),
+                    ink: Default::default(),
+                    vertices: FixedCopper::rectangle(
+                        Point::new(-500_000 + gap, -100_000),
+                        Point::new(0, 100_000),
+                    ),
+                    filled: true,
+                    width: 0,
+                },
+            }];
+            let f = checks::drc(&s)
+                .into_iter()
+                .find(|f| f.rule_id == "DRC_BOARD_EDGE" && f.object_ids == [pad]);
+            assert_eq!(f.is_some(), gap < minimum, "{cut} {minimum} {gap} {f:?}");
+            if let Some(f) = f {
+                assert_eq!(f.required, Some(minimum));
+                assert_eq!(f.measured, (gap >= 0).then_some(gap));
+                assert_eq!(f.explanation.contains("crosses"), gap < 0);
+            }
+        }
+    }
 }

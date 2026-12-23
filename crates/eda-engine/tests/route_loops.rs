@@ -846,3 +846,42 @@ fn centering_ratio_two_adds_two_clearances_without_shoving() {
         "{gap}"
     );
 }
+
+#[test]
+fn permitted_foil_applies_to_route_preview_commit_and_via_exit() {
+    let mut s = board();
+    let net = s.pcb.nets[0].id;
+    let run = click(&s, &[point(8, 10), point(8, 14)], vec![], "0.3");
+    let mut via = run.clone();
+    let Command::RouteStep { step } = &mut via else {
+        unreachable!()
+    };
+    step.transition = Some((
+        BottomCopper,
+        eda_engine::RouteVia {
+            diameter: "0.8".into(),
+            drill: "0.3".into(),
+            unit: Unit::Millimeter,
+        },
+        3,
+    ));
+    for (allowed, command) in [(TopCopper, via), (BottomCopper, run.clone())] {
+        s.pcb
+            .board
+            .routing
+            .planning
+            .nets
+            .entry(net)
+            .or_default()
+            .allowed = vec![allowed];
+        assert!(
+            preview_route_copper(&s, command.clone())
+                .is_err_and(|err| err.to_string().contains("forbidden"))
+        );
+        let mut engine = Engine::new(s.clone());
+        assert!(engine.execute(engine.revision(), command).is_err());
+        assert_eq!(engine.snapshot().pcb, s.pcb);
+    }
+    s.pcb.board.routing.planning.nets.clear();
+    assert!(preview_route_copper(&s, run).is_ok());
+}

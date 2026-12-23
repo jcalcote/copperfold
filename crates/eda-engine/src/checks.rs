@@ -732,11 +732,7 @@ pub fn route_preview_warning(
 ) -> Option<&'static str> {
     let mask = layer.bit();
     let plan = &state.pcb.board.routing.planning;
-    if plan
-        .nets
-        .get(&net)
-        .is_some_and(|n| !n.allowed.is_empty() && !n.allowed.contains(&layer))
-    {
+    if !plan.permits_layer(net, layer) {
         return Some("Track on forbidden layer");
     }
     let rules = physical::settings(state, net, mask);
@@ -799,11 +795,7 @@ pub fn route_preview_warning(
         if crate::keepout::blocks_track(state, track, mask) {
             return Some("Track keepout");
         }
-        let (inside, distance) = board_distance(track, &outline);
-        if !inside
-            || distance.min(crate::board_shape::cut_gap(state, track))
-                < rules.board_edge_clearance.max(1) as f64
-        {
+        if !crate::board_shape::edge(state, &outline, track).clears(rules.board_edge_clearance) {
             return Some("Board edge clearance");
         }
         let candidate = crate::geometry::Copper {
@@ -870,6 +862,27 @@ pub(crate) fn line_joints(state: &ProjectState) -> HashSet<(Id, Id)> {
         }
     }
     joints
+}
+
+fn copper_edge_finding(
+    doc: Id,
+    id: Id,
+    edge: crate::board_shape::Edge,
+    required: i64,
+    at: eda_model::Point,
+) -> Finding {
+    use crate::board_shape::Edge;
+    let message = match edge {
+        Edge::Inside(..) => "copper is too close to the board edge",
+        Edge::Outside => "Copper is outside the board or inside a cutout",
+        Edge::Crossing => "Copper crosses the board outline or a cutout",
+    };
+    let mut issue = finding("DRC_BOARD_EDGE", doc, vec![id], message.into());
+    if let Edge::Inside(gap, _) = edge {
+        issue.measured = Some(gap.round() as i64);
+    }
+    issue.required = Some(required);
+    located(issue, at)
 }
 
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
@@ -988,8 +1001,27 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     .iter()
                     .filter(|o| o.cut())
                     .any(|o| crate::geometry::inside_polygon(o.points[0].into(), &poly));
-            if (cut_inside
+            if region.filled && region.width == 0 && poly.len() >= 3 {
+                let (edge, at) = crate::board_shape::area_edge(state, &outline, &poly);
+                if !edge.clears(rules.board_edge_clearance)
+                    && reported.insert((region.id, state.pcb.board.id))
+                {
+                    findings.push(copper_edge_finding(
+                        document_id,
+                        region.id,
+                        edge,
+                        rules.board_edge_clearance,
+                        at,
+                    ));
+                }
+            } else if (cut_inside
                 || region.edges(&poly).any(|edge| {
+                    if region.width > 0 {
+                        return !crate::board_shape::edge(state, &outline, edge)
+                            .clears(rules.board_edge_clearance);
+                    }
+                    // A filled graphic has zero-width contour segments. Retain
+                    // the conservative boundary check on the full segment.
                     let (inside, d) = board_distance(edge, &outline);
                     !inside
                         || d.min(crate::board_shape::cut_gap(state, edge))
@@ -1317,10 +1349,6 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     for shape in &shapes {
-        let (inside, gap) = board_distance(shape.shape, &outline);
-        let cut = crate::board_shape::cut_gap(state, shape.shape);
-        let inside = inside && cut > 0.;
-        let gap = gap.min(cut);
         let ring = if via_ids.contains(&shape.object_id) {
             rules.annular_ring.max(
                 state
@@ -1367,44 +1395,36 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 physical::explain(findings.last_mut().unwrap(), &state.pcb, None);
             }
         }
-        let edge_position = || {
-            if gap == cut {
-                return shape.shape.center();
+        use crate::board_shape::Edge;
+        let edge = crate::board_shape::edge(state, &outline, shape.shape);
+        if edge.clears(rules.board_edge_clearance) {
+            continue;
+        }
+        let id = shape.object_id;
+        let at = if let Edge::Inside(_, boundary) = edge {
+            gap_position(shape.shape, boundary)
+        } else {
+            let at = shape.shape.center();
+            if track_ids.contains(&id) || via_ids.contains(&id) {
+                findings.push(located(
+                    finding(
+                        "DRC_OUTSIDE_BOARD",
+                        document_id,
+                        vec![id],
+                        "track or via lies outside the board".into(),
+                    ),
+                    at,
+                ));
             }
-            outline
-                .iter()
-                .zip(outline.iter().cycle().skip(1))
-                .map(|(&a, &b)| Shape::Capsule(a, b, 0.))
-                .min_by(|a, b| separation(shape.shape, *a).total_cmp(&separation(shape.shape, *b)))
-                .map_or_else(
-                    || shape.shape.center(),
-                    |edge| gap_position(shape.shape, edge),
-                )
+            at
         };
-        if !inside && (track_ids.contains(&shape.object_id) || via_ids.contains(&shape.object_id)) {
-            findings.push(located(
-                finding(
-                    "DRC_OUTSIDE_BOARD",
-                    document_id,
-                    vec![shape.object_id],
-                    "track or via lies outside the board".into(),
-                ),
-                shape.shape.center(),
-            ));
-        }
-        if !inside || gap < rules.board_edge_clearance as f64 {
-            findings.push(located(
-                measured_finding(
-                    "DRC_BOARD_EDGE",
-                    document_id,
-                    vec![shape.object_id],
-                    gap,
-                    rules.board_edge_clearance,
-                    "copper is too close to the board edge",
-                ),
-                edge_position(),
-            ));
-        }
+        findings.push(copper_edge_finding(
+            document_id,
+            id,
+            edge,
+            rules.board_edge_clearance,
+            at,
+        ));
     }
     if rules.minimum_hole.is_some() || rules.maximum_hole.is_some() {
         let plated = shapes.iter().filter_map(|s| {
@@ -1515,21 +1535,25 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     }
     for hole in holes {
         let bore = hole.shape;
-        let (inside, edge_gap) = board_distance(bore, &outline);
-        let edge_gap = edge_gap.min(crate::board_shape::cut_gap(state, bore));
-        let inside = inside && edge_gap > 0.;
-        if !inside || edge_gap < rules.board_edge_clearance as f64 {
-            findings.push(located(
-                measured_finding(
-                    "DRC_BOARD_EDGE",
-                    document_id,
-                    vec![hole.id],
-                    if inside { edge_gap } else { 0. },
-                    rules.board_edge_clearance,
-                    "non-plated hole crosses or approaches the board edge",
-                ),
-                hole.position,
-            ));
+        let edge = crate::board_shape::edge(state, &outline, bore);
+        if !edge.clears(rules.board_edge_clearance) {
+            use crate::board_shape::Edge;
+            let mut issue = finding(
+                "DRC_BOARD_EDGE",
+                document_id,
+                vec![hole.id],
+                match edge {
+                    Edge::Inside(..) => "non-plated hole crosses or approaches the board edge",
+                    Edge::Outside => "Non-plated hole is outside the board or inside a cutout",
+                    Edge::Crossing => "Non-plated hole crosses the board outline or a cutout",
+                }
+                .into(),
+            );
+            if let Edge::Inside(gap, _) = edge {
+                issue.measured = Some(gap.round() as i64);
+            }
+            issue.required = Some(rules.board_edge_clearance);
+            findings.push(located(issue, hole.position));
         }
         for other in &shapes {
             let gap = separation(bore, other.shape);

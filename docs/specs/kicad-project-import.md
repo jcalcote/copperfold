@@ -175,6 +175,7 @@ The reference profile expects two layers, straight board edges and separate plat
 ### 0.7.0 rule transfer
 
 Reviewed [KiCad 9 custom rules](https://docs.kicad.org/9.0/en/pcbnew/pcbnew.html) on 2026-12-18. Translate one unconditional track_angle with an integer minimum in degrees to the straight-track rule. Leave multiple, scoped, upper-bound or compound declarations for review. Report unsupported conditions including mismatched exclusions. A footprint's current side is placement data, not evidence of a permitted-side rule. Do not infer a no-net pad policy or maximum SMD-to-plane route from connectivity or clearances. KiCad exclusions remain review notices.
+[X03](../verification/retro-x03-integrity.md), 2026-12-22. Unsupported track_angle declarations get an explicit review note. A minimum needs a named rule and one integer between 1 and 180. No placement preference or maximum plane reach is inferred from existing geometry.
 
 ### Fabrication settings · 2026-12-20
 

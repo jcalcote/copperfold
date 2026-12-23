@@ -486,8 +486,8 @@ pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, 
         })
 }
 
-pub(super) fn violates_clearance(gap: f64, required: i64) -> bool {
-    gap.round() < required as f64 || (gap <= 0. && required == 0)
+pub(crate) fn violates_clearance(gap: f64, required: i64) -> bool {
+    crate::geometry::Gap::Native.violates(gap, required)
 }
 
 /// Recheck changed geometry regardless of which editor produced it. Applying
@@ -516,6 +516,7 @@ pub(crate) fn guard_sizes(
     if old.tracks != p.tracks {
         let previous: std::collections::HashMap<_, _> =
             old.tracks.iter().map(|t| (t.id, t)).collect();
+        let mut moved = HashSet::new();
         for t in &p.tracks {
             if previous.get(&t.id).is_some_and(|o| {
                 o.width == t.width
@@ -526,6 +527,18 @@ pub(crate) fn guard_sizes(
                 continue;
             }
             check_width(t.net_id, t.layer.bit(), t.width)?;
+            if p.board.routing.planning.min_angle_deg.is_some()
+                && previous.get(&t.id).is_none_or(|old| {
+                    old.vertices != t.vertices || old.layer != t.layer || old.net_id != t.net_id
+                })
+            {
+                moved.insert(t.id);
+            }
+        }
+        if !moved.is_empty()
+            && let Some(hit) = super::board_rules::angles(s, Some(&moved)).first()
+        {
+            return Err(crate::EngineError::Signal(hit.explanation.clone()));
         }
     }
     let mut placed = vec![];

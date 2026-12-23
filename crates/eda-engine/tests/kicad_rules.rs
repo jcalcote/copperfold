@@ -362,14 +362,22 @@ fn only_a_single_global_angle_minimum_can_transfer() {
     let dir = tempfile::tempdir().unwrap();
     let file = copy(dir.path());
     let global = r#"(version 1)(rule "Angle" (constraint track_angle (min 90)))"#;
-    for (extra, expected) in [
-        ("", Some(90)),
+    let scoped =
+        r#"(rule "Exception" (condition "A.NetName == 'VCC'") (constraint track_angle (min 45)))"#;
+    for (rules, expected) in [
+        (global.to_owned(), Some(90)),
+        (global.replace("90", "60deg"), Some(60)),
+        (format!("{global}{scoped}"), None),
+        (format!("(version 1){scoped}"), None),
+        (global.replace("90", "90.1"), None),
+        (global.replace("90", "181"), None),
+        (global.replace("90)", "90)(max 120)"), None),
         (
-            r#"(rule "Exception" (condition "A.NetName == 'VCC'") (constraint track_angle (min 45)))"#,
+            global.replace(r#""Angle""#, r#"(condition "A.NetName == 3")"#),
             None,
         ),
     ] {
-        fs::write(file.with_extension("kicad_dru"), format!("{global}{extra}")).unwrap();
+        fs::write(file.with_extension("kicad_dru"), rules).unwrap();
         let (s, report) = convert_project(&file).unwrap();
         let dest = tempfile::tempdir().unwrap();
         let path = dest.path().join("angle.edaproj");

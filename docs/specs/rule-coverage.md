@@ -12,7 +12,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB02 | Surface leakage path | Deferred | No surface path solver |
 | PCB03 | Changed pour | Partial | Pours recomputed from state. No stale flag |
 | PCB04 | Electrical shorts | Partial | DRC_CLEARANCE also catches contact at zero configured gap. No permitted short scopes |
-| PCB05 | Unassigned pad | Partial | DRC_UNCONNECTED_PIN on component pads without a net or connecting track, opt-in |
+| PCB05 | Unassigned pad | Partial | DRC_UNCONNECTED_PIN on component pads without a net or connecting track (including continuous pad extensions), opt-in |
 | PCB06 | Disconnected copper | Partial | DRC_UNROUTED groups tracks, lands, continuous filled pad extensions, fixed copper and assigned pours. Detached custom pad fragments need review |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
 | PCB08 | Daisy chain branch distance | Partial | DRC_DAISY_STUB measures leaf to first junction on explicit daisy nets. No arc or via barrel length |
@@ -24,7 +24,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB14 | Reference continuity | Partial | DRC_HIGH_SPEED · Projected reference pour and return via checks |
 | PCB15 | Via beneath surface pad | Partial | DRC_ROUTING_PLAN optional overlap prohibition |
 | PCB16 | Sharp internal corner | Partial | DRC_ACUTE_ANGLE at straight track junctions including T branches |
-| PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. No arbitrary object class scopes |
+| PCB17 | Distance to perimeter | Partial | DRC_BOARD_EDGE and DRC_OUTSIDE_BOARD. Independent containment at zero. No arbitrary object class scopes |
 | PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter with [process-specific imported floors](../verification/retro-v09-rules.md) |
 | PCB19 | Spacing between bores | Covered | DRC_HOLE_CLEARANCE covers plated, nonplated and slotted bores |
 | PCB20 | Allowed drill spans | Partial | Via definitions, DRC_VIA_LAMINATION and DRC_FABRICATION_SPAN. No arbitrary layer-pair predicates |

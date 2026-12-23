@@ -145,6 +145,8 @@ Design → Constraint Manager → Clearance & Escape stores optional checks in b
 
 Manual route preview now checks permitted layers and uses the batch native clearance rounding and zero-distance contact test. The existing differential, impedance, neck-down, timing and manufacturing checks retain the limitations in the rule inventory. See R16 below for the supported daisy-chain stub measurements.
 
+[X03](retro-x03-integrity.md), 2026-12-22. Distinguish outside, crossing and contained copper. A positive clearance is meaningful only inside the board and outside cutouts. Even zero clearance requires containment in Copperfold. Tangency gives zero gap. Locate outside pads at the land instead of halfway to the outline. Recheck affected waiver keys after correcting measurements. Generated neck-down and retrace widths must fit exact copper gaps, even when a manually entered value would pass after native rounding. Check the permitted routing foil when starting a route as well as extending it.
+
 ## DRC review and waivers · R9
 
 [Altium violation review](https://www.altium.com/documentation/altium-designer/pcb/drc/interrogating-resolving-design-violations), reviewed 2026-12-18. Run Tools → Design Rule Check. Messages accepts a text filter and offers Waive Violation on a fresh selected result. Right-click a single result in Messages or PCB Rules and Violations for Waive Selected Violations. Supply a single-line reason. Cancel or Escape abandons the draft. Apply reruns DRC. Hide waived filters both views. Saved waivers in Messages allows revocation after the original finding disappears.

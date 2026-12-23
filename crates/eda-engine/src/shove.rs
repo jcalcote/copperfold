@@ -1,5 +1,5 @@
 //! Bounded track and through-via displacement for interactive sliding and placement.
-use crate::geometry::{Copper, P, Shape, board_distance, copper, separation};
+use crate::geometry::{Copper, P, Shape, copper, separation};
 use crate::{EngineError, checks, gloss::slide_with_movable};
 use eda_model::{Id, Point, ProjectState, RuleSettings, Track};
 use std::collections::HashSet;
@@ -164,10 +164,12 @@ impl<'a> Solver<'a> {
     }
 
     fn conflicts(&self, driver: &Copper, shape: Shape, clearance: i64) -> bool {
-        separation(driver.shape, shape) < clearance.max(driver.clearance) as f64
-            || driver.drill.is_some_and(|(p, r)| {
-                separation(Shape::Circle(p, r), shape) < self.rules.drill_copper_clearance as f64
-            })
+        checks::physical::violates_clearance(
+            separation(driver.shape, shape),
+            clearance.max(driver.clearance),
+        ) || driver.drill.is_some_and(|(p, r)| {
+            separation(Shape::Circle(p, r), shape) < self.rules.drill_copper_clearance as f64
+        })
     }
 
     fn settle(
@@ -483,13 +485,12 @@ pub(crate) fn settle_route(
     }
     let holes = crate::geometry::bore_obstacles(state, solver.rules.drill_copper_clearance);
     for part in all.iter().filter(|s| new_ids.contains(&s.object_id)) {
-        let (inside, gap) = board_distance(part.shape, &outline);
-        let gap = gap.min(crate::board_shape::cut_gap(state, part.shape));
-        let inside = inside && gap > 0.;
         if crate::fixed_copper::obstructs(state, *part, &solver.rules) {
             return Err(EngineError::SlideBlocked("Fixed copper clearance"));
         }
-        if !inside || gap < solver.rules.board_edge_clearance as f64 {
+        if !crate::board_shape::edge(state, &outline, part.shape)
+            .clears(solver.rules.board_edge_clearance)
+        {
             return Err(EngineError::SlideBlocked("Board edge clearance"));
         }
         for fixed in all.iter().filter(|s| {

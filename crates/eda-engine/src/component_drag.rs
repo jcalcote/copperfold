@@ -1,7 +1,5 @@
 //! Translate a PCB footprint while reshaping the ends of physically attached tracks.
-use crate::geometry::{
-    Copper, P, Shape, board_distance, copper, copper_groups, separation, touches_other_net,
-};
+use crate::geometry::{Copper, Gap, P, Shape, board_distance, copper, copper_groups, separation};
 use crate::{EngineError, checks};
 use eda_model::{Id, Point, ProjectState, Track};
 use std::collections::{HashMap, HashSet};
@@ -316,12 +314,11 @@ pub fn drag_component(
                 .iter()
                 .all(|h| separation(s.shape, h.shape) >= h.required as f64)
             && !fixed.iter().any(|&f| {
-                touches_other_net(
+                Gap::Native.touches_other_net(
                     s,
                     f,
-                    crate::checks::physical::between(&state.pcb, &s, &f, rules.copper_clearance)
-                        as f64,
-                    rules.drill_copper_clearance as f64,
+                    crate::checks::physical::between(&state.pcb, &s, &f, rules.copper_clearance),
+                    rules.drill_copper_clearance,
                 )
             })
     };
@@ -393,7 +390,7 @@ pub fn drag_component(
             if (0..depth).all(|j| {
                 options[j][choice[j]].1.iter().all(|&a| {
                     current.iter().all(|&b| {
-                        !touches_other_net(
+                        !Gap::Native.touches_other_net(
                             a,
                             b,
                             crate::checks::physical::between(
@@ -401,8 +398,8 @@ pub fn drag_component(
                                 &a,
                                 &b,
                                 rules.copper_clearance,
-                            ) as f64,
-                            rules.drill_copper_clearance as f64,
+                            ),
+                            rules.drill_copper_clearance,
                         )
                     })
                 })

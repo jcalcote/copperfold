@@ -265,6 +265,17 @@ impl Step {
         if !s.pcb.nets.iter().any(|n| n.id == net) {
             return Err(EngineError::UnknownId);
         }
+        let plan = &s.pcb.board.routing.planning;
+        if !plan.permits_layer(net, layer)
+            || self
+                .transition
+                .as_ref()
+                .is_some_and(|(target, _, _)| !plan.permits_layer(net, *target))
+        {
+            return Err(EngineError::SlideBlocked(
+                "Routing layer forbidden for this net",
+            ));
+        }
         let replacement = if points.len() > 1 {
             self.replacement(s, net, points[0], end)
         } else {
@@ -753,7 +764,8 @@ pub(crate) fn retrace_width(
             return false;
         }
         crate::checks::physical::guard(&trial, &[id]).is_ok()
-            && crate::route_nodes::validate(&trial, &trial, &[id]).is_ok()
+            && crate::route_nodes::validate_with(&trial, &trial, &[id], crate::geometry::Gap::Exact)
+                .is_ok()
     };
     if fits(target) {
         return Ok(target);

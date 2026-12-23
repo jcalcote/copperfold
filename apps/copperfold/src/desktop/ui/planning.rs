@@ -283,7 +283,8 @@ pub(super) fn escape(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
         })
     }
     ui.separator();
-    ui.strong("Electrical and manufacturing checks");
+    ui.strong("Electrical, manufacturing and SMT checks");
+    ui.small("Copper must stay on the board even at zero edge clearance. Touching the edge gives zero gap.");
     ui.checkbox(
         &mut p.check_apertures,
         "Collapsed solder mask or paste apertures and touching paste windows",

@@ -46,20 +46,47 @@ pub struct Copper {
     pub drill: Option<(P, f64)>,
 }
 
-pub(super) fn touches_other_net(a: Copper, b: Copper, clearance: f64, drill_gap: f64) -> bool {
-    if a.layers & b.layers == 0
-        || (a.net_id.is_some() && a.net_id == b.net_id)
-        || a.object_id == b.object_id
-    {
-        return false;
-    }
-    separation(a.shape, b.shape) < clearance.max(a.clearance.max(b.clearance) as f64)
-        || a.drill
-            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap)
-        || b.drill
-            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), a.shape) < drill_gap)
+/// Validation compares a measured gap at native precision. A width search
+/// must fit the unrounded corridor, even when a radius falls on a half unit.
+#[derive(Clone, Copy)]
+pub(crate) enum Gap {
+    Native,
+    Exact,
 }
-
+impl Gap {
+    pub(crate) fn below(self, distance: f64, required: i64) -> bool {
+        let gap = match self {
+            Self::Native => distance.round(),
+            Self::Exact => distance,
+        };
+        gap < required as f64
+    }
+    pub(crate) fn violates(self, distance: f64, required: i64) -> bool {
+        distance <= 0. || self.below(distance, required)
+    }
+    pub(crate) fn touches_other_net(
+        self,
+        a: Copper,
+        b: Copper,
+        clearance: i64,
+        drill_gap: i64,
+    ) -> bool {
+        if a.layers & b.layers == 0
+            || (a.net_id.is_some() && a.net_id == b.net_id)
+            || a.object_id == b.object_id
+        {
+            return false;
+        }
+        self.violates(
+            separation(a.shape, b.shape),
+            clearance.max(a.clearance).max(b.clearance),
+        ) || a
+            .drill
+            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap as f64)
+            || b.drill
+                .is_some_and(|(p, r)| separation(Shape::Circle(p, r), a.shape) < drill_gap as f64)
+    }
+}
 pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
     let x = if bottom { -point.x } else { point.x };
     match rotation {
@@ -616,6 +643,45 @@ pub fn inside_polygon(p: P, polygon: &[P]) -> bool {
         }
     }
     inside
+}
+
+// Does a boundary segment enter the open interior of this primitive?
+pub(crate) fn penetrates(shape: Shape, a: P, b: P) -> bool {
+    match shape {
+        Shape::Circle(p, r) => point_segment(p, a, b) < r,
+        Shape::Capsule(p, q, r) => segment_segment(a, b, p, q) < r,
+        Shape::RoundedRect(lo, hi, r) if r > 0. => {
+            segment_rect(
+                a,
+                b,
+                P {
+                    x: lo.x + r,
+                    y: lo.y + r,
+                },
+                P {
+                    x: hi.x - r,
+                    y: hi.y - r,
+                },
+            ) < r
+        }
+        Shape::Rect(lo, hi) | Shape::RoundedRect(lo, hi, _) => {
+            // Intersect the two open intervals for the segment parameter.
+            let (mut start, mut end) = (0.0_f64, 1.0_f64);
+            for (p, q, min, max) in [(a.x, b.x, lo.x, hi.x), (a.y, b.y, lo.y, hi.y)] {
+                if p == q {
+                    if p <= min || p >= max {
+                        return false;
+                    }
+                } else {
+                    let u = (min - p) / (q - p);
+                    let v = (max - p) / (q - p);
+                    start = start.max(u.min(v));
+                    end = end.min(u.max(v));
+                }
+            }
+            start < end
+        }
+    }
 }
 
 pub fn board_distance(shape: Shape, polygon: &[P]) -> (bool, f64) {
