@@ -109,7 +109,8 @@ function showRules(){
  $('rule-list').scrollTop=0;
 }
 $('rule-filter').oninput=showRules;
-$('rule-filter').onreset=()=>queueMicrotask(showRules);
+// A native reset can run microtasks before restoring control values. Read them next turn.
+$('rule-filter').onreset=()=>setTimeout(showRules,0);
 $('rule-filter').onsubmit=e=>e.preventDefault();
 showRules();
 const verified=s=>s==='Verified'||s==='Qualified';
@@ -202,6 +203,11 @@ function render(){
  }
  $('count').textContent=$('rows').children.length+' of '+entries.length+' tasks';
 }
-form.oninput=render;form.onreset=()=>queueMicrotask(render);form.onsubmit=e=>e.preventDefault();render();
+form.oninput=render;form.onreset=()=>setTimeout(render,0);form.onsubmit=e=>e.preventDefault();render();
+// Back can restore control values after pageshow without dispatching input.
+window.addEventListener('pageshow',()=>setTimeout(()=>{
+ if([...form.elements].some(control=>control.value))render();
+ if([...$('rule-filter').elements].some(control=>control.value))showRules();
+},0));
 </script>
 </html>

@@ -122,15 +122,15 @@ When creating a project, **Constraint Management** enables **Design → Constrai
 
 With the box clear, use schematic **Design → Source Rules** and PCB **Design → Rules**. The PCB dialog’s **Switch to Document View** changes presentation. **Migrate Project to Constraint Manager Flow** changes the project permanently. Save a separate copy before migration.
 
-Older Power IO examples use **Design → Constraint Manager → Physical by Net**. Select the copper layer and click a net name to inspect the rule that supplied each value.
+The packaged **Power IO** example uses **Design → Constraint Manager → Physical by Net**. On **Top Layer**, click **IO_IN** to inspect **Applicable Rules**. The untouched example inherits a 0.25 mm minimum width and 0.20 mm clearance. Its preferred and maximum widths are unset.
 
 ![Power IO width limits and clearance by net in micrometers](images/desktop/constraint-grid.png)
 
-In this example the top-layer IO_IN width range is 0.25–0.50 mm with a preferred width of 0.40 mm. The clearance is inherited. The grid uses µm and **Applicable Rules** displays mm.
+Both screenshots show an edited copy. To reproduce the values, return to **Physical by Net** and set the IO_IN preferred width to 400 and maximum to 500 on Top Layer. The clearance is inherited. The grid uses µm and **Applicable Rules** displays mm.
 
 ![Applicable Rules showing the selected width override and inherited clearance](images/desktop/applicable-rules.png)
 
-Run **Tools → Design Rule Check** and review disabled or unavailable rules. Filter Messages and double-click a violation to locate it. **Edit Rule** opens the constraints. After edits rerun DRC to refresh stale results. **Waive Violation** records a reason against that finding. **Hide waived** changes visibility only. Use **Saved waivers** to revoke one.
+For a reversible test on a fresh copy, set only the Top Layer **IO_IN** minimum to **360 µm**, click **Apply PCB Rules** and close the manager. Run **Tools → Design Rule Check → Run Design Rule Check** and review disabled or unavailable rules. Filter Messages by `width` and double-click either IO_IN violation. Expand the panel or scroll for details. Both tracks measure 0.25 mm against a 0.36 mm minimum. **Edit Rule** opens the constraints. On this test copy, remove the new override with **Remove Rule**, apply and rerun to verify inheritance. After edits rerun DRC to refresh stale results. **Waive Violation** records a reason against that finding. **Hide waived** changes visibility only. Use **Saved waivers** to revoke one.
 
 A clean ERC or DRC result covers the enabled checks Copperfold implements. Review the rule coverage for your process, particularly when migrating constraints. Check all supplier requirements independently.
 

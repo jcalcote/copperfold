@@ -2787,3 +2787,13 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | X08b | 4.074011 mm per lane failed at 4073 and passed at 4075 µm. | Design → Differential Pairs Editor, apply, rerun and inspect. |
 | X08c | ECO removal of pair exposed 37.748528 mm. Both directions failed 37 mm and cleared at 38. | Design → xSignals, Within correction, Reverse, preview, Apply. |
 | X08d | Canceled draft preserved clean results. KiCad via budget retained and uncoupled rule warned. | T,D,R, double-click trace result, PCB panel → xSignals, narrow reopen. DC-240, 297 and 298 remain. |
+
+### X09 · Packaged verification · 2026-12-23
+
+[Contract](retro-x09-exit.md) · [Reference inventory, comparison and limitations](../verification/retro-x09-exit.md). RUL-005. Derived width repair based on the public board verification tutorial. Archive and dashboard are local.
+
+| ID | Result | Interaction |
+| --- | --- | --- |
+| X09a | Reconciled 13 original commits and 77 paths. | Exercised linked controls. Reference rows and implemented diagnostics counted separately. |
+| X09b | Reset restored 139 rule rows and 142 workflow rows independently. | Chrome desktop and narrow, local site and standalone. Real reset button input. |
+| X09c | Two violations at 0.25 vs 0.36 mm. Reopened exact inherited settings, unchanged copper and zero raw findings. | Linux release archive X11 and native Wayland, Physical by Net → Applicable Rules, change Top only, run DRC, filter, double-click, Edit Rule, Remove Rule, apply and rerun. |

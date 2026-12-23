@@ -1,23 +1,20 @@
 """Check the generated local and Pages reports without publishing anything."""
-from pathlib import Path
+import json
+import os
+import select
 import shutil
 import subprocess
 import tempfile
 
 from parity import ROOT, inventory
 
-# Exercise render and the click handlers in a disposable copy. No link is followed.
+# Exercise render and the click handlers in a disposable profile. No link is followed.
 CHECKS = """
-<script>
+(async () => {
 const expect = ok => {if (!ok) throw Error('Dashboard assertion failed')};
 const shown = () => $('rows').children.length;
 expect(shown() === EXPECTED_COUNT);
 expect($('rule-rows').children.length===139);
-$('rule-area').value='SCH';showRules();expect($('rule-rows').children.length===74);
-$('rule-area').value='PCB';$('rule-query').value='DRC_DAISY_STUB';showRules();
-expect($('rule-rows').children.length===1 && $('rule-rows').textContent.includes('PCB08'));
-$('rule-status').value='Deferred';showRules();expect(!$('rule-rows').children.length);
-$('rule-filter').reset();showRules();expect($('rule-rows').children.length===139);
 expect($('history').querySelectorAll('.bar').length === audits.length + 1);
 expect($('topics').children.length === areas.length);
 expect(Boolean(commit) === EXPECTED_PUBLIC);
@@ -35,16 +32,123 @@ for(const [i, link] of [...document.querySelectorAll('a.issue')].entries()){
  expect(url.searchParams.get('body').includes(entries[i][1].name));
 }
 expect(document.querySelectorAll('a.issue').length===entries.length);
+const input=(id,value)=>{
+ $(id).value=value;
+ $(id).dispatchEvent(new Event('input',{bubbles:true}));
+};
+const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 $('topics').querySelector('button').click();
+await tick();
 expect(shown()===entries.filter(([,r])=>r.topic===areas[0]).length);
 $('legend').querySelector('button').click();
+await tick();
 expect(shown()===entries.filter(([,r])=>r.status===states[0]).length);
-form.reset(); $('query').value=entries[0][0];render();expect(shown()===1);
-form.reset(); $('status').value='open';render();expect(shown()===required.length-done);
-form.reset();render();expect(shown()===entries.length);
-document.title='Dashboard checks passed';
-</script>
+input('status','open');expect(shown()===required.length-done);
+input('status','');input('query',entries[0][0]);expect(shown()===1);
+input('query','RUL-004');expect(shown()>0 && shown()<entries.length);
+document.querySelector('#rules summary').click();
+input('rule-area','SCH');expect($('rule-rows').children.length===74);
+input('rule-area','PCB');input('rule-query','DRC_DAISY_STUB');
+expect($('rule-rows').children.length===1 && $('rule-rows').textContent.includes('PCB08'));
+input('rule-status','Deferred');expect(!$('rule-rows').children.length);
+return shown();
+})()
 """
+
+
+# Chrome's native activation can run reset microtasks before restoring defaults.
+# JavaScript button.click() keeps a script on the stack and masks that ordering.
+def verify_dashboard(chrome, tmp, page, checks, total):
+    # Pass Chrome DevTools protocol messages on descriptors 3 and 4, without a server.
+    command = ['sh', '-c', 'exec "$@" 3<&0 4>&1 >/dev/null', 'sh', chrome,
+               '--headless', '--disable-gpu', f'--user-data-dir={tmp}/browser',
+               '--remote-debugging-pipe', '--disable-back-forward-cache', 'about:blank']
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as browser:
+        session = {}
+        pending = bytearray()
+
+        def send(method, wait_load=False, **params):
+            nonlocal pending
+            packet = dict(id=1, method=method, params=params, **session)
+            browser.stdin.write(json.dumps(packet).encode() + b'\0')
+            browser.stdin.flush()
+            while True:
+                while 0 not in pending:
+                    if not select.select([browser.stdout], [], [], 45)[0]:
+                        raise TimeoutError(method)
+                    chunk = os.read(browser.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise RuntimeError(f'Chrome stopped during {method}')
+                    pending.extend(chunk)
+                message, _, pending = pending.partition(b'\0')
+                reply = json.loads(message)
+                if wait_load and reply.get('method') == 'Page.loadEventFired':
+                    return
+                if 'id' in reply:
+                    if 'error' in reply:
+                        raise RuntimeError(reply['error'])
+                    if not wait_load:
+                        return reply['result']
+
+        def evaluate(expression):
+            reply = send('Runtime.evaluate', expression=expression, awaitPromise=True,
+                         returnByValue=True)
+            if 'exceptionDetails' in reply:
+                raise AssertionError(reply['exceptionDetails'])
+            return reply['result']['value']
+
+        try:
+            target = send('Target.createTarget', url='about:blank')
+            session.update(send('Target.attachToTarget', **target, flatten=True))
+            send('Page.enable')
+            send('Page.navigate', url=page.as_uri(), wait_load=True)
+            filtered = evaluate(checks)
+            for selector in ('#rule-filter', '#detail'):
+                if selector == '#rule-filter':
+                    expected = [139, filtered, '', 'RUL-004']
+                else:
+                    # Workflow reset must leave an active check filter intact.
+                    evaluate("document.getElementById('rule-area').value='SCH'; "
+                             "$('rule-area').dispatchEvent(new Event('input',{bubbles:true}))")
+                    expected = [74, total, 'SCH', '']
+                point = evaluate(f'''(() => {{
+                    const button=document.querySelector('{selector} button[type=reset]');
+                    button.scrollIntoView({{block:'center'}});
+                    const rect=button.getBoundingClientRect();
+                    return {{x:rect.x+rect.width/2,y:rect.y+rect.height/2}};
+                }})()''')
+                for event in ('mousePressed', 'mouseReleased'):
+                    send('Input.dispatchMouseEvent', type=event, button='left', clickCount=1, **point)
+                actual = evaluate('''new Promise(resolve=>setTimeout(()=>resolve([
+                    $('rule-rows').children.length,$('rows').children.length,
+                    $('rule-area').value,$('query').value,$('rule-query').value,$('rule-status').value,
+                    $('rule-count').textContent,$('count').textContent
+                ]),0))''')
+                expected.extend(['', '', f'{expected[0]} of 139 reference entries',
+                                 f'{expected[1]} of {total} tasks'])
+                assert actual == expected, (page, selector, actual, expected)
+
+            # Rebuild from history with real edits so Chrome restores both forms.
+            for field, text in [('query', 'RUL-004'), ('rule-query', 'ERC_BUS')]:
+                evaluate(f"$('{field}').focus(); true")
+                send('Input.insertText', text=text)
+            snapshot = """new Promise(resolve=>setTimeout(()=>resolve([
+                $('query').value,$('rule-query').value,$('rule-area').value,
+                $('rows').children.length,$('rule-rows').children.length,
+                $('count').textContent,$('rule-count').textContent
+            ]),0))"""
+            before = evaluate(snapshot)
+            assert before[:4] == ['RUL-004', 'ERC_BUS', 'SCH', filtered] and before[4] < 74, before
+            history = send('Page.getNavigationHistory')
+            entry = history['entries'][history['currentIndex']]
+            send('Page.navigate', url='about:blank', wait_load=True)
+            send('Page.navigateToHistoryEntry', entryId=entry['id'], wait_load=True)
+            after = evaluate(snapshot)
+            assert after == before, (page, 'Back', before, after)
+        finally:
+            session.clear()
+            send('Browser.close')
 
 
 def main():
@@ -54,19 +158,14 @@ def main():
     guide = (ROOT / "docs/for-altium-users.md").read_text(encoding="utf-8")
     assert guide.count("altium.com/") == 1
     assert "(https://www.altium.com/documentation/altium-designer)" in guide
-    checks = CHECKS.replace("EXPECTED_COUNT", str(len(inventory())))
+    total = len(inventory())
+    checks = CHECKS.replace("EXPECTED_COUNT", str(total))
     with tempfile.TemporaryDirectory() as tmp:
         for name, public in [("parity.html", False), ("pages/progress/index.html", True)]:
-            page = (ROOT / "target" / name).read_text(encoding="utf-8")
-            assert "altium.com/" not in page
-            test = Path(tmp) / "check.html"
-            test.write_text(page.replace("</html>", checks.replace(
-                "EXPECTED_PUBLIC", str(public).lower()) + "</html>"), encoding="utf-8")
-            result = subprocess.run(
-                [chrome, "--headless", "--disable-gpu", f"--user-data-dir={tmp}/browser",
-                 "--dump-dom", test.as_uri()], capture_output=True, encoding="utf-8",
-                timeout=45, check=True)
-            assert "<title>Dashboard checks passed</title>" in result.stdout, name
+            page = ROOT / "target" / name
+            assert "altium.com/" not in page.read_text(encoding="utf-8")
+            verify_dashboard(chrome, tmp, page,
+                             checks.replace('EXPECTED_PUBLIC', str(public).lower()), total)
             print(f"{name}: scope, history, filters, issue drafts and links passed")
 
 

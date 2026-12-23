@@ -51,3 +51,5 @@ REF-21 · 2026-12-23 · [X06 inventory](retro-x06-spacing.md#independent-discove
 REF-22 · 2026-12-23 · [X07 inventory](retro-x07-process.md#independent-discovery). Mask, paste, relief, plane escape, review and release.
 
 REF-23 · 2026-12-23 · [X08 inventory](retro-x08-signals.md#independent-discovery). Topology, exposure and pairs.
+
+REF-24 · 2026-12-23 · [X09 inventory](retro-x09-exit.md#independent-discovery). Published board rule verification and layer-specific correction.
