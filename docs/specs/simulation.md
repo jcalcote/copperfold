@@ -109,3 +109,7 @@ Native packaging checks the ngspice 47 executable and pinned source, notices and
 ### Editing digital drives · 2026-12-22
 
 [Timing, identity and model controls](retro-t04-logic.md). Up to eight digital buses share the sixteen source slots with ordinary sources including disabled rows. One bit consumes one slot. Numbers next to each line identify its generated voltage source. Digital bus words drive their lines in parallel. Use contiguous digits for a single independent pattern. Switching a referenced drive to a different net or removing it requires clearing dependent checks, operating limits and saved waveforms. Use Forget waveform to release a display reference. Inserting or removing earlier unreferenced bits shifts the remaining drive numbers and their measurements together. Saved strips appear in saved order after the active trace.
+
+### After replacing a schematic component
+
+[W08 replay](../verification/retro-w08-replace.md) · 2026-12-22. A retained designator can now describe a different device. Before running in the dashboard, CLI or MCP, Copperfold checks standard resistor, inductor and capacitor assignments against known generic passive families. Correct a mismatch in Models. The original assignment remains available for undo. Recheck every model and probe after changing devices, especially imported and custom SPICE models. Replacement never rewrites a separate saved simulation setup.

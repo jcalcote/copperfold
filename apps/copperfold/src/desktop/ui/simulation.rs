@@ -109,7 +109,14 @@ impl DesktopApp {
             } else {
                 sim::schematic_targets(s)
             };
-            if d.revision.is_some() {
+            if let Err(error) = d
+                .setup
+                .parts
+                .iter()
+                .try_for_each(|b| d.targets.check_model(b))
+            {
+                d.message = error.to_string();
+            } else if d.revision.is_some() {
                 d.message = "Design changed · run again".into();
             }
             d.revision = self.revision;
@@ -551,11 +558,7 @@ impl Dashboard {
                         .changed()
                     {
                         if use_part {
-                            let b = models::suggested(
-                                name,
-                                part,
-                                self.targets.models.get(name).map_or(&[][..], AsRef::as_ref),
-                            );
+                            let b = models::suggested(name, part, &self.targets);
                             self.setup.parts.push(b);
                         } else {
                             for i in (0..self.setup.parts.len()).rev() {
@@ -624,6 +627,9 @@ impl Dashboard {
                         }
                     }
                 });
+                if let Err(error)=self.targets.check_model(b){
+                    ui.colored_label(egui::Color32::ORANGE,error.to_string());
+                }
                 if let Some(part) = self.parts.get(&b.reference) {
                     let assets = self
                         .targets

@@ -33,3 +33,5 @@ REF-12 · 2026-12-22 · [W05 inventory](retro-w05-revisions.md#independent-disco
 REF-13 · 2026-12-22 · [W06 inventory](retro-w06-drawings.md#independent-discovery). Package dimensions and datasheet workflows.
 
 REF-14 · 2026-12-22 · [W07 inventory](retro-w07-updates.md#independent-discovery). Library updates and parameter differences.
+
+REF-15 · 2026-12-22 · [W08 inventory](retro-w08-replace.md#independent-discovery). Regular and generic component replacement.

@@ -33,6 +33,11 @@ impl Dashboard {
                 None => "Not selected".into(),
             };
             ui.label(name);
+            if let Some(binding) = assigned
+                && let Err(error) = self.targets.check_model(binding)
+            {
+                ui.colored_label(egui::Color32::ORANGE, error.to_string());
+            }
             if ui
                 .button(if assigned.is_some() {
                     "Edit Model…"
@@ -60,13 +65,17 @@ impl Dashboard {
     }
 }
 
-pub(super) fn suggested(name: &str, part: &Part, assets: &[SpiceAsset]) -> Binding {
-    let mut b = Binding::suggest(name, part).unwrap_or_else(|| Binding {
-        reference: name.into(),
-        positive: part.pins.keys().next().cloned().unwrap_or_default(),
-        negative: part.pins.keys().nth(1).cloned().unwrap_or_default(),
-        model: empty_diode(),
-    });
+pub(super) fn suggested(name: &str, part: &Part, targets: &sim::Targets) -> Binding {
+    let assets = targets.models.get(name).map_or(&[][..], AsRef::as_ref);
+    let passive = targets.passive_model(name);
+    let mut b = Binding::suggest(name, part)
+        .filter(|_| passive.is_none())
+        .unwrap_or_else(|| Binding {
+            reference: name.into(),
+            positive: part.pins.keys().next().cloned().unwrap_or_default(),
+            negative: part.pins.keys().nth(1).cloned().unwrap_or_default(),
+            model: passive.cloned().unwrap_or_else(empty_diode),
+        });
     if let [asset] = assets
         && let Ok(m) = Assignment::suggest(asset.clone(), part)
     {

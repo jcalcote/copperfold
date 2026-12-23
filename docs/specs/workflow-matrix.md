@@ -2678,3 +2678,13 @@ CMP-004–006 · [Scope, selected updates and instance wizard](retro-w07-updates
 | W07a | Selected C72 excluded C73. Whole project identified three logical capacitors including one shared by two channels. | Both Tools routes, Browse, Enter, invalid path correction and sheet All Off. Independent X11 scope and compact checks. No dedicated shortcut established. |
 | W07b | C72 and C74 retained 25 V while C73 took 35 V. Explicit same-revision recovery reset 330 µF to 470 µF without advancing. | Both Next, filtered list, Keep, hidden count, direct Finish, review rows, Escape and Done. Independent X11 Back and stale review. Compact Wayland untested. |
 | W07c | Fresh read of saved copies, MCP undo/redo and rejection of swapped plans. Separate ECO blocked attached track. | Both Apply Changes, Review PCB ECO and ActiveBOM. Use Close before Save All in temporary order view. See replay for visual differences. |
+
+### 2026-12-22 · W08 device replacement
+
+CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public sources, desktop and independent evidence](../verification/retro-w08-replace.md). Both = KWin X11 and native Wayland. See [DC-277–280](../plans/deferred-capabilities.md) for unsupported substitution, pin authoring, acquisition and saved simulation setup reconciliation.
+
+| ID | Design outcome | Interaction check |
+| --- | --- | --- |
+| W08a | Selected 0805 with 1k and 100 mW filters. Cleared requirements on the destination, preserved peer data. Grouped C74 exposed both occurrences. | Both Properties ellipsis, double-click generic Replace, alternate body context, Item Manager manual choice, ActiveBOM cell Operations → Change. Empty search disabled OK. Independent compact X11. |
+| W08b | Duplicate target rejected. Swapped R1 rotated 180° to 0° preserving terminal nets, wiring and instance. Reversed the change on reopened copies. | Both dropdown corrections, Finish, two at-risk tracks, Apply and Done. Direct pin editing and independent model mapping remain distinct. |
+| W08c | ECO showed existing R72 plus footprint and regroup. Four unchanged tracks. Known stale RLC assignment blocked through remote edit, Undo restored sweep and Redo blocked it again. | Both Review PCB ECO, Close, ActiveBOM Escape, Ctrl+Z/Y, Save All, F9. Wayland Alt+Tab returned to dashboard. CLI and MCP covered separately. |

@@ -28,6 +28,7 @@ pub fn catalog(s: &ProjectState) -> Catalog {
 #[derive(Default)]
 pub struct Targets {
     references: BTreeMap<Id, String>,
+    passives: BTreeMap<String, Model>,
     ambiguous: BTreeSet<String>,
     vertices: BTreeMap<Id, Vec<Point>>,
     pub models: BTreeMap<String, std::sync::Arc<[spice::SpiceAsset]>>,
@@ -63,9 +64,31 @@ impl Targets {
                 .any(|b| b.reference == pin.reference && b.pins().contains(&pin.pin.as_str()))
     }
 
+    /// The schematic family takes precedence over a retained designator.
+    /// Leave independently chosen fitted and SPICE models to their own checks.
+    pub fn passive_model(&self, reference: &str) -> Option<&Model> {
+        self.passives.get(reference)
+    }
+    pub fn check_model(&self, binding: &Binding) -> Result<()> {
+        if matches!(
+            binding.model,
+            Model::Resistor | Model::Capacitor | Model::Inductor
+        ) && let Some(expected) = self.passive_model(&binding.reference)
+        {
+            ensure!(
+                expected == &binding.model,
+                "{} · schematic expects {expected:?}, setup uses {:?}. Review the assignment in Models before running.",
+                binding.reference,
+                binding.model
+            );
+        }
+        Ok(())
+    }
+
     /// A replacement designator must never inherit a physical pin measurement.
     pub fn prepare(&self, parts: &Catalog, setup: &Setup) -> Result<Deck> {
         for binding in &setup.parts {
+            self.check_model(binding)?;
             ensure!(
                 !self.ambiguous.contains(&binding.reference.to_lowercase()),
                 "Ambiguous designator {} · give each physical package a unique reference",
@@ -100,6 +123,20 @@ impl Targets {
 /// Map physical drawing IDs to the same compiled names used in the deck.
 pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
     let mut targets = Targets::default();
+    let passives: BTreeMap<_, _> = s
+        .symbols
+        .symbols
+        .iter()
+        .filter_map(|sym| {
+            let model = match crate::generic::family_of(sym)?.key {
+                "r" | "ntc" | "ptc" | "ldr" => Model::Resistor,
+                "c" | "electro" | "film" | "tantalum" | "supercap" => Model::Capacitor,
+                "l" | "core" => Model::Inductor,
+                _ => return None,
+            };
+            Some((sym.id, model))
+        })
+        .collect();
     let physical = crate::channels::expanded(s);
     // Unwired electrical parts can have models. Exclude pinless hardware,
     // but retain every unit of a package if any placed unit has pins.
@@ -159,6 +196,9 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             continue;
         }
         targets.references.insert(c.id, c.designator.clone());
+        if let Some(model) = passives.get(&c.symbol_id) {
+            targets.passives.insert(c.designator.clone(), model.clone());
+        }
         // A newly placed part can already expose a model. Only compiled nets
         // below make pins available for simulation.
         parts.entry(c.designator.clone()).or_insert_with(|| Part {

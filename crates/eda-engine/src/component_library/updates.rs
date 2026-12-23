@@ -1,6 +1,8 @@
 //! Project-wide review. All edits target logical instances and run on one engine trial.
+mod connections;
 use super::*;
 use crate::{commands, eco, schematic_selection};
+pub use connections::terminal_nets;
 use eda_model::{Component, Footprint, ProjectRevision, Symbol};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -338,6 +340,10 @@ fn replace(
         !value.trim().is_empty() && !value.contains(char::is_control),
         "Enter a replacement value"
     );
+    ensure!(
+        !c.part_options.locked,
+        "Unlock this component before replacement"
+    );
     let old = symbol(s, c.symbol_id)?;
     let new = symbol(s, symbol_id)?;
     let fp = footprint(s, footprint_id)?;
@@ -388,6 +394,15 @@ fn replace(
     let mut changed = vec![c.id];
     let mut bindings = vec![];
     commands::bind_library_pins(new, fp, c.id, &mut bindings, &mut changed)?;
+    ensure!(
+        bindings
+            .iter()
+            .map(|b| b.footprint_pad_id)
+            .collect::<HashSet<_>>()
+            .len()
+            == bindings.len(),
+        "Multiple replacement terminals claim the same pad"
+    );
     let mut next = c.clone();
     next.symbol_id = symbol_id;
     generic::validate_value(new, value.trim())?;
@@ -419,13 +434,13 @@ fn replace(
     let mut moved = HashMap::new();
     for (from, local) in sites {
         let to = commands::translated_pin(next.position, local, next.rotation, next.mirrored)?;
-        if from != to {
-            ensure!(
-                moved.insert(from, to).is_none(),
-                "Coincident pins cannot move independently"
-            );
-        }
+        ensure!(
+            moved.insert(from, to).is_none_or(|v| v == to),
+            "Coincident pins cannot move independently"
+        );
     }
+    moved.retain(|a, b| a != b);
+    let connections = connections::capture(s, c, &ids);
     let mut before = schematic_selection::islands(s, &Default::default());
     for (_, pins) in &mut before.nets {
         for (owner, pin) in pins.iter_mut() {
@@ -457,7 +472,8 @@ fn replace(
         changed.extend(commands::refit_replacement(s, c.id, c.sheet_id, &moved));
     }
     ensure!(
-        before == schematic_selection::islands(s, &Default::default()),
+        before == schematic_selection::islands(s, &Default::default())
+            && connections == connections::capture(s, c, &HashMap::new()),
         "Mapping would change connectivity. Check pin order or move the surrounding wiring first"
     );
     Ok((changed, vec![s.schematic.id], vec![]))
@@ -579,12 +595,14 @@ fn describe(
     s: &ProjectState,
     id: Id,
     lines: &[bom::Line<'_>],
+    nets: &HashMap<(Id, Id), String>,
     references: &HashSet<String>,
 ) -> Result<Summary> {
     let c = local(s, id)?;
     let sym = symbol(s, c.symbol_id)?;
     let fp = c.footprint_id.and_then(|i| footprint(s, i).ok());
     let origin = sym.import.as_ref();
+
     let mut terminals = vec![];
     for p in &sym.pins {
         let pads = eco::mapped_footprint_pads(s, id, p.id, &p.number);
@@ -596,8 +614,17 @@ fn describe(
             .collect::<Vec<_>>()
             .join(",");
         terminals.push(format!(
-            "{} {} · {:?} -> {}",
-            p.number, p.name, p.electrical_type, numbers
+            "{} {} · {:?} -> {} · {}{}",
+            p.number,
+            p.name,
+            p.electrical_type,
+            numbers,
+            nets.get(&(id, p.id)).map_or("—", String::as_str),
+            if c.part_options.no_connect.contains(&p.number) {
+                " · intentional open"
+            } else {
+                ""
+            }
         ));
     }
     let sourcing = lines
@@ -605,7 +632,7 @@ fn describe(
         .filter(|l| l.designators.iter().any(|d| references.contains(d)))
         .map(|l| {
             format!(
-                "{} · {} {} {}",
+                "{} · {} {} {} {} · order {} · {} · design {} · {} approved",
                 l.designators
                     .iter()
                     .filter(|d| references.contains(*d))
@@ -614,7 +641,12 @@ fn describe(
                     .join(", "),
                 l.manufacturer,
                 l.mpn,
-                l.warnings.join(", ")
+                l.supplier,
+                l.order_code,
+                l.order.map_or("—".into(), |n| n.to_string()),
+                l.warnings.join(", "),
+                l.design_id,
+                l.reviews.iter().filter(|issues| issues.is_empty()).count()
             )
         })
         .collect();
@@ -685,8 +717,11 @@ pub fn preview(
     for (c, _, name) in crate::channels::occurrences(&s.schematic) {
         refs.entry(c.id).or_default().insert(name);
     }
-    let before = bom::report(s, 1);
-    let after = bom::report(&trial, 1);
+    let quantity = s.active_bom.as_ref().map_or(1, |b| b.settings.quantity);
+    let original_nets = terminal_nets(s);
+    let resulting_nets = terminal_nets(&trial);
+    let before = bom::report(s, quantity);
+    let after = bom::report(&trial, quantity);
     let findings = crate::checks::erc(&trial);
     let mut changes = vec![];
     for edit in &plan.edits {
@@ -696,6 +731,34 @@ pub fn preview(
             .context("No physical instance for this sheet")?;
         let mut notes = details.remove(&id).unwrap_or_default();
         let c = local(&trial, id)?;
+        if let Action::Replace { pin_map, .. } = &edit.action {
+            let old = local(s, id)?;
+            notes.push(format!(
+                "Replacement · symbol {} -> {} · footprint {} -> {}",
+                old.symbol_id,
+                c.symbol_id,
+                old.footprint_id.map_or("none".into(), |i| i.to_string()),
+                c.footprint_id.unwrap()
+            ));
+            notes.push(format!("Clears instance requirements, catalog part ({}), revision ({}) and local swaps ({}). Existing approvals remain with their design keys. Verify polarity, ratings and separate simulation setups.",old.part_options.catalog_part.map_or("none".into(),|i|i.to_string()),old.part_options.library_revision.as_ref().map_or("none".into(),|r|format!("r{}",r.number)),if old.part_options.swap_groups.is_some(){"set"}else{"none"}));
+            let mut affected = references.iter().cloned().collect::<Vec<_>>();
+            affected.sort();
+            notes.push(format!("{} · Simulation assignments remain in separate setups. Recheck active and saved models and pin assignments before use. Conflicting standard R, L or C models on known passive families block simulation.",affected.join(", ")));
+            let dest = symbol(&trial, c.symbol_id)?;
+            for p in &symbol(s, old.symbol_id)?.pins {
+                let q = dest
+                    .pins
+                    .iter()
+                    .find(|q| q.number == pin_map[&p.number])
+                    .context("Missing mapped pin")?;
+                if p.electrical_type != q.electrical_type || p.name != q.name {
+                    notes.push(format!(
+                        "Verify function · {} {} {:?} -> {} {} {:?}",
+                        p.number, p.name, p.electrical_type, q.number, q.name, q.electrical_type
+                    ));
+                }
+            }
+        }
         if let Some(spec) = Spec::from_component(&trial, c)
             && spec.physical.is_some()
         {
@@ -727,8 +790,8 @@ pub fn preview(
                 names
             },
             component_id: id,
-            before: describe(s, id, &before, references)?,
-            after: describe(&trial, id, &after, references)?,
+            before: describe(s, id, &before, &original_nets, references)?,
+            after: describe(&trial, id, &after, &resulting_nets, references)?,
         });
     }
     let eco = eco::propose(&trial, revision);
@@ -751,6 +814,7 @@ pub fn preview(
             for island in &change.islands {
                 routes.extend(&island.tracks);
                 routes.extend(&island.vias);
+                routes.extend(&island.arcs);
             }
         }
     }

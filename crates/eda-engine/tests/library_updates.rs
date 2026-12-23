@@ -560,3 +560,281 @@ fn only_explicit_restore_can_reuse_link_and_forks_block_the_whole_snapshot() {
         before.schematic.components
     );
 }
+
+#[test]
+fn replacement_respects_locks_and_approval_ownership_across_channels() {
+    use eda_engine::{active_bom as bom, assembly};
+    let mut e = Engine::new(fixture::empty_project("replacement"));
+    let parent = e.snapshot().schematic.sheets[0].id;
+    let child = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent,
+            name: "Driver".into(),
+            position: mm(25, 110),
+        },
+    )
+    .changed_object_ids[0];
+    run(
+        &mut e,
+        Command::PlaceSheetInstance {
+            parent,
+            child,
+            name: "Second".into(),
+            position: mm(95, 110),
+        },
+    );
+    let spec = generic::search("20k 0805").remove(0);
+    let entry = capture(e.snapshot(), spec, None, None).unwrap();
+    let peer = place(&mut e, parent, "R1", 35, &entry);
+    let repeated = place(&mut e, child, "R2", 40, &entry);
+    let line = assembly::bill_of_materials(e.snapshot()).remove(0);
+    let design_id = bom::design_id(&line);
+    let mut choice = bom::blank(&line);
+    choice.part.manufacturer = "Example".into();
+    choice.part.mpn = "Independent".into();
+    choice.part.document = "Reference".into();
+    choice.part.pin_map_checked = true;
+    choice.part.fit_checked = true;
+    choice.part.lifecycle = eda_model::sourcing::Lifecycle::Active;
+    choice.part.ratings = bom::requirements(&line);
+    let action = Action::Replace {
+        symbol_id: line.symbol_id,
+        footprint_id: line.footprint_id.unwrap(),
+        value: line.value.into(),
+        pin_map: [("1".into(), "2".into()), ("2".into(), "1".into())].into(),
+    };
+    for edit in [
+        bom::Edit::Save {
+            index: None,
+            choice: Box::new(choice),
+        },
+        bom::Edit::Approve { index: 0 },
+    ] {
+        run(
+            &mut e,
+            Command::EditSolutions {
+                design_id,
+                edit: Box::new(edit),
+            },
+        );
+    }
+    let mut state = e.snapshot().clone();
+    let c = state
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == repeated)
+        .unwrap();
+    c.part_options.generic.as_mut().unwrap().power_mw = 345;
+    c.part_options.no_connect.push("2".into());
+    c.mirrored = true;
+    c.part_options.value_offset = Some(eda_model::Point::new(1000, 2000));
+    let mut plan = Plan {
+        entries: vec![],
+        edits: vec![
+            Edit {
+                component_id: repeated,
+                action: action.clone(),
+            },
+            Edit {
+                component_id: peer,
+                action,
+            },
+        ],
+    };
+    for lock_part in [true, false] {
+        let mut locked = state.clone();
+        let options = &mut locked
+            .schematic
+            .components
+            .iter_mut()
+            .find(|c| c.id == peer)
+            .unwrap()
+            .part_options;
+        options.lock_part = lock_part;
+        options.locked = !lock_part;
+        let mut blocked = Engine::new(locked.clone());
+        let rev = blocked.revision();
+        assert!(blocked.execute(rev, command(&plan)).is_err());
+        assert_eq!(blocked.revision(), rev);
+        assert_eq!(blocked.snapshot(), &locked);
+    }
+    plan.edits.pop();
+    let (report, trial) = preview(&state, e.revision(), &plan).unwrap();
+    let change = &report.changes[0];
+    assert_eq!(change.references.len(), 2);
+    assert!(
+        change
+            .before
+            .sourcing
+            .iter()
+            .all(|r| !r.contains("Independent"))
+    );
+    assert!(
+        change
+            .after
+            .sourcing
+            .iter()
+            .any(|r| r.contains("Independent") && r.contains("1 approved"))
+    );
+    assert_eq!(trial.symbols.solutions, state.symbols.solutions);
+    let new = trial
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == repeated)
+        .unwrap();
+    assert!(new.mirrored);
+    assert_eq!(
+        new.part_options.value_offset,
+        Some(eda_model::Point::new(1000, 2000))
+    );
+    assert_eq!(new.part_options.no_connect, ["1"]);
+    assert!(new.part_options.library_revision.is_none());
+    assert_eq!(new.part_options.generic, Some(Default::default()));
+}
+
+#[test]
+fn replacement_rejects_a_detached_contact_even_on_an_intact_wire() {
+    use eda_model::{Point, Wire, schematic::Junction};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io/power_io.edaproj");
+    let mut e = Engine::new(load_project(&root).unwrap());
+    let mut spec = generic::family("electro").unwrap().draft();
+    spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 20000)));
+    let part = spec.part().unwrap();
+    let action = Action::Replace {
+        symbol_id: part.symbol.id,
+        footprint_id: part.footprint.id,
+        value: "10uF".into(),
+        pin_map: [("1".into(), "1".into()), ("2".into(), "2".into())].into(),
+    };
+    run(
+        &mut e,
+        Command::ImportLibraryPart {
+            part: Box::new(part),
+        },
+    );
+    let mut state = e.snapshot().clone();
+    let c = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "C1")
+        .unwrap();
+    let component_id = c.id;
+    let sheet_id = c.sheet_id;
+    let plan = Plan {
+        entries: vec![],
+        edits: vec![Edit {
+            component_id,
+            action,
+        }],
+    };
+    let (_, trial) = preview(&state, e.revision(), &plan).unwrap();
+    let pin = |s: &eda_model::ProjectState| {
+        eda_engine::connectivity::compile(s)
+            .into_iter()
+            .flat_map(|n| n.pins)
+            .find(|p| p.component_id == component_id && p.number == "1")
+            .unwrap()
+            .position
+    };
+    let a = pin(&state);
+    let b = pin(&trial);
+    assert_ne!(a, b);
+    state.schematic.wires.clear();
+    state.schematic.labels.clear();
+    state.schematic.junctions.clear();
+    // Put the old contact between the replacement and the fixed end.
+    let tail = Point::new(a.x - (b.x - a.x) * 3, a.y - (b.y - a.y) * 3);
+    state.schematic.wires.push(Wire {
+        id: Id::new_v4(),
+        sheet_id,
+        vertices: vec![a, tail],
+        color: None,
+        width_um: None,
+    });
+    preview(&state, e.revision(), &plan).unwrap();
+    state.schematic.junctions.push(Junction {
+        id: Id::new_v4(),
+        sheet_id,
+        position: a,
+    });
+    let err = preview(&state, e.revision(), &plan).unwrap_err();
+    assert!(format!("{err:#}").contains("connectivity"), "{err:#}");
+}
+
+#[test]
+fn retained_designator_cannot_run_the_wrong_passive_after_replacement() {
+    use eda_engine::simulation::{self as sim, Model};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/generic_rc/rc.edaproj");
+    let mut e = Engine::new(load_project(&root).unwrap());
+    let setup = sim::load(&root.with_extension("edasim")).unwrap();
+    let check = |s: &eda_model::ProjectState| {
+        let (catalog, targets) = sim::schematic_targets(s);
+        let err = targets.prepare(&catalog, &setup).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("R1") && message.contains("Capacitor") && message.contains("Resistor"),
+            "{message}"
+        );
+        assert_eq!(targets.passive_model("R1"), Some(&Model::Capacitor));
+        let mut revised = setup.clone();
+        let r = revised
+            .parts
+            .iter_mut()
+            .find(|b| b.reference == "R1")
+            .unwrap();
+        r.model = Model::Inductor;
+        assert!(targets.check_model(r).is_err());
+        r.model = Model::Capacitor;
+        targets.check_model(r).unwrap();
+        // Two series capacitors leave OUT without a DC path.
+        revised.sources.push(sim::Source {
+            positive: "OUT".into(),
+            ..Default::default()
+        });
+        assert!(
+            targets
+                .prepare(&catalog, &revised)
+                .unwrap()
+                .text
+                .contains("1e-3")
+        );
+    };
+    let component = |name: &str| {
+        e.snapshot()
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap()
+    };
+    let c = component("C1");
+    let plan = Plan {
+        entries: vec![],
+        edits: vec![Edit {
+            component_id: component("R1").id,
+            action: Action::Replace {
+                symbol_id: c.symbol_id,
+                footprint_id: c.footprint_id.unwrap(),
+                value: "1m".into(),
+                pin_map: [("1".into(), "1".into()), ("2".into(), "2".into())].into(),
+            },
+        }],
+    };
+    let transaction_id = run(&mut e, command(&plan)).transaction_id.unwrap();
+    check(e.snapshot());
+    run(&mut e, Command::Undo { transaction_id });
+    let (catalog, targets) = sim::schematic_targets(e.snapshot());
+    targets.prepare(&catalog, &setup).unwrap();
+    run(&mut e, Command::Redo { transaction_id });
+    check(e.snapshot());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rc.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    check(&load_project(&path).unwrap());
+}

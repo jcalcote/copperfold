@@ -8,6 +8,7 @@ use eda_model::sourcing::*;
 
 #[derive(Default)]
 pub(super) struct Dialog {
+    change: Option<Id>,
     project: library_updates::ProjectView,
     selected: Option<RowKey>,
     settings: Settings,
@@ -259,7 +260,7 @@ impl DesktopApp {
             self.open_bom();
             return;
         }
-        if self.sourcing.open {
+        if self.sourcing.open || self.library_updates.is_some() {
             self.bom = Some(d);
             return;
         }
@@ -276,10 +277,11 @@ impl DesktopApp {
                 });
             close = ui.button("Close").clicked();
         });
-        if (close || modal.should_close()) && d.draft.is_some() {
+        close |= modal.should_close();
+        if close && d.draft.is_some() {
             d.message = "Save choice or Cancel edit before closing.".into();
             self.bom = Some(d);
-        } else if !close && !modal.should_close() {
+        } else if !close {
             self.bom = Some(d);
         }
     }
@@ -461,6 +463,10 @@ impl DesktopApp {
                     }
                 });
                 selection_visible = d.grid(ui, rows, member);
+                if let Some(id) = d.change.take() {
+                    self.open_updates(Some(id));
+                    return;
+                }
             }
             if selection_visible
                 && let Some(r) = rows.iter().find(|r| Some(&r.key) == d.selected.as_ref())

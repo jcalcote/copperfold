@@ -7,6 +7,7 @@ pub(super) struct Review {
     pub csv: Result<String, String>,
 }
 pub(super) struct Row {
+    sources: Vec<(Id, String, bool)>,
     pub key: RowKey,
     cells: [String; 10],
     search: String,
@@ -40,6 +41,7 @@ impl Row {
             if l.fitted { "Yes" } else { "No" }.into(),
         ];
         Self {
+            sources: vec![],
             key: RowKey::new(l),
             search: format!("{} {}", cells.join(" "), r.manufacturer).to_lowercase(),
             cells,
@@ -117,13 +119,37 @@ impl Dialog {
         }
         if self.worker.is_none() {
             self.worker = Some(std::thread::spawn(move || {
+                let sources: HashMap<_, _> = eda_engine::channels::occurrences(&s.schematic)
+                    .map(|(c, id, _)| {
+                        (
+                            id,
+                            (
+                                c.id,
+                                c.designator.clone(),
+                                c.package_id.is_none()
+                                    && !c.part_options.locked
+                                    && !c.part_options.lock_part,
+                            ),
+                        )
+                    })
+                    .collect();
                 let rows = assembly::bom_for(
                     &s,
                     assembly::population(&s, eda_model::outputs::Generator::Bom),
                     true,
                 )
                 .iter()
-                .map(|l| Row::new(&s, l, quantity))
+                .map(|l| {
+                    let mut row = Row::new(&s, l, quantity);
+                    row.sources = l
+                        .occurrences
+                        .iter()
+                        .filter_map(|id| sources.get(id).cloned())
+                        .collect();
+                    row.sources.sort_by_key(|(id, name, _)| (name.clone(), *id));
+                    row.sources.dedup();
+                    row
+                })
                 .collect();
                 Review {
                     revision,
@@ -143,6 +169,7 @@ impl Dialog {
     }
 
     pub(super) fn grid(&mut self, ui: &mut egui::Ui, rows: &[Row], member: bool) -> bool {
+        let editing = self.pending_edit();
         let query = self.query.to_lowercase();
         let show = self.settings.show_not_fitted;
         let layout = &mut self.settings.current;
@@ -319,6 +346,37 @@ impl Dialog {
                                     .truncate(),
                                 )
                                 .on_hover_text(if c.key == Key::Checks { &r.warnings } else { v });
+                            cell.context_menu(|ui| {
+                                ui.menu_button("Operations", |ui| {
+                                    if editing {
+                                        ui.label("Finish editing before changing components.");
+                                    } else if r.alternate.is_some() {
+                                        ui.label(
+                                            "Change unavailable for alternate purchasing lines.",
+                                        );
+                                    } else {
+                                        ui.label(
+                                            "Change one schematic source and all its channels",
+                                        );
+                                        for (id, name, enabled) in &r.sources {
+                                            if ui
+                                                .add_enabled(
+                                                    *enabled,
+                                                    egui::Button::new(format!("Change…  {name}")),
+                                                )
+                                                .on_hover_text(id.to_string())
+                                                .on_disabled_hover_text(
+                                                    "Locked or multipart source",
+                                                )
+                                                .clicked()
+                                            {
+                                                self.change = Some(*id);
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
+                            });
                             if cell.clicked() {
                                 self.selected = Some(r.key.clone());
                                 self.message.clear();

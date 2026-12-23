@@ -2396,6 +2396,7 @@ self.requirement_menu(ui,active);
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
  if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() {
+ if ui.button("Item Manager…").clicked(){self.item_manager();ui.close();}
  if ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
  if ui.add_enabled(!self.update_selection().is_empty(),egui::Button::new("Update Selected From Libraries…")).clicked(){self.start_updates(None,true);ui.close();}
  }
@@ -3649,6 +3650,40 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
+                    if self.documents.hierarchy.compiled.is_none() {
+                        let enabled = self.sch_filter.components
+                            && self.allows(component.id)
+                            && component.package_id.is_none()
+                            && !component.part_options.lock_part
+                            && !component.part_options.locked;
+                        ui.strong("General");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Design Item ID");
+                            if ui
+                                .add_enabled(enabled, egui::Button::new("…"))
+                                .on_hover_text("Replace Component")
+                                .clicked()
+                            {
+                                self.open_updates(Some(component.id));
+                            }
+                            if component.part_options.generic.is_some()
+                                && ui
+                                    .add_enabled(enabled, egui::Button::new("Replace"))
+                                    .clicked()
+                            {
+                                self.open_updates(Some(component.id));
+                            }
+                        });
+                        if let Some(sym) = state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|sym| sym.id == component.symbol_id)
+                        {
+                            ui.add(egui::Label::new(&sym.name).truncate())
+                                .on_hover_text(sym.id.to_string());
+                        }
+                    }
                     // Catalog placements can share the stock symbol without
                     // carrying editable generic requirements.
                     let mut mode = component.part_options.symbol_mode;
@@ -3699,10 +3734,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.configure_placed_generic(ui, component.id, spec);
                     }
                     self.placed_part_picker(ui, &state, component);
-                    if component.package_id.is_none() && ui.button("Replace Component…").clicked()
-                    {
-                        self.open_updates(Some(component.id));
-                    }
                     self.component_colors(ui, component);
                     self.probe_component_pins(ui, &state, component);
                     let available = state

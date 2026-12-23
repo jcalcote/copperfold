@@ -1,5 +1,7 @@
+mod chooser;
 use super::*;
 use crate::desktop::surface;
+use chooser::Chooser;
 use eda_engine::{
     component_library::{Entry, updates::*},
     generic,
@@ -51,6 +53,8 @@ fn restore(entry: usize) -> Action {
 #[derive(Default)]
 pub(super) struct Dialog {
     project: ProjectView,
+    chooser: Option<Chooser>,
+    nets: Option<HashMap<(Id, Id), String>>,
     revision: Option<ProjectRevision>,
     directory: String,
     scanned: String,
@@ -105,6 +109,8 @@ fn update(entry: usize) -> Action {
 }
 impl Dialog {
     fn refresh(&mut self, s: &ProjectState, rev: ProjectRevision) {
+        self.chooser = None;
+        self.nets = None;
         self.revision = Some(rev);
         self.scanned.clone_from(&self.directory);
         self.error.clear();
@@ -478,42 +484,15 @@ impl Dialog {
                     }
                 });
             }
-            ui.menu_button("Replace Component…", |ui| {
-                ui.label("Project symbols with matching pin count");
-                for sym in &s.symbols.symbols {
-                    if sym.unit.is_some() || sym.pins.len() != old.pins.len() {
-                        continue;
-                    }
-                    let Some(src) = sym.import.as_ref() else {
-                        continue;
-                    };
-                    if ui.button(&sym.name).clicked() {
-                        self.edits.insert(
-                            id,
-                            Action::Replace {
-                                symbol_id: sym.id,
-                                footprint_id: src.footprint_id,
-                                value: c.value.clone(),
-                                pin_map: old
-                                    .pins
-                                    .iter()
-                                    .map(|p| {
-                                        (
-                                            p.number.clone(),
-                                            sym.pins
-                                                .iter()
-                                                .find(|q| p.number == q.number)
-                                                .map(|q| q.number.clone())
-                                                .unwrap_or_default(),
-                                        )
-                                    })
-                                    .collect(),
-                            },
-                        );
-                        ui.close();
-                    }
-                }
-            });
+            if c.part_options.locked {
+                ui.label("Unlock this component before replacement.");
+            } else if ui
+                .button("Choose manually…")
+                .on_hover_text("Replace Component from the project library")
+                .clicked()
+            {
+                self.chooser = Some(Chooser::new(s, c, old, false));
+            }
             if self.edits.contains_key(&id) && ui.button("Exclude").clicked() {
                 self.edits.remove(&id);
             }
@@ -561,58 +540,93 @@ impl Dialog {
                     .iter()
                     .find(|v| v.id == *symbol_id)
                     .unwrap();
-                let src = sym.import.as_ref().unwrap();
+                let nets = self.nets.get_or_insert_with(|| terminal_nets(s));
+                let fp = |id| s.footprints.footprints.iter().find(|f| f.id == id);
+                let title =
+                    |f: &eda_model::Footprint| format!("{} · {:.8}", f.name, f.id.to_string());
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&sym.name);
-                    ui.label("Value");
-                    ui.text_edit_singleline(value);
+                    ui.add(egui::Label::new(egui::RichText::new(&sym.name).strong()).truncate())
+                        .on_hover_text(sym.id.to_string());
+                    ui.label("Proposed value");
+                    ui.add(
+                        egui::TextEdit::singleline(value)
+                            .desired_width(120.)
+                            .id_salt(("value", id)),
+                    );
                     egui::ComboBox::from_label("Footprint")
-                        .selected_text(
-                            s.footprints
-                                .footprints
-                                .iter()
-                                .find(|v| v.id == *footprint_id)
-                                .map_or("Missing", |f| f.name.as_str()),
-                        )
+                        .width(180.)
+                        .truncate()
+                        .selected_text(fp(*footprint_id).map_or("Missing".into(), title))
                         .show_ui(ui, |ui| {
-                            for f in &s.footprints.footprints {
-                                if src.footprint_id == f.id
-                                    || src.alternate_footprint_ids.contains(&f.id)
-                                {
-                                    ui.selectable_value(footprint_id, f.id, &f.name);
-                                }
+                            for f in chooser::linked(s, sym) {
+                                ui.selectable_value(footprint_id, f.id, title(f))
+                                    .on_hover_text(f.id.to_string());
                             }
                         });
                 });
-                ui.label("Confirm old -> new terminal assignments. Replacement clears the library link and part requirements.");
-                egui::ScrollArea::vertical()
-                    .max_height(115.)
-                    .id_salt("mapping")
+                ui.label("Confirm each terminal. Replacement clears the instance library link and requirements.");
+                egui::ScrollArea::both()
+                    .max_height(125.)
+                    .id_salt(("mapping", id))
                     .show(ui, |ui| {
-                        for p in &old.pins {
-                            let number = pin_map.entry(p.number.clone()).or_default();
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{} {} ->", p.number, p.name));
-                                egui::ComboBox::from_id_salt(p.id)
+                        egui::Grid::new(("pins", id)).striped(true).show(ui, |ui| {
+                            for title in ["Original pin", "Net", "Replacement pin", "Model pad"] {
+                                ui.strong(title);
+                            }
+                            ui.end_row();
+                            for p in &old.pins {
+                                let number = pin_map.entry(p.number.clone()).or_default();
+                                ui.label(format!(
+                                    "{} {} · {:?}",
+                                    p.number, p.name, p.electrical_type
+                                ));
+                                ui.add_sized(
+                                    [180., 20.],
+                                    egui::Label::new(
+                                        nets.get(&(id, p.id)).map_or("—", String::as_str),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(nets.get(&(id, p.id)).cloned().unwrap_or_default());
+                                let label = |q: &eda_model::schematic::Pin| {
+                                    format!("{} {} · {:?}", q.number, q.name, q.electrical_type)
+                                };
+                                egui::ComboBox::from_id_salt((id, p.id))
                                     .selected_text(
                                         sym.pins
                                             .iter()
                                             .find(|q| q.number == *number)
-                                            .map_or("Choose pin".into(), |q| {
-                                                format!("{} {}", q.number, q.name)
-                                            }),
+                                            .map_or("Choose pin".into(), label),
                                     )
                                     .show_ui(ui, |ui| {
                                         for q in &sym.pins {
-                                            ui.selectable_value(
-                                                number,
-                                                q.number.clone(),
-                                                format!("{} {}", q.number, q.name),
-                                            );
+                                            ui.selectable_value(number, q.number.clone(), label(q));
                                         }
                                     });
-                            });
-                        }
+                                if let Some(q) = sym.pins.iter().find(|q| q.number == *number) {
+                                    for n in q.pad_numbers() {
+                                        let pads: Vec<_> = fp(*footprint_id)
+                                            .into_iter()
+                                            .flat_map(|f| &f.pads)
+                                            .filter(|pad| pad.number == *n)
+                                            .map(|pad| pad.id.to_string())
+                                            .collect();
+                                        if pads.is_empty() {
+                                            ui.colored_label(
+                                                Color32::ORANGE,
+                                                format!("Missing {n}"),
+                                            );
+                                        } else {
+                                            ui.label(format!("{} · {:.8}", n, pads[0]))
+                                                .on_hover_text(pads.join("\n"));
+                                        }
+                                    }
+                                } else {
+                                    ui.label("—");
+                                }
+                                ui.end_row();
+                            }
+                        });
                     });
             }
             None => {
@@ -692,6 +706,14 @@ impl DesktopApp {
             .map(|c| c.id)
             .collect()
     }
+    pub(super) fn item_manager(&mut self) {
+        let directory = std::mem::take(&mut self.offline.directory);
+        self.start_updates(None, false);
+        self.offline.directory = directory;
+        if let Some(d) = &mut self.library_updates {
+            d.refine = true;
+        }
+    }
     pub(super) fn open_updates(&mut self, id: Option<Id>) {
         self.start_updates(id, false);
     }
@@ -714,6 +736,23 @@ impl DesktopApp {
                 return;
             };
             d.refresh(&project, rev);
+            if let Some(id) = id {
+                let Some(c) = project.schematic.components.iter().find(|c| c.id == id) else {
+                    return;
+                };
+                if d.focus != Some(id)
+                    || c.part_options.locked
+                    || c.part_options.lock_part
+                    || c.package_id.is_some()
+                {
+                    self.status = "Replacement needs an unlocked single-part component.".into();
+                    return;
+                }
+                let Some(old) = project.symbols.symbols.iter().find(|v| v.id == c.symbol_id) else {
+                    return;
+                };
+                d.chooser = Some(Chooser::new(&project, c, old, true));
+            }
             self.library_updates = Some(d);
         }
     }
@@ -729,11 +768,13 @@ impl DesktopApp {
         let mut apply = false;
         let mut eco = false;
         let mut bom = false;
+        let choosing = d.chooser.is_some();
+        let mut stage = None;
         let modal=surface::dialog(ctx,"library updates").show(ctx,|ui|{
             ui.set_width((ctx.content_rect().width()-80.).clamp(370.,930.));
             if !d.complete {ui.set_height((ctx.content_rect().height()-75.).clamp(300.,640.));}
             ui.horizontal(|ui|{
-                ui.heading(if d.restricted{"Update Selected From Libraries"}else{"Update From Libraries"});
+                ui.heading(if choosing{"Replace Component"}else if d.restricted{"Update Selected From Libraries"}else{"Update From Libraries"});
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui|if ui.button("×").on_hover_text("Close").clicked(){close=true;});
             });
             ui.separator();
@@ -742,8 +783,14 @@ impl DesktopApp {
                 if ui.button("Rescan").clicked(){d.complete=false;d.refresh(s,rev);}
                 return;
             }
+            if let Some(chooser)=&mut d.chooser{
+                if let Some(row)=d.rows.iter().find(|r|Some(r.component_id)==d.focus){
+                    stage=chooser.show(ui,s,row,self.preferences.iec_symbols,&mut close);
+                }
+                return;
+            }
             if d.complete{
-                ui.label(format!("Updated {} component(s) in one undoable edit. PCB unchanged. Save All to keep the changes.",d.edits.len()));
+                ui.label(format!("Updated {} component{} in one undoable edit. PCB unchanged. Save All to keep the changes.",d.edits.len(),if d.edits.len()==1{""}else{"s"}));
                 egui::ScrollArea::vertical().max_height(200.).show(ui,|ui|{
                     for r in &d.rows{if d.edits.contains_key(&r.component_id){ui.label(format!("Done · {} · {}",r.sheet,r.references.join(", ")));}}
                 });
@@ -760,6 +807,19 @@ impl DesktopApp {
             self.offline.directory.clone_from(&d.directory);
         }
         close |= modal.should_close();
+        if choosing
+            && close
+            && let Some(chooser) = d.chooser.take()
+        {
+            close = chooser.direct;
+        } else if !close
+            && let Some(action) = stage
+            && let Some(id) = d.focus
+        {
+            d.edits.insert(id, action);
+            d.chooser = None;
+            d.error.clear();
+        }
         if apply && !close {
             if self.execute_result(Command::UpdateFromLibraries {
                 plan: Box::new(d.plan()),
@@ -771,6 +831,9 @@ impl DesktopApp {
                 d.trial = None;
                 d.error = self.status.clone();
             }
+        }
+        if eco || bom {
+            self.bom = None;
         }
         if eco {
             self.propose();
@@ -795,8 +858,9 @@ fn content(
     if let Some(t) = &d.trial {
         let (review, trial) = t.as_ref();
         ui.strong(format!(
-            "Validated {} changes · PCB unchanged · {} wires changed",
+            "Validated {} change{} · PCB unchanged · {} wires changed",
             review.changes.len(),
+            if review.changes.len() == 1 { "" } else { "s" },
             review.changed_wires
         ));
         ui.label(format!(
@@ -878,10 +942,53 @@ fn content(
                                     Some(state),
                                 );
                                 ui.label(format!("{kind} · {name}"));
+                                let members = |net: &eda_model::Net| {
+                                    net.member_pad_ids
+                                        .iter()
+                                        .map(|id| super::eco_nets::pad_name(state, *id, &proposal))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                };
+                                match &row.operation {
+                                    EcoOperation::ReviewNets { change } => {
+                                        for (heading, nets) in
+                                            [("PCB", &change.before), ("Proposed", &change.after)]
+                                        {
+                                            for net in nets {
+                                                ui.label(format!(
+                                                    "{heading} · {} · {}",
+                                                    net.name,
+                                                    members(net)
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    EcoOperation::UpsertNet { net } => {
+                                        ui.label(format!(
+                                            "Proposed · {} · {}",
+                                            net.name,
+                                            members(net)
+                                        ));
+                                    }
+                                    _ => {}
+                                }
                                 if let EcoOperation::UpdateFootprint {
-                                    affected_route_ids, ..
+                                    affected_route_ids,
+                                    footprint_id,
+                                    affected_pad_ids,
+                                    ..
                                 } = &row.operation
                                 {
+                                    ui.label(format!(
+                                        "Footprint {footprint_id} · affected pads {}",
+                                        affected_pad_ids
+                                            .iter()
+                                            .map(|id| super::eco_nets::pad_name(
+                                                state, *id, &proposal
+                                            ))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    ));
                                     for id in affected_route_ids {
                                         ui.label(format!("Attached route · {id}"));
                                     }
