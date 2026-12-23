@@ -10,7 +10,7 @@ use std::{
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -527,6 +527,8 @@ pub(crate) fn prune_native(source: &Source, dir: &Path) -> Result<()> {
 struct Retry {
     owner: String,
     order: u64,
+    #[serde(default)]
+    after: u64,
     member: Option<PathBuf>,
     revision: u64,
     time: u64,
@@ -570,9 +572,32 @@ impl Retry {
     }
 }
 
+fn contended(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<fs::TryLockError>(),
+        Some(fs::TryLockError::WouldBlock)
+    )
+}
+
+/// Retry only lock contention. The replay operation is idempotent, so it can
+/// release all locks between attempts and pick up newly queued predecessors.
+fn retry_busy<T>(budget: Duration, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(1);
+    loop {
+        match f() {
+            Err(e) if contended(&e) && start.elapsed() < budget => {
+                std::thread::sleep(delay.min(budget.saturating_sub(start.elapsed())));
+                delay = (delay * 2).min(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Keep the short allocation lock separate from the replay lock. New free
 /// saves never wait for compression or a slow global repository.
-fn retry_lock(source: &Source, name: &str) -> Result<(fs::File, PathBuf)> {
+fn retry_directory(source: &Source) -> Result<PathBuf> {
     let owner = source.project.as_ref().unwrap_or(&source.path);
     let dir = owner
         .parent()
@@ -580,6 +605,10 @@ fn retry_lock(source: &Source, name: &str) -> Result<(fs::File, PathBuf)> {
         .join(".eda/history-retry")
         .join(source.key());
     folder(&dir)?;
+    Ok(dir)
+}
+fn retry_lock(source: &Source, name: &str) -> Result<(fs::File, PathBuf)> {
+    let dir = retry_directory(source)?;
     let file = dir.join(name);
     safe(&file)?;
     let lock = fs::File::options()
@@ -587,7 +616,7 @@ fn retry_lock(source: &Source, name: &str) -> Result<(fs::File, PathBuf)> {
         .truncate(false)
         .write(true)
         .open(file)?;
-    lock.lock()?;
+    lock.try_lock()?;
     Ok((lock, dir))
 }
 
@@ -611,30 +640,67 @@ impl Ticket {
                 })
                 .transpose()?;
             let content = digest(bytes);
-            let (_allocation, dir) = retry_lock(&source, "queue.lock")?;
+            let allocation = retry_busy(Duration::from_millis(12), || {
+                retry_lock(&source, "queue.lock")
+            });
+            let (guard, dir) = match allocation {
+                Ok((lock, dir)) => (Some(lock), dir),
+                Err(e) if source.project.is_none() && contended(&e) => {
+                    (None, retry_directory(&source)?)
+                }
+                Err(e) => return Err(e),
+            };
+            let read = |counter: &Path| -> Result<u64> {
+                safe(counter)?;
+                Ok(if counter.try_exists()? {
+                    serde_json::from_slice(&fs::read(counter)?)?
+                } else {
+                    0
+                })
+            };
             let counter = dir.join("sequence");
-            safe(&counter)?;
-            let last: u64 = if counter.try_exists()? {
-                serde_json::from_slice(&fs::read(&counter)?)?
+            let last = read(&counter)?;
+            let advance = |file: &Path, n: u64| -> Result<u64> {
+                let next = n.checked_add(1).context("Retry sequence exhausted")?;
+                publish_bytes(file, &serde_json::to_vec(&next)?)?;
+                Ok(next)
+            };
+            // The free document lease serializes saves. If replay holds the
+            // allocation lock, append after the last issued order without
+            // touching its protected counter. This also survives a restart.
+            let (order, after) = if guard.is_some() {
+                (advance(&counter, last)?, 0)
             } else {
-                0
+                let file = dir.join("deferred-sequence");
+                (last, advance(&file, read(&file)?)?)
             };
             let data = Retry {
                 owner: source.key(),
-                order: last.checked_add(1).context("Retry sequence exhausted")?,
+                order,
+                after,
                 member,
                 revision: source.revision,
                 time: now()?,
                 content,
             };
             data.original(&source)?;
-            publish_bytes(&counter, &serde_json::to_vec(&data.order)?)?;
-            let mut f = fs::File::create_new(&marker)?;
-            f.write_all(&serde_json::to_vec(&data)?)?;
-            f.sync_all()?;
-            sync_parent(&marker)?;
+            // A concurrent replay must never see a partially written marker.
+            let temp = marker.with_extension(format!("{}.pending", Id::new_v4()));
+            let mut f = fs::File::create_new(&temp)?;
+            let result = (|| -> Result<()> {
+                f.write_all(&serde_json::to_vec(&data)?)?;
+                f.sync_all()?;
+                drop(f);
+                fs::hard_link(&temp, &marker)?;
+                sync_parent(&marker)?;
+                Ok(())
+            })();
+            let _ = fs::remove_file(temp);
+            result?;
             Ok(())
         };
+        // Allocation runs inline with Save. Never wait indefinitely on a
+        // foreign writer. Compression and longer retries belong to the worker.
         let result = write();
         if let Err(e) = &result {
             warn(format!(
@@ -652,7 +718,16 @@ impl Ticket {
     }
 
     pub fn finish(self) {
-        if let Err(e) = self.replay() {
+        self.finish_with_budget(Duration::from_millis(12));
+    }
+
+    /// For the free-document worker only. Never run this on the UI thread.
+    pub fn finish_background(self) {
+        self.finish_with_budget(Duration::from_secs(1));
+    }
+
+    fn finish_with_budget(self, budget: Duration) {
+        if let Err(e) = retry_busy(budget, || self.replay(budget)) {
             warn(format!(
                 "Saved {}. Local History warning: {e:#}. Native version retained at {}. Pending copies retry on a later save.",
                 self.source.path.display(),
@@ -661,7 +736,7 @@ impl Ticket {
         }
     }
 
-    fn replay(&self) -> Result<()> {
+    fn replay(&self, budget: Duration) -> Result<()> {
         let policy = Policy::load()?;
         let dir = self
             .native
@@ -672,33 +747,37 @@ impl Ticket {
             record(&self.source, &self.native, None, &policy, now()?)?;
             return prune_native(&self.source, dir);
         }
-        let (_replay, _) = retry_lock(&self.source, "replay.lock")?;
+        // A competing worker can be processing an entire queue of durable
+        // writes, much slower than the individual index and allocation locks.
+        let (_replay, _) = retry_busy(budget * 5, || retry_lock(&self.source, "replay.lock"))?;
         let mut failures = vec![];
         let mut pending = vec![];
-        {
+        let markers = {
             let (_allocation, _) = retry_lock(&self.source, "queue.lock")?;
-            for item in fs::read_dir(dir)? {
-                let marker = item?.path();
-                if marker.extension().is_none_or(|e| e != "retry") {
-                    continue;
+            fs::read_dir(dir)?
+                .map(|item| item.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()?
+        };
+        for marker in markers {
+            if marker.extension().is_none_or(|e| e != "retry") {
+                continue;
+            }
+            let read = || -> Result<_> {
+                safe(&marker)?;
+                let handle = same_file::Handle::from_path(&marker)?;
+                let json = fs::read(&marker)?;
+                let ticket: Retry = serde_json::from_slice(&json)?;
+                Ok((ticket, json, handle))
+            };
+            match read() {
+                Ok((ticket, json, handle)) if ticket.owner == self.source.key() => {
+                    pending.push((ticket, marker, json, handle))
                 }
-                let read = || -> Result<_> {
-                    safe(&marker)?;
-                    let handle = same_file::Handle::from_path(&marker)?;
-                    let json = fs::read(&marker)?;
-                    let ticket: Retry = serde_json::from_slice(&json)?;
-                    Ok((ticket, json, handle))
-                };
-                match read() {
-                    Ok((ticket, json, handle)) if ticket.owner == self.source.key() => {
-                        pending.push((ticket, marker, json, handle))
-                    }
-                    Ok(_) => {}
-                    Err(e) => failures.push(format!("{}: {e:#}", marker.display())),
-                }
+                Ok(_) => {}
+                Err(e) => failures.push(format!("{}: {e:#}", marker.display())),
             }
         }
-        pending.sort_by_key(|(ticket, ..)| ticket.order);
+        pending.sort_by_key(|(ticket, ..)| (ticket.order, ticket.after));
         for (ticket, marker, json, handle) in pending {
             let attempt = || -> Result<()> {
                 let source = ticket.original(&self.source)?;
@@ -719,6 +798,10 @@ impl Ticket {
                 Ok(())
             };
             if let Err(e) = attempt() {
+                // A later ticket must not overtake this predecessor.
+                if contended(&e) {
+                    return Err(e);
+                }
                 failures.push(format!("{}: {e:#}", marker.display()));
             }
         }
@@ -1263,6 +1346,106 @@ mod tests {
     }
 
     #[test]
+    fn free_queue_lock_contention_preserves_durable_order() -> Result<()> {
+        let (dir, mut source, _) = setup()?;
+        source.project = None;
+        let queue = |revision: u64| -> Result<Ticket> {
+            let file = dir.join(format!("{revision}.bak"));
+            let bytes = [revision as u8];
+            fs::write(&file, bytes)?;
+            Ok(Ticket::queue(
+                Source {
+                    revision,
+                    ..source.clone()
+                },
+                file,
+                &bytes,
+            ))
+        };
+        let a = queue(1)?;
+        let lock = retry_lock(&source, "queue.lock")?;
+        let b = queue(2)?;
+        drop(queue(3)?); // The next worker must discover this marker from disk.
+        assert!(dir.join("3.retry").is_file());
+        drop(lock);
+        let d = queue(4)?;
+        for t in [a, b, d] {
+            t.finish_background();
+        }
+        assert!(warnings().is_empty());
+        let key = profile()?.join("HistoryIndex").join(source.key());
+        let index: Index = serde_json::from_slice(&fs::read(key.join("versions.json"))?)?;
+        assert_eq!(index.versions.len(), 4);
+        for (i, v) in (1..=4).zip(index.versions) {
+            assert_eq!((v.sequence, v.revision), (i, i));
+            assert_eq!(verify(&fs::read(&v.archive)?, &v)?, [i as u8]);
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn free_workers_retry_transient_contention_in_sequence() -> Result<()> {
+        let (dir, mut source, _) = setup()?;
+        source.project = None;
+        let key = profile()?.join("HistoryIndex").join(source.key());
+        fs::create_dir_all(&key)?;
+        let lock = fs::File::create_new(key.join("lock"))?;
+        lock.try_lock()?;
+        let mut tickets = vec![];
+        for i in 1..=14_u8 {
+            source.revision = u64::from(i);
+            let backup = dir.join(format!("{i}.bak"));
+            fs::write(&backup, [i])?;
+            tickets.push(Ticket::queue(source.clone(), backup, &[i]));
+        }
+        let mut other = source.clone();
+        other.path = dir.join("copy.edasch");
+        let independent = dir.join("copy");
+        fs::create_dir(&independent)?;
+        let backup = independent.join("1.bak");
+        fs::write(&backup, b"copy")?;
+        let peer = Ticket::queue(other.clone(), backup, b"copy");
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = tickets
+                .into_iter()
+                .rev()
+                .map(|t| {
+                    scope.spawn(move || {
+                        t.finish_background();
+                        warnings()
+                    })
+                })
+                .collect();
+            peer.finish_background();
+            assert!(warnings().is_empty());
+            assert!(
+                profile()
+                    .unwrap()
+                    .join("HistoryIndex")
+                    .join(other.key())
+                    .join("versions.json")
+                    .exists()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            drop(lock);
+            for worker in workers {
+                let messages = worker.join().unwrap();
+                assert!(messages.is_empty(), "{messages:?}");
+            }
+        });
+        let index: Index = serde_json::from_slice(&fs::read(key.join("versions.json"))?)?;
+        assert_eq!(index.versions.len(), 14);
+        for (v, i) in index.versions.iter().zip(1..=14_u8) {
+            assert_eq!((v.sequence, v.revision), (u64::from(i), u64::from(i)));
+            assert_eq!(verify(&fs::read(&v.archive)?, v)?, [i]);
+            assert_eq!(fs::read(&v.native)?, [i]);
+            assert!(!v.native.with_extension("retry").try_exists()?);
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+    #[test]
     fn ordinary_retry_after_profile_lock() -> Result<()> {
         let (dir, source, _) = setup()?;
         let key = profile()?.join("HistoryIndex").join(source.key());
@@ -1272,12 +1455,18 @@ mod tests {
         let first = dir.join("1.bak");
         fs::write(&first, b"first")?;
         Ticket::queue(source.clone(), first.clone(), b"first").finish();
+        assert!(
+            warnings()
+                .iter()
+                .any(|w| w.contains("Local History warning"))
+        );
         let marker = first.with_extension("retry");
         assert!(marker.try_exists()?);
         drop(lock);
         let next = dir.join("2.bak");
         fs::write(&next, b"second")?;
         Ticket::queue(source, next, b"second").finish();
+        assert!(warnings().is_empty());
         assert!(!marker.try_exists()?);
         let index: Index = serde_json::from_slice(&fs::read(key.join("versions.json"))?)?;
         assert_eq!(index.versions.len(), 2);

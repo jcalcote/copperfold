@@ -325,7 +325,11 @@ fn foil_copper(
     }
     shapes
 }
-fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
+fn items_for_layer(
+    state: &ProjectState,
+    layer: &str,
+    grid: Option<Cam>,
+) -> Result<Vec<Item>, ExportError> {
     let shapes = copper(state);
     let bit = eda_model::Layer::from_plot(layer).map_or_else(
         || if layer.starts_with("top") { 1 } else { 2 },
@@ -363,6 +367,20 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
     } else {
         shapes
     };
+    let paste = layer.ends_with("_paste");
+    let paths = if paste || layer.ends_with("_mask") {
+        crate::solder_mask::process_artwork(
+            state,
+            bit,
+            paste,
+            crate::assembly::population(state, G::Gerber),
+        )
+    } else {
+        Vec::new()
+    };
+    if paste && let Some(cam) = grid {
+        crate::checks::check_plotted_paste(cam, layer, bit, &shapes, &paths)?;
+    }
     let mut items: Vec<_> = shapes
         .into_iter()
         .filter(|s| s.layers & bit != 0)
@@ -398,28 +416,21 @@ fn items_for_layer(state: &ProjectState, layer: &str) -> Vec<Item> {
             },
         })
         .collect();
-    if layer.ends_with("_paste") || layer.ends_with("_mask") {
-        for path in crate::solder_mask::process_artwork(
-            state,
-            bit,
-            layer.ends_with("_paste"),
-            crate::assembly::population(state, G::Gerber),
-        ) {
-            let mut points: Vec<_> = path.vertices.into_iter().map(P::from).collect();
-            if path.filled {
-                points.push(points[0]);
-                items.push(Item::Region(points.clone()));
-            }
-            if path.width > 0 {
-                items.extend(points.windows(2).map(|p| Item::Draw {
-                    width: path.width as f64,
-                    from: p[0],
-                    to: p[1],
-                }));
-            }
+    for path in paths {
+        let mut points: Vec<_> = path.vertices.into_iter().map(P::from).collect();
+        if path.filled {
+            points.push(points[0]);
+            items.push(Item::Region(points.clone()));
+        }
+        if path.width > 0 {
+            items.extend(points.windows(2).map(|p| Item::Draw {
+                width: path.width as f64,
+                from: p[0],
+                to: p[1],
+            }));
         }
     }
-    items
+    Ok(items)
 }
 
 fn outline_items(state: &ProjectState) -> Vec<Item> {
@@ -831,7 +842,7 @@ fn plot_for(
             })
             .collect()
     } else {
-        items_for_layer(state, layer)
+        items_for_layer(state, layer, gerber_grid.then_some(cam))?
     };
     let bit = eda_model::Layer::from_plot(layer).map_or_else(
         || if layer.starts_with("top") { 1 } else { 2 },

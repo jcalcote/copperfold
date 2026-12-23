@@ -843,6 +843,7 @@ mod antennas;
 pub use antennas::antenna_delete_preserves_connections;
 mod board_rules;
 mod surface;
+pub(crate) use surface::check_plotted_paste;
 
 pub(crate) fn line_joints(state: &ProjectState) -> HashSet<(Id, Id)> {
     let lines: HashMap<_, _> = state

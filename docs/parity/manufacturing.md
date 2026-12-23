@@ -17,6 +17,8 @@
 
 [M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
 
+2026-12-23 · [M01 output precision and standalone document history](../verification/011-m01.md) adds focused evidence without promoting the parent workflow.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

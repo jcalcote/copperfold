@@ -109,7 +109,9 @@ fn publication_roundtrip_and_local_history() -> Result<()> {
     let peer = b.draft.as_mut().unwrap();
     wire(peer, &mut b.lease, 1700)?;
     peer.publish(&mut b.lease, None, false)?;
+    let mut predecessors = vec![original];
     for x in 1601..1614 {
+        predecessors.push(fs::read(&path)?);
         wire(d, lease, x)?;
         d.publish(lease, None, false)?;
     }
@@ -128,6 +130,30 @@ fn publication_roundtrip_and_local_history() -> Result<()> {
         .collect::<Vec<_>>();
     counts.sort();
     assert_eq!(counts, [1, 14]);
+    let current = cfb::read(&path)?;
+    let review = eda_format::recovery::timeline::Review::read(
+        eda_format::recovery::Source {
+            project: None,
+            path: lease.path.clone(),
+            id: current.id,
+            revision: current.revision,
+        },
+        None,
+    )?;
+    assert_eq!(review.events.len(), predecessors.len());
+    for (i, (event, bytes)) in review.events.iter().rev().zip(predecessors).enumerate() {
+        assert_eq!(event.sequence, Some(i as u64 + 1));
+        assert_eq!(event.bytes()?, bytes);
+        assert_eq!(fs::read(event.native.as_ref().unwrap())?, bytes);
+    }
+    let old = fs::read(&path)?;
+    let destination = dir.path().join("C.edasch");
+    d.publish(lease, Some(&destination), false)?;
+    wire(d, lease, 1720)?;
+    d.publish(lease, None, false)?;
+    assert_eq!(Files::service_history(true), (false, vec![]));
+    assert_eq!(fs::read(path)?, old);
+    assert_ne!(fs::read(destination)?, old);
     Ok(())
 }
 

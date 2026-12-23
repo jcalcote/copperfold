@@ -111,7 +111,7 @@ impl Files {
                     return (false, messages);
                 };
                 match std::thread::Builder::new().spawn(move || {
-                    ticket.finish();
+                    ticket.finish_background();
                     eda_format::recovery::warnings()
                 }) {
                     Ok(job) => worker.running = Some(job),

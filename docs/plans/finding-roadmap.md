@@ -84,8 +84,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 
 | ID | Task | Area | Class | Need | Size | Milestone | Prerequisites |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DC-296 | Verify plotted paste gaps | Rules | Verification | Required | Medium | M01 · Output and recovery checks | - |
-| DC-190 | Stress free-document history | Desktop | Verification | Required | Medium | M01 · Output and recovery checks | - |
 | DC-204 | Slide across complex obstacles | PCB | Fundamental | Required | Large | M02 · Routing continuity | - |
 | DC-206 | Reproduce same-net grazing contacts | PCB | Verification | Required | Medium | M02 · Routing continuity | - |
 | DC-208 | Trim intermediate route contacts | Rules | Fundamental | Required | Large | M02 · Routing continuity | - |
@@ -289,6 +287,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-001 | Reset preference branches | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-002 | Transfer safe preferences | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-003 | Customize shortcuts | Desktop | Usability | Required | Large | M22 · Workspace and input | - |
@@ -400,6 +399,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-373 | Edit tables as cells | Drawings | Usability | Desirable | Large | M30 · Drawing editing | - |
 | DC-374 | Configure and paginate schedules | Drawings | Advanced | Desirable | Large | M30 · Drawing editing | - |
 | DC-376 | Validate archival PDF and job variants | Drawings | Advanced | Post-1.0 | Large | M30 · Drawing editing | - |
+| DC-377 | Verify history with relative project paths | Project | Verification | Undecided | Medium | M31 · Automation and version history | - |
 | DC-106 | Verify MCP setup and permissions | Project | Advanced | Undecided | Medium | M31 · Automation and version history | - |
 | DC-107 | Switch active agent sessions | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |
 | DC-108 | Navigate and capture via MCP | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |

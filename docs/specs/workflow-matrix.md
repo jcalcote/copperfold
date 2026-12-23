@@ -2974,3 +2974,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- | --- |
 | DOC-002/004/007 | Both desktop runs produced identical three-page PDFs with a moved 50.000 mm measurement. | X11 and Wayland, File → New, Board documentation, inspect sheets, dimension, Escape then drag number, Save All, reopen in Projects and File → Export to PDF. Updated erroneous step 3. |
 | DOC-005 | J1 moved in both reopened outputs, anchored board width stayed fixed. | Packaged MCP edit, visible stale warning, refused export, Tools → Import Changes From, Save All and fresh read. |
+
+## 0.11.0 · Routed board revisions
+
+| Task | Engineering result | Interaction and limits |
+| --- | --- | --- |
+| M01 A · MFG-001/002 | Direct and job Gerber reject rounding-only paste bridges. Positive control retained 1 µm. | Both Linux backends, Gerber Setup failure and retry. Job generator automated. [Sources and checks](../verification/011-m01.md) |
+| M01 B · PRJ-001 | Ordered free-document backups survived concurrent workers and retry. | Ctrl+O, wire drag, Ctrl+S, undo, redo, File → Save As, cancel and new file on X11 and Wayland. [Checks](../verification/011-m01.md) |

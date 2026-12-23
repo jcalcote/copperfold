@@ -1,5 +1,6 @@
 //! Face-local manufacturing checks on positive plotted objects. Filled areas
 //! need containment tests too: an aperture can sit entirely inside a logo.
+mod contact;
 use super::*;
 use eda_model::Point;
 
@@ -55,6 +56,30 @@ impl Mark {
         }
         Self::new(owner, silk, edges, fill)
     }
+    // Keep the witness on the mark. An integer midpoint can fall off a
+    // diagonal outline by half a plot tick and produce false containment.
+    fn contacts(&self, other: &Self) -> bool {
+        for (a, b) in [(self, other), (other, self)] {
+            if !a.fill.is_empty()
+                && let Some(&edge) = b.edges.first()
+            {
+                let witness = match edge {
+                    Shape::Capsule(p, ..) | Shape::Circle(p, _) => p,
+                    Shape::Rect(lo, hi) | Shape::RoundedRect(lo, hi, _) => P {
+                        x: (lo.x + hi.x) / 2.,
+                        y: (lo.y + hi.y) / 2.,
+                    },
+                };
+                if contact::inside(witness, &a.fill) {
+                    return true;
+                }
+            }
+        }
+        self.edges
+            .iter()
+            .any(|&a| other.edges.iter().any(|&b| contact::touches(a, b)))
+    }
+
     fn gap(&self, other: &Self) -> (f64, Point) {
         for (a, b) in [(self, other), (other, self)] {
             if !a.fill.is_empty()
@@ -357,4 +382,59 @@ pub(super) fn process(
             }
         }
     }
+}
+
+/// Compare whole apertures, including a filled path and its outline as a
+/// single object. Distinct windows can belong to the same footprint.
+pub(crate) fn check_plotted_paste(
+    cam: crate::export::Cam,
+    layer: &str,
+    bit: u64,
+    openings: &[crate::geometry::Copper],
+    paths: &[eda_model::schematic::SymbolStroke],
+) -> Result<(), crate::export::ExportError> {
+    use crate::export::ExportError;
+    let mut marks = Vec::with_capacity(openings.len() + paths.len());
+    for a in openings.iter().filter(|a| a.layers & bit != 0) {
+        let mark = |shape| Mark::new(a.object_id, false, vec![shape], vec![]);
+        marks.push((mark(a.shape), mark(cam.paste_shape(a.shape)?)));
+    }
+    for p in paths {
+        let points = p
+            .vertices
+            .iter()
+            .map(|&v| cam.point(v.into()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let width = if p.width > 0 {
+            cam.size(p.width as f64)?
+        } else {
+            0
+        };
+        marks.push((
+            Mark::path(p.id, false, &p.vertices, p.width, p.filled),
+            Mark::path(p.id, false, &points, width, p.filled),
+        ));
+    }
+    marks.sort_by(|a, b| a.1.bounds[0].total_cmp(&b.1.bounds[0]));
+    for (i, (native, plot)) in marks.iter().enumerate() {
+        for (other, next) in &marks[i + 1..] {
+            if next.bounds[0] > plot.bounds[2] {
+                break;
+            }
+            if next.bounds[1] > plot.bounds[3] || next.bounds[3] < plot.bounds[1] {
+                continue;
+            }
+            if plot.contacts(next) && !native.contacts(other) {
+                let side = if layer == "top_paste" {
+                    "Top"
+                } else {
+                    "Bottom"
+                };
+                return Err(ExportError::Input(format!(
+                    "{side} paste apertures touch after Gerber rounding. Increase precision or spacing."
+                )));
+            }
+        }
+    }
+    Ok(())
 }

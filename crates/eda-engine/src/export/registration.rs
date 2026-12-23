@@ -32,6 +32,49 @@ impl Cam {
         }
         Ok(n)
     }
+    /// Reconstruct flashes and draws in file ticks. Gerber rounds the
+    /// center and full dimensions independently, never the two corners.
+    pub(crate) fn paste_shape(self, shape: Shape) -> Result<Shape, ExportError> {
+        let diameter = |r| self.size(2. * r).map(|n| n as f64 / 2.);
+        Ok(match shape {
+            Shape::Circle(p, r) => Shape::Circle(self.point(p)?.into(), diameter(r)?),
+            Shape::Capsule(a, b, r) => {
+                Shape::Capsule(self.point(a)?.into(), self.point(b)?.into(), diameter(r)?)
+            }
+            Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+                let center = self.point(P {
+                    x: (a.x + b.x) / 2.,
+                    y: (a.y + b.y) / 2.,
+                })?;
+                let (w, h) = (b.x - a.x, b.y - a.y);
+                let (x, y) = (self.size(w)? as f64 / 2., self.size(h)? as f64 / 2.);
+                let lo = P {
+                    x: center.x as f64 - x,
+                    y: center.y as f64 - y,
+                };
+                let hi = P {
+                    x: center.x as f64 + x,
+                    y: center.y as f64 + y,
+                };
+                if let Shape::RoundedRect(_, _, r) = shape {
+                    // Standard obround apertures derive their radius from the smaller diameter.
+                    let radius = if (2. * r - w.min(h)).abs() < 0.01 {
+                        x.min(y)
+                    } else {
+                        self.size(r)? as f64
+                    };
+                    if radius > x.min(y) {
+                        return Err(ExportError::Layout(
+                            "Rounded corners exceed land dimensions. Choose a finer grid",
+                        ));
+                    }
+                    Shape::RoundedRect(lo, hi, radius)
+                } else {
+                    Shape::Rect(lo, hi)
+                }
+            }
+        })
+    }
     pub fn point(self, p: P) -> Result<Point, ExportError> {
         let [x, y] = self.settings().origin_nm;
         Ok(Point::new(self.ticks(p.x, x)?, self.ticks(p.y, y)?))

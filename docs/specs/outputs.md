@@ -157,3 +157,7 @@ The manifest and any DRC and ERC JSON reports share one document revision vector
 ### Process check precision
 
 [X07](../verification/retro-x07-process.md), 2026-12-23. Native paste bridge checks distinguish touching windows from a gap of one native unit (2.54 nm). Metric 4:3 Gerber rounding can close that gap. Inspect plotted webs even after native checks pass. DC-296 tracks validation at plot precision. An opening that rounds to zero size blocks generation.
+
+### Final paste separation
+
+[0.11.0 M01](011-m01.md) · 2026-12-23. Both direct and job Gerber generation reject newly touching or overlapping paste apertures after output rounding. Aperture sizes and locations round independently. Compare only enabled geometry on the same film. A native DRC minimum cannot guarantee a positive printed separation. Increase spacing or precision and regenerate. Existing native contact is still a design check.

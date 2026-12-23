@@ -758,3 +758,175 @@ fn process_openings_follow_free_pad_and_via_faces() {
     s.pcb.vias[0].tented = [true, true];
     check(&s, via, &[]);
 }
+
+#[test]
+fn paste_gap_must_survive_direct_and_job_gerber_rounding() {
+    use eda_engine::{Engine, export};
+    use eda_model::{
+        Point,
+        outputs::{Grid, Registration},
+        primitive::{Face, Kind, Primitive},
+    };
+    let mut s = board();
+    let root = tempfile::tempdir().unwrap();
+    let rev = Engine::new(s.clone()).revision();
+    s.pcb.board.routing.planning.check_apertures = true;
+    s.output_job.drc_enabled = false;
+    s.output_job.gerber_layers = vec!["top_mask".into(), "top_paste".into()];
+    let layers = s.output_job.gerber_layers.clone();
+    let direct = |s: &ProjectState, dir: &Path, grid| {
+        export::direct(s, rev, dir, grid, layers.clone(), false)
+    };
+    for x in [2_000_000, 2_200_001] {
+        s.pcb.board.primitives.push(Primitive {
+            id: Id::new_v4(),
+            kind: Kind::Paste,
+            face: Face::Top,
+            rectangular: true,
+            points: vec![Point::new(x, 2_000_000)],
+            width: 200_000,
+            height: 200_000,
+            ..Default::default()
+        });
+    }
+    let a = root.path().join("direct");
+    let b = root.path().join("job");
+    for gap in [-1, 0, 1, 400] {
+        s.pcb.board.primitives.last_mut().unwrap().points[0].x = 2_200_000 + gap;
+        assert_eq!(
+            checks::drc(&s)
+                .iter()
+                .any(|f| f.rule_id == "DRC_PASTE_BRIDGE"),
+            gap <= 0
+        );
+        let (d, j) = if gap <= 0 {
+            (
+                root.path().join(format!("d{gap}")),
+                root.path().join(format!("j{gap}")),
+            )
+        } else {
+            (a.clone(), b.clone())
+        };
+        for (dir, result) in [
+            (&d, direct(&s, &d, Registration::default())),
+            (&j, export::generate(&s, rev, &j)),
+        ] {
+            if gap == 1 {
+                let message = result.unwrap_err().to_string();
+                assert!(
+                    message.contains("Top paste") && message.contains("precision"),
+                    "{message}"
+                );
+                assert!(!dir.exists() || dir.read_dir().unwrap().next().is_none());
+            } else {
+                result.unwrap();
+                let data = std::fs::read_to_string(dir.join("top_paste.gbr")).unwrap();
+                assert!(data.contains("R,0.508X0.508"));
+                assert!(data.contains(if gap == 400 { "5589Y" } else { "5588Y" }));
+            }
+        }
+    }
+    s.pcb.board.primitives.last_mut().unwrap().points[0].x = 2_200_001;
+    // Origin falls just past the half-tick tie for the first flash.
+    direct(
+        &s,
+        &root.path().join("offset"),
+        Registration {
+            origin_nm: [501, 0],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prior_job = std::fs::read(b.join("top_paste.gbr")).unwrap();
+    assert!(export::generate(&s, rev, &b).is_err());
+    assert_eq!(prior_job, std::fs::read(b.join("top_paste.gbr")).unwrap());
+    let prior = std::fs::read(a.join("top_paste.gbr")).unwrap();
+    s.pcb.board.primitives.last_mut().unwrap().points[0].x = 2_200_040;
+    assert!(direct(&s, &a, Registration::default()).is_err());
+    assert_eq!(prior, std::fs::read(a.join("top_paste.gbr")).unwrap());
+    direct(
+        &s,
+        &root.path().join("fine"),
+        Registration {
+            format: Grid::Mm44,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for p in s.pcb.board.primitives.iter_mut().rev().take(2) {
+        p.face = Face::Bottom;
+        p.rectangular = false;
+    }
+    direct(&s, &root.path().join("top"), Registration::default()).unwrap();
+    let err = export::direct(
+        &s,
+        rev,
+        &root.path().join("bottom"),
+        Registration::default(),
+        vec!["bottom_paste".into()],
+        false,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Bottom paste"), "{err}");
+}
+
+#[test]
+fn diagonal_paste_strokes_touch_only_after_rounding() {
+    use eda_engine::{Engine, export};
+    use eda_model::{Point, schematic::SymbolStroke};
+    let mut s = board();
+    let root = tempfile::tempdir().unwrap();
+    let rev = Engine::new(s.clone()).revision();
+    let c = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| !c.bottom && c.rotation == 0)
+        .unwrap();
+    let index = s
+        .footprints
+        .footprints
+        .iter()
+        .position(|f| f.id == c.footprint_id)
+        .unwrap();
+    let p = |x: i64, y: i64| Point::new(2_000_000 + x - c.position.x, 2_000_000 + y - c.position.y);
+    for (a, b, width) in [
+        (p(0, 0), p(118110, 157480), 39300),
+        (p(19685, 92520), p(19685, 131890), 40100),
+    ] {
+        s.footprints.footprints[index]
+            .paste_artwork
+            .push(SymbolStroke {
+                ink: Default::default(),
+                id: Id::new_v4(),
+                width,
+                vertices: vec![a, b],
+                filled: false,
+            });
+    }
+    let direct = |s: &ProjectState, name: &str| {
+        export::direct(
+            s,
+            rev,
+            &root.path().join(name),
+            Default::default(),
+            vec!["top_paste".into()],
+            false,
+        )
+    };
+    // 3:4 slope, native distance 39764 versus 39700 summed radii.
+    assert!(
+        direct(&s, "touch")
+            .unwrap_err()
+            .to_string()
+            .contains("Top paste")
+    );
+    for (width, name) in [(40228, "native-tangent"), (39900, "positive")] {
+        s.footprints.footprints[index]
+            .paste_artwork
+            .last_mut()
+            .unwrap()
+            .width = width;
+        direct(&s, name).unwrap();
+    }
+}

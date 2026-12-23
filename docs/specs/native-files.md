@@ -440,3 +440,7 @@ Board/Data field 12 stores optional booleans `locked` and `members_locked` in ea
 ### V13 · Pour policy · 2026-12-22
 
 [ADR 0142](../adr/0142-pour-policy.md). Board/Data record 40 field 20 contains the complete pour plan as required UTF-8 JSON bytes when any polygon carries an explicit same-net policy. Use one pour field. An absent polygon policy preserves legacy filtering even in a mixed plan. Earlier readers must reject the required field to prevent silent changes to copper.
+
+### Free-document history contention
+
+[0.11.0 M01](011-m01.md) · 2026-12-23. Preserve the exclusive editor lease and archive overwritten bytes before replacement. Transient allocation contention can append an ordered retry marker under the existing free writer lease. The background worker retries index and replay locks for bounded periods, respecting predecessor order. Persistent failure retains the backup and reports a warning. Save As starts the new target's history independently.
