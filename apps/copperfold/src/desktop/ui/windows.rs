@@ -7,6 +7,8 @@ use preferences::Preferences;
 use serde::{Deserialize, Serialize};
 mod bar;
 mod drag;
+#[cfg(target_os = "linux")]
+pub(super) use drag::release_position;
 mod render;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

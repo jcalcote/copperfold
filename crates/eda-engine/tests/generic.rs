@@ -4341,3 +4341,22 @@ fn terminal_prior_local_edits_refuse_reconfiguration() {
         assert!(e.undo_tip().is_none() && e.dirty_documents().is_empty());
     }
 }
+
+#[test]
+fn batch_bounds_include_empty_malformed_and_repeated_rows() {
+    use generic::batch::*;
+    let state = fixture::empty_project("limits");
+    let mut inputs = vec![templates()["chip_calc"].clone(); 85];
+    inputs.push(String::new());
+    let report = preview(&state, &inputs).unwrap();
+    assert_eq!(report.rows.len(), LIMIT);
+    assert_eq!(report.errors, 1);
+    inputs.push(String::new());
+    assert!(preview(&state, &inputs).is_err());
+    assert!(preview(&state, &[format!("missing\n{}", "bad\n".repeat(257))]).is_err());
+    let invalid = templates()["chip"].replace("package_v1", "incorrect");
+    let report = preview(&state, &[invalid]).unwrap();
+    assert_eq!((report.errors, report.rows[0].row), (1, 1));
+    assert!(preview(&state, &vec![String::new(); LIMIT + 1]).is_err());
+    assert!(preview(&state, &[" ".repeat(MAX_BYTES + 1)]).is_err());
+}

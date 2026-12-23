@@ -2628,3 +2628,13 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | W02a | Bounds and references track the active model. Invalid through leads suppress export. | P,P → electro, toggle model, 2D, 3D, Top, Front, ISO, rotate. Local dark inline preview. Narrow sizing and invalid recovery retested on X11. |
 | W02b | Open Cascade read 18 distinct presets and standalone desktop exports. Retry preserved occupied file. Disposable KiCad model import retained STEP. | Native save, cancel and retry. PCB 3D → Components search, filter, J72 → 3D Body → Save STEP. See DC-255 for focus uncertainty. |
 | W02c | Three-terminal body-only change preserved lands. Verified bottom assembly, overrides, ECO, undo/redo and reopening. | Reopened via PCB 3D, selected generated body and inspected local export. Override transitions covered by tests, full manual override cycle unverified here. |
+
+### 2026-12-22 · W03 project footprint batches
+
+[Procedure and public sources](retro-w03-batches.md) · [review and reproducible evidence](../verification/retro-w03-batches.md) · CMP-009. Linux, separate KWin X11 and native Wayland.
+
+| Task | Result | Interaction |
+| --- | --- | --- |
+| W03a | Same-name input paths distinguished. Mixed valid/invalid UTF-8 intake added nothing. | Tools → Footprints Batch Generator. X11 list drop, rejection outside list. Wayland native Add Files twice, external drop unavailable (DC-263). Template help and Escape both. |
+| W03b | Quoted cell preserved after correcting CSV 2 record 3. Reloaded both saved CSVs against reopened projects. | Both selected the bad record directly in raw mode. X11 also tested multiline header/row navigation, duplicate, delete, cancel and 950 × 700 sizing. |
+| W03c | 15 stable IDs across 11 templates, bounded malformed and density expansion, stale rejection and unchanged all-existing history via MCP. No new KiCad entity. | Both Preview, Generate, Undo, Redo, Save All, restart and Project variants selection. Synchronous Generate has no Stop once committed. External library, model and report work remains DC-197, DC-199 and DC-256–262. |

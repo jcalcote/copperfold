@@ -2,7 +2,7 @@ use super::*;
 // X11 may send PointerGone immediately before ButtonRelease. Resolve
 // the root position only at drop, retaining the last motion elsewhere.
 #[cfg(target_os = "linux")]
-fn release_position(scale: f32) -> Option<Pos2> {
+pub(in crate::desktop::ui) fn release_position(scale: f32) -> Option<Pos2> {
     use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
     let (c, root) = x11rb::connect(None).ok()?;
     let p = c

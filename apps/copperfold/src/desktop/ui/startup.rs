@@ -1265,11 +1265,16 @@ impl Startup {
             },
             |app| app.can_open_files(ui),
         );
+        // The batch dialog owns the entire drop, including misses.
+        let batch_open = self
+            .editor
+            .as_ref()
+            .is_some_and(|app| app.footprint_batch.is_some());
         let files = self
             .editor
             .as_deref_mut()
             .map_or(&mut self.files, |app| &mut app.free);
-        if !recent_modal && !importing {
+        if !recent_modal && !importing && !batch_open {
             let queued = !files.requests.is_empty();
             let mut paths = std::mem::take(&mut files.requests);
             paths.extend(ui.input(|i| {

@@ -7,7 +7,7 @@
 | --- | --- | --- |
 | W01 | 778bac42, 0401d859, 20914c1e. Open schematic, configure electrical and physical package dimensions and calculated lands, inspect, place, revise one and transfer by ECO. DC-200. | 9040eda7 · reviewed 1b182f03 · 5b1cccee · I1–4 fixed · next W02 · [Design](../specs/retro-w01-physical.md) · [review](../verification/retro-w01-physical.md) |
 | W02 | 184b08c8. Add generated bodies, inspect orientation and fit, change alignment and export STEP. | 66cc98e · reviewed 29931cb8 · 6cd54f58 · I1 fixed · next W03 · [contract](../specs/retro-w02-bodies.md) · [review](../verification/retro-w02-bodies.md) |
-| W03 | 458ea817. Map dimension tables, preview project batches, resolve errors and regenerate selected footprints. | Queued |
+| W03 | 458ea817. Map dimension tables, preview project batches, resolve errors and regenerate selected footprints. | 23ffaf8 · reviewed 4d3cc908 · 341972f0 · I1 fixed · DC-263 open · next W04 · [contract](../specs/retro-w03-batches.md) · [review](../verification/retro-w03-batches.md) |
 | W04 | 153689d8, 822f254f. Placed component to ActiveBOM choices, approval, supplier alternatives and procurement CSV. Recheck changes, fitted BOM and revoked approval. | Queued |
 | W05 | 26389607. Publish immutable generic revision, browse and reuse in second project, compare successor and update. | Queued |
 | W06 | 98e2a50c, 25515ff9. Review drawing evidence in UI and MCP, correct fields and follow through generation and BOM. | Queued |

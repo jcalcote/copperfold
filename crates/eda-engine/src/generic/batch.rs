@@ -245,20 +245,24 @@ pub fn preview(state: &ProjectState, tables: &[String]) -> Result<Preview> {
             .flexible(true)
             .from_reader(text.as_bytes());
         let h = reader.headers()?.clone();
+        let package = h.iter().position(|s| s == "package_v1");
+        let mut bad_header = false;
         let mut seen = false;
         let mut kind = None;
         for (j, record) in reader.records().enumerate() {
             seen = true;
             let row = j + 2;
+            if bad_header {
+                plan.error(table, row, "Correct the header first".into());
+                check_limit(&plan)?;
+                continue;
+            }
             let parsed = (|| -> Result<Vec<Recipe>> {
                 let record = record?;
-                let key = record
-                    .get(
-                        h.iter()
-                            .position(|s| s == "package_v1")
-                            .context("Missing package_v1 header")?,
-                    )
-                    .context("Missing package type")?;
+                bad_header = true;
+                let index = package.context("Missing package_v1 header")?;
+                bad_header = false;
+                let key = record.get(index).context("Missing package type")?;
                 ensure!(
                     *kind.get_or_insert_with(|| key.to_string()) == key,
                     "Use one package type per CSV"
@@ -276,14 +280,18 @@ pub fn preview(state: &ProjectState, tables: &[String]) -> Result<Preview> {
                     .map(String::as_str)
                     .chain(["package_v1", "below_face_um"])
                     .collect::<std::collections::BTreeSet<_>>();
+                bad_header = true;
                 for name in &h {
                     ensure!(expected.remove(name), "Unknown or repeated column {name}");
                 }
                 ensure!(expected.is_empty(), "Missing columns {expected:?}");
+                bad_header = false;
                 parse(&base, &c, &h, &record)
             })();
             match parsed {
-                Err(e) => plan.error(table, row, e.to_string()),
+                Err(e) => {
+                    plan.error(table, if bad_header { 1 } else { row }, e.to_string());
+                }
                 Ok(recipes) => {
                     for recipe in recipes {
                         match physical::generate(&recipe).and_then(|fp| {
@@ -311,16 +319,22 @@ pub fn preview(state: &ProjectState, tables: &[String]) -> Result<Preview> {
                     }
                 }
             }
-            ensure!(
-                plan.rows.len() <= LIMIT,
-                "Limit batch to 256 outputs including densities"
-            );
+            check_limit(&plan)?;
         }
         if !seen {
             plan.error(table, 1, "No data rows".into());
         }
+        check_limit(&plan)?;
     }
     Ok(plan)
+}
+
+fn check_limit(plan: &Preview) -> Result<()> {
+    ensure!(
+        plan.rows.len() <= LIMIT,
+        "Limit batch to 256 outputs including densities"
+    );
+    Ok(())
 }
 
 pub(crate) fn apply_batch(
