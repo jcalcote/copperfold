@@ -2797,3 +2797,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | X09a | Reconciled 13 original commits and 77 paths. | Exercised linked controls. Reference rows and implemented diagnostics counted separately. |
 | X09b | Reset restored 139 rule rows and 142 workflow rows independently. | Chrome desktop and narrow, local site and standalone. Real reset button input. |
 | X09c | Two violations at 0.25 vs 0.36 mm. Reopened exact inherited settings, unchanged copper and zero raw findings. | Linux release archive X11 and native Wayland, Physical by Net → Applicable Rules, change Top only, run DRC, filter, double-click, Edit Rule, Remove Rule, apply and rerun. |
+
+### Y01 · Duplicate and physical selection · 2026-12-23
+
+[Reference inventory and contract](retro-y01-duplicate.md) · [Review and limits](../verification/retro-y01-duplicate.md). SCH-011/012 on KWin X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y01a | Two placements of R1/D2/LED_A and wire, eight new bindings, independent undo and redo. Two TP? copies in separate control. | Edit → Duplicate and Ctrl+R, Space, Tab and Resume, click, Enter, Escape. Ctrl+V returned to source pose. |
+| Y01b | Ten-object +5V move reopened with empty ERC and ECO. IO_IN wire and local label distinct from four logical drawings. | S and Edit → Select → Physical Connection, Active Bar Select Connection, Shift+C, filtered refusal. |
+| Y01c | Deleted wire raised four findings. Restored to zero with four checks omitted. | Validate PCB Project, Ctrl+Z, validate. Reduced menu and target miss. |
+| Y01d | On both backends IO_OUT segment → PCB → schematic → Delete and Ctrl+R kept revision zero. Hierarchical parent and child each reopened with two TP? copies. | Partial selection cleared message on sheet change. Independent X11 MCP refresh also preserved 28 wires. Named Sheet Entry overlap choice selected five. |

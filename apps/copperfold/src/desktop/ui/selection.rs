@@ -130,6 +130,31 @@ impl Selection {
             _ => None,
         }
     }
+    // A revision or an inactive tab cannot retain live segment handles.
+    // Never leave their owner IDs behind as a whole-object selection.
+    pub(super) fn discard_partial(&mut self) -> bool {
+        if self.segments.is_empty()
+            && self.captions.is_empty()
+            && !self.all_captions
+            && self.narrowed.is_none()
+            && self.held_vertex.is_none()
+        {
+            return false;
+        }
+        if self.narrowed.is_some() || self.all_captions {
+            self.replace(None);
+        } else {
+            let mut ids = std::mem::take(&mut self.ids);
+            ids.retain(|id| {
+                !self.segments.iter().any(|span| span.wire == *id)
+                    && !self.captions.iter().any(|(owner, _)| owner == id)
+                    && !self.held_vertex.is_some_and(|(owner, _)| owner == *id)
+            });
+            self.replace(None);
+            self.ids = ids;
+        }
+        true
+    }
     pub(super) fn clear_objects(&mut self) {
         self.segments.clear();
         self.held_vertex = None;
@@ -500,7 +525,7 @@ impl DesktopApp {
                 && self.selection.ids.is_empty()
                 && self.selection.origin.is_none()
                 && !response.drag_started_by(egui::PointerButton::Primary)
-                || self.tool != Tool::Select)
+                || !matches!(self.tool, Tool::Select | Tool::SelectConnection))
         {
             return;
         }
@@ -1291,7 +1316,33 @@ impl DesktopApp {
             );
             ui.close();
         }
+        if select && self.tab.is_schematic() {
+            if ui.button("Connection").clicked() {
+                self.bar_tool(Tool::SelectConnection);
+                ui.close();
+            }
+            if ui.add_enabled(self.selection.single().is_some(), egui::Button::new("Physical Connection"))
+                .on_hover_text("Select touching wires, labels and junctions from a selected wire, ordinary label or junction")
+                .clicked() {
+                self.physical_connection();
+                ui.close();
+            }
+        }
     }
+    fn terminal_description(state: &ProjectState, id: Id) -> Option<String> {
+        for sheet in &state.schematic.sheets {
+            if let Some(port) = sheet.ports.iter().find(|p| p.id == id) {
+                return Some(format!("Port · {}", port.name));
+            }
+            for symbol in &sheet.symbols {
+                if let Some(entry) = symbol.entries.iter().find(|e| e.id == id) {
+                    return Some(format!("Sheet Entry · {}", entry.name));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn context_candidates(
         &self,
         state: &ProjectState,
@@ -1320,7 +1371,10 @@ impl DesktopApp {
                     .rows
                     .iter()
                     .find(|r| r.id == id)
-                    .map_or_else(|| id.to_string(), |r| format!("{} · {}", r.kind, r.name));
+                    .map_or_else(
+                        || Self::terminal_description(state, id).unwrap_or_else(|| id.to_string()),
+                        |r| format!("{} · {}", r.kind, r.name),
+                    );
                 (id, label)
             })
             .collect()

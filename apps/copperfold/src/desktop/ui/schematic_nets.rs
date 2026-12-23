@@ -153,6 +153,85 @@ impl DesktopApp {
             .traced_selection
             .clone_from(&self.selection.ids);
     }
+    pub(super) fn physical_connection(&mut self) {
+        let Some(id) = self
+            .selection
+            .single()
+            .filter(|_| self.whole_schematic_selection())
+        else {
+            self.status =
+                "Select one whole wire, ordinary label or junction on an editable sheet".into();
+            return;
+        };
+        let Some(s) = &self.state else { return };
+        let ids = eda_engine::connectivity::connected_drawing(s, id);
+        if !ids.contains(&id)
+            || s.schematic
+                .labels
+                .iter()
+                .any(|l| l.id == id && (l.global || l.power.is_some()))
+        {
+            self.status = "Select one wire, ordinary label or junction first".into();
+        } else if !self.targets_allowed(ids.iter().copied()) {
+            self.status =
+                "Physical Connection blocked · selection filter excludes part of the run".into();
+        } else {
+            self.release_trace(false);
+            self.selection.replace(None);
+            self.selection.ids = ids;
+            self.status = format!("{} physically connected objects", self.selection.ids.len());
+        }
+    }
+
+    pub(super) fn connection_at(&mut self, state: &ProjectState, view: &View, pos: Pos2) {
+        if let Some(rev) = self.revision {
+            self.object_list.update(state, rev, self.tab);
+        }
+        self.sch_nets
+            .update(state, self.documents.full_schematic.as_ref(), self.revision);
+        let mut items = self.context_candidates(state, view, pos);
+        items.retain(|(id, _)| {
+            self.sch_nets
+                .drawings
+                .contains_key(&self.compiled_drawing(*id))
+        });
+        match items.as_slice() {
+            [(id, _)] => self.select_connection(*id),
+            [] => self.status = "Click a selectable connection object · Esc cancels".into(),
+            _ => self.pcb_ui.picker = Some((pos, items)),
+        }
+    }
+
+    pub(super) fn select_connection(&mut self, id: Id) {
+        if !self.targets_allowed(std::iter::once(id)) {
+            self.status = "Connection blocked by selection filter".into();
+            return;
+        }
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        self.selection.replace(None);
+        self.navigate_wire(&state, id);
+        if !self.selection.ids.contains(&id) {
+            self.status = "No connection here · click another object or Esc to cancel".into();
+            return;
+        }
+        self.apply_results(
+            self.selection.ids.clone(),
+            query_panel::Options {
+                display: query_panel::Display::Dim,
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        self.status = format!(
+            "Selected {} schematic connection objects · Shift+C clears dimming",
+            self.selection.ids.len()
+        );
+        self.tool = Tool::Select;
+    }
+
     pub(super) fn navigate_wire(&mut self, state: &ProjectState, id: Id) {
         self.release_trace(false);
         self.sch_nets
@@ -553,4 +632,62 @@ fn navigator_preserves_channel_across_net_selection_and_board_return() {
         assert_eq!(app.selection.single(), Some(part.id));
         assert_eq!(app.documents.hierarchy.compiled, Some(tab));
     }
+}
+
+#[test]
+fn physical_connection_is_atomic_and_named_connection_dims_remote_peers_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_engine::fixture::power_io();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let aliases: Vec<_> = state
+        .schematic
+        .labels
+        .iter()
+        .filter(|l| l.name == "IO_IN")
+        .map(|l| l.id)
+        .collect();
+    let seed = aliases[0];
+    app.selection.replace(Some(seed));
+    app.sch_filter.wires = false;
+    app.physical_connection();
+    assert_eq!(app.selection.single(), Some(seed));
+    assert!(app.status.contains("filter"));
+    app.sch_filter.wires = true;
+    app.selection.narrowed = Some((aliases.clone(), vec![seed]));
+    app.physical_connection();
+    assert_eq!(app.selection.single(), Some(seed));
+    app.selection.narrowed = None;
+    app.physical_connection();
+    assert_eq!(app.selection.ids.len(), 2);
+    assert!(!app.selection.ids.contains(&aliases[1]));
+    app.bar_tool(Tool::SelectConnection);
+    app.select_connection(seed);
+    assert_eq!(app.selection.ids.len(), 4);
+    assert!(app.selection.ids.contains(&aliases[1]));
+    let filter = &app.documents.filters[&app.tab];
+    assert!(filter.display == query_panel::Display::Dim);
+    assert_eq!(filter.ids, app.selection.ids);
+    app.clear_filter();
+    assert_eq!(app.selection.ids.len(), 4);
+    let rail = state
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.name == "+5V")
+        .unwrap();
+    app.selection.replace(Some(rail.id));
+    app.physical_connection();
+    assert_eq!(app.selection.ids.len(), 10);
+    let junction = state
+        .schematic
+        .junctions
+        .iter()
+        .find(|j| app.selection.ids.contains(&j.id))
+        .unwrap();
+    app.selection.replace(Some(junction.id));
+    app.physical_connection();
+    assert_eq!(app.selection.ids.len(), 10);
 }

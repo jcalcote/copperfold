@@ -53,3 +53,5 @@ REF-22 · 2026-12-23 · [X07 inventory](retro-x07-process.md#independent-discove
 REF-23 · 2026-12-23 · [X08 inventory](retro-x08-signals.md#independent-discovery). Topology, exposure and pairs.
 
 REF-24 · 2026-12-23 · [X09 inventory](retro-x09-exit.md#independent-discovery). Published board rule verification and layer-specific correction.
+
+REF-25 · 2026-12-23 · [Y01 inventory](retro-y01-duplicate.md#independent-discovery). Schematic editing, repeated placement and selecting connections.

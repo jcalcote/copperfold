@@ -5,6 +5,7 @@ use super::*;
 enum Icon {
     Save,
     Selection,
+    Connection,
     Sheets,
     Move,
     Filter,
@@ -55,6 +56,16 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     let pad = |x, y| p.circle_stroke(at(x, y), 2.35, stroke);
     match kind {
         Icon::Save => surface::document_icon(p, rect.center(), "Save", color),
+        Icon::Connection => {
+            line(&[(4., 14.), (10., 14.), (10., 5.), (16., 5.)]);
+            for (x, y) in [(4., 14.), (16., 5.)] {
+                p.rect_filled(
+                    Rect::from_center_size(at(x, y), Vec2::splat(5.)),
+                    0.,
+                    Color32::from_rgb(111, 220, 145),
+                );
+            }
+        }
         Icon::Selection => {
             for i in [2., 8., 14.] {
                 for edge in [2., 18.] {
@@ -236,6 +247,11 @@ impl DesktopApp {
         }
         self.tool = tool;
         match tool {
+            Tool::SelectConnection => {
+                self.status =
+                    "Select Connection · click a wire, label, junction or terminal · Esc cancels"
+                        .into()
+            }
             Tool::Component => self.reveal(PanelTab::Components),
             Tool::Label => self.start_label(),
             _ => {}
@@ -291,6 +307,17 @@ impl DesktopApp {
                     self.selection_choices(ui, true);
                     ui.menu_button("Deselect", |ui| self.selection_choices(ui, false));
                 });
+                if icon(
+                    ui,
+                    Icon::Connection,
+                    "Select Connection",
+                    self.tool == Tool::SelectConnection,
+                    false,
+                )
+                .clicked()
+                {
+                    self.bar_tool(Tool::SelectConnection);
+                }
                 self.power_bar(ui);
                 egui::Popup::menu(&icon(ui, Icon::Sheets, "Sheets", false, true))
                     .show(|ui| self.terminal_menu(ui));

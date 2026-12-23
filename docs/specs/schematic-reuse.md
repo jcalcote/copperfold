@@ -9,6 +9,14 @@
 - Tools → Annotation → Annotate Schematics supports four orders within document order. Choose part center or designator, sheets, positive starting numbers and optionally selected components. The origin of automatic designators uses the upper left of the oriented symbol body as a layout-independent approximation. Manual offsets follow the symbol transform. Excluded siblings protect the package. Assigned designators and physical overrides reserve names. Review changes to reference locks by package and part locks by occurrence in the same list. Update Changes List, Accept Changes (Create ECO), Validate and Execute form one undoable schematic edit. Closing the review discards pending choices. Resolve duplicate names before execution, then review PCB consequences through Update PCB Document.
 - MCP uses existing copy, paste, drag and annotation commands. Optional `numbering` on `eda.schematic_annotate` accepts `start`, `columns_first` and `renumber`. Defaults are 1, false and false.
 
+### Y01 · 2026-12-23
+
+[Sources and checks](retro-y01-duplicate.md). Select whole objects before **Edit → Duplicate** or **Ctrl+R**. A valid pickup replaces the clipboard with the project-scoped source, including when you cancel before placing. It chooses the leftmost then uppermost captured anchor in either Clipboard Reference mode. Rotate or mirror the preview and repeat at the new pose. **Tab** pauses for Properties. **Ctrl+V** later starts from the original orientation. A filtered selection, child caption or segment alone cannot start a stamp. Recheck the sheet and revision before placing.
+
+Changing sheets or refreshing after another edit clears partial selections with feedback. Reselect a segment before editing it. The editor checks a hierarchical deposit against the full project while showing the active sheet.
+
+**Select Connection** on the Active Bar and **Edit → Select → Connection** start a target pick. The **S** menu also offers it. Click a wire or net label to select the local drawings on the named net and dim unrelated objects. **Shift+C** clears dimming. For just the touching run, select a whole wire, junction or ordinary net label first and choose **Physical Connection** in the Select menu. If the filter excludes objects in that run, restore those object types before retrying.
+
 ### R05 · 2026-12-21
 
 [Placement, shortcuts and annotation sources](retro-05-editing.md). Tab during component placement pauses the preview and selects the designator. Choose the mapped footprint and caption visibility in Properties. Resume before placing. The comment is local display text and the engineering value remains the package value. Hiding a caption leaves the field intact. Edit the committed component through Properties. A component lock protects its position, value, captions and removal.

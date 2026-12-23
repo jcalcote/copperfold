@@ -6,7 +6,18 @@ use eda_engine::schematic_selection::{Block, OrientedTransform, Transform, Trans
 enum Action {
     Move { keep: bool },
     Paste,
+    Duplicate { sheet: Id },
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Copy,
+    Cut,
     Duplicate,
+}
+impl Capture {
+    fn clipboard(cut: bool) -> Self {
+        if cut { Self::Cut } else { Self::Copy }
+    }
 }
 struct Gesture {
     revision: Option<ProjectRevision>,
@@ -29,6 +40,7 @@ pub(super) struct BlockEditor {
     clipboard: Option<(Id, Block, Option<Point>)>,
     reference: Option<(Option<ProjectRevision>, Vec<Id>, bool)>,
     cursor: Option<Point>,
+    duplicate_cursor: Option<Point>,
     gesture: Option<Gesture>,
     offset: Option<Offset>,
 }
@@ -75,6 +87,12 @@ impl BlockEditor {
         trial: &ProjectState,
         pointer: Pos2,
     ) {
+        if let Some(destination) = self.duplicate_cursor {
+            let at = view.screen(destination);
+            let stroke = Stroke::new(1., Color32::from_black_alpha(86));
+            painter.hline(view.rect.x_range(), at.y, stroke);
+            painter.vline(at.x, view.rect.y_range(), stroke);
+        }
         let Some(ok) = self.connected else {
             return;
         };
@@ -147,40 +165,94 @@ impl BlockEditor {
         self.offset = None;
     }
 }
+// Hierarchical editors display a projection. Validate against the same
+// complete project revision as the command, then draw only the active file.
+fn preview_paste(
+    state: &mut ProjectState,
+    full: Option<&eda_model::Schematic>,
+    block: Block,
+    sheet: Id,
+    transform: Transform,
+    reset: bool,
+) -> Result<Command, eda_engine::EngineError> {
+    let document = state.schematic.id;
+    if let Some(full) = full {
+        state.schematic.clone_from(full);
+    }
+    let result = block.clone().paste(state, sheet, transform, reset);
+    if full.is_some() {
+        state.schematic = state
+            .schematic
+            .document(document)
+            .expect("active schematic file");
+    }
+    result.map(|_| Command::PasteSchematicSelection {
+        block: Box::new(block),
+        sheet_id: sheet,
+        transform,
+        reset_designators: reset,
+    })
+}
+
 impl DesktopApp {
-    fn capture_selection(&mut self, ctx: &egui::Context, cut: bool, anchor: Option<Point>) {
-        let ids = self.selection.ids.clone();
-        if !self.targets_allowed(ids.iter().copied()) {
+    pub(super) fn whole_schematic_selection(&self) -> bool {
+        self.tab.is_schematic()
+            && self.documents.hierarchy.compiled.is_none()
+            && !self.sch_filter.text.active()
+            && !self.selection.ids.is_empty()
+            && self.selection.captions.is_empty()
+            && !self.selection.all_captions
+            && self.selection.segments.is_empty()
+            && self.selection.narrowed.is_none()
+    }
+
+    fn clipboard_block(&mut self) -> Option<Block> {
+        if !self.whole_schematic_selection() {
+            self.status = "Select whole objects on an editable schematic first".into();
+            return None;
+        }
+        if !self.targets_allowed(self.selection.ids.clone().into_iter()) {
             self.status = "Clipboard operation blocked by selection filter".into();
-            return;
+            return None;
         }
-        let Some(s) = &self.state else { return };
-        if self.documents.hierarchy.compiled.is_some()
-            || self.sch_filter.text.active()
-            || !self.selection.captions.is_empty()
-            || !self.selection.segments.is_empty()
-            || self.selection.narrowed.is_some()
-            || ids.iter().any(|id| !self.allows(*id))
-        {
-            self.status = "Select editable schematic objects first".into();
-            return;
-        }
-        let block = match Block::capture(s, &ids) {
-            Ok(b) => b,
+        match Block::capture(self.state.as_ref()?, &self.selection.ids) {
+            Ok(block) => Some(block),
+            Err(eda_engine::EngineError::UnknownId) => {
+                self.status =
+                    "Reselect whole objects · exclude ports, sheet symbols and sheet entries"
+                        .into();
+                None
+            }
             Err(e) => {
                 self.status = format!("Cannot capture selection · {e}");
-                return;
+                None
             }
+        }
+    }
+
+    fn capture_selection(&mut self, ctx: &egui::Context, mode: Capture, anchor: Option<Point>) {
+        let cut = mode == Capture::Cut;
+        let duplicate = mode == Capture::Duplicate;
+        let Some(block) = self.clipboard_block() else {
+            return;
         };
+        let ids = self.selection.ids.clone();
+        let Some(s) = &self.state else { return };
         if cut && block.components.iter().any(|c| c.part_options.locked) {
             self.status = "Unlock all selected components before cutting".into();
             return;
         }
-        if self.preferences.clipboard_reference && self.block_editor.reference.is_none() {
+        if !duplicate
+            && self.preferences.clipboard_reference
+            && self.block_editor.reference.is_none()
+        {
             self.block_editor.reference = Some((self.revision, ids, cut));
             self.status = "Click clipboard reference point · Esc cancels".into();
             return;
         }
+        let Some(sheet) = s.schematic.sheets.first().map(|s| s.id) else {
+            return;
+        };
         let data = (s.manifest.id, block, anchor);
         let Ok(text) = serde_json::to_string(&data) else {
             return;
@@ -195,6 +267,10 @@ impl DesktopApp {
         }
         ctx.copy_text(format!("Copperfold schematic selection\n{text}"));
         self.block_editor.clipboard = Some(data);
+        if duplicate {
+            self.begin_block(Action::Duplicate { sheet });
+            return;
+        }
         self.status = format!(
             "{} {count} schematic objects",
             if cut { "Cut" } else { "Copied" }
@@ -203,7 +279,7 @@ impl DesktopApp {
     fn begin_block(&mut self, action: Action) {
         let Some(s) = &self.state else { return };
         let anchor = match action {
-            Action::Paste | Action::Duplicate => self
+            Action::Paste | Action::Duplicate { .. } => self
                 .block_editor
                 .clipboard
                 .as_ref()
@@ -229,22 +305,6 @@ impl DesktopApp {
             self.status = "Click to place selection · Space rotates · Esc cancels".into();
         }
     }
-    fn duplicate_selection(&mut self) {
-        if self.sch_filter.text.active() || !self.selection.captions.is_empty() {
-            return;
-        }
-        let Some(s) = &self.state else { return };
-        if self.documents.hierarchy.compiled.is_some() {
-            return;
-        }
-        match Block::capture(s, &self.selection.ids) {
-            Ok(block) => {
-                self.block_editor.clipboard = Some((s.manifest.id, block, None));
-                self.begin_block(Action::Duplicate);
-            }
-            Err(e) => self.status = format!("Cannot duplicate selection · {e}"),
-        }
-    }
     fn block_menu(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
@@ -253,14 +313,14 @@ impl DesktopApp {
             )
             .clicked()
         {
-            self.capture_selection(ui.ctx(), true, None);
+            self.capture_selection(ui.ctx(), Capture::Cut, None);
             ui.close();
         }
         if ui
             .add_enabled(!self.selection.ids.is_empty(), egui::Button::new("Copy"))
             .clicked()
         {
-            self.capture_selection(ui.ctx(), false, None);
+            self.capture_selection(ui.ctx(), Capture::Copy, None);
             ui.close();
         }
         if ui
@@ -270,7 +330,7 @@ impl DesktopApp {
             )
             .clicked()
         {
-            self.duplicate_selection();
+            self.capture_selection(ui.ctx(), Capture::Duplicate, None);
             ui.close();
         }
         let can_paste = self
@@ -502,7 +562,7 @@ impl DesktopApp {
             return;
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
-            self.duplicate_selection();
+            self.capture_selection(ui.ctx(), Capture::Duplicate, None);
             return;
         }
         let (copy, paste) = ui.input(|i| {
@@ -519,7 +579,7 @@ impl DesktopApp {
                 || (i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::X))
         });
         if copy || cut {
-            self.capture_selection(ui.ctx(), cut, self.block_editor.cursor);
+            self.capture_selection(ui.ctx(), Capture::clipboard(cut), self.block_editor.cursor);
         }
         if paste {
             if let Some(text) = ui.input(|i| {
@@ -551,6 +611,13 @@ impl DesktopApp {
             return false;
         };
         ui.heading("Selection");
+        if matches!(g.action, Action::Duplicate { .. }) {
+            ui.label(format!(
+                "Duplicate · {} objects · {}°",
+                g.ids.len(),
+                g.rotation
+            ));
+        }
         if let Action::Move { keep } = &mut g.action {
             ui.checkbox(keep, "Drag attached wires");
             if *keep {
@@ -566,6 +633,28 @@ impl DesktopApp {
         }
         true
     }
+    // After a deposit the selection follows the copies. Keep checking the
+    // original source IDs even when a later stamp has a different selection.
+    fn duplicate_current(&mut self) -> bool {
+        let Some(Gesture {
+            action: Action::Duplicate { sheet },
+            revision,
+            ids,
+            ..
+        }) = &self.block_editor.gesture
+        else {
+            return true;
+        };
+        self.revision == *revision
+            && self.documents.hierarchy.compiled.is_none()
+            && self
+                .state
+                .as_ref()
+                .and_then(|s| s.schematic.sheets.first())
+                .is_some_and(|p| p.id == *sheet)
+            && self.targets_allowed(ids.clone().into_iter())
+    }
+
     pub(super) fn block_canvas(
         &mut self,
         ui: &egui::Ui,
@@ -573,13 +662,18 @@ impl DesktopApp {
         view: &View,
         s: &mut ProjectState,
     ) -> bool {
+        self.block_editor.duplicate_cursor = None;
         self.block_editor.cursor = response.hover_pos().map(|p| view.native(p, self.grid));
         if let Some((rev, ids, cut)) = &self.block_editor.reference {
             if self.revision != *rev || self.selection.ids != *ids || response.secondary_clicked() {
                 self.status = "Clipboard operation canceled".into();
                 self.block_editor.cancel();
             } else if response.clicked() {
-                self.capture_selection(ui.ctx(), *cut, self.block_editor.cursor);
+                self.capture_selection(
+                    ui.ctx(),
+                    Capture::clipboard(*cut),
+                    self.block_editor.cursor,
+                );
                 self.block_editor.reference = None;
             }
             return true;
@@ -685,6 +779,12 @@ impl DesktopApp {
                 ids: self.selection.ids.clone(),
             });
         }
+        if !self.duplicate_current() {
+            self.block_editor.cancel();
+            self.placement_paused = false;
+            self.status = "Duplicate canceled · drawing or selection filter changed".into();
+            return true;
+        }
         let Some(g) = &mut self.block_editor.gesture else {
             return false;
         };
@@ -775,6 +875,12 @@ impl DesktopApp {
         } else {
             g.axis = None;
         }
+        if matches!(g.action, Action::Duplicate { .. }) && !self.placement_paused {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::Crosshair);
+            self.block_editor.duplicate_cursor = Some(destination);
+        }
         let t = Transform {
             anchor: g.anchor,
             destination,
@@ -813,7 +919,7 @@ impl DesktopApp {
             None
         };
         let preview = match g.action {
-            Action::Paste | Action::Duplicate => {
+            Action::Paste | Action::Duplicate { .. } => {
                 let Some((_, b, _)) = &self.block_editor.clipboard else {
                     return true;
                 };
@@ -827,14 +933,16 @@ impl DesktopApp {
                 } else {
                     Ok(())
                 };
-                oriented
-                    .and_then(|()| b.clone().paste(s, sheet, t, reset))
-                    .map(|_| Command::PasteSchematicSelection {
-                        block: Box::new(b),
-                        sheet_id: sheet,
-                        transform: t,
-                        reset_designators: reset,
-                    })
+                oriented.and_then(|()| {
+                    preview_paste(
+                        s,
+                        self.documents.full_schematic.as_ref(),
+                        b,
+                        sheet,
+                        t,
+                        reset,
+                    )
+                })
             }
             Action::Move { keep } => {
                 let result = if let Some((rev, last, before)) = &self.block_editor.previous
@@ -881,7 +989,7 @@ impl DesktopApp {
             Action::Move { keep: true } => "Drag · connectivity OK",
             Action::Move { keep: false } => "Move selection",
             Action::Paste => "Paste",
-            Action::Duplicate => "Duplicate",
+            Action::Duplicate { .. } => "Duplicate",
         };
         let tip = preview.as_ref().map_or_else(
             |e| {
@@ -923,7 +1031,8 @@ impl DesktopApp {
             {
                 self.next_drag_mode = Some(keep);
             }
-            let repeat = matches!(g.action, Action::Duplicate).then_some((g.rotation, g.mirrored));
+            let repeat = matches!(g.action, Action::Duplicate { .. })
+                .then(|| (g.action, g.rotation, g.mirrored, std::mem::take(&mut g.ids)));
             self.block_editor.gesture = None;
             if let Ok(command) = preview {
                 let paste = matches!(&command, Command::PasteSchematicSelection { .. });
@@ -953,10 +1062,12 @@ impl DesktopApp {
                         .copied()
                         .collect();
                     ids.sort_unstable();
+                    self.selection.replace(None);
                     self.selection.ids = ids;
-                    if let Some((rotation, mirrored)) = repeat {
-                        self.begin_block(Action::Duplicate);
+                    if let Some((action, rotation, mirrored, sources)) = repeat {
+                        self.begin_block(action);
                         if let Some(g) = &mut self.block_editor.gesture {
+                            g.ids = sources;
                             g.rotation = rotation;
                             g.mirrored = mirrored;
                         }
@@ -1271,4 +1382,196 @@ fn bus_trace_maps_repeated_channels_and_follows_document_switches() {
     assert!(!app.selection.ids.contains(&trunk));
     app.release_trace(false);
     assert!(app.selection.ids.is_empty());
+}
+
+#[test]
+fn duplicate_rechecks_whole_source_without_overwriting_clipboard_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_engine::fixture::power_io();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let ctx = egui::Context::default();
+    let wire = &state.schematic.wires[0];
+    let part = &state.schematic.components[0];
+    app.preferences.clipboard_reference = true;
+    app.selection.replace(Some(part.id));
+    app.capture_selection(&ctx, Capture::Duplicate, None);
+    let gesture = app.block_editor.gesture.as_ref().unwrap();
+    assert_eq!(gesture.anchor, part.position);
+    assert!(app.duplicate_current());
+    app.sch_filter.components = false;
+    assert!(!app.duplicate_current());
+    app.sch_filter.components = true;
+    app.revision.as_mut().unwrap().sequence += 1;
+    assert!(!app.duplicate_current());
+    app.block_editor.cancel();
+    app.selection.replace(Some(wire.id));
+    app.selection.segments.push(eda_engine::wire_edit::Span {
+        wire: wire.id,
+        edge: 0,
+        a: wire.vertices[0],
+        b: wire.vertices[1],
+    });
+    app.capture_selection(&ctx, Capture::Duplicate, None);
+    assert!(!app.block_editor.busy());
+    app.selection.segments.clear();
+    app.selection.narrowed = Some((vec![part.id, wire.id], vec![wire.id]));
+    app.capture_selection(&ctx, Capture::Duplicate, None);
+    assert!(!app.block_editor.busy());
+    app.selection.narrowed = None;
+    app.selection.ids.push(Id::new_v4());
+    app.capture_selection(&ctx, Capture::Duplicate, None);
+    assert!(!app.block_editor.busy());
+    assert_eq!(
+        app.block_editor.clipboard.as_ref().unwrap().1.components[0].id,
+        part.id
+    );
+}
+
+#[test]
+fn revision_change_drops_partial_owners_before_duplicate_or_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_engine::fixture::power_io();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let ctx = egui::Context::default();
+    let wire = state
+        .schematic
+        .wires
+        .iter()
+        .find(|w| w.vertices.len() > 2)
+        .unwrap();
+    let part = state.schematic.components[0].id;
+    let sheet = &state.schematic.sheets[0];
+    for kind in 0..3 {
+        app.selection.replace(Some(wire.id));
+        match kind {
+            0 => app.selection.segments.push(eda_engine::wire_edit::Span {
+                wire: wire.id,
+                edge: 0,
+                a: wire.vertices[0],
+                b: wire.vertices[1],
+            }),
+            1 => {
+                app.selection.replace(Some(part));
+                app.selection
+                    .captions
+                    .insert((part, captions::CaptionField::Designator));
+            }
+            _ => app.selection.narrowed = Some((vec![part, wire.id], vec![wire.id])),
+        }
+        let response = app
+            .client
+            .execute(
+                app.revision.unwrap(),
+                Command::SetSchematicGrid {
+                    sheet_id: sheet.id,
+                    snap_grid_native: sheet.snap_grid_native,
+                    visible_grid: if kind == 1 {
+                        sheet.visible_grid
+                    } else {
+                        !sheet.visible_grid
+                    },
+                },
+            )
+            .unwrap();
+        assert!(response.error_code.is_none());
+        app.refresh();
+        assert!(
+            app.status.contains("Partial selection cleared"),
+            "{}",
+            app.status
+        );
+        assert!(app.selection.ids.is_empty());
+        app.capture_selection(&ctx, Capture::Duplicate, None);
+        assert!(!app.block_editor.busy());
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| app.editor_keys(ui),
+        )
+        .textures_delta
+        .clear();
+        assert_eq!(app.revision, Some(response.project_revision));
+        assert_eq!(
+            app.state.as_ref().unwrap().schematic.wires,
+            state.schematic.wires
+        );
+    }
+}
+
+#[test]
+fn hierarchical_paste_validates_full_project_and_previews_only_active_file() {
+    let state = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_hierarchical/power_io.edaproj"),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let root = &app.state.as_ref().unwrap().schematic;
+    let entry = root.sheets[0].symbols[0].entries[0].id;
+    app.selection.ids = vec![root.components[0].id, entry];
+    assert!(app.clipboard_block().is_none());
+    assert!(app.status.contains("sheet entries"), "{}", app.status);
+    app.selection.replace(None);
+    let child = state
+        .schematic
+        .sheets
+        .iter()
+        .find_map(|s| s.file)
+        .unwrap()
+        .0;
+    for (tab, name) in [(Tab::Schematic, "TP3"), (Tab::Child(child), "U2")] {
+        app.select_tab(tab);
+        let original = &app.state.as_ref().unwrap().schematic;
+        let part = original
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap();
+        let sheet = part.sheet_id;
+        let anchor = part.position;
+        let block = Block::capture(app.state.as_ref().unwrap(), &[part.id]).unwrap();
+        let count = original.components.len();
+        for i in 1..=2 {
+            let mut preview = app.state.clone().unwrap();
+            let transform = Transform {
+                anchor,
+                destination: Point::new(i * 10_000_000, 10_000_000),
+                rotation: 90,
+            };
+            let command = preview_paste(
+                &mut preview,
+                app.documents.full_schematic.as_ref(),
+                block.clone(),
+                sheet,
+                transform,
+                true,
+            )
+            .unwrap();
+            assert_eq!(preview.schematic.sheets.len(), 1);
+            assert_eq!(preview.schematic.components.len(), count + i as usize);
+            assert!(app.execute_result(command), "{}", app.status);
+            assert_eq!(
+                app.state.as_ref().unwrap().schematic.components.len(),
+                count + i as usize
+            );
+        }
+    }
 }

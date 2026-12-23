@@ -1132,9 +1132,12 @@ impl DesktopApp {
                 }
                 if self.revision != Some(response.project_revision) {
                     self.release_trace(false);
+                    if self.tab.is_schematic() && self.selection.discard_partial() {
+                        self.status =
+                            "Partial selection cleared · project changed · reselect before editing"
+                                .into();
+                    }
                     self.clear_caption_edit();
-                    self.selection.segments.clear();
-                    self.selection.held_vertex = None;
                     if self.dragging
                         && (self.wire_vertex_drag.is_some() || self.wire_segment_drag.is_some())
                     {
@@ -1467,6 +1470,9 @@ impl DesktopApp {
         }
         if self.tab != tab || self.documents.tabs.is_empty() {
             self.release_trace(tab.is_schematic());
+            if self.tab.is_schematic() && self.selection.discard_partial() {
+                self.status = "Partial selection cleared · sheet changed".into();
+            }
             let linked = (self.preferences.cross_select
                 && self.tab.is_design()
                 && tab.is_design()
@@ -2116,20 +2122,6 @@ impl DesktopApp {
                         ui.menu_button("Select", |ui| {
                             self.selection_choices(ui,true);
                             if ui.button("PCB Components").clicked(){self.jump_to_counterparts();ui.close();}
-                            if ui.add_enabled(self.selection.single().is_some(), egui::Button::new("Physical Connection")).on_hover_text("Select touching wires, labels and junctions from a selected wire or label").clicked(){
-                                if let Some(s)=&self.state && let Some(id)=self.selection.single(){
-                                    let ids=eda_engine::connectivity::connected_drawing(s,id);
-                                    if ids.is_empty(){self.status="Select one wire, label or junction first".into();}
-                                    else {self.selection.ids=ids;self.refresh_selection();self.status=format!("{} physically connected objects",self.selection.ids.len());}
-                                }
-                                ui.close();
-                            }
-                            if ui.button("Connection").clicked() {
-                                self.reset_editor_interaction();
-                                self.tool = Tool::SelectConnection;
-                                self.status = "Click a wire or net label · Esc to cancel".into();
-                                ui.close();
-                            }
                         });
                         if ui.button("Break Wire").clicked() {
                             self.reset_editor_interaction();
@@ -6477,24 +6469,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tool == Tool::SelectConnection {
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::Crosshair);
             if response.secondary_clicked() {
                 self.reset_editor_interaction();
+                self.status = "Select Connection canceled".into();
             } else if response.clicked()
                 && let Some(p) = response.interact_pointer_pos()
-                && let Some(id) = sheet_hits
-                    .labels
-                    .iter()
-                    .find(|(_, r)| r.contains(p))
-                    .map(|(id, _)| *id)
-                    .filter(|id| self.sch_filter.labels && self.allows(*id))
-                    .or_else(|| wire_at(&state, &view, p).filter(|id| self.wire_allowed(*id)))
             {
-                self.navigate_wire(&state, id);
-                self.status = format!(
-                    "Selected {} schematic connection objects",
-                    self.selection.ids.len()
-                );
-                self.tool = Tool::Select;
+                self.connection_at(&state, &view, p);
             }
             return;
         }
@@ -7710,7 +7694,7 @@ impl DesktopApp {
             }
             self.next_drag_mode = None;
             self.repeat_move = false;
-            if self.block_editor.busy() {
+            if self.block_editor.busy() || self.tool == Tool::SelectConnection {
                 self.status = "Selection operation canceled".into();
             }
             self.block_editor.cancel();

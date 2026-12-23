@@ -1,6 +1,6 @@
 # Deferred capabilities
 
-[Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-22
+[Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-23
 
 This is the running list of separate user goals found while auditing older releases. **Open** means the work remains to be reviewed or implemented. A release number assigns the first review of that capability. It makes no promise to ship new functionality in that version. Named milestones without versions are unscheduled.
 
@@ -331,3 +331,4 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-297 | Open | [X08 §6](../verification/retro-x08-signals.md) | Same-layer exposure cannot evaluate broadside coupling. | Adjacent-layer Parallel Segment | Swap neighboring and separated layers, check stack order, pair exclusion and binary net scopes with equal and excessive summed overlap. |
 | DC-298 | Open | [X08 §4](../verification/retro-x08-signals.md) | Path via limits and pair symmetry cannot constrain all routed vias on each class member. | Net and class via budgets | Limit one. Pass one on each net, fail two on one net including off-path via, edit class and compare online and batch. |
 | DC-299 | Open | [X08 KiCad](../verification/retro-x08-signals.md) | Imported diff_pair_uncoupled settings need manual transfer. | KiCad pair constraints | Import uniquely identified pairs with matching layer, gap and uncoupled scopes. Verify projected length and warn on unresolved scope without widening. |
+| DC-300 | Open | [Y01 §3](../verification/retro-y01-duplicate.md) | An older Shift-drag symbol copy and increment tip may conflict with current selection modifiers. | Schematic single-symbol duplication gestures | Check current shortcut and preference evidence, distinguish Shift selection and test prefix and number behavior with locked and unset references. No assumption about mixed selections. |

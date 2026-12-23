@@ -830,7 +830,9 @@ impl DesktopApp {
             if let Some(id) = chosen
                 && self.targets_allowed(std::iter::once(id))
             {
-                if self.similar.picking {
+                if self.tool == Tool::SelectConnection {
+                    self.select_connection(id);
+                } else if self.similar.picking {
                     self.similar_reference(id);
                 } else if self.allows(id) && !self.picked_fixed(id) && !self.picked_primitive(id) {
                     self.selection
