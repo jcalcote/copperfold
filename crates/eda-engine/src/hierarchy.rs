@@ -310,6 +310,17 @@ pub fn port_facing(
             Down
         }
     };
+    if crate::bus::indexed(&t.name)
+        && let Some(page) = state.schematic.sheets.iter().find(|p| p.id == sheet)
+        && let Some(pair) = page
+            .buses
+            .iter()
+            .filter(|b| !b.entry)
+            .flat_map(|b| b.vertices.windows(2))
+            .find(|pair| pair.contains(&at))
+    {
+        return toward(if pair[0] == at { pair[1] } else { pair[0] });
+    }
     for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
         for pair in w.vertices.windows(2) {
             if pair[0] == at {
@@ -371,6 +382,7 @@ pub(crate) fn edit_terminal(
     if name.is_empty() || name.chars().any(char::is_control) {
         return Err(invalid("Enter a terminal name"));
     }
+    crate::bus::check_declaration(name)?;
     let group = terminal_groups(s)
         .find(|g| g.iter().any(|t| t.id == id))
         .ok_or(EngineError::UnknownId)?;
@@ -482,7 +494,7 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                             position: Some(t.position),
                             measured: None,
                             required: None,
-                            explanation: format!("{local}: {} ({:?}) {detail}", t.name, t.io),
+                            explanation: format!("{local}: {} ({:?}) {detail}", t.caption(), t.io),
                         });
                     }
                 }

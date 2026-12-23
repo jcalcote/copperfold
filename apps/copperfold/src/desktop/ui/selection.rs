@@ -1332,11 +1332,11 @@ impl DesktopApp {
     fn terminal_description(state: &ProjectState, id: Id) -> Option<String> {
         for sheet in &state.schematic.sheets {
             if let Some(port) = sheet.ports.iter().find(|p| p.id == id) {
-                return Some(format!("Port · {}", port.name));
+                return Some(format!("Port · {}", port.caption()));
             }
             for symbol in &sheet.symbols {
                 if let Some(entry) = symbol.entries.iter().find(|e| e.id == id) {
-                    return Some(format!("Sheet Entry · {}", entry.name));
+                    return Some(format!("Sheet Entry · {}", entry.caption()));
                 }
             }
         }
@@ -1373,7 +1373,31 @@ impl DesktopApp {
                     .find(|r| r.id == id)
                     .map_or_else(
                         || Self::terminal_description(state, id).unwrap_or_else(|| id.to_string()),
-                        |r| format!("{} · {}", r.kind, r.name),
+                        |r| {
+                            if let Some(h) = eda_engine::bus::Harness::fields(&r.name) {
+                                let kind = if r.kind == "Bus" {
+                                    "Signal Harness"
+                                } else {
+                                    "Harness Connector"
+                                };
+                                format!("{kind} · {}", h.caption())
+                            } else if let Some(b) = eda_engine::bus::find(state, id)
+                                && let Some((_, h)) = eda_engine::bus::harness_at(
+                                    &state.schematic,
+                                    b.sheet_id,
+                                    b.vertices[0],
+                                )
+                            {
+                                let kind = if b.entry {
+                                    "Harness Entry"
+                                } else {
+                                    "Signal Harness"
+                                };
+                                format!("{kind} · {}", h.caption())
+                            } else {
+                                format!("{} · {}", r.kind, r.name)
+                            }
+                        },
                     );
                 (id, label)
             })

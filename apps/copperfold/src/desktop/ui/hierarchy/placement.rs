@@ -15,20 +15,16 @@ pub(super) struct Placement {
     revision: Option<ProjectRevision>,
 }
 pub(super) fn entry_caption(t: &SheetTerminal, direction: bool) -> String {
-    if direction {
-        caption(t)
-    } else {
-        t.name.clone()
-    }
+    if direction { caption(t) } else { t.caption() }
 }
 pub(super) fn caption(t: &SheetTerminal) -> String {
     let mark = match t.io {
         PortDirection::Input => "IN",
         PortDirection::Output => "OUT",
         PortDirection::Bidirectional => "I/O",
-        _ => return t.name.clone(),
+        _ => return t.caption(),
     };
-    format!("{mark} {}", t.name)
+    format!("{mark} {}", t.caption())
 }
 pub(super) fn direction(ui: &mut egui::Ui, io: &mut PortDirection) {
     egui::ComboBox::from_label("I/O Type")
@@ -96,7 +92,7 @@ impl DesktopApp {
                 ui.text_edit_singleline(&mut p.filename);
             } else if let Some((entry, name)) = &mut h.terminal {
                 ui.label(if *entry { "Sheet Entry" } else { "Port" });
-                ui.text_edit_singleline(name);
+                buses::terminal_name(ui, self.documents.full_schematic.as_ref(), name);
                 direction(ui, &mut p.io);
             }
             if ui.button("Resume").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -269,6 +265,15 @@ impl DesktopApp {
             return;
         };
         let io = sync.map_or(p.io, |op| op.io);
+        let bind = |point| {
+            if sync.is_none()
+                && !eda_engine::bus::indexed(&name)
+                && let Some((_, h)) = eda_engine::bus::harness_at(&state.schematic, sheet.id, point)
+            {
+                return h.declaration();
+            }
+            name.clone()
+        };
         let command = if entry {
             let mut hits = sheet
                 .symbols
@@ -282,6 +287,7 @@ impl DesktopApp {
             {
                 point = at;
             }
+            let name = bind(point);
             let valid = target.filter(|sym| {
                 !sym.entries
                     .iter()
@@ -296,7 +302,8 @@ impl DesktopApp {
             painter.text(
                 view.screen(point) + Vec2::new(7., 0.),
                 egui::Align2::LEFT_CENTER,
-                &name,
+                eda_engine::bus::Harness::fields(&name)
+                    .map_or_else(|| name.clone(), |h| h.caption()),
                 egui::FontId::proportional(14.),
                 ink,
             );
@@ -319,6 +326,7 @@ impl DesktopApp {
                 return;
             }
             let at = p.anchor.unwrap_or(point);
+            let name = bind(at);
             let mut t = SheetTerminal {
                 id: Id::nil(),
                 position: at,
@@ -368,7 +376,11 @@ impl DesktopApp {
                 let h = &mut self.documents.hierarchy;
                 h.placement.anchor = None;
                 h.placement.revision = self.revision;
-                net_labels::increment(&mut name, settings.increment);
+                if eda_engine::bus::Harness::fields(&name).is_some() {
+                    name = if entry { "Entry1" } else { "Port1" }.into();
+                } else {
+                    net_labels::increment(&mut name, settings.increment);
+                }
                 h.terminal = Some((entry, name.clone()));
                 if !settings.permanent {
                     settings.interface_names[usize::from(entry)] = name;

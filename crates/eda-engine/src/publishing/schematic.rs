@@ -233,14 +233,14 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             ));
             for e in &sym.entries {
                 let [a, b] = xy(e.position);
-                p.text([a + 0.6, b + 0.6], &e.name, 1.9, INK);
+                p.text([a + 0.6, b + 0.6], &e.caption(), 1.9, INK);
             }
         }
         for port in &sheet.ports {
             let [x, y] = xy(port.position);
             let font = f64::from(sheet.page.appearance.font_percent.unwrap_or(100)) / 100.;
             let w = port.length.map_or_else(
-                || port.name.chars().count() as f64 * 1.45 * font + 4.,
+                || port.caption().chars().count() as f64 * 1.45 * font + 4.,
                 |length| length as f64 * MM,
             );
             let h = 1.38 * font + 0.32;
@@ -269,14 +269,14 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             p.manual_caption(
                 [(shoulder + w) * 0.5, 0.],
                 if matches!(a, 90 | 180) { 180 } else { 0 },
-                &port.name,
+                &port.caption(),
                 2. * font,
                 INK,
             );
             p.end();
             if let Some(parent) = sch.sheets.iter().find(|pg| {
                 pg.symbols.iter().any(|sym| {
-                    sym.child == sheet.id && sym.entries.iter().any(|e| e.name == port.name)
+                    sym.child == sheet.id && sym.entries.iter().any(|e| e.named(&port.name))
                 })
             }) {
                 let h = h.max(2.);

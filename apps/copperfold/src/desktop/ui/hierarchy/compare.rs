@@ -118,7 +118,7 @@ impl Comparison {
                     selected.contains(&t.id),
                     format!(
                         "{} · {:?}{}",
-                        t.name,
+                        t.caption(),
                         t.io,
                         if matched { "" } else { " · unmatched" }
                     ),
@@ -400,7 +400,12 @@ impl DesktopApp {
                                     {
                                         review.unlink(e.id, p.id);
                                     }
-                                    ui.label(format!("{} <-> {} · {:?}", e.name, p.name, e.io));
+                                    ui.label(format!(
+                                        "{} <-> {} · {:?}",
+                                        e.caption(),
+                                        p.caption(),
+                                        e.io
+                                    ));
                                 });
                             }
                         });
@@ -410,7 +415,7 @@ impl DesktopApp {
                 {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Name");
-                        ui.text_edit_singleline(name);
+                        buses::terminal_name(ui, Some(full), name);
                         placement::direction(ui, io);
                         if ui.button("Apply Properties").clicked() {
                             command = Some(Command::EditSheetTerminal {

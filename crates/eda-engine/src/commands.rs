@@ -5935,6 +5935,7 @@ fn apply_reporting(
             position,
             name,
         } => {
+            crate::bus::check_declaration(&name)?;
             if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
                 return Err(EngineError::UnknownId);
             }
@@ -5973,6 +5974,9 @@ fn apply_reporting(
                 .transpose()?
                 .unwrap_or(label.position);
             let name = name.unwrap_or_else(|| label.name.clone());
+            if name != label.name {
+                crate::bus::check_declaration(&name)?;
+            }
             if label.position == position && label.name == name {
                 return Ok((vec![label_id], vec![], vec![]));
             }

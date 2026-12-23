@@ -60,6 +60,9 @@ impl Mode {
 }
 impl DesktopApp {
     pub(super) fn wire_status(&self) -> String {
+        if self.bus.is_some_and(|b| b.harness_entry) {
+            return "Harness Entry · choose a signal harness · Space rotate · X/Y mirror · Tab settings · Esc exit".into();
+        }
         if self.bus.is_some_and(|b| b.entry) {
             return "Bus Entry · click bus end · Space rotate · X/Y mirror · Esc exit".into();
         }

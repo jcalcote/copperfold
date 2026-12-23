@@ -122,6 +122,20 @@ impl DesktopApp {
             if !self.allows(id) || self.selection.rectangle.is_some() {
                 return false;
             }
+            if response.hovered()
+                && let Some(t) = sheet
+                    .ports
+                    .iter()
+                    .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
+                    .find(|t| t.id == id)
+                && let Some(h) = eda_engine::bus::Harness::fields(&t.name)
+            {
+                response.clone().on_hover_text(format!(
+                    "Harness {} · {}",
+                    h.caption(),
+                    h.members.join(", ")
+                ));
+            }
             let held = response.drag_started_by(egui::PointerButton::Primary);
             let ctrl = ui.input(|i| i.modifiers.ctrl);
             let explicit = self.next_drag_mode.is_some();
@@ -161,7 +175,11 @@ impl DesktopApp {
                     .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
                     .find(|t| t.id == id)
             {
-                self.documents.hierarchy.inline = Some((t.clone(), t.name.clone(), true));
+                if eda_engine::bus::Harness::fields(&t.name).is_some() {
+                    self.reveal(PanelTab::Properties);
+                } else {
+                    self.documents.hierarchy.inline = Some((t.clone(), t.name.clone(), true));
+                }
             }
             if response.clicked() || response.drag_started_by(egui::PointerButton::Primary) {
                 if response.drag_started_by(egui::PointerButton::Primary)
@@ -454,7 +472,16 @@ impl DesktopApp {
                 }
                 let (_, name, io, facing) = draft.as_mut().unwrap();
                 ui.label("Name");
-                let field = ui.text_edit_singleline(name);
+                let submit = buses::terminal_name(ui, self.documents.full_schematic.as_ref(), name);
+                if let Some((_, h)) = eda_engine::bus::harness_at(&s.schematic, page.id, t.position)
+                    && !eda_engine::bus::Harness::read(name)
+                        .is_some_and(|current| current.matches(&h))
+                {
+                    ui.label(format!("Attached to {}", h.caption()));
+                    if ui.button("Use attached harness").clicked() {
+                        *name = h.declaration();
+                    }
+                }
                 egui::ComboBox::from_label("I/O Type")
                     .selected_text(format!("{io:?}"))
                     .show_ui(ui, |ui| {
@@ -485,9 +512,7 @@ impl DesktopApp {
                     ui.label("Length (mm) · blank fits text");
                     ui.text_edit_singleline(&mut nums[2]);
                 }
-                if ui.button("Apply").clicked()
-                    || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                {
+                if ui.button("Apply").clicked() || submit {
                     let Some(v) = at else {
                         self.status = "Invalid position".into();
                         return true;

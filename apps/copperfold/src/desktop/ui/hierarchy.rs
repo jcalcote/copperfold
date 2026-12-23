@@ -812,6 +812,10 @@ impl DesktopApp {
             ) {
                 let at = view.screen(t.position);
                 let ink = self.terminal_ink(t.id).unwrap_or(ink);
+                if eda_engine::bus::Harness::fields(&t.name).is_some() {
+                    p.rect_filled(bounds.expand(1.), 2., buses::FILL);
+                    p.circle_filled(at, 4.5, buses::INK);
+                }
                 p.circle_filled(
                     at,
                     if self.selection.contains(t.id) {
@@ -1002,7 +1006,11 @@ fn paint_port(
     } = layout(at, dir, text.size, scale, t.length);
     p.add(egui::Shape::convex_polygon(
         points,
-        Color32::from_rgb(255, 223, 148),
+        if eda_engine::bus::Harness::fields(&t.name).is_some() {
+            buses::FILL
+        } else {
+            Color32::from_rgb(255, 223, 148)
+        },
         Stroke::new((scale * 0.14).max(0.65), ink),
     ));
     if selected {

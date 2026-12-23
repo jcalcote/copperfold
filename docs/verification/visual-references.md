@@ -59,3 +59,5 @@ REF-25 · 2026-12-23 · [Y01 inventory](retro-y01-duplicate.md#independent-disco
 REF-26 · 2026-12-23 · [Y02 inventory](retro-y02-annotation.md#independent-discovery). Ordering and locks.
 
 REF-27 · 2026-12-23 · [Y03 inventory](retro-y03-channels.md#independent-discovery). Physical tabs and sibling entry synchronization.
+
+REF-28 · 2026-12-23 · [Y04 inventory](retro-y04-harness.md#independent-discovery). Harness connector, entry and port interactions.

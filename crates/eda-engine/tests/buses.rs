@@ -639,8 +639,7 @@ fn scalar_terminal_and_child_reference_faults_are_independent() {
     assert!(checks::erc(&s).is_empty());
 }
 
-#[test]
-fn typed_harness_links_only_declared_members_across_pages() {
+fn spi() -> ProjectState {
     let mut s = build();
     let declaration = "@SPI1:SPI{MOSI,MISO,SCLK,CS}";
     let map = |name: &str| match name {
@@ -666,7 +665,13 @@ fn typed_harness_links_only_declared_members_across_pages() {
     for n in &mut s.pcb.nets {
         n.name = map(&n.name);
     }
-    let mut s = reopen(&s);
+    s
+}
+
+#[test]
+fn typed_harness_links_only_declared_members_across_pages() {
+    let declaration = "@SPI1:SPI{MOSI,MISO,SCLK,CS}";
+    let mut s = reopen(&spi());
     assert_eq!(checks::erc(&s), []);
     let nets = connectivity::compile(&s);
     assert_eq!(nets.len(), 4);
@@ -1195,4 +1200,257 @@ fn duplicate_pinless_net_targets_are_stable_with_two_and_three_sheets() {
             assert_eq!(duplicates(), expected);
         }
     }
+}
+
+#[test]
+fn harness_unordered_interfaces_transfer_the_exact_pad_pairs() {
+    let mut s = spi();
+    s.schematic.sheets[1].ports[0].name = "@spi1:spi{CS,sclk,MISO,mosi}".into();
+    let mut s = reopen(&s);
+    assert_eq!(checks::erc(&s), []);
+    assert_eq!(connectivity::compile(&s).len(), 4);
+    assert!(
+        eco::propose(&s, Engine::new(s.clone()).revision())
+            .rows
+            .is_empty()
+    );
+    s.pcb.components.clear();
+    s.pcb.nets.clear();
+    s.pcb.pads.clear();
+    let mut e = Engine::new(s);
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    assert!(proposal.rows.iter().all(|row| row.valid));
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )
+    .unwrap();
+    let s = reopen(e.snapshot());
+    assert_eq!(s.pcb.components.len(), 2);
+    assert_eq!(s.pcb.nets.len(), 4);
+    assert_eq!(s.pcb.pads.len(), 8);
+    for (name, number) in [("MOSI", "A1"), ("MISO", "B1"), ("SCLK", "C1"), ("CS", "D1")] {
+        let net = s.pcb.nets.iter().find(|n| n.name == name).unwrap();
+        assert_eq!(net.member_pad_ids.len(), 2);
+        for reference in ["J1", "J2"] {
+            let part = s
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.designator == reference)
+                .unwrap();
+            let pad = s
+                .pcb
+                .pads
+                .iter()
+                .find(|p| p.component_id == part.id && p.number == number)
+                .unwrap();
+            assert_eq!(pad.net_id, Some(net.id));
+            assert!(net.member_pad_ids.contains(&pad.id));
+        }
+    }
+    assert!(eco::propose(&s, e.revision()).rows.is_empty());
+}
+
+#[test]
+fn harness_conflicts_fail_closed_across_links_and_recover() {
+    let mut s = spi();
+    let mut third = s
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.name.starts_with('@'))
+        .unwrap()
+        .clone();
+    let mut extra = s.schematic.sheets[0].buses[0].clone();
+    extra.id = Id::new_v4();
+    extra.vertices = vec![Point::new(0, 0), Point::new(0, 1_000_000)];
+    third.sheet_id = extra.sheet_id;
+    third.id = Id::new_v4();
+    third.position = extra.vertices[0];
+    third.name = "@SPI2:spi{mosi,miso,sclk,cs}".into();
+    let label_id = third.id;
+    s.schematic.sheets[0].buses.push(extra);
+    s.schematic.labels.insert(5, third);
+    assert_eq!(checks::erc(&s), []);
+    let mut e = Engine::new(s);
+    let edit = |name: &str| Command::SetNetLabel {
+        label_id,
+        name: Some(name.into()),
+        position: None,
+    };
+    let original = e.revision();
+    for name in ["@SPI2:sp.i{A}", "@SPI2:SPI{A,a}"] {
+        assert!(e.execute(original, edit(name)).is_err());
+        assert_eq!(original, e.revision());
+    }
+    let tx = e
+        .execute(original, edit("@SPI2:SPI{MOSI,MISO,SCLK,RESET}"))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let broken = |state: &ProjectState| {
+        assert!(checks::erc(state).iter().any(|f| f.rule_id == "ERC_BUS"));
+        assert!(
+            connectivity::compile(state)
+                .iter()
+                .all(|n| n.pins.len() <= 1)
+        );
+    };
+    broken(e.snapshot());
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(checks::erc(e.snapshot()), []);
+    e.execute(e.revision(), Command::Redo { transaction_id: tx })
+        .unwrap();
+    broken(e.snapshot());
+    e.execute(e.revision(), edit("@SPI2:SPI{MOSI,MISO,SCLK,CS}"))
+        .unwrap();
+    assert_eq!(checks::erc(e.snapshot()), []);
+    let mut legacy = e.snapshot().clone();
+    legacy.schematic.labels[5].name = "@SPI2:SP.I{MOSI,MISO,SCLK,CS}".into();
+    assert!(
+        checks::erc(&reopen(&legacy))
+            .iter()
+            .any(|f| f.rule_id == "ERC_BUS")
+    );
+}
+
+#[test]
+fn harness_sync_is_local_and_keeps_contact() {
+    let mut s = spi();
+    let entry = s.schematic.sheets[0].symbols[0].entries[0].clone();
+    let child = s.schematic.sheets[1].id;
+    let new = "@SPI_B:SPI{MOSI,MISO,CS,SCLK}";
+    s.schematic.sheets[1].ports[0].name = new.into();
+    let port = s.schematic.sheets[1].ports[0].clone();
+    let mut e = Engine::new(s.clone());
+    for (source, target) in [(port.id, entry.id), (entry.id, port.id)] {
+        let tx = e
+            .execute(
+                e.revision(),
+                Command::SynchronizeSheetTerminals { source, target },
+            )
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let sch = &e.snapshot().schematic;
+        let a = &sch.sheets[0].symbols[0].entries[0];
+        let b = &sch.sheets[1].ports[0];
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.position, entry.position);
+        assert_eq!(b.position, port.position);
+        assert_eq!(sch.labels, s.schematic.labels);
+        assert_eq!(
+            bus::harness_at(sch, child, b.position).unwrap().1.link,
+            "SPI1"
+        );
+        if source == port.id {
+            assert!(
+                checks::erc(e.snapshot())
+                    .iter()
+                    .any(|f| f.rule_id == "ERC_BUS")
+            );
+            assert!(
+                connectivity::compile(e.snapshot())
+                    .iter()
+                    .all(|n| n.pins.len() <= 1)
+            );
+        } else {
+            assert_eq!(checks::erc(e.snapshot()), []);
+        }
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })
+            .unwrap();
+        assert_eq!(
+            e.snapshot().schematic.sheets[0].symbols[0].entries[0],
+            entry
+        );
+        assert_eq!(e.snapshot().schematic.sheets[1].ports[0], port);
+    }
+}
+
+#[test]
+fn harness_target_rejects_bare_bus_blank_and_ambiguous_crossings() {
+    let mut s = spi();
+    let page = &mut s.schematic.sheets[0];
+    let sheet = page.id;
+    let at = Point::new(u(125000), u(90000));
+    let mut crossing = page.buses[0].clone();
+    crossing.id = Id::new_v4();
+    crossing.vertices = vec![
+        Point::new(at.x - 1000000, at.y),
+        Point::new(at.x + 1000000, at.y),
+    ];
+    let bare = crossing.vertices[0];
+    page.buses.push(crossing);
+    let sch = &s.schematic;
+    for p in [at, bare, Point::default()] {
+        assert!(bus::harness_at(sch, sheet, p).is_none());
+    }
+    let valid = Point::new(at.x, at.y + 1000000);
+    assert_eq!(bus::harness_at(sch, sheet, valid).unwrap().1.link, "SPI1");
+    let mut override_label = sch.labels[0].clone();
+    override_label.id = Id::new_v4();
+    override_label.name = "HARD".into();
+    override_label.position = valid;
+    s.schematic.labels.push(override_label);
+    assert!(
+        checks::erc(&s)
+            .iter()
+            .any(|f| f.rule_id == "ERC_BUS" && f.explanation.contains("overrides"))
+    );
+}
+
+#[test]
+fn harness_placement_rejects_invalid_or_stale_edits_atomically() {
+    let s = spi();
+    let child = s.schematic.sheets[1].id;
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    let place = |kind: &str| Command::PlaceSignalHarness {
+        sheet_id: child,
+        vertices: ["12", "20"]
+            .map(|x| eda_engine::Coordinate {
+                x: x.into(),
+                y: "25".into(),
+                unit: Unit::Millimeter,
+            })
+            .to_vec(),
+        harness: bus::Harness {
+            link: "SPI2".into(),
+            kind: kind.into(),
+            members: ["MOSI", "MISO", "CS", "SCLK"].map(String::from).to_vec(),
+        },
+        width_um: 750,
+        color: None,
+    };
+    for kind in ["", "SP.I", "SP:I", "SP[I]", "SP{I}"] {
+        assert!(e.execute(rev, place(kind)).is_err());
+        assert_eq!(rev, e.revision());
+        assert_eq!(e.snapshot().schematic, s.schematic);
+    }
+    let tx = e
+        .execute(rev, place("SPI"))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    let after = e.revision();
+    assert!(e.execute(rev, place("SPI")).is_err());
+    assert_eq!(after, e.revision());
+    assert_eq!(e.snapshot().schematic.sheets[1].buses.len(), 2);
+    assert_eq!(
+        e.snapshot().schematic.labels.len(),
+        s.schematic.labels.len() + 1
+    );
+    e.execute(after, Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(
+        e.snapshot().schematic.sheets[1].buses,
+        s.schematic.sheets[1].buses
+    );
+    assert_eq!(e.snapshot().schematic.labels, s.schematic.labels);
 }

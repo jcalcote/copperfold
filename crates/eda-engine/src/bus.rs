@@ -11,53 +11,14 @@ pub struct Range {
     pub first: u32,
     pub last: u32,
 }
-/// Inline declarations travel with ordinary clipboard and native records.
-/// Link identity is independent from the reusable connector type.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Harness {
-    pub link: String,
-    pub kind: String,
-    pub members: Vec<String>,
-}
-impl Harness {
-    pub fn declaration(&self) -> String {
-        format!("@{}:{}{{{}}}", self.link, self.kind, self.members.join(","))
+pub use eda_model::schematic::Harness;
+pub(crate) fn check_declaration(name: &str) -> Result<(), crate::EngineError> {
+    if name.starts_with('@') && indexed(name) && Harness::read(name).is_none() {
+        return Err(crate::EngineError::Hierarchy(
+            "Invalid harness link, type or entry list".into(),
+        ));
     }
-    pub fn valid(&self) -> bool {
-        let word = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_-+./#".contains(c))
-        };
-        let mut seen = HashSet::new();
-        word(&self.link)
-            && word(&self.kind)
-            && (1..=1024).contains(&self.members.len())
-            && self
-                .members
-                .iter()
-                .all(|m| word(m) && seen.insert(m.to_ascii_lowercase()))
-    }
-    pub fn read(text: &str) -> Option<Self> {
-        let (head, body) = text.strip_prefix('@')?.strip_suffix('}')?.split_once('{')?;
-        let (link, kind) = head.split_once(':')?;
-        let h = Self {
-            link: link.into(),
-            kind: kind.into(),
-            members: body.split(',').map(String::from).collect(),
-        };
-        h.valid().then_some(h)
-    }
-    fn signature(&self) -> Vec<String> {
-        let mut members: Vec<_> = self
-            .members
-            .iter()
-            .map(|m| m.to_ascii_lowercase())
-            .collect();
-        members.sort();
-        members
-    }
+    Ok(())
 }
 pub fn indexed(name: &str) -> bool {
     if name.starts_with('@') && name.contains('{') && name.contains(':') {
@@ -74,6 +35,9 @@ pub fn parse(name: &str) -> Option<Range> {
             last: h.members.len() as u32 - 1,
             harness: Some(h),
         });
+    }
+    if name.starts_with('@') && name.contains('{') {
+        return None;
     }
     let (base, range) = name.strip_suffix(']')?.rsplit_once('[')?;
     let (a, b) = range.split_once("..")?;
@@ -118,11 +82,7 @@ impl Range {
                 .harness
                 .as_ref()
                 .zip(other.harness.as_ref())
-                .is_some_and(|(a, b)| {
-                    a.link.eq_ignore_ascii_case(&b.link)
-                        && a.kind.eq_ignore_ascii_case(&b.kind)
-                        && a.signature() == b.signature()
-                });
+                .is_some_and(|(a, b)| a.matches(b));
         }
         self.base.eq_ignore_ascii_case(&other.base)
             && ((self.first, self.last) == (other.first, other.last)
@@ -136,6 +96,44 @@ pub fn touches(a: &Bus, b: &Bus) -> bool {
     a.sheet_id == b.sheet_id
         && (a.vertices.iter().any(|&p| hit(b, p)) || b.vertices.iter().any(|&p| hit(a, p)))
 }
+/// Resolve only the physical trunk on this sheet. Crossings without a
+/// junction, conflicting declarations and ordinary buses cannot supply a type.
+pub fn harness_at(s: &eda_model::Schematic, sheet: Id, p: Point) -> Option<(Id, Harness)> {
+    let page = s.sheets.iter().find(|page| page.id == sheet)?;
+    let lines = page.buses.iter().filter(|b| !b.entry);
+    let first = lines.clone().find(|b| hit(b, p))?;
+    let mut trunk = vec![first];
+    let mut pending: Vec<_> = lines.clone().filter(|b| b.id != first.id).collect();
+    let mut next = 0;
+    while next < trunk.len() {
+        pending.retain(|b| {
+            if touches(trunk[next], b) {
+                trunk.push(*b);
+                false
+            } else {
+                true
+            }
+        });
+        next += 1;
+    }
+    if pending.iter().any(|b| hit(b, p)) {
+        return None;
+    }
+    let mut found: Option<(Id, Harness)> = None;
+    for label in s.labels.iter().filter(|l| {
+        l.sheet_id == sheet && indexed(&l.name) && trunk.iter().any(|b| hit(b, l.position))
+    }) {
+        let h = Harness::read(&label.name)?;
+        if pending.iter().any(|b| hit(b, label.position))
+            || found.as_ref().is_some_and(|(_, other)| !other.matches(&h))
+        {
+            return None;
+        }
+        found = Some((label.id, h));
+    }
+    found
+}
+
 #[derive(Default)]
 pub(crate) struct Analysis {
     groups: HashMap<usize, Group>,
@@ -240,7 +238,44 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
     let mut ranges = HashMap::<usize, Range>::new();
     let mut invalid = HashSet::new();
     let mut globals = HashMap::new();
+    // Register definitions before checking contact. A third contradictory
+    // definition must invalidate even previously matched pairs of that type.
     let mut definitions = HashMap::new();
+    let mut conflicts = HashSet::new();
+    for (sheet, id, point, name) in sch
+        .labels
+        .iter()
+        .map(|l| (l.sheet_id, l.id, l.position, &l.name))
+        .chain(sch.sheets.iter().flat_map(|page| {
+            page.ports
+                .iter()
+                .chain(page.symbols.iter().flat_map(|sym| &sym.entries))
+                .map(|t| (page.id, t.id, t.position, &t.name))
+        }))
+    {
+        let Some(h) = Harness::fields(name) else {
+            continue;
+        };
+        let key = h.kind.to_ascii_lowercase();
+        let signature = h.signature();
+        if !h.valid()
+            || definitions
+                .insert(key.clone(), signature.clone())
+                .is_some_and(|other| other != signature)
+        {
+            conflicts.insert(key);
+            out.errors.push((
+                sheet,
+                id,
+                point,
+                false,
+                format!(
+                    "Inconsistent harness entries or invalid declaration for {}",
+                    h.kind
+                ),
+            ));
+        }
+    }
     for l in sch.labels.iter().filter(|l| indexed(&l.name)) {
         let Some(i) = root_at(l.sheet_id, l.position) else {
             out.errors.push((
@@ -264,24 +299,16 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             continue;
         };
         if let Some(h) = &range.harness {
-            let (roots_for_type, signature, conflict) = definitions
-                .entry(h.kind.to_ascii_lowercase())
-                .or_insert_with(|| (Vec::new(), h.signature(), false));
-            roots_for_type.push(i);
-            if *conflict {
+            if conflicts.contains(&h.kind.to_ascii_lowercase()) || l.global {
                 invalid.insert(i);
             }
-            if *signature != h.signature() {
-                if !*conflict {
-                    invalid.extend(roots_for_type.iter().copied());
-                    *conflict = true;
-                }
+            if l.global {
                 out.errors.push((
                     l.sheet_id,
                     l.id,
                     l.position,
                     false,
-                    format!("Inconsistent harness entries for {}", h.kind),
+                    "Global harness labels are unsupported".into(),
                 ));
             }
         }
@@ -308,6 +335,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             ranges.insert(i, range);
         }
         if l.global
+            && Harness::fields(&l.name).is_none()
             && let Some(j) = globals.insert(l.name.to_lowercase(), i)
         {
             graph.join(i, j)
@@ -347,7 +375,14 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                     t.id,
                     t.position,
                     false,
-                    format!("{} requires a bus with matching label and order", t.name),
+                    if let Some(h) = Harness::fields(&t.name) {
+                        format!(
+                            "{} needs a harness with matching link, type and entries",
+                            h.caption()
+                        )
+                    } else {
+                        format!("{} requires a bus with matching label and order", t.name)
+                    },
                 ));
             }
         }
@@ -396,7 +431,12 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                     l.id,
                     l.position,
                     false,
-                    "A bus requires a range label, not a scalar name".into(),
+                    if ranges.get(&i).is_some_and(|r| r.harness.is_some()) {
+                        "Harness net name overrides are unsupported"
+                    } else {
+                        "A bus requires a range label, not a scalar name"
+                    }
+                    .into(),
                 ));
             }
         }

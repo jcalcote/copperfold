@@ -6121,6 +6121,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 let color = if warning.is_some() {
                     Color32::LIGHT_RED
+                } else if self.harness.is_some() {
+                    thickness = 3.;
+                    buses::INK
                 } else if self.tab.is_schematic() {
                     Color32::from_rgb(203, 92, 0)
                 } else {
@@ -6245,10 +6248,40 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 let q = self
                     .wire_hotspot(&state, &view, pos)
                     .unwrap_or_else(|| view.native(pos, self.snap_step()));
+                let ink = if d.harness_entry {
+                    if let Some((_, h)) = eda_engine::bus::harness_at(
+                        &state.schematic,
+                        state.schematic.sheets[0].id,
+                        q,
+                    ) {
+                        connection_hint(&painter, view.rect, pos, &h.caption());
+                        buses::INK
+                    } else {
+                        connection_hint(
+                            &painter,
+                            view.rect,
+                            pos,
+                            "Choose a declared signal harness",
+                        );
+                        Color32::RED
+                    }
+                } else {
+                    Color32::from_rgb(201, 88, 0)
+                };
                 painter.line_segment(
                     [view.screen(q), view.screen(d.end(q, self.grid))],
-                    Stroke::new(2., Color32::from_rgb(201, 88, 0)),
+                    Stroke::new(2., ink),
                 );
+            }
+            if let Some(h) = &self.harness {
+                let q = self
+                    .path
+                    .first()
+                    .copied()
+                    .or_else(|| self.wire_hotspot(&state, &view, pos))
+                    .unwrap_or_else(|| view.native(pos, self.snap_step()));
+                buses::connector(&painter, view.screen(q), buses::INK);
+                connection_hint(&painter, view.rect, pos, &h.caption());
             }
             if matches!(self.tool, Tool::Wire | Tool::Label)
                 && let Some(p) = self.wire_hotspot(&state, &view, pos)
@@ -6259,7 +6292,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         [at - delta, at + delta],
                         Stroke::new(
                             2.,
-                            if self.bus.is_some() {
+                            if self.harness.is_some() || self.bus.is_some_and(|d| d.harness_entry) {
+                                buses::INK
+                            } else if self.bus.is_some() {
                                 Color32::RED
                             } else {
                                 Color32::from_rgb(25, 90, 225)
@@ -6901,6 +6936,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Wire) => {
                         if let Some(d) = self.bus.filter(|d| d.entry) {
+                            if d.harness_entry
+                                && eda_engine::bus::harness_at(
+                                    &state.schematic,
+                                    state.schematic.sheets[0].id,
+                                    point,
+                                )
+                                .is_none()
+                            {
+                                self.status =
+                                    "Harness Entry · choose a declared signal harness".into();
+                                return;
+                            }
                             if let Some(sheet) = state.schematic.sheets.first()
                                 && self.execute_result(d.command(
                                     sheet.id,
@@ -10108,8 +10155,22 @@ fn draw_schematic(
             hit_rects.push((label.id, rect));
             continue;
         }
-        let harness =
-            eda_engine::bus::Harness::read(&label.name).map(|h| format!("{} · {}", h.link, h.kind));
+        let harness = eda_engine::bus::Harness::fields(&label.name).map(|h| h.caption());
+        let label_color = if harness.is_some() {
+            let c = if selected.contains(label.id) {
+                Color32::from_rgb(203, 92, 0)
+            } else {
+                buses::INK
+            };
+            buses::connector(painter, anchor, c);
+            hit_rects.push((
+                label.id,
+                Rect::from_center_size(anchor, Vec2::new(18., 14.)),
+            ));
+            c
+        } else {
+            label_color
+        };
         let text = sheet_text(
             painter,
             harness.as_deref().unwrap_or(&label.name),
@@ -10125,9 +10186,17 @@ fn draw_schematic(
         } else {
             0.
         };
-        let rect = net_labels::paint(painter, text, anchor, label.style, gap, label_color, |r| {
-            label_ink_penalty(r, state, view, &placed_labels) as f32
-        });
+        let rect = if harness.is_some() && label.style == Default::default() {
+            let origin = buses::caption_origin(state, view, &placed_labels, anchor, text.size, gap);
+            let rect = Rect::from_min_size(origin, text.size);
+            text.paint(painter, origin, 0.);
+            rect
+        } else {
+            let gap = if harness.is_some() { gap.max(8.) } else { gap };
+            net_labels::paint(painter, text, anchor, label.style, gap, label_color, |r| {
+                label_ink_penalty(r, state, view, &placed_labels) as f32
+            })
+        };
         placed_labels.push(rect);
         hit_rects.push((label.id, rect));
     }

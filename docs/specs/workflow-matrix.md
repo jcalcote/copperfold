@@ -2830,3 +2830,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y03b | Third bank adds four leaves. Child on a reused driver reopened with eight instances. | Design and canvas Sheet Actions, cancel and Enter or click. Place → Sheet Symbol, two corners. |
 | Y03c | 16 findings on a renamed port, 12 after individual repair, zero after batch and save/reopen. | Filtered Design review, select old entry and port, directional action, sibling guidance, Ctrl+Z, Apply Port to All 4 Entries, Links. |
 | Y03d | Removed active instance returned to logical sheet. | Ctrl+click, Ctrl+double-click, Up/Down Hierarchy, narrow mode, concurrent MCP undo. |
+
+### Y04 · Scalar signal harnesses
+
+[Contract](retro-y04-harness.md) · [Public references and evidence](../verification/retro-y04-harness.md) · SCH-009 · 2026-12-23 · X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y04a | Rejected blank entry then added one at the trunk. One connector and path after retraction and finish. | Place → Harness, context Signal Harness, Active Bar Wire menu, Tab, Space, Shift+Space, Enter, Backspace, Escape, Undo. |
+| Y04b | Mismatched SPI and SPI_B compared, corrected and saved without retyping any declaration. | Hover, Design synchronization in both directions and Ctrl+Z, Properties project harness picker. Duplicate name blocked. |
+| Y04c | Reordered child kept exact pin pairs. Wrong set diagnosed, corrected, undone and replayed. | MCP child placement, stale call, revision, undo/redo, ECO and reopen. Desktop Validate and Execute six changes, PCB Import Changes empty. |
+| Y04d | Compact captions on the sheet and in sync. | Both Linux backends at normal and reduced size. Independent bodies and richer reuse remain DC-303–308. |

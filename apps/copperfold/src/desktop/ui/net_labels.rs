@@ -792,6 +792,10 @@ impl DesktopApp {
                         .iter()
                         .find(|l| l.id == id && !l.is_power_flag())
                 {
+                    if let Some(h) = eda_engine::bus::Harness::fields(&l.name) {
+                        self.edit_harness(id, h);
+                        return true;
+                    }
                     self.inline_label = Some((l.clone(), l.name.clone()));
                     start = true;
                 } else {

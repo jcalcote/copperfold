@@ -114,10 +114,80 @@ pub struct SheetTerminal {
     pub io: PortDirection,
 }
 
+/// Inline declarations travel with ordinary clipboard and native records.
+/// Link identity is independent from the reusable connector type.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Harness {
+    pub link: String,
+    pub kind: String,
+    pub members: Vec<String>,
+}
+impl Harness {
+    pub fn declaration(&self) -> String {
+        format!("@{}:{}{{{}}}", self.link, self.kind, self.members.join(","))
+    }
+    pub fn valid(&self) -> bool {
+        let word = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-+./#".contains(c))
+        };
+        let mut seen = std::collections::HashSet::new();
+        word(&self.link)
+            && word(&self.kind)
+            && !self.kind.contains('.')
+            && (1..=1024).contains(&self.members.len())
+            && self
+                .members
+                .iter()
+                .all(|m| word(m) && seen.insert(m.to_ascii_lowercase()))
+    }
+    pub fn read(text: &str) -> Option<Self> {
+        Self::fields(text).filter(Self::valid)
+    }
+    /// Also permit inspection and repair of invalid legacy declarations.
+    pub fn fields(text: &str) -> Option<Self> {
+        let (head, body) = text.strip_prefix('@')?.strip_suffix('}')?.split_once('{')?;
+        let (link, kind) = head.split_once(':')?;
+        let h = Self {
+            link: link.into(),
+            kind: kind.into(),
+            members: body.split(',').map(String::from).collect(),
+        };
+        Some(h)
+    }
+    pub fn caption(&self) -> String {
+        format!("{} · {}", self.link, self.kind)
+    }
+    pub fn matches(&self, other: &Self) -> bool {
+        self.link.eq_ignore_ascii_case(&other.link)
+            && self.kind.eq_ignore_ascii_case(&other.kind)
+            && self.signature() == other.signature()
+    }
+    pub fn signature(&self) -> Vec<String> {
+        let mut members: Vec<_> = self
+            .members
+            .iter()
+            .map(|m| m.to_ascii_lowercase())
+            .collect();
+        members.sort();
+        members
+    }
+}
 impl SheetTerminal {
+    pub fn caption(&self) -> String {
+        Harness::fields(&self.name).map_or_else(|| self.name.clone(), |h| h.caption())
+    }
+
     /// Match the key used by native interface name validation.
     pub fn named(&self, name: &str) -> bool {
         self.name.to_lowercase() == name.to_lowercase()
+            || (self.name.starts_with('@')
+                && name.starts_with('@')
+                && Harness::read(&self.name)
+                    .zip(Harness::read(name))
+                    .is_some_and(|(a, b)| a.matches(&b)))
     }
 }
 
