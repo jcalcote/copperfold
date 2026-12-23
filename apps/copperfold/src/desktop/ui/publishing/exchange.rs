@@ -51,9 +51,9 @@ impl Editor {
                 }
             });
             if dialog.export {
-                ui.label("Outlines only · mm · no board views, text, dimensions, styling or fill");
+                ui.label("Outlines only · mm · no views, annotations, notes, dimensions, styling or fills");
             } else {
-                ui.label("From lower left · unitless files assumed mm · geometry only");
+                ui.label("From lower left · unitless files assumed mm · layers, styling and font metrics lost");
                 ui.add(
                     DragValue::new(&mut dialog.scale)
                         .speed(0.01)

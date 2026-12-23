@@ -2939,3 +2939,15 @@ DOC-004/004a · 2026-12-23 · [Sources and tasks](retro-z06-dimensions.md) · [E
 | Z06a | Offset parallel edges separated by 36 mm gave 36.000 for Linear and Aligned in both reopened PDFs. | Main Place menu, live length to projected span on hover, both edge picks and text position, repeat, Enter, right-click and Esc. |
 | Z06b–c | New J1 anchor gave 18.000 to top, unchanged on invalid release. Repaired a displaced edge and undid. | Select, drag handle, cancel and drag text. Tools refresh, missing feature, F11 and graphical repick. Minimum width selected handles and reference panel checked. |
 | Z06d–e | Signed ordinates and converted inch limits checked independently. 25.4 mm example in bilateral, symmetric and limits output. | X11 reviewer and MCP/PDF checks. Repeated datum groups, scale and style gaps DC-363–366. Full style dialog permutation unverified. |
+
+### Z07 · Annotations and graphics
+
+2026-12-23 · [Public references and tasks](retro-z07-graphics.md) · [Review](../verification/retro-z07-graphics.md). Separate X11 and native Wayland copies unless marked.
+
+| Task | Design result | Interaction |
+| --- | --- | --- |
+| DOC-011 Z07a | Two leaders to J1/J2 agreed with item 7 in the reopened PDF and parts table. | Main Place, Annotations, Callout, two targets, second right-click exit, branch vs tag context, Shift+Delete, Space preview, cancel, restore, undo and redo. |
+| DOC-011a Z07b | Round target eligibility checked after reference changes. | Orange J2.2 rim, click, Esc, drag to J1.1 and F11 on both desktops. Wider frame editing remains DC-368. |
+| DOC-013 Z07c | Region went from four vertices to five and back in saved geometry. Three-point arc present in independent PDF. | Direct Place, Backspace, close, select and Ctrl-drag. Midpoint moves side. |
+| DOC-008 Z07d | Found BOM on first and Atlas on second sheet in separate drawings. | Ctrl+F, Enter, F3, result and selection at minimum size. Advanced search DC-370. |
+| DOC-014 Z07e | Overhanging TEXT rejected before mutation, inch line became 25.4 mm and three other items remained editable. | File → Import from DXF on page two, typed path, error, retry, Ctrl+S, fresh reopen. |

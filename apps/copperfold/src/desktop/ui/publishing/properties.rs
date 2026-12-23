@@ -444,7 +444,12 @@ impl Editor {
             }
             if ui.button("Delete object").clicked() {
                 self.delete_selected(ui);
+            } else if sh.items[i].kind.graphical() {
+                let o = &mut sh.items[i];
+                pair(ui, "Position", &mut o.at, -3000.);
+                graphics::controls(ui, o, &mut self.error);
             } else {
+                let old = (sh.items[i].kind == Kind::Balloon).then(|| sh.items[i].clone());
                 properties(
                     ui,
                     sh,
@@ -454,6 +459,19 @@ impl Editor {
                     d.title_font,
                     &self.source,
                 );
+                if let Some(old) = old
+                    && old.anchors != sh.items[i].anchors
+                    && let Some(view) = sh.items.iter().find(|v| Some(v.id) == sh.items[i].view)
+                    && let Err(err) = sh.items[i].callout(
+                        &self.source,
+                        d.variant,
+                        view,
+                        self.features.as_deref().unwrap_or_default(),
+                    )
+                {
+                    sh.items[i] = old;
+                    self.error = err.to_string();
+                }
                 if self.pick.is_some() {
                     self.placing = None;
                     self.pending = Default::default();
@@ -728,10 +746,6 @@ fn properties(
                 });
         }
     } else {
-        if o.kind.graphical() {
-            graphics::controls(ui, o);
-            return;
-        }
         if o.projection.circle {
             ui.label("Diameter");
             ui.add(DragValue::new(&mut o.size[0]).range(1.0..=3000.).speed(0.1));
@@ -867,10 +881,11 @@ fn properties(
                 .references
                 .split_whitespace()
                 .map(|k| {
-                    datums
-                        .iter()
-                        .find(|(name, _)| name == k)
-                        .map_or(eda_model::Id::nil(), |(_, id)| *id)
+                    let mut hits = datums.iter().filter(|(name, _)| name == k);
+                    match (hits.next(), hits.next()) {
+                        (Some((_, id)), None) => *id,
+                        _ => eda_model::Id::nil(),
+                    }
                 })
                 .collect();
         }
@@ -898,7 +913,12 @@ fn properties(
             }
         });
     }
-    if o.kind.targets() > 0 || matches!(o.kind, Kind::Note | Kind::Revisions | Kind::Custom) {
+    if o.kind.measurement()
+        || matches!(
+            o.kind,
+            Kind::Leader | Kind::Note | Kind::Revisions | Kind::Custom
+        )
+    {
         ui.label(
             if matches!(
                 o.kind,

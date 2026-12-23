@@ -268,15 +268,24 @@ impl Feature {
             .then_some(keys)
     }
     pub fn reference_choice(&self, kind: Kind) -> bool {
-        self.pickable() && !(kind.measurement() && matches!(self.source, Source::Bounds(_)))
+        self.pickable()
+            && (kind != Kind::Center || self.diameter.is_some())
+            && !(kind.measurement() && matches!(self.source, Source::Bounds(_)))
     }
     pub fn target(&self, view: &Object, kind: Kind) -> Option<XY> {
-        if self.copper_rim() && !matches!(kind, Kind::Diameter | Kind::Radius) {
+        if self.copper_rim() && !matches!(kind, Kind::Diameter | Kind::Radius | Kind::Center) {
             return None;
         }
         match kind {
             Kind::Datum | Kind::SurfaceFinish if self.edge(view).is_none() => return None,
-            Kind::Leader | Kind::Center | Kind::FeatureControl if !self.pickable() => return None,
+            // Legacy overall bounds remain resolvable. A physical bore that
+            // disappears on refresh must never become an arbitrary point.
+            Kind::Center
+                if !matches!(self.source, Source::Bounds(_)) && !self.reference_choice(kind) =>
+            {
+                return None;
+            }
+            Kind::Leader | Kind::FeatureControl if !self.pickable() => return None,
             Kind::Balloon if !matches!(self.source, Source::Component { linked: true, .. }) => {
                 return None;
             }
@@ -704,6 +713,77 @@ pub fn measure(sh: &DrawingSheet, o: &Object, features: &[Feature]) -> Result<An
     result.value = value;
     Ok(result)
 }
+/// Shared geometry for floating, editable and printed callouts. The first
+/// N segments correspond to the N anchors, followed by the common elbow.
+pub struct Callout {
+    pub number: usize,
+    pub radius: f64,
+    pub segments: Vec<[XY; 2]>,
+    pub arrows: Vec<[XY; 3]>,
+}
+
+impl Object {
+    pub fn callout(
+        &self,
+        s: &ProjectState,
+        variant: Option<Id>,
+        view: &Object,
+        features: &[Feature],
+    ) -> Result<Callout> {
+        let variant = variant
+            .map(|id| {
+                s.manifest
+                    .variants
+                    .get(&id)
+                    .context("Missing drawing variant")
+            })
+            .transpose()?;
+        let rows = crate::assembly::bom_for(s, variant, true);
+        let (first, origin) = resolve(self, view, features, 0)?;
+        let index = rows
+            .iter()
+            .position(|row| row.designators.contains(&first.name))
+            .context("Component absent from BOM")?;
+        let number = index + 1;
+        let radius = (number.to_string().len() as f64 + 0.8).max(3.);
+        let [x, y] = self.at;
+        let side = if origin[0] < x { -1. } else { 1. };
+        let elbow = [x + side * (radius + 4.), y];
+        let mut segments = vec![];
+        let mut arrows = vec![];
+        for i in 0..self.anchors.len() {
+            let (f, pt) = resolve(self, view, features, i)?;
+            ensure!(
+                rows[index].designators.contains(&f.name),
+                "Callout sources must share a BOM item"
+            );
+            ensure!(
+                !self.anchors[..i].contains(&f.key),
+                "Duplicate callout source"
+            );
+            let [dx, dy] = [elbow[0] - pt[0], elbow[1] - pt[1]];
+            let len = dx.hypot(dy);
+            ensure!(len > 0.001, "Move elbow away from source");
+            let factor = 2.5_f64.min(len) / len;
+            let wing = |k: f64| {
+                [
+                    pt[0] + factor * (dx + k * dy),
+                    pt[1] + factor * (dy - k * dx),
+                ]
+            };
+            arrows.push([pt, wing(0.24), wing(-0.24)]);
+            segments.push([pt, elbow]);
+        }
+        segments.push([elbow, [x + side * radius, y]]);
+        Ok(Callout {
+            number,
+            radius,
+            segments,
+            arrows,
+        })
+    }
+}
+
 pub(super) fn draw(
     p: &mut Page,
     s: &ProjectState,
@@ -749,47 +829,28 @@ pub(super) fn draw(
             p.end();
             return Ok(());
         }
-        Leader | Balloon => {
+        Balloon => {
+            let tag = o.callout(s, s.output_job.variant_id, view, features)?;
+            for [a, b] in tag.segments {
+                line(p, a, b);
+            }
+            for arrow in tag.arrows {
+                p.path(&arrow, color, 0.15, color);
+            }
+            p.group([0., 0.], 1.);
+            p.circle(o.at, tag.radius, color, "white");
+            let label = tag.number.to_string();
+            p.text([x - 0.75 * label.len() as f64, y + 1.], &label, 2.7, color);
+            p.end();
+            return Ok(());
+        }
+        Leader => {
             line(p, a, o.at);
             p.circle(a, 0.38, color, color);
-            match o.kind {
-                Balloon => {
-                    let rows = crate::assembly::bom_for(s, crate::assembly::job_variant(s), true);
-                    let label = rows
-                        .iter()
-                        .position(|row| row.designators.contains(&f.name))
-                        .context("Select an assembly component")?;
-                    for i in 1..o.anchors.len() {
-                        let (extra, pt) = get(i)?;
-                        ensure!(
-                            rows[label].designators.contains(&extra.name),
-                            "Callout sources must share a BOM item"
-                        );
-                        ensure!(
-                            !o.anchors[..i].contains(&extra.key),
-                            "Duplicate callout source"
-                        );
-                        line(p, pt, o.at);
-                        p.circle(pt, 0.38, color, color);
-                    }
-                    p.group([0., 0.], 1.);
-                    p.circle(o.at, 3., color, "white");
-                    p.text(
-                        [x - 0.75 * (label + 1).to_string().len() as f64, y + 1.],
-                        &(label + 1).to_string(),
-                        2.7,
-                        color,
-                    );
-                    p.end();
-                    return Ok(());
-                }
-                _ => {
-                    if o.text.is_empty() {
-                        f.name.clone()
-                    } else {
-                        o.text.clone()
-                    }
-                }
+            if o.text.is_empty() {
+                f.name.clone()
+            } else {
+                o.text.clone()
             }
         }
         _ => {

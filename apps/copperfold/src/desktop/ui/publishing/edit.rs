@@ -81,7 +81,12 @@ fn complete_selection(d: &Drawing, index: usize, ids: &HashSet<Id>) -> bool {
                 .all(|t| ids.contains(&t.id))
         })
 }
-fn validate_targets(sh: &DrawingSheet, clip: &[Object], s: &ProjectState) -> Result<()> {
+fn validate_targets(
+    sh: &DrawingSheet,
+    clip: &[Object],
+    s: &ProjectState,
+    variant: Option<Id>,
+) -> Result<()> {
     let mut features = None;
     for o in clip {
         let find = |id: Id| clip.iter().chain(&sh.items).find(|v| v.id == id);
@@ -103,6 +108,10 @@ fn validate_targets(sh: &DrawingSheet, clip: &[Object], s: &ProjectState) -> Res
             continue;
         }
         let targets = features.get_or_insert_with(|| pubdoc::features(s));
+        if o.kind == Kind::Balloon {
+            o.callout(s, variant, view, targets)?;
+            continue;
+        }
         anyhow::ensure!(
             view.kind.planar()
                 && (o.anchors.len() == o.kind.targets()
@@ -330,7 +339,7 @@ impl Editor {
                 .filter(|o| set.contains(&o.id))
                 .cloned()
                 .collect();
-            if let Err(e) = validate_targets(sh, &items, &self.source) {
+            if let Err(e) = validate_targets(sh, &items, &self.source, d.variant) {
                 self.error = e.to_string();
                 return;
             }
@@ -354,7 +363,7 @@ impl Editor {
             }
             Paste | Duplicate => {
                 let Some(clip) = clip else { return };
-                match validate_targets(sh, &clip, &self.source)
+                match validate_targets(sh, &clip, &self.source, d.variant)
                     .and_then(|()| paste(d, self.index, &clip, [step * 2.; 2]))
                 {
                     Ok(set) => self.group.ids = set,
@@ -413,6 +422,14 @@ impl Editor {
         use Action::*;
         use egui::{Event, Key, Modifiers};
         if self.drag.is_some() || self.placing.is_some() {
+            return;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.start_find(false);
+            return;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
+            self.start_find(true);
             return;
         }
         for (key, paste) in [(Key::C, false), (Key::V, true)] {
@@ -519,14 +536,15 @@ impl Editor {
                 ui.close()
             }
         });
-        if ui
-            .add_enabled(!self.gesture(), egui::Button::new("Format Painter"))
-            .clicked()
-        {
-            self.format_brush = None;
-            self.text_format(false);
-            self.painting = self.format_brush.is_some();
-            ui.close();
+        self.painter_command(ui);
+        for (label, key, next) in [("Find Text…", "Ctrl+F", false), ("Find Next", "F3", true)] {
+            if ui
+                .add_enabled(!self.gesture(), egui::Button::new(label).shortcut_text(key))
+                .clicked()
+            {
+                self.start_find(next);
+                ui.close();
+            }
         }
         ui.add_enabled_ui(!self.gesture(), |ui| {
             ui.menu_button("Formatting", |ui| {
@@ -605,6 +623,16 @@ fn moving_parent_keeps_detail_and_its_dimensions_on_paper() {
 }
 
 impl Editor {
+    pub(super) fn painter_command(&mut self, ui: &mut Ui) {
+        if ui
+            .add_enabled(!self.gesture(), egui::Button::new("Format Painter"))
+            .clicked()
+        {
+            self.text_format(false);
+            self.painting = self.error.is_empty() && self.format_brush.is_some();
+            ui.close();
+        }
+    }
     fn text_format(&mut self, paste: bool) {
         let d = &mut self.book.documents[self.doc];
         let sh = &mut d.sheets[self.index];
@@ -679,12 +707,7 @@ impl Editor {
                             jump = Some((p, None));
                         }
                         for (i, o) in sh.items.iter().enumerate() {
-                            let label = format!(
-                                "{:?} {} {}",
-                                o.kind,
-                                o.title.template.as_deref().unwrap_or(""),
-                                o.text
-                            );
+                            let label = bookmark_label(o);
                             if (q.is_empty()
                                 && (o.kind.has_title() || o.kind.table() || o.kind == Kind::Note)
                                 || !q.is_empty() && label.to_lowercase().contains(&q))
@@ -709,19 +732,22 @@ impl Editor {
                 });
         });
         if let Some((page, item)) = jump {
-            self.clear_selection();
-            self.renderer.forget_display();
-            self.index = page;
-            self.selected = item;
-            self.zoom = 1.;
-            if let Some(i) = item {
-                let sh = &self.book.documents[self.doc].sheets[page];
-                self.zoom = (0..2)
-                    .map(|a| sh.size[a] / sh.items[i].size[a] * 0.82)
-                    .fold(4., f64::min)
-                    .clamp(1., 4.) as f32;
-                self.motion.focus = Some(i);
-            }
+            self.reveal(page, item);
+        }
+    }
+    fn reveal(&mut self, page: usize, item: Option<usize>) {
+        self.clear_selection();
+        self.renderer.forget_display();
+        self.index = page;
+        self.selected = item;
+        self.zoom = 1.;
+        if let Some(i) = item {
+            let sh = &self.book.documents[self.doc].sheets[page];
+            self.zoom = (0..2)
+                .map(|a| sh.size[a] / sh.items[i].size[a] * 0.82)
+                .fold(4., f64::min)
+                .clamp(1., 4.) as f32;
+            self.motion.focus = Some(i);
         }
     }
 }
@@ -755,7 +781,7 @@ impl Editor {
         }
         if r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
             self.group.floating = None;
-            match validate_targets(&d.sheets[self.index], &clip, &self.source)
+            match validate_targets(&d.sheets[self.index], &clip, &self.source, d.variant)
                 .and_then(|()| paste(d, self.index, &clip, delta))
             {
                 Ok(ids) => {
@@ -829,12 +855,119 @@ fn missing_feature_prevents_cut_or_paste() {
     let s = eda_engine::fixture::power_io();
     let mut d = Drawing::standard(&s);
     let sh = &mut d.sheets[0];
-    validate_targets(sh, &sh.items, &s).unwrap();
+    validate_targets(sh, &sh.items, &s, None).unwrap();
     let dim = sh
         .items
         .iter_mut()
         .find(|o| o.kind == Kind::Horizontal)
         .unwrap();
     dim.anchors[0] = "missing".into();
-    assert!(validate_targets(sh, &sh.items, &s).is_err());
+    assert!(validate_targets(sh, &sh.items, &s, None).is_err());
+}
+#[derive(Default)]
+pub(super) struct Find {
+    open: bool,
+    focus: bool,
+    query: String,
+    result: String,
+}
+
+fn bookmark_label(o: &Object) -> String {
+    format!(
+        "{:?} {} {}",
+        o.kind,
+        o.title.template.as_deref().unwrap_or(""),
+        o.text
+    )
+}
+
+impl Editor {
+    fn start_find(&mut self, next: bool) {
+        self.find.open = true;
+        if next && !self.bookmark_query.trim().is_empty() {
+            self.find_match(false);
+        } else {
+            self.find.focus = true;
+        }
+    }
+
+    fn find_match(&mut self, previous: bool) {
+        let query = self.bookmark_query.trim().to_lowercase();
+        if query.is_empty() {
+            self.find.result.clear();
+            return;
+        }
+        let mut hits = vec![];
+        for (p, sh) in self.book.documents[self.doc].sheets.iter().enumerate() {
+            let sheet = sheet_label(sh, p, &self.source);
+            if sheet.to_lowercase().contains(&query) {
+                hits.push((p, None, sheet.clone()));
+            }
+            for (i, o) in sh.items.iter().enumerate() {
+                let text = bookmark_label(o);
+                if text.to_lowercase().contains(&query) {
+                    hits.push((p, Some(i), format!("{sheet} · {} {text}", i + 1)));
+                }
+            }
+        }
+        if hits.is_empty() {
+            self.find.result = "No matches".into();
+            return;
+        }
+        let current = hits.iter().position(|(p, i, _)| {
+            *p == self.index && *i == self.selected && self.find.query == query
+        });
+        let n = if previous {
+            (current.unwrap_or(0) + hits.len() - 1) % hits.len()
+        } else {
+            current.map_or(0, |i| (i + 1) % hits.len())
+        };
+        let (p, i, label) = &hits[n];
+        self.find.query = query;
+        self.find.result = format!("{}/{} · {}", n + 1, hits.len(), label);
+        self.reveal(*p, *i);
+    }
+    pub(super) fn find_bar(&mut self, ui: &mut Ui) {
+        if !self.find.open {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Find Text");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.bookmark_query)
+                    .desired_width(140.)
+                    .hint_text("Sheet, kind or text"),
+            );
+            if std::mem::take(&mut self.find.focus) {
+                r.request_focus();
+            }
+            if r.changed() {
+                self.find.query.clear();
+                self.find.result.clear();
+            }
+            if ui.button("Prev").clicked() {
+                self.find_match(true);
+            }
+            if ui.button("Next").clicked()
+                || r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                self.find_match(false);
+            }
+            if ui.button("Reset").clicked() {
+                self.bookmark_query.clear();
+                self.find = Find {
+                    open: true,
+                    focus: true,
+                    ..Default::default()
+                };
+            }
+            if ui.button("Close").clicked() {
+                self.find.open = false;
+            }
+        });
+        if !self.find.result.is_empty() {
+            ui.add(egui::Label::new(&self.find.result).truncate())
+                .on_hover_text(&self.find.result);
+        }
+    }
 }

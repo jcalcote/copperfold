@@ -128,6 +128,7 @@ pub(super) fn draw(
     } else {
         title.pattern(o.kind)
     };
+    drawing.check_fields(page, s, &template, index);
     let pattern = template
         .replace("=ViewLabel", &o.projection.identifier())
         .replace("=ViewSide", side)

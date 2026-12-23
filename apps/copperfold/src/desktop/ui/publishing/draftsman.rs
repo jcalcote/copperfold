@@ -211,7 +211,26 @@ impl DesktopApp {
         {
             return;
         }
+        if e.sketch.resizing() && ui.input_mut(|i| i.consume_key(i.modifiers, Key::Delete)) {
+            e.sketch.remove = true;
+            return;
+        }
+        if e.placing.is_some_and(|k| k.graphical())
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace))
+        {
+            e.sketch.back();
+            e.error.clear();
+            return;
+        }
         if !e.gesture() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Delete)) {
+                e.change_source(true);
+                return;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
+                e.change_source(false);
+                return;
+            }
             e.edit_keys(ui);
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
@@ -238,6 +257,9 @@ impl DesktopApp {
                 } else {
                     item.at = at;
                 }
+            }
+            if e.placing == Some(Kind::Region) {
+                e.error = "Region discarded".into();
             }
             e.clear_selection();
         }
@@ -286,6 +308,7 @@ impl DesktopApp {
         e.motion_dialog(ui);
         e.popup(ui);
         e.dxf_dialog(ui.ctx());
+        e.find_bar(ui);
         let mut properties = false;
         ui.horizontal_wrapped(|ui| {
             e.pager(ui);
@@ -362,6 +385,7 @@ impl Editor {
     }
     pub(in crate::desktop::ui) fn gesture(&self) -> bool {
         self.placing.is_some()
+            || self.sketch.resizing()
             || self.motion.active()
             || self.group.floating.is_some()
             || self.captions.dragging
@@ -484,8 +508,41 @@ impl Editor {
             ui.close();
         }
     }
+    fn graphic_menu(&mut self, ui: &mut Ui, alias: bool) {
+        use Kind::*;
+        for (k, name) in [
+            (Line, "Line"),
+            (Rectangle, "Rectangle"),
+            (Circle, "Circle"),
+            (Arc, if alias { "Arc" } else { "Arc (By Center)" }),
+            (Arc, "Arc (3 Points)"),
+            (Region, if alias { "Solid Region" } else { "Region" }),
+            (Note, "Text"),
+            (Picture, if alias { "Image…" } else { "Graphic…" }),
+        ] {
+            if ui.button(name).clicked() {
+                self.clear_selection();
+                if k == Picture {
+                    match graphics::picture() {
+                        Ok(Some(g)) => self.sketch.image = g,
+                        Ok(None) => return,
+                        Err(e) => {
+                            self.error = e.to_string();
+                            return;
+                        }
+                    }
+                }
+                self.sketch.through = name == "Arc (3 Points)";
+                self.error.clear();
+                self.placing = Some(k);
+                ui.close();
+            }
+        }
+    }
     pub(in crate::desktop::ui) fn place_menu(&mut self, ui: &mut Ui) {
         use Kind::*;
+        self.graphic_menu(ui, false);
+        ui.separator();
         self.place_command(ui, Assembly, "Board Assembly View");
         self.place_command(ui, Fabrication, "Board Fabrication View");
         ui.menu_button("Additional Views", |ui| {
@@ -518,32 +575,7 @@ impl Editor {
             self.place_command(ui, Profile, "Board Profile");
         });
         self.place_command(ui, Stack, "Layer Stack Legend");
-        ui.menu_button("Graphics", |ui| {
-            for (k, name) in [
-                (Line, "Line"),
-                (Rectangle, "Rectangle"),
-                (Circle, "Circle"),
-                (Arc, "Arc"),
-                (Region, "Solid Region"),
-                (Picture, "Image…"),
-            ] {
-                if ui.button(name).clicked() {
-                    self.clear_selection();
-                    if k == Picture {
-                        match graphics::picture() {
-                            Ok(Some(g)) => self.sketch.image = g,
-                            Ok(None) => return,
-                            Err(e) => {
-                                self.error = e.to_string();
-                                return;
-                            }
-                        }
-                    }
-                    self.placing = Some(k);
-                    ui.close();
-                }
-            }
-        });
+        ui.menu_button("Graphics", |ui| self.graphic_menu(ui, true));
         ui.separator();
         self.place_command(ui, Horizontal, "Linear Dimension");
         self.place_command(ui, Vertical, "Vertical Dimension");
@@ -638,6 +670,18 @@ impl Editor {
             }
             return true;
         }
+        if self.painting && r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if let Some(pos) = r.hover_pos() {
+                ui.painter().text(
+                    pos + egui::vec2(12., 8.),
+                    egui::Align2::LEFT_TOP,
+                    "Paint",
+                    egui::FontId::proportional(14.),
+                    Color32::DARK_BLUE,
+                );
+            }
+        }
         if self.pick.is_none() {
             r.context_menu(|ui| {
                 ui.menu_button("Place", |ui| self.place_menu(ui));
@@ -659,6 +703,8 @@ impl Editor {
                         }
                     });
                 }
+                self.source_commands(ui);
+                self.painter_command(ui);
                 self.clip_commands(ui);
                 self.tools(ui);
                 if ui

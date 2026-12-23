@@ -1718,3 +1718,130 @@ fn angular_label_bounds_stay_outside_the_arc_in_all_four_sectors() {
         );
     }
 }
+
+#[test]
+fn through_arcs_and_regions_keep_the_requested_topology() {
+    let a = [10., 20.];
+    let b = [20., 10.];
+    let c = [30., 20.];
+    for points in [[a, b, c], [c, b, a]] {
+        let arc = Object::arc_through(points).unwrap();
+        assert_eq!(arc.at, [10., 10.]);
+        assert_eq!(arc.graphic.sweep, 180.);
+        assert_eq!(arc.graphic_points()[48], b);
+    }
+    let collinear = [a, [20., 20.], c];
+    assert!(Object::arc_through(collinear).is_none());
+    assert!(Object::graphic_from(Kind::Arc, &[a, b, a]).is_none());
+    assert!(Object::graphic_from(Kind::Region, &collinear).is_none());
+    assert!(Object::graphic_from(Kind::Region, &[a, c, b, [20., 30.]]).is_none());
+    assert!(Object::graphic_from(Kind::Region, &[a, b, b, c]).is_none());
+    assert!(Object::graphic_from(Kind::Region, &[a, b, c, [20., 30.]]).is_some());
+}
+
+#[test]
+fn dxf_import_checks_the_last_record_before_inserting_the_first() {
+    let first = "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n1\n20\n1\n11\n2\n21\n1\n";
+    let poly = "0\nLWPOLYLINE\n90\n3\n10\n10\n20\n40\n10\n40\n20\n40\n10\n40\n20\n65\n";
+    let text = "0\nTEXT\n10\n425\n20\n100\n40\n5\n1\nClipped text test\n";
+    let end = "0\nENDSEC\n0\nEOF\n";
+    let mut sh = DrawingSheet::blank("Imported");
+    sh.size = [431.8, 279.4];
+    let good = format!("{first}{poly}{end}");
+    assert_eq!(sh.import_dxf(&good, 1., [0.; 2]).unwrap(), 3);
+    let old = sh.clone();
+    for bad in [
+        good.replace("0\nEOF\n", ""),
+        good.replace("ENDSEC", "EOF"),
+        format!("{first}{text}{end}"),
+        format!("{first}{poly}42\n1\n{end}"),
+        format!("{first}{poly}40\n1\n{end}"),
+        format!("{first}{poly}210\n1\n{end}"),
+        format!("{first}{poly}38\nNaN\n{end}"),
+    ] {
+        assert!(sh.import_dxf(&bad, 1., [0.; 2]).is_err());
+        assert_eq!(sh, old);
+    }
+    let header = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n";
+    let literal = "0\nTEXT\n10\n1\n20\n2\n40\n0.12\n1\n";
+    for invalid in [
+        "Atlas\n1\nOrbit",
+        "    Atlas    ",
+        "Atlas  Orbit",
+        "Atlas\tOrbit",
+    ] {
+        let data = format!("{header}{first}{literal}{invalid}\n{end}");
+        assert!(sh.import_dxf(&data, 1., [0.; 2]).is_err());
+        assert_eq!(sh, old);
+    }
+    let data = format!("{header}{first}{literal}Atlas Orbit\n{end}");
+    assert_eq!(sh.import_dxf(&data, 1., [0.; 2]).unwrap(), 2);
+    assert_eq!(sh.items.last().unwrap().text, "Atlas Orbit");
+    let arc = "0\nARC\n10\n5\n20\n3\n40\n1\n50\n350\n51\n10\n";
+    sh.import_dxf(&format!("{header}{first}{arc}{end}"), 2., [4., 2.])
+        .unwrap();
+    let o = sh.items.last().unwrap();
+    assert_eq!(o.graphic.sweep, 20.);
+    assert!(o.size.iter().all(|v| (v - 101.6).abs() < 1e-8));
+    assert!((o.at[1] - (279.4 - 4. * 50.8 - 2.)).abs() < 1e-8);
+}
+
+#[test]
+fn note_wrap_and_missing_fields_validate_after_expansion() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Notes");
+    let mut note = Object::new(Kind::Note, [10., 25.]);
+    note.size = [24., 26.];
+    note.text = "Test\n{Finish}".into();
+    d.sheets[0].items.push(note);
+    let ok = |d: &Drawing| pdf(&[d.render(&s, 0).unwrap()]).is_ok();
+    assert!(!ok(&d));
+    d.fields
+        .insert("Finish".into(), "one two three four five six seven".into());
+    assert!(ok(&d));
+    d.sheets[0].items[0].size[1] = 8.;
+    assert!(!ok(&d));
+}
+
+#[test]
+fn saved_center_mark_requires_its_round_target_after_refresh() {
+    let mut s = routed();
+    let mut d = Drawing::new(&s, "Center mark");
+    let view = Object::new(Kind::Assembly, [25., 25.]);
+    let f = features(&s).into_iter().find(|f| f.name == "U1.1").unwrap();
+    let mut mark = Object::new(Kind::Center, f.target(&view, Kind::Center).unwrap());
+    mark.anchors.push(f.key.clone());
+    mark.view = Some(view.id);
+    d.sheets[0].items = vec![view, mark];
+    let mut restored: Drawing = serde_json::from_slice(&serde_json::to_vec(&d).unwrap()).unwrap();
+    assert!(pdf(&[restored.render(&s, 0).unwrap()]).is_ok());
+
+    let id = s
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.id.to_string() == f.key)
+        .unwrap()
+        .footprint_pad_id;
+    let pad = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .flat_map(|fp| &mut fp.pads)
+        .find(|p| p.id == id)
+        .unwrap();
+    pad.drill = 0;
+    pad.layer_mask = 1;
+    pad.shape = eda_model::schematic::PadShape::Rectangle;
+    restored.refresh(&s);
+    let changed = features(&s).into_iter().find(|t| t.key == f.key).unwrap();
+    assert!(!changed.reference_choice(Kind::Center));
+    assert!(
+        changed
+            .target(&restored.sheets[0].items[0], Kind::Center)
+            .is_none()
+    );
+    let page = restored.render(&s, 0).unwrap();
+    assert!(page.warnings.iter().any(|w| w.contains("Center")));
+    assert!(pdf(&[page]).is_err());
+}

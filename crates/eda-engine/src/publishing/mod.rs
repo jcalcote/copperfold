@@ -25,7 +25,7 @@ pub use drawings::*;
 mod dimensions;
 mod drills;
 mod tables;
-pub use dimensions::{Feature, Linear, angle_sector, features, linear_kind, measure};
+pub use dimensions::{Callout, Feature, Linear, angle_sector, features, linear_kind, measure};
 mod captions;
 pub use captions::*;
 mod titles;

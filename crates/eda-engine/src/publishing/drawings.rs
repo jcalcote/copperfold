@@ -344,6 +344,51 @@ impl DrawingGrid {
     }
 }
 
+pub(super) fn text_width(font: TitleFont, text: &str) -> f64 {
+    static UBUNTU: std::sync::LazyLock<ttf_parser::Face<'static>> =
+        std::sync::LazyLock::new(|| {
+            ttf_parser::Face::parse(epaint_default_fonts::UBUNTU_LIGHT, 0).unwrap()
+        });
+    static HACK: std::sync::LazyLock<ttf_parser::Face<'static>> = std::sync::LazyLock::new(|| {
+        ttf_parser::Face::parse(epaint_default_fonts::HACK_REGULAR, 0).unwrap()
+    });
+    let face = if font.mono { &HACK } else { &UBUNTU };
+    text.chars()
+        .map(|c| {
+            face.glyph_index(c)
+                .and_then(|id| face.glyph_hor_advance(id))
+                .unwrap_or(face.units_per_em()) as f64
+        })
+        .sum::<f64>()
+        * font.mm
+        / face.units_per_em() as f64
+}
+
+// Wrap at spaces only. Keep long identifiers intact so shaped frame
+// validation still flags overflow, and retain explicit blank lines.
+fn note_lines(text: &str, width: f64, font: TitleFont) -> Vec<&str> {
+    let mut lines = vec![];
+    for line in text.lines() {
+        let mut start = 0;
+        let mut used = 0.;
+        let mut end = 0;
+        for word in line.split_inclusive(' ') {
+            let w = text_width(font, word);
+            if end > start
+                && used + text_width(font, word.trim_end()) > width
+                && !word.trim().is_empty()
+            {
+                lines.push(line[start..end].trim_end());
+                start = end;
+                used = 0.;
+            }
+            used += w;
+            end += word.len();
+        }
+        lines.push(&line[start..]);
+    }
+    lines
+}
 impl Drawing {
     pub fn new(s: &ProjectState, title: &str) -> Self {
         let mut doc = Self {
@@ -455,6 +500,21 @@ impl Drawing {
                 .iter()
                 .flat_map(|sh| &sh.items)
                 .any(|o| matches!(o.film,Film::Copper(l) if l.bit() & s.pcb.board.mask()==0))
+    }
+    pub(super) fn check_fields(&self, page: &mut Page, s: &ProjectState, raw: &str, index: usize) {
+        for token in raw
+            .split('{')
+            .skip(1)
+            .filter_map(|t| t.split_once('}').map(|(k, _)| k))
+        {
+            let key = format!("{{{token}}}");
+            let value = self.expand(s, &key, index);
+            if value == key || value.trim().is_empty() {
+                page.warnings
+                    .push(format!("Missing document field {token}"));
+                break;
+            }
+        }
     }
     pub fn expand(&self, s: &ProjectState, text: &str, page: usize) -> String {
         let mut v = text
@@ -608,11 +668,15 @@ impl Drawing {
                 if !o.text.trim().is_empty() && expanded.trim().is_empty() {
                     page.warnings.push("Note expands to empty text".into());
                 }
-                for (j, t) in expanded.lines().enumerate() {
-                    let font = o.title.font.unwrap_or(TitleFont {
-                        mm: 3.,
-                        ..Default::default()
-                    });
+                self.check_fields(&mut page, s, &o.text, index);
+                let font = o.title.font.unwrap_or(TitleFont {
+                    mm: 3.,
+                    ..Default::default()
+                });
+                for (j, t) in note_lines(&expanded, o.size[0], font)
+                    .into_iter()
+                    .enumerate()
+                {
                     titles::formatted(
                         &mut page,
                         font,

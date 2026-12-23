@@ -14,6 +14,7 @@ pub struct Graphic {
     pub png: String,
     pub quarter: u8,
     pub flip: bool,
+    pub stretch: bool,
 }
 impl Default for Graphic {
     fn default() -> Self {
@@ -28,6 +29,7 @@ impl Default for Graphic {
             png: String::new(),
             quarter: 0,
             flip: false,
+            stretch: false,
         }
     }
 }
@@ -48,14 +50,32 @@ impl Graphic {
     pub(super) fn check_picture(&self) -> Result<()> {
         check_image(&STANDARD.decode(&self.png)?)
     }
+    pub fn aspect(&self) -> Option<f64> {
+        let header = STANDARD.decode(self.png.get(..32)?).ok()?;
+        let [w, h] = [16, 20].map(|i| {
+            header
+                .get(i..i + 4)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u32::from_be_bytes)
+        });
+        let (w, h) = (f64::from(w?), f64::from(h?));
+        if !(1.0..=2048.).contains(&w) || !(1.0..=2048.).contains(&h) {
+            return None;
+        }
+        Some(if self.quarter.is_multiple_of(2) {
+            w / h
+        } else {
+            h / w
+        })
+    }
     pub fn embed(&mut self, bytes: &[u8]) -> Result<()> {
-        ensure!(bytes.len() <= 4_000_000, "Compressed picture exceeds 4 MB");
         check_image(bytes)?;
         self.png = STANDARD.encode(bytes);
         Ok(())
     }
 }
 fn check_image(bytes: &[u8]) -> Result<()> {
+    ensure!(bytes.len() <= 4_000_000, "Compressed picture exceeds 4 MB");
     ensure!(
         bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24,
         "Invalid PNG"
@@ -69,7 +89,58 @@ fn check_image(bytes: &[u8]) -> Result<()> {
     resvg::tiny_skia::Pixmap::decode_png(bytes)?;
     Ok(())
 }
+// Adjacent edges may share only their common endpoint. Non-adjacent
+// edges must not intersect, including tangencies or collinear overlap.
+fn simple_polygon(points: &[XY]) -> bool {
+    let n = points.len();
+    if !(3..=4096).contains(&n) {
+        return false;
+    }
+    let side = |a: XY, b: XY, p: XY| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    let separated = |a, b, c, d| {
+        let (x, y) = (side(a, b, c), side(a, b, d));
+        x.min(y) > 1e-9 || x.max(y) < -1e-9
+    };
+    for i in 0..n {
+        let (a, b, c) = (points[i], points[(i + 1) % n], points[(i + 2) % n]);
+        if a == b
+            || (side(a, b, c).abs() < 1e-9
+                && (a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1]) >= 0.)
+        {
+            return false;
+        }
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (c, d) = (points[j], points[(j + 1) % n]);
+            if (0..2).any(|k| a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k])) {
+                continue;
+            }
+            if !separated(a, b, c, d) && !separated(c, d, a, b) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Object {
+    /// Store a counterclockwise arc, swapping ends if the middle point
+    /// lies on the clockwise route from the first to the last point.
+    pub fn arc_through([a, b, c]: [XY; 3]) -> Option<Self> {
+        let delta = |p: XY| [p[0] - a[0], p[1] - a[1]];
+        let ([u, v], [x, y]) = (delta(b), delta(c));
+        let det = 2. * (u * y - v * x);
+        if det.abs() < 1e-9 {
+            return None;
+        }
+        let (l, m) = (u * u + v * v, x * x + y * y);
+        let center = [a[0] + (l * y - m * v) / det, a[1] + (u * m - x * l) / det];
+        let (start, end) = if det < 0. { (a, c) } else { (c, a) };
+        Self::graphic_from(Kind::Arc, &[center, start, end])
+    }
+
     pub fn graphic_points(&self) -> Vec<XY> {
         let [x, y] = self.at;
         let [w, h] = self.size;
@@ -99,6 +170,9 @@ impl Object {
     }
     pub fn graphic_from(k: Kind, points: &[XY]) -> Option<Self> {
         let [a, b, ..] = points else { return None };
+        if !points.iter().flatten().all(|n| n.is_finite()) {
+            return None;
+        }
         let mut o = Self::new(k, *a);
         let g = &mut o.graphic;
         if matches!(k, Kind::Circle | Kind::Arc) {
@@ -110,6 +184,9 @@ impl Object {
             o.size = [2. * r; 2];
             if k == Kind::Arc {
                 let angle = |p: XY| (a[1] - p[1]).atan2(p[0] - a[0]).to_degrees();
+                if points.get(2) == Some(a) {
+                    return None;
+                }
                 g.start = angle(*b);
                 g.sweep = (angle(*points.get(2)?) - g.start).rem_euclid(360.);
                 if g.sweep < 0.01 {
@@ -127,7 +204,7 @@ impl Object {
                 o.size[i] = (max - min).max(1.);
             }
             if matches!(k, Kind::Line | Kind::Region) {
-                if a == b || (k == Kind::Region && points.len() < 3) {
+                if a == b || (k == Kind::Region && !simple_polygon(points)) {
                     return None;
                 }
                 g.points = points
@@ -139,7 +216,7 @@ impl Object {
                 return None;
             }
         }
-        Some(o)
+        o.size.iter().all(|v| *v <= 3000.).then_some(o)
     }
     pub fn transform_graphic(&mut self, mirror: bool) {
         if !self.kind.graphical() {
@@ -179,13 +256,14 @@ pub(super) fn draw(p: &mut Page, o: &Object) -> Result<()> {
             let (w0, h0) = if g.quarter % 2 == 1 { (h, w) } else { (w, h) };
             write!(
                 p.svg,
-                r#"<g transform="translate({} {}) rotate({}) scale({} 1)"><image x="{}" y="{}" width="{w0}" height="{h0}" preserveAspectRatio="xMidYMid meet" xlink:href="data:image/png;base64,{}"/></g>"#,
+                r#"<g transform="translate({} {}) rotate({}) scale({} 1)"><image x="{}" y="{}" width="{w0}" height="{h0}" preserveAspectRatio="{}" xlink:href="data:image/png;base64,{}"/></g>"#,
                 x + w / 2.,
                 y + h / 2.,
                 -90 * i32::from(g.quarter),
                 if g.flip { -1 } else { 1 },
                 -w0 / 2.,
                 -h0 / 2.,
+                if g.stretch { "none" } else { "xMidYMid meet" },
                 g.png
             )?;
         }

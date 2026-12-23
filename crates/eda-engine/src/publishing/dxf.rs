@@ -22,10 +22,48 @@ impl DrawingSheet {
         let mut pairs = vec![];
         while let Some(code) = lines.next() {
             ensure!(pairs.len() < 250000, "Too many DXF records");
-            pairs.push((
-                code.trim().parse::<i32>()?,
-                lines.next().context("Incomplete DXF pair")?.trim(),
-            ));
+            let code = code.trim().parse::<i32>()?;
+            let value = lines.next().context("Incomplete DXF pair")?;
+            // Group 1 may be literal TEXT. Trimming that value can shift ink.
+            pairs.push((code, if code == 1 { value } else { value.trim() }));
+        }
+        ensure!(
+            pairs.last() == Some(&(0, "EOF")),
+            "Missing or misplaced DXF EOF"
+        );
+        let mut section = false;
+        let mut entities = false;
+        for (i, &pair) in pairs.iter().enumerate() {
+            match pair {
+                (0, "SECTION") => {
+                    ensure!(
+                        !section && matches!(pairs.get(i + 1), Some((2, _))),
+                        "Invalid DXF section"
+                    );
+                    section = true;
+                    if pairs[i + 1].1 == "ENTITIES" {
+                        ensure!(!entities, "Repeated ENTITIES");
+                        entities = true;
+                    }
+                }
+                (0, "ENDSEC") => {
+                    ensure!(section, "Unexpected ENDSEC");
+                    section = false;
+                }
+                (0, "EOF") => ensure!(!section && i + 1 == pairs.len(), "Unexpected EOF"),
+                (999, _) => (),
+                _ => ensure!(section, "Record outside DXF section"),
+            }
+        }
+        let mut declarations = pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p == (9, "$INSUNITS"));
+        if let Some((i, _)) = declarations.next() {
+            ensure!(
+                matches!(pairs.get(i + 1), Some((70, _))) && declarations.next().is_none(),
+                "Invalid unit declaration"
+            );
         }
         let units = match pairs
             .windows(2)
@@ -52,11 +90,23 @@ impl DrawingSheet {
             + first;
         let mut items = vec![];
         for r in pairs[first..end].chunk_by(|_, next| next.0 != 0) {
+            ensure!(r[0].0 == 0, "Unexpected entity field");
+            let mut seen = std::collections::HashSet::new();
+            for &(code, v) in r {
+                if matches!(code,10..=59 | 110..=149 | 210..=239) {
+                    num(v)?;
+                }
+                if matches!(code,10..=59 | 67 | 70..=73 | 90 | 210..=239)
+                    && !(r[0].1 == "LWPOLYLINE" && matches!(code, 10 | 20 | 40..=42))
+                {
+                    ensure!(seen.insert(code), "Duplicate geometry field {code}");
+                }
+            }
             let n = |code| num(field(r, code)?);
             let pt = |i| -> Result<XY> { Ok(xy(n(10 + i)?, n(20 + i)?)) };
             for &(code, v) in r {
                 match code {
-                    30 | 31 | 38 | 39 | 42 | 67 | 210 | 220 => ensure!(
+                    30..=39 | 42 | 67 | 210 | 220 => ensure!(
                         num(v)? == 0.,
                         "Only flat model-space geometry without bulges is supported"
                     ),
@@ -106,7 +156,9 @@ impl DrawingSheet {
                             && n(90)? == pts.len() as f64,
                         "Invalid vertex count"
                     );
-                    if field(r, 70).unwrap_or("0").parse::<u16>()? & 1 == 1 {
+                    let flags = field(r, 70).unwrap_or("0").parse::<u16>()?;
+                    ensure!(flags & !129 == 0, "Invalid polyline flags");
+                    if flags & 1 == 1 {
                         if pts.first() == pts.last() {
                             pts.pop();
                         }
@@ -131,6 +183,10 @@ impl DrawingSheet {
                         o.graphic.filled = false;
                         items.push(o);
                     } else {
+                        ensure!(
+                            items.len() + self.items.len() + pts.len() - 1 <= 2048,
+                            "Too many objects on sheet"
+                        );
                         for segment in pts.windows(2) {
                             items.push(shape(Kind::Line, segment)?);
                         }
@@ -143,7 +199,17 @@ impl DrawingSheet {
                             "Only horizontal baseline text supported"
                         );
                     }
+                    ensure!(
+                        r.iter().filter(|p| p.0 == 1).count() == 1,
+                        "Expected exactly one literal TEXT value"
+                    );
                     let text = field(r, 1)?;
+                    ensure!(
+                        text.trim() == text
+                            && !text.contains("  ")
+                            && !text.bytes().any(|b| b.is_ascii_control()),
+                        "Unsupported TEXT whitespace. Use single spaces between words only."
+                    );
                     ensure!(
                         !text.is_empty() && !text.contains(['{', '}']) && text.len() <= 4096,
                         "Invalid literal text"
@@ -158,7 +224,7 @@ impl DrawingSheet {
                         ..Default::default()
                     });
                     o.size = [
-                        (mm * (text.len() + 1) as f64).min(self.size[0] - x),
+                        text_width(o.title.font.unwrap(), text).max(1.),
                         (mm * 1.5).max(1.),
                     ];
                     items.push(o);

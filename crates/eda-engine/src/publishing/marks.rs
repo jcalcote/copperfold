@@ -134,6 +134,12 @@ pub(super) fn draw(
                         && sh
                             .items
                             .iter()
+                            .filter(|t| t.kind == Kind::Datum && t.text == *k)
+                            .count()
+                            == 1
+                        && sh
+                            .items
+                            .iter()
                             .any(|t| t.id == c.datums[i] && t.kind == Kind::Datum && t.text == *k),
                     "Missing or repeated datum {k}"
                 );

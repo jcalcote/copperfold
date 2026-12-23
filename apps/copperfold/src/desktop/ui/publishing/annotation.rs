@@ -37,7 +37,7 @@ pub(super) fn nearest<'a, 'v>(
                 continue;
             };
             let center = screen(at);
-            if matches!(k, Kind::Diameter | Kind::Radius)
+            if matches!(k, Kind::Diameter | Kind::Radius | Kind::Center)
                 && let Some(radius) = f.rim(v)
             {
                 let r = screen([at[0] + radius, at[1]]).distance(center);
@@ -51,12 +51,35 @@ pub(super) fn nearest<'a, 'v>(
             if k.measurement() && f.key.starts_with("vertex:") && point_distance <= 4. {
                 point_distance -= 4.1;
             }
-            if !f.copper_rim() && f.edge(v).is_none() && point_distance < distance {
+            if k != Kind::Center
+                && !f.copper_rim()
+                && f.edge(v).is_none()
+                && point_distance < distance
+            {
                 distance = point_distance;
                 best = Some((v, f, None, center));
             }
+            let mut inside = false;
+            let mut first = None;
+            let mut last = None;
             for edge in f.edge(v).into_iter().chain(f.projection_edges(v)) {
                 let [a, b] = edge.map(&screen);
+                if k == Kind::Balloon {
+                    if last != Some(a) {
+                        first = Some(a);
+                        inside = false;
+                    }
+                    if (a.y > pos.y) != (b.y > pos.y)
+                        && pos.x < (b.x - a.x) * (pos.y - a.y) / (b.y - a.y) + a.x
+                    {
+                        inside = !inside;
+                    }
+                    last = Some(b);
+                    if inside && first == last && distance > 1. {
+                        best = Some((v, f, None, center));
+                        distance = 1.;
+                    }
+                }
                 let pt = closest(pos, [a, b]);
                 if pos.distance(pt) < distance {
                     distance = pos.distance(pt);
@@ -67,10 +90,20 @@ pub(super) fn nearest<'a, 'v>(
     }
     best.map(|(v, f, edge, pt)| {
         let stroke = Stroke::new(2., Color32::from_rgb(232, 110, 10));
-        if matches!(k, Kind::Diameter | Kind::Radius)
+        if matches!(k, Kind::Diameter | Kind::Radius | Kind::Center)
             && let Some(radius) = f.rim(v)
         {
             painter.circle_stroke(pt, screen([radius, 0.]).distance(screen([0., 0.])), stroke);
+        }
+        if k == Kind::Center {
+            for delta in [egui::vec2(6., 0.), egui::vec2(0., 6.)] {
+                painter.line_segment([pt - delta, pt + delta], stroke);
+            }
+        }
+        if k == Kind::Balloon {
+            for line in f.projection_edges(v) {
+                painter.line_segment(line.map(&screen), stroke);
+            }
         }
         if let Some(e) = edge {
             painter.line_segment(e, stroke);
@@ -220,7 +253,43 @@ impl Editor {
     ) -> bool {
         let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
         let idle = !self.gesture();
+        let variant = self.book.documents[self.doc].variant;
         let sh = &mut self.book.documents[self.doc].sheets[self.index];
+        if idle
+            && self.group.ids.len() <= 1
+            && let Some(o) = self.selected.and_then(|i| sh.items.get(i))
+            && matches!(o.kind, Kind::Balloon | Kind::Center)
+            && let Some(a) = annotations.get(&o.id)
+        {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            let handles: Vec<_> = if o.kind == Kind::Center {
+                vec![Rect::from_two_pos(screen(a.bounds[0]), screen(a.bounds[1])).center()]
+            } else {
+                a.lines
+                    .iter()
+                    .take(o.anchors.len())
+                    .map(|line| screen(line[0]))
+                    .collect()
+            };
+            for pt in &handles {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(*pt, Vec2::splat(7.)),
+                    1.,
+                    Color32::BLUE,
+                );
+            }
+            if r.drag_started_by(egui::PointerButton::Primary)
+                && let Some(pos) = origin
+                && let Some((n, _)) = handles
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, pt)| pt.distance(pos) <= 6.)
+                    .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
+            {
+                self.pick = Some((o.id, n));
+                self.dragging_reference = true;
+            }
+        }
         if self.pick.is_none()
             && self.group.ids.len() <= 1
             && idle
@@ -256,9 +325,10 @@ impl Editor {
         if let Some((id, n)) = self.pick {
             let held = self.dragging_reference;
             if let Some(i) = self.selected.filter(|i| {
-                sh.items
-                    .get(*i)
-                    .is_some_and(|o| o.id == id && o.anchors.len() > n)
+                sh.items.get(*i).is_some_and(|o| {
+                    o.id == id
+                        && (o.anchors.len() > n || o.kind == Kind::Balloon && o.anchors.len() == n)
+                })
             }) && let Some(view) = sh.items.iter().find(|v| Some(v.id) == sh.items[i].view)
             {
                 // Response button helpers read the egui context too. Never
@@ -296,7 +366,11 @@ impl Editor {
                         ui.painter(),
                     )
                 {
-                    next.anchors[n].clone_from(&f.key);
+                    if n == next.anchors.len() {
+                        next.anchors.push(f.key.clone());
+                    } else {
+                        next.anchors[n].clone_from(&f.key);
+                    }
                     if matches!(
                         next.kind,
                         Kind::FeatureControl | Kind::Datum | Kind::SurfaceFinish
@@ -305,7 +379,19 @@ impl Editor {
                         next.control.edge_fraction = f.fraction(view, [q.x as f64, q.y as f64]);
                     }
                     valid = true;
-                    if held {
+                    if next.kind == Kind::Balloon {
+                        match next.callout(&self.source, variant, view, features) {
+                            Ok(tag) => {
+                                callout::paint(ui.painter(), &tag, screen(next.at), z, screen)
+                            }
+                            Err(err) => {
+                                valid = false;
+                                if done {
+                                    self.error = err.to_string();
+                                }
+                            }
+                        }
+                    } else if held && next.kind.measurement() {
                         match pubdoc::measure(sh, &next, features) {
                             Ok(m) => {
                                 paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &next, &m)
@@ -321,11 +407,16 @@ impl Editor {
                 }
                 if held
                     && !valid
+                    && next.kind.measurement()
                     && let Some(a) = annotations.get(&id)
                 {
                     paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &sh.items[i], a);
                 }
                 if done && valid {
+                    if next.kind == Kind::Balloon {
+                        self.branch = Some((next.id, n));
+                        self.error.clear();
+                    }
                     sh.items[i] = next;
                 }
                 if !(cancel || done && (valid || held)) {
@@ -537,13 +628,34 @@ impl Editor {
                 })
                 .collect();
             let stroke = Stroke::new(1., Color32::DARK_BLUE);
-            if !k.measurement() {
+            if k == Kind::Balloon {
+                let mut o = Object::new(k, p.label.unwrap_or(at));
+                o.anchors = p.keys.clone();
+                if let Some((_, f)) = hit {
+                    o.anchors.push(f.key.clone());
+                }
+                match o.callout(&self.source, d.variant, view, features) {
+                    Ok(tag) => callout::paint(ui.painter(), &tag, screen(o.at), z, screen),
+                    Err(err) => {
+                        if hit.is_some() {
+                            o.anchors.pop();
+                            if let Ok(tag) = o.callout(&self.source, d.variant, view, features) {
+                                callout::paint(ui.painter(), &tag, screen(o.at), z, screen);
+                            }
+                        }
+                        if clicked {
+                            p.message = err.to_string();
+                        }
+                        return;
+                    }
+                }
+            } else if !k.measurement() {
                 for q in points {
                     ui.painter()
                         .line_segment([screen(q), screen(p.label.unwrap_or(at))], stroke);
                 }
             }
-            if positioning {
+            if positioning && k != Kind::Balloon {
                 ui.painter().circle_stroke(screen(at), 4., stroke);
             }
         }
@@ -577,16 +689,11 @@ impl Editor {
             p.message = "Choose a different feature".into();
             return;
         }
-        if p.label.is_some() {
-            let variant = d
-                .variant
-                .and_then(|id| self.source.manifest.variants.get(&id));
-            let rows = eda_engine::assembly::bom_for(&self.source, variant, true);
-            if !rows.iter().any(|row| {
-                row.designators.contains(&f.name)
-                    && find(&p.keys[0]).is_some_and(|a| row.designators.contains(&a.name))
-            }) {
-                p.message = "Different BOM item. Right-click to finish current callout".into();
+        if k == Kind::Balloon && p.keys.is_empty() {
+            let mut o = Object::new(k, [at[0] + 20., at[1] + 10.]);
+            o.anchors.push(f.key.clone());
+            if let Err(err) = o.callout(&self.source, d.variant, v, features) {
+                p.message = err.to_string();
                 return;
             }
         }

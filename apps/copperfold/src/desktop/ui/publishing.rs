@@ -15,6 +15,7 @@ mod draftsman;
 mod floating;
 mod new_document;
 pub(super) use new_document::NewDocument;
+mod callout;
 mod edit;
 mod exchange;
 mod graphics;
@@ -123,6 +124,7 @@ pub(super) struct Editor {
     format_mode: properties::FormatMode,
     format_feedback: properties::FormatFeedback,
     bookmark_query: String,
+    find: edit::Find,
     painting: bool,
     format_brush: Option<pubdoc::TitleFont>,
     dxf: Option<exchange::Dialog>,
@@ -133,6 +135,7 @@ pub(super) struct Editor {
     zoom_anchor: Option<Vec2>,
     print_view: Option<PrintView>,
     print: Option<printer::Printer>,
+    branch: Option<(Id, usize)>,
     pick: Option<(eda_model::Id, usize)>,
     dragging_reference: bool,
     job: bool,
@@ -201,6 +204,7 @@ impl DesktopApp {
             zoom_anchor: None,
             print_view: None,
             print: None,
+            branch: None,
             pick: None,
             dragging_reference: false,
             job: false,
@@ -213,6 +217,7 @@ impl DesktopApp {
             format_mode: Default::default(),
             format_feedback: Default::default(),
             bookmark_query: String::new(),
+            find: Default::default(),
             painting: false,
             format_brush: None,
             dxf: None,
@@ -705,6 +710,7 @@ impl Editor {
         self.captions = Default::default();
         self.title_drag = None;
         self.title_selection = None;
+        self.branch = None;
         self.pick = None;
         self.dragging_reference = false;
         self.selected = None;
@@ -1094,9 +1100,21 @@ impl Editor {
                             })
                             .map(|(i, _)| i)
                             .collect();
-                        if let Some(i) =
-                            derived::context_target(sheet, &self.source, screen, pos, |_| false)
-                                .or_else(|| self.motion.overlaps.first().copied())
+                        let hit = self
+                            .motion
+                            .overlaps
+                            .iter()
+                            .copied()
+                            .find(|&i| sheet.items[i].kind == Kind::Balloon)
+                            .or_else(|| {
+                                derived::context_target(sheet, &self.source, screen, pos, |_| false)
+                            })
+                            .or_else(|| self.motion.overlaps.first().copied());
+                        let branch = hit.and_then(|i| {
+                            let o = &sheet.items[i];
+                            callout::branch(o, c.annotations.get(&o.id)?, pos, screen)
+                        });
+                        if let Some(i) = hit
                             && self.selected != Some(i)
                             && !self.group.ids.contains(&sheet.items[i].id)
                         {
@@ -1105,6 +1123,7 @@ impl Editor {
                             self.motion.overlaps = hits;
                             self.selected = Some(i);
                         }
+                        self.branch = branch;
                     }
                     // A changed static layer is display-only until the worker
                     // returns matching geometry. Dimension-only moves stay live.
@@ -1160,16 +1179,23 @@ impl Editor {
                                     .rposition(|o| o.kind == Kind::Note && rect(o).contains(pos))
                             }) {
                                 sh.items[i].title.font = self.format_brush;
+                                self.error.clear();
+                            } else {
+                                self.error = "Choose a note or a view title".into();
                             }
                             return;
                         }
                         self.title_selection = None;
-                        if (title.is_none()
-                            && label.is_none()
-                            && !(ui.input(|i| i.modifiers.shift)
-                                && self.captions.view.is_none()
-                                && self.selected.is_some())
-                            || (r.drag_started() && ui.input(|i| i.modifiers.ctrl)))
+                        self.branch = sh.items.iter().rev().find_map(|o| {
+                            callout::branch(o, c.annotations.get(&o.id)?, pos, screen)
+                        });
+                        if self.branch.is_none()
+                            && (title.is_none()
+                                && label.is_none()
+                                && !(ui.input(|i| i.modifiers.shift)
+                                    && self.captions.view.is_none()
+                                    && self.selected.is_some())
+                                || (r.drag_started() && ui.input(|i| i.modifiers.ctrl)))
                             && let Some(view) = self.captions.pick(
                                 &c,
                                 pos,
@@ -1189,7 +1215,10 @@ impl Editor {
                         self.captions = Default::default();
                         self.title_selection = title.map(|i| sh.items[i].id);
                         let last = self.selected;
-                        self.selected = title
+                        self.selected = self
+                            .branch
+                            .and_then(|(id, _)| sh.items.iter().position(|o| o.id == id))
+                            .or(title)
                             .or(label)
                             .or_else(|| {
                                 sh.items.iter().rposition(|o| {
@@ -1288,8 +1317,23 @@ impl Editor {
                             && !c.labels.contains_key(&o.id)
                             && self.drag.is_none()
                         {
-                            for line in &a.lines {
-                                ui.painter().line_segment(line.map(screen), blue);
+                            for (n, line) in a.lines.iter().enumerate() {
+                                let selected = self.branch == Some((o.id, n));
+                                ui.painter().line_segment(
+                                    line.map(screen),
+                                    if selected {
+                                        egui::Stroke::new(3., Color32::DARK_BLUE)
+                                    } else {
+                                        blue
+                                    },
+                                );
+                                if selected {
+                                    ui.painter().circle_filled(
+                                        screen(line[0]),
+                                        5.,
+                                        Color32::DARK_BLUE,
+                                    );
+                                }
                             }
                         }
                         let bounds = if self.title_selection == Some(o.id)
