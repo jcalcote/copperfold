@@ -139,9 +139,21 @@ fn offers_rank_by_available_extended_price_without_reapproval() {
     o.unit_micros = Some(10000);
     c.offers.push(o);
     run(&mut e, id, save(Some(0), c.clone()));
-    assert!(bom::procurement(e.snapshot(), 11).contains("Second,SKU,USD,0.150000"));
-    assert!(bom::procurement(e.snapshot(), 21).contains("First,SKU,USD,0.500000"));
-    assert!(bom::procurement(e.snapshot(), 101).contains("Insufficient stock"));
+    assert!(
+        bom::procurement(e.snapshot(), 11)
+            .unwrap()
+            .contains("Second,SKU,USD,0.150000")
+    );
+    assert!(
+        bom::procurement(e.snapshot(), 21)
+            .unwrap()
+            .contains("First,SKU,USD,0.500000")
+    );
+    assert!(
+        bom::procurement(e.snapshot(), 101)
+            .unwrap()
+            .contains("Insufficient stock")
+    );
     c.offers[1].currency = "CAD".into();
     assert_eq!(bom::best_offer(&c, 10).unwrap().supplier, "First");
     c.offers[1].source.clear();
@@ -399,7 +411,7 @@ fn variants_do_not_order_unfitted_or_different_value() {
         },
     );
     state.output_job.variant_id = Some(v);
-    assert!(!bom::procurement(&state, 20).contains("Part-01"));
+    assert!(!bom::procurement(&state, 20).unwrap().contains("Part-01"));
     let part = state
         .manifest
         .variants
@@ -410,9 +422,9 @@ fn variants_do_not_order_unfitted_or_different_value() {
         .unwrap();
     part.not_fitted = false;
     part.comment = Some("22k".into());
-    assert!(!bom::procurement(&state, 20).contains("Part-01"));
+    assert!(!bom::procurement(&state, 20).unwrap().contains("Part-01"));
     state.output_job.variant_id = None;
-    assert!(bom::procurement(&state, 20).contains("Part-01"));
+    assert!(bom::procurement(&state, 20).unwrap().contains("Part-01"));
     let fp = state
         .schematic
         .components
@@ -429,7 +441,7 @@ fn variants_do_not_order_unfitted_or_different_value() {
         .unwrap()
         .pads[0]
         .width += 1;
-    assert!(!bom::procurement(&state, 20).contains("Part-01"));
+    assert!(!bom::procurement(&state, 20).unwrap().contains("Part-01"));
 }
 
 #[test]
@@ -521,7 +533,10 @@ fn stable_alternate_across_review_reorder_suspend_and_reopen() {
             .iter()
             .any(|l| l.designators == ["R1"] && l.mpn.is_empty() && l.order.is_none())
     );
+    assert!(bom::procurement(e.snapshot(), 4).is_err());
+    assert!(assembly::review(e.snapshot(), G::Consolidated).is_err());
     e.execute(e.revision(), change(V::NotFitted(true))).unwrap();
+    assert!(bom::procurement(e.snapshot(), 4).is_ok());
     assert!(assembly::review(e.snapshot(), G::Bom).is_ok());
     let v = assembly::job_variant(e.snapshot()).unwrap();
     let a = v.parts[&r.id].alternate.as_ref().unwrap();
@@ -607,7 +622,7 @@ fn active_document_orders_independently_of_manufacturing_and_library() {
         .find(|l| l.design_id == design && l.fitted)
         .unwrap();
     assert_eq!((line.quantity, line.order), (50, Some(60)));
-    let csv = bom::procurement(s, 25);
+    let csv = bom::procurement(s, 25).unwrap();
     assert!(csv.contains(",50,60,Example,Part-01,Shop,SKU,"));
     assert!(!csv.contains("R301"));
     let report = assembly::bom_csv(s);
@@ -674,4 +689,158 @@ fn membership_overflow_is_rejected_before_publication() {
     assert_eq!(load_project(&path).unwrap(), before);
     assert_eq!(e.snapshot(), &before);
     assert!(!dir.path().join("New.edabom").exists());
+}
+
+#[test]
+fn supplier_revisions_reprice_without_touching_approval_or_design() {
+    let (mut e, id, mut c) = example();
+    let before = e.snapshot().clone();
+    let mut o = Offer {
+        supplier: "First".into(),
+        order_code: "A".into(),
+        minimum: 10,
+        multiple: 4,
+        stock: Some(11),
+        unit_micros: Some(1),
+        currency: "USD".into(),
+        observed: "2026-12-22".into(),
+        source: "Quote".into(),
+        ..Default::default()
+    };
+    c.offers.push(o.clone());
+    o.supplier = "Second".into();
+    o.order_code = "B,\"22\"\n3".into();
+    o.stock = Some(15);
+    o.unit_micros = Some(50000);
+    o.source = "Fixture, \"observed\"".into();
+    c.offers.push(o.clone());
+    run(&mut e, id, save(None, c.clone()));
+    run(&mut e, id, Edit::Approve { index: 0 });
+    let approval = bom::group(e.snapshot(), id).unwrap().choices[0]
+        .approval
+        .clone()
+        .unwrap();
+    let csv = bom::procurement(e.snapshot(), 5).unwrap();
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    let order = reader
+        .records()
+        .map(Result::unwrap)
+        .find(|r| &r[0] == "R1")
+        .unwrap();
+    assert_eq!(
+        (&order[3], &order[4], &order[7], &order[8]),
+        ("5", "12", "Second", o.order_code.as_str())
+    );
+    assert_eq!(
+        (&order[9], &order[10], &order[11], &order[12]),
+        ("USD", "0.600000", "2026-12-22", o.source.as_str())
+    );
+    assert!(order[13].contains("Manual observation"));
+    c.offers[1].stock = Some(10);
+    c.offers[0].order_code = "Revised".into();
+    c.offers[0].source = "Requote".into();
+    run(&mut e, id, save(Some(0), c.clone()));
+    let csv = bom::procurement(e.snapshot(), 5).unwrap();
+    assert!(csv.contains("Revised,USD,0.000012,2026-12-22,Requote,Insufficient stock"));
+    c.offers.remove(1);
+    c.offers[0].stock = Some(0);
+    c.offers[0].unit_micros = Some(0);
+    run(&mut e, id, save(Some(0), c.clone()));
+    let line = bom::report(e.snapshot(), 5)
+        .into_iter()
+        .find(|r| r.design_id == id)
+        .unwrap();
+    assert!(line.total.is_none());
+    assert!(line.warnings.join(" ").contains("Zero price"));
+    assert!(line.warnings.join(" ").contains("Insufficient stock"));
+    c.offers.clear();
+    run(&mut e, id, save(Some(0), c));
+    assert_eq!(
+        bom::group(e.snapshot(), id).unwrap().choices[0]
+            .approval
+            .as_ref(),
+        Some(&approval)
+    );
+    assert_eq!(e.snapshot().schematic, before.schematic);
+    assert_eq!(e.snapshot().pcb, before.pcb);
+    assert_eq!(bom::order_quantity(&o, u64::MAX), None);
+}
+
+#[test]
+fn exact_identity_incomplete_drafts_and_stale_ranks() {
+    let (mut e, id, mut c) = example();
+    run(&mut e, id, save(None, c.clone()));
+    run(&mut e, id, Edit::Approve { index: 0 });
+    c.part.manufacturer = "EXAMPLE".into();
+    assert!(
+        e.execute(e.revision(), command(id, save(None, c.clone())))
+            .is_err()
+    );
+    c.part.mpn = "part-01".into();
+    c.part.value.push(' ');
+    run(&mut e, id, save(None, c.clone()));
+    assert!(
+        e.execute(e.revision(), command(id, Edit::Approve { index: 1 }))
+            .is_err()
+    );
+    c.part.value.pop();
+    c.part.fit_checked = false;
+    run(&mut e, id, save(Some(1), c.clone()));
+    assert!(
+        e.execute(e.revision(), command(id, Edit::Approve { index: 1 }))
+            .is_err()
+    );
+    c.part.fit_checked = true;
+    run(&mut e, id, save(Some(1), c));
+    run(&mut e, id, Edit::Approve { index: 1 });
+    let rev = e.revision();
+    run(&mut e, id, Edit::Prefer { index: 1 });
+    assert!(
+        e.execute(rev, command(id, Edit::Remove { index: 1 }))
+            .is_err()
+    );
+    let mut s = e.snapshot().clone();
+    s.output_job.variant_id = Some(Id::new_v4());
+    assert!(bom::report(&s, 1).is_empty());
+    assert!(bom::procurement(&s, 1).is_err());
+    let mut missing = Engine::new(s);
+    assert!(
+        missing
+            .execute(missing.revision(), command(id, Edit::Withdraw { index: 0 }))
+            .is_err()
+    );
+}
+
+#[test]
+fn reverting_design_recovers_choice_but_changed_pin_requires_review() {
+    let (mut e, id, c) = example();
+    run(&mut e, id, save(None, c));
+    run(&mut e, id, Edit::Approve { index: 0 });
+    let mut state = e.snapshot().clone();
+    let r = state
+        .schematic
+        .components
+        .iter()
+        .position(|c| c.designator == "R1")
+        .unwrap();
+    let original = state.schematic.components[r].clone();
+    state.schematic.components[r].value.push_str(" changed");
+    assert!(!bom::procurement(&state, 1).unwrap().contains("Part-01"));
+    state.schematic.components[r] = original.clone();
+    assert!(bom::procurement(&state, 1).unwrap().contains("Part-01"));
+    state
+        .symbols
+        .symbols
+        .iter_mut()
+        .find(|s| s.id == original.symbol_id)
+        .unwrap()
+        .pins[0]
+        .number
+        .push('a');
+    let row = bom::report(&state, 1)
+        .into_iter()
+        .find(|r| r.design_id == id)
+        .unwrap();
+    assert!(row.mpn.is_empty());
+    assert!(row.reviews[0][0].contains("Models changed"));
 }

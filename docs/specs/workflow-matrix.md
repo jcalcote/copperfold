@@ -2638,3 +2638,13 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | W03a | Same-name input paths distinguished. Mixed valid/invalid UTF-8 intake added nothing. | Tools → Footprints Batch Generator. X11 list drop, rejection outside list. Wayland native Add Files twice, external drop unavailable (DC-263). Template help and Escape both. |
 | W03b | Quoted cell preserved after correcting CSV 2 record 3. Reloaded both saved CSVs against reopened projects. | Both selected the bad record directly in raw mode. X11 also tested multiline header/row navigation, duplicate, delete, cancel and 950 × 700 sizing. |
 | W03c | 15 stable IDs across 11 templates, bounded malformed and density expansion, stale rejection and unchanged all-existing history via MCP. No new KiCad entity. | Both Preview, Generate, Undo, Redo, Save All, restart and Project variants selection. Synchronous Generate has no Stop once committed. External library, model and report work remains DC-197, DC-199 and DC-256–262. |
+
+### W04 · ActiveBOM sourcing · 2026-12-22
+
+[CMP-003 contract](retro-w04-solutions.md) · [review and tutorial](../verification/retro-w04-solutions.md). KWin X11 and native Wayland with routed Power IO.
+
+| Task | Result | Interaction |
+| --- | --- | --- |
+| W04a | R1 selected, wrong-value search result flagged. Cancelling left the order intact. | Both Project temporary review and project context creation, R1 context Supplier Links, Panels → Manufacturer Part Search → offline offer → Add Supplier Link. Also BC547C by Enter. File, + Create and Library Updates not replayed here. |
+| W04b | Preferred A-1 withdrawn, B-2 persisted after library-only save. Forced stale B-2 blocked order CSV through MCP. DNP suspended it and refitting rechecked. | Both Approve, Prefer, Withdraw, Ctrl+Z, Ctrl+Y, confirm library save and close via tab. X11 independent stale draft recovery. Local approval and Prefer substitute for star ranking. |
+| W04c | Five required, 12 ordered, USD 0.600000. All 17 fitted rows in filtered desktop CSV matched reopened MCP bytes. Changed SKU, source and price retained approval. | Both Export order review → cancel then retry with native chooser. Local cards, readable checks and manual refresh. Broader goals DC-038, DC-102 and DC-264–272 remain open. |

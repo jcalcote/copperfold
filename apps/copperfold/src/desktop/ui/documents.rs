@@ -192,6 +192,10 @@ impl DesktopApp {
         }
     }
     pub(super) fn start_close(&mut self, _ctx: &egui::Context, target: Tab) {
+        if target == Tab::Bom && self.bom_editor.pending_edit() {
+            self.status = "Save or cancel the ActiveBOM edit before closing.".into();
+            return;
+        }
         if !self.stack_ui.deciding()
             && !self.closing()
             && self.can_activate()

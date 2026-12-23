@@ -1361,8 +1361,8 @@ impl EdaMcp {
  let response=self.client.request(Operation::BomSnapshot).map_err(|e|e.to_string())?;
 let state:eda_model::ProjectState=serde_json::from_value(response.result.ok_or_else(||response.error_message.unwrap_or_default())?).map_err(|e|e.to_string())?;
 let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|d.settings.quantity),Some(v)=>v.as_u64().filter(|n|(1..=1_000_000).contains(n)).ok_or("Invalid board count")? as u32};
- let checked=eda_engine::active_bom::check_population(&state);
- return Ok(CallToolResult::structured(json!({"project_revision":response.project_revision,"document":state.active_bom,"boards":boards,"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.is_ok().then(||eda_engine::active_bom::procurement(&state,boards)),"error":checked.err()})))
+ let checked=eda_engine::active_bom::procurement(&state,boards);
+ return Ok(CallToolResult::structured(json!({"project_revision":response.project_revision,"document":state.active_bom,"boards":boards,"lines":eda_engine::active_bom::report(&state,boards),"csv":checked.as_ref().ok(),"error":checked.err()})))
  },
  "eda.generic_preview"=>{
     let spec:eda_engine::generic::Spec=strict::decode(&args["spec"])?;

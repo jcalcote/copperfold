@@ -1203,7 +1203,10 @@ impl DesktopApp {
                                 }
                             }
                             if changed.contains(&Tab::Bom) {
-                                self.bom_editor = Default::default();
+                                let previous = std::mem::take(&mut self.bom_editor);
+                                if previous.pending_edit() {
+                                    self.bom = Some(previous);
+                                }
                             }
                             if changed.contains(&Tab::Pcb) {
                                 self.pcb_camera = None;
@@ -5108,10 +5111,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
                         && self.sch_filter.components
                         && self.allows(id)
-                        && ui.button("Replace Component…").clicked()
                     {
-                        self.open_updates(Some(id));
-                        ui.close();
+                        if ui.button("Supplier Links…").clicked() {
+                            self.review_component(Some(id), None);
+                            ui.close();
+                        }
+                        if ui.button("Replace Component…").clicked() {
+                            self.open_updates(Some(id));
+                            ui.close();
+                        }
                     }
                     if ui.button("Create Snippet From Selected Objects…").clicked() {
                         self.reveal(PanelTab::Reuse);

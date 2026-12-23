@@ -104,6 +104,17 @@ impl Review {
                 continue;
             }
             let app = a.owner_mut(id).unwrap();
+            if scope.closes() || (!scope.saving() && scope.view(app, Document(Tab::Bom))) {
+                ensure!(
+                    !app.bom_editor.pending_edit()
+                        && !app
+                            .bom
+                            .as_ref()
+                            .is_some_and(active_bom::Dialog::pending_edit),
+                    "Save or cancel the ActiveBOM edit in {} before closing.",
+                    app.client.record.manifest_path.display()
+                );
+            }
             if app._host.is_none() && app.document_status().is_none() {
                 // A detached secondary owns no model. Closing its view must
                 // never retire a replacement owner or discard a local draft.

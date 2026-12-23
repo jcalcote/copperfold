@@ -4,7 +4,7 @@ pub(super) struct Review {
     revision: ProjectRevision,
     quantity: u32,
     pub rows: Vec<Row>,
-    pub csv: String,
+    pub csv: Result<String, String>,
 }
 pub(super) struct Row {
     pub key: RowKey,
@@ -15,7 +15,7 @@ pub(super) struct Row {
     generic: Option<eda_model::schematic::GenericRatings>,
     catalog: Option<eda_model::schematic::CatalogPart>,
     library: String,
-    designators: Vec<String>,
+    pub(super) designators: Vec<String>,
     symbol_id: Id,
     footprint_id: Option<Id>,
     fitted: bool,
@@ -74,13 +74,10 @@ impl Row {
         match key {
             Key::Qty | Key::Order | Key::Checks => a.parse::<u64>().ok().cmp(&b.parse().ok()),
             Key::Cost => {
-                let price = |s: &str| {
-                    s.split_whitespace()
-                        .next()?
-                        .replace('.', "")
-                        .parse::<u128>()
-                        .ok()
-                };
+                fn price(s: &str) -> Option<(&str, u128)> {
+                    let (amount, currency) = s.split_once(' ')?;
+                    Some((currency, amount.replace('.', "").parse().ok()?))
+                }
                 price(a).cmp(&price(b))
             }
             _ => a.cmp(b),
@@ -385,6 +382,10 @@ impl DesktopApp {
         let Some(b) = &s.active_bom else { return };
         let mut settings = b.settings.clone();
         ui.heading("ActiveBOM Properties");
+        if self.bom_editor.draft.is_some() {
+            ui.label("Save or cancel the choice before changing settings.");
+            return;
+        }
         let bom = eda_model::outputs::Generator::Bom;
         let mut variant = s.output_job.population(bom);
         if !s.output_job.id.is_nil() {
@@ -641,7 +642,7 @@ fn separate_bom_variant_drives_procurement_without_changing_other_outputs() {
         e.execute(e.revision(), Command::EditOutputs { edit })
             .unwrap();
     }
-    let csv = bom::procurement(e.snapshot(), 25);
+    let csv = bom::procurement(e.snapshot(), 25).unwrap();
     assert!(csv.contains("R1"));
     for variant in [Some(v), None] {
         let cmd = variant_command(&e.snapshot().output_job, variant);
@@ -650,6 +651,25 @@ fn separate_bom_variant_drives_procurement_without_changing_other_outputs() {
         assert_eq!(s.output_job.population(Bom), variant);
         assert_eq!(s.output_job.population(PickPlace), None);
         assert_eq!(s.output_job.variant_id, None);
-        assert_eq!(bom::procurement(s, 25).contains("R1"), variant.is_none());
+        assert_eq!(
+            bom::procurement(s, 25).unwrap().contains("R1"),
+            variant.is_none()
+        );
     }
+}
+
+#[test]
+fn costs_sort_by_currency_before_exact_extended_price() {
+    let s = eda_engine::fixture::power_io();
+    let mut rows = assembly::bom_for(&s, None, true)
+        .iter()
+        .map(|l| Row::new(&s, l, 1))
+        .collect::<Vec<_>>();
+    let (first, rest) = rows.split_first_mut().unwrap();
+    let second = &mut rest[0];
+    first.cells[Key::Cost as usize] = "18446744073709.551615 EUR".into();
+    second.cells[Key::Cost as usize] = "0.000001 USD".into();
+    assert!(first.compare(second, Key::Cost).is_lt());
+    second.cells[Key::Cost as usize] = "18446744073709.551614 EUR".into();
+    assert!(first.compare(second, Key::Cost).is_gt());
 }

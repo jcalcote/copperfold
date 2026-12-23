@@ -864,6 +864,38 @@ impl DesktopApp {
             state,
             self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
         );
+        if let Some(index) = self.manufacturer.selected
+            && let Some(product) = self.manufacturer.page.products.get(index)
+            && let Some(offer) = product.offers.get(self.manufacturer.offer)
+        {
+            let target = self
+                .selection
+                .single()
+                .filter(|_| self.tab.is_schematic())
+                .and_then(|id| state.schematic.components.iter().find(|c| c.id == id));
+            if let Some(c) = target {
+                ui.label(format!(
+                    "Review {} for {} · {}",
+                    offer.sku, c.designator, c.value
+                ));
+            }
+            if ui
+                .add_enabled(target.is_some(), egui::Button::new("Add Supplier Link…"))
+                .on_disabled_hover_text(
+                    "Select one placed schematic component to review this offer.",
+                )
+                .on_hover_text(format!(
+                    "Review {} {} for the selected design",
+                    product.supplier, offer.sku
+                ))
+                .clicked()
+            {
+                let mut link = product.clone();
+                link.offers = vec![offer.clone()];
+                self.review_component(target.map(|c| c.id), Some(link));
+                return;
+            }
+        }
         if let Some((part, unit, place, value)) = self.manufacturer.public.acquired.take() {
             let fp = part.footprint.id;
             if self.acquire_model(part, fp, unit) {

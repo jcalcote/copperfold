@@ -162,6 +162,14 @@ impl DesktopApp {
         }
     }
     pub(super) fn review_remove(&mut self, ids: Vec<Id>) {
+        if self.bom_editor.pending_edit()
+            && self
+                .document_id(Tab::Bom)
+                .is_some_and(|id| ids.contains(&id))
+        {
+            self.status = "Save or cancel the ActiveBOM edit before removal.".into();
+            return;
+        }
         if self.documents.tabs.contains(&Tab::Stackup)
             && self
                 .document_id(Tab::Pcb)

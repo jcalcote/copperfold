@@ -25,3 +25,5 @@ REF-08 · 2026-12-22 · [W01 inventory](retro-w01-physical.md#initial-independen
 REF-09 · 2026-12-22 · [W02 inventory](retro-w02-bodies.md#independent-discovery). Public footprint generation, model positioning and STEP export images. Static desktop frames. No timing evidence.
 
 REF-10 · 2026-12-22 · [W03 inventory](retro-w03-batches.md#independent-discovery). File-based footprint library and batch creation, static public frames. Distinguish list and options from the single-package wizard.
+
+REF-11 · 2026-12-22 · [W04 inventory](retro-w04-solutions.md#independent-discovery). ActiveBOM and solution controls in public static illustrations.

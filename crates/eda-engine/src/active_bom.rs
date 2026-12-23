@@ -81,7 +81,7 @@ pub fn blockers(l: &BomLine<'_>, p: &ManufacturerPart) -> Vec<String> {
         "Identify the source drawing or datasheet",
     );
     check(
-        !p.value.trim().is_empty() && l.value.trim() == p.value.trim(),
+        !p.value.trim().is_empty() && l.value == p.value,
         "Value differs or is missing",
     );
     check(
@@ -166,6 +166,7 @@ pub(crate) fn valid(c: &Choice) -> Result<()> {
     Ok(())
 }
 pub(crate) fn apply(s: &mut ProjectState, id: Id, edit: Edit) -> Result<ApplyEffects> {
+    ensure!(!missing_population(s), "Missing BOM variant");
     let lines = assembly::bom_for(
         s,
         assembly::population(s, eda_model::outputs::Generator::Bom),
@@ -255,29 +256,30 @@ fn available(o: &Offer, qty: u64) -> u8 {
         _ => 2,
     }
 }
+pub fn extended(o: &Offer, qty: u64) -> Option<u128> {
+    let unit = o.unit_micros.filter(|&v| v > 0)?;
+    let count = order_quantity(o, qty).filter(|_| qty > 0)?;
+    Some(u128::from(unit) * u128::from(count))
+}
+
+pub fn mixed_currencies(c: &Choice) -> bool {
+    let mut currencies = c
+        .offers
+        .iter()
+        .filter(|o| o.unit_micros.is_some_and(|v| v > 0))
+        .map(|o| &o.currency);
+    let first = currencies.next();
+    currencies.any(|currency| Some(currency) != first)
+}
+
 pub fn best_offer(c: &Choice, qty: u64) -> Option<&Offer> {
-    let currency = c
-        .offers
-        .iter()
-        .filter(|o| o.unit_micros.is_some())
-        .map(|o| &o.currency)
-        .next();
-    let comparable = c
-        .offers
-        .iter()
-        .all(|o| o.unit_micros.is_none() || Some(&o.currency) == currency);
+    let mixed = mixed_currencies(c);
     c.offers.iter().min_by_key(|o| {
-        let total = o
-            .unit_micros
-            .zip(order_quantity(o, qty))
-            .map(|(p, q)| u128::from(p) * u128::from(q));
+        let total = extended(o, qty);
         (
             available(o, qty),
-            if comparable {
-                total.unwrap_or(u128::MAX)
-            } else {
-                0
-            },
+            total.is_none(),
+            if mixed { None } else { total },
         )
     })
 }
@@ -399,11 +401,13 @@ pub fn line<'a>(s: &'a ProjectState, l: &BomLine<'a>, boards: u32) -> Line<'a> {
     let order = offer
         .and_then(|o| order_quantity(o, quantity))
         .filter(|_| quantity > 0);
-    let total = offer
-        .and_then(|o| o.unit_micros)
-        .zip(order)
-        .map(|(p, n)| money(u128::from(p) * u128::from(n)));
+    let total = offer.and_then(|o| extended(o, quantity)).map(money);
     let [manufacturer, mpn, supplier, order_code] = if let Some(c) = choice {
+        if mixed_currencies(c) {
+            warnings.push(
+                "Mixed currencies · input priority for equally available priced offers".into(),
+            );
+        }
         if c.part.lifecycle != Lifecycle::Active {
             warnings.push(format!("Lifecycle {:?}", c.part.lifecycle));
         }
@@ -439,7 +443,12 @@ pub fn line<'a>(s: &'a ProjectState, l: &BomLine<'a>, boards: u32) -> Line<'a> {
                 2 => warnings.push("Insufficient stock".into()),
                 _ => (),
             }
-            if total.is_none() {
+            if !o.observed.is_empty() {
+                warnings.push("Manual observation · refresh stock and price in Edit".into());
+            }
+            if o.unit_micros == Some(0) {
+                warnings.push("Zero price unavailable · enter a current price".into());
+            } else if total.is_none() {
                 warnings.push("Price unknown".into());
             }
         }
@@ -467,7 +476,14 @@ pub fn line<'a>(s: &'a ProjectState, l: &BomLine<'a>, boards: u32) -> Line<'a> {
         reviews,
     }
 }
+pub fn missing_population(s: &ProjectState) -> bool {
+    let g = eda_model::outputs::Generator::Bom;
+    s.output_job.population(g).is_some() && assembly::population(s, g).is_none()
+}
 pub fn report(s: &ProjectState, boards: u32) -> Vec<Line<'_>> {
+    if missing_population(s) {
+        return vec![];
+    }
     assembly::bom_for(
         s,
         assembly::population(s, eda_model::outputs::Generator::Bom),
@@ -477,7 +493,11 @@ pub fn report(s: &ProjectState, boards: u32) -> Vec<Line<'_>> {
     .map(|l| line(s, l, boards))
     .collect()
 }
-pub fn procurement(s: &ProjectState, boards: u32) -> String {
+pub fn procurement(s: &ProjectState, boards: u32) -> Result<String, String> {
+    check_population(s)?;
+    if !(1..=1_000_000).contains(&boards) {
+        return Err("Use a production quantity from 1 to 1,000,000".into());
+    }
     let mut out = String::new();
     assembly::csv_row(
         &mut out,
@@ -529,7 +549,7 @@ pub fn procurement(s: &ProjectState, boards: u32) -> String {
             ],
         );
     }
-    out
+    Ok(out)
 }
 
 /// Order review uses the BOM population and every designator, independent of
