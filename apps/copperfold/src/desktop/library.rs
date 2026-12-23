@@ -408,8 +408,10 @@ pub(super) fn preview_models(
         .pins
         .iter()
         .find(|p| p.pad_numbers().any(|n| Some(n) == selected.as_ref()));
-    ui.columns(2, |cols| {
-        for (index, col) in cols.iter_mut().enumerate() {
+    let columns = if ui.available_width() < 225. { 1 } else { 2 };
+    ui.columns(columns, |cols| {
+        for index in 0..2 {
+            let col = &mut cols[index % columns];
             let schematic = index == 0;
             col.label(if schematic {
                 "Schematic symbol"

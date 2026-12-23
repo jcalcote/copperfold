@@ -45,6 +45,7 @@ impl Legacy {
         if !self.groups.iter().flatten().any(|&t| t == Reuse) {
             self.groups[1].push(Reuse)
         }
+        self.groups[1].push(Manufacturer);
         let mut floating = None;
         for i in 0..2 {
             let tabs = &mut self.groups[i];

@@ -938,7 +938,8 @@ impl DesktopApp {
             match dialog.provider.apply(mouser_key::change) {
                 Ok(true) => {
                     ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(key_id));
-                    self.sourcing.mouser_key_changed()
+                    self.sourcing.mouser_key_changed();
+                    self.manufacturer.mouser_key_changed()
                 }
                 Ok(false) => {}
                 Err(problem) => {

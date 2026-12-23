@@ -594,6 +594,7 @@ pub struct DesktopApp {
     bom_creation: Option<active_bom::Creation>,
     library_updates: Option<library_updates::Dialog>,
     sourcing: sourcing::Browser,
+    manufacturer: sourcing::Browser,
     placement_catalog: Option<Id>,
     preview_pin: Option<String>,
     designator: String,
@@ -927,6 +928,7 @@ impl DesktopApp {
             bom_creation: None,
             library_updates: None,
             sourcing: Default::default(),
+            manufacturer: Default::default(),
             preview_pin: None,
             designator: "U1".into(),
             value: String::new(),
@@ -2502,13 +2504,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn panel_menu(&mut self, ui: &mut egui::Ui) {
         self.panel_entries(ui);
-        if self.free.active.is_none()
-            && self.state.is_some()
-            && ui.button("Manufacturer Part Search").clicked()
-        {
-            self.sourcing.start("");
-            ui.close();
-        }
     }
 
     fn project_rows(&mut self, ui: &mut egui::Ui, prefix: &str) {
@@ -2900,10 +2895,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             ui.label("Activate a schematic document to place a component.");
             return;
         }
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.component_search)
-                .hint_text("Search parts, 20k, 100nF…"),
-        );
+        let field =
+            sourcing::search_field(ui, &mut self.component_search, "Search parts, 20k, 100nF…");
         if std::mem::take(&mut self.focus_components) {
             field.request_focus();
         }
@@ -2941,44 +2934,47 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         ui.separator();
         let owner = (self.revision, self.tab);
-        self.offline.library(ui, &state, owner);
-        if ui.button("Part Choices…").clicked() {
-            self.open_bom();
-        }
         if ui.button("Manufacturer Part Search…").clicked()
             || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
-            self.sourcing.start(&self.component_search);
+            self.search_manufacturer();
+            return;
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Open revision…").clicked()
-                && let Err(e) = self.offline.load_revision(&state, None, owner)
-            {
-                self.status = e.to_string();
+        ui.collapsing("Manage, create and import…", |ui| {
+            self.offline.library(ui, &state, owner);
+            if ui.button("Part Choices…").clicked() {
+                self.open_bom();
             }
-            if ui.button("New Component…").clicked() {
-                self.footprint_request(footprint_library::Request::Component);
-            }
-            if ui
-                .button("Open Part…")
-                .on_hover_text("Load a Copperfold .edapart copy")
-                .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Copperfold component", &["edapart"])
-                    .pick_file()
-            {
-                match component_editor::Editor::load(&path) {
-                    Ok(editor) => self.component_editor = Some(editor),
-                    Err(e) => self.status = e.to_string(),
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Open revision…").clicked()
+                    && let Err(e) = self.offline.load_revision(&state, None, owner)
+                {
+                    self.status = e.to_string();
                 }
+                if ui.button("New Component…").clicked() {
+                    self.footprint_request(footprint_library::Request::Component);
+                }
+                if ui
+                    .button("Open Part…")
+                    .on_hover_text("Load a Copperfold .edapart copy")
+                    .clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Copperfold component", &["edapart"])
+                        .pick_file()
+                {
+                    match component_editor::Editor::load(&path) {
+                        Ok(editor) => self.component_editor = Some(editor),
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+            });
+            if ui.button("Import Library Part…").clicked() {
+                self.library_browser.open = true;
+            }
+            if ui.button("Import from File…").clicked() {
+                self.library_browser.files();
             }
         });
-        if ui.button("Import Library Part…").clicked() {
-            self.library_browser.open = true;
-        }
-        if ui.button("Import from File…").clicked() {
-            self.library_browser.files();
-        }
         if self.component_source != 1
             && let Some(spec) = self.offline.tiles(ui, &self.component_search, owner)
         {
@@ -3204,7 +3200,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             });
         if !any {
-            ui.weak("No matching project components");
+            ui.weak("No project matches. Clear the search or try Manufacturer Part Search.");
         }
         if !matched_selected {
             return;
@@ -4745,6 +4741,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             } else {
                 cmd
             };
+            let previous = (self.revision, self.tab);
             let next = self.revision.map(ProjectRevision::next);
             if !self.execute_result(cmd) {
                 return;
@@ -4767,6 +4764,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.designator = repeat_reference(sheet, &self.designator)
                     .unwrap_or_else(|| next_designator(state, sheet, symbol_id));
             }
+            self.advance_manufacturer(previous);
         }
     }
 

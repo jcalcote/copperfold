@@ -15,6 +15,7 @@ pub(super) enum PanelTab {
     Pcb,
     Properties,
     Components,
+    Manufacturer,
     Reuse,
     View,
     Messages,
@@ -37,6 +38,7 @@ impl PanelTab {
             Self::Pcb => "PCB",
             Self::Properties => "Properties",
             Self::Reuse => "Design Reuse",
+            Self::Manufacturer => "Manufacturer Part Search",
             Self::Components => "Components",
             Self::Messages => "Messages",
             Self::Storage => "Storage Manager",
@@ -142,13 +144,14 @@ use PanelTab::*;
 use preferences::PanelSettings;
 use tree::{Goal, Layout, Tree};
 
-const ALL: [PanelTab; 18] = [
+const ALL: [PanelTab; 19] = [
     Projects,
     Messages,
     Storage,
     Differences,
     Properties,
     Components,
+    Manufacturer,
     Reuse,
     Navigator,
     SchFilter,
@@ -173,7 +176,7 @@ impl Editor {
         if matches!(t, Projects | Storage | Differences) {
             return true;
         }
-        if t == Messages {
+        if matches!(t, Messages | Manufacturer) {
             return self != Self::Free;
         }
         let Self::Project(Some(tab)) = self else {
@@ -558,6 +561,7 @@ impl DesktopApp {
                 app.diagnostics.marker = None;
             }
         }
+        self.sync_manufacturer(docks.opened(Manufacturer) && editor != Editor::Free);
         self.free.docks = docks;
         if std::mem::take(&mut self.free.docks.previous_message) {
             self.previous_message()
@@ -608,6 +612,7 @@ impl DesktopApp {
             }
             Reuse => self.reuse_panel(ui),
             Components => self.component_browser(ui),
+            Manufacturer => self.manufacturer_panel(ui),
             Pcb => self.board_panel_modes(ui),
             Navigator => {
                 if self.tab.is_schematic() {

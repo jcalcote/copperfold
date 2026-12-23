@@ -21,7 +21,7 @@
 1ce20da · [contract](../specs/visual-v6.md) ad25d64e · reviewed e5e75448 · document and selection properties and page setup. Also rebuild Preferences navigation as a searchable, collapsible category tree with a selected settings page, per author reference 162052. Distinguish global user settings from document Properties.
 
 ## V7 · Components
-Pending V6 · search, filtering and results with local and supplier capabilities distinguished.
+0bf372f · [contract](../specs/visual-v7.md) 59276855 · reviewed 66c166d8 · search, filtering and results with local and supplier capabilities distinguished.
 
 ## V8 · Visual regression
 Pending V7 · repeatable screenshot checks across the integrated journey.

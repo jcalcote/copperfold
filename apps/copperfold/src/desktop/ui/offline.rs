@@ -737,3 +737,11 @@ pub(super) fn read_entry(path: &std::path::Path) -> anyhow::Result<Entry> {
     let entry: Entry = serde_json::from_str(&text)?;
     Ok(entry)
 }
+
+#[cfg(test)]
+impl Browser {
+    pub(super) fn assert_resolution(&self, id: Option<Id>, code: &str) {
+        assert_eq!(self.editing, id);
+        assert_eq!(self.draft.as_ref().unwrap().ratings.order_code, code);
+    }
+}

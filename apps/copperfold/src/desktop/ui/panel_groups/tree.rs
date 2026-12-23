@@ -169,6 +169,7 @@ impl Host {
 #[serde(deny_unknown_fields)]
 pub(in crate::desktop::ui) struct Layout {
     pub version: u8,
+    #[serde(deserialize_with = "load_hosts")]
     pub hosts: Vec<Host>,
     pub open: Vec<PanelTab>,
     pub blocked: [Vec<PanelTab>; 2],
@@ -190,7 +191,10 @@ impl Default for Layout {
                 ],
                 230.,
             ),
-            Host::new(vec![Properties, Components, Reuse, View], 280.),
+            Host::new(
+                vec![Properties, Components, Manufacturer, Reuse, View],
+                280.,
+            ),
             Host::new(vec![], 180.),
             Host::new(vec![Messages], 170.),
         ];
@@ -362,4 +366,20 @@ pub(super) enum Goal {
     Join(PanelTab, bool),
     Split(PanelTab, usize),
     Float([f32; 2]),
+}
+
+// Earlier version-one layouts have no manufacturer panel. Keep their
+// active tabs and open set, adding a closed sibling beside Components.
+fn load_hosts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Host>, D::Error> {
+    let mut hosts = Vec::<Host>::deserialize(d)?;
+    if !hosts.iter().flat_map(Host::tabs).any(|t| t == Manufacturer)
+        && let Some(tree) = hosts
+            .iter_mut()
+            .filter_map(|h| h.tree.as_mut())
+            .find(|t| t.contains(Components))
+        && let Tree::Tabs { tabs, .. } = tree.stack_mut(Components)
+    {
+        tabs.push(Manufacturer);
+    }
+    Ok(hosts)
 }

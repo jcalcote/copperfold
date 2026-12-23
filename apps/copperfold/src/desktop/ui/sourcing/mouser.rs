@@ -47,10 +47,7 @@ impl Search {
             }
         });
         let mode = ui.checkbox(&mut self.exact, "Exact part number");
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text("Keyword, manufacturer or Mouser part number"),
-        );
+        let field = search_field(ui, text, "Keyword or Mouser part number");
         if field.changed() || mode.changed() {
             self.pending = None;
             self.page = None;
@@ -86,7 +83,7 @@ impl Search {
         }
         let page = self.page.as_ref()?;
         let mut next = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if page.parts.is_empty() {
                 ui.label("No matching parts");
             } else {

@@ -71,6 +71,7 @@ pub(super) struct Search {
     page: Load<Results>,
     keyword: bool,
     compact: bool,
+    expanded: bool,
     filter: Query,
     tolerance: String,
     power: String,
@@ -126,9 +127,7 @@ impl Search {
                     .into_iter()
                     .map(|(hit, detail, r)| {
                         let label = format!(
-                            "{} · {} · {} · {} · ±{}% · {} mW",
-                            r.mpn,
-                            r.manufacturer,
+                            "{} · {} · ±{}% · {} mW",
                             r.value_label(),
                             r.package,
                             r.tolerance_ppm as f64 / 10000.,
@@ -156,12 +155,7 @@ impl Search {
                     .components
                     .into_iter()
                     .map(|h| {
-                        let label = format!(
-                            "{} · {} · {}",
-                            h.part_number,
-                            h.manufacturer,
-                            h.category.as_deref().unwrap_or("")
-                        );
+                        let label = h.category.clone().unwrap_or_default();
                         (h, label, None)
                     })
                     .collect();
@@ -175,20 +169,19 @@ impl Search {
             }
         });
     }
-    fn select(&mut self, ctx: &egui::Context, hit: Hit, expected: Option<Detail>) {
-        let id = hit.uuid;
-        self.selection = Selection {
-            hit: Some(hit),
-            details: Load::start(ctx, move || Catalog::default().detail(id)),
-            expected,
-            ..Default::default()
-        };
-    }
     pub(super) fn show(&mut self, ui: &mut egui::Ui, text: &mut String, can_place: bool) {
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text("Manufacturer part number, manufacturer or category"),
-        );
+        self.show_with(ui, text, can_place, |ctx, id| {
+            Load::start(ctx, move || Catalog::default().detail(id))
+        })
+    }
+    fn show_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        text: &mut String,
+        can_place: bool,
+        load: impl Fn(&egui::Context, Id) -> Load<Detail>,
+    ) {
+        let field = search_field(ui, text, "Search manufacturer parts…");
         let before = (
             self.keyword,
             self.filter.clone(),
@@ -231,26 +224,53 @@ impl Search {
         let mut selected = None;
         let mut offset = None;
         if let Load::Ready(page) = &self.page {
-            ui.label(&page.message);
             ui.checkbox(&mut self.compact, "Compact results");
+            result_header(ui);
             egui::ScrollArea::vertical()
                 .id_salt("datasheets-results")
-                .max_height(160.)
+                .max_height(
+                    (ui.available_height().min(ui.clip_rect().height()) - 110.)
+                        .clamp(110., if self.expanded { 280. } else { 900. }),
+                )
                 .show(ui, |ui| {
                     for (hit, label, cached) in &page.rows {
-                        let row = ui
-                            .selectable_label(
-                                self.selection
-                                    .hit
-                                    .as_ref()
-                                    .is_some_and(|h| h.uuid == hit.uuid),
-                                if self.compact {
-                                    &hit.part_number
-                                } else {
-                                    label
-                                },
-                            )
-                            .on_hover_text(label);
+                        let active = self
+                            .selection
+                            .hit
+                            .as_ref()
+                            .is_some_and(|h| h.uuid == hit.uuid);
+                        let mut description = label.clone();
+                        if active {
+                            if let Load::Ready(d) = &self.selection.details
+                                && let Some(m) = d.metadata.first()
+                                && let Some(desc) = m.description.as_ref().or(m.package.as_ref())
+                            {
+                                description.clone_from(desc);
+                            }
+                            let status = match (&self.selection.model, &self.selection.cad) {
+                                (Load::Ready(_), _) => Some("CAD preview"),
+                                (_, Load::Ready(c))
+                                    if c.symbol.is_err() || c.footprint.is_err() =>
+                                {
+                                    Some("CAD incomplete")
+                                }
+                                (Load::Error(_), _) | (_, Load::Error(_)) => {
+                                    Some("CAD check failed")
+                                }
+                                _ => None,
+                            };
+                            if let Some(status) = status {
+                                description.push_str(&format!(" · {status}"));
+                            }
+                        }
+                        let row = result_row(
+                            ui,
+                            active,
+                            &hit.part_number,
+                            &hit.manufacturer,
+                            &description,
+                            self.compact,
+                        );
                         let mut inspect = row.clicked();
                         row.context_menu(|ui| {
                             if ui.button("View details").clicked() {
@@ -264,7 +284,8 @@ impl Search {
                         }
                     }
                 });
-            ui.horizontal(|ui| {
+            ui.weak(&page.message);
+            ui.horizontal_wrapped(|ui| {
                 if self.offset > 0 && ui.button("Previous").clicked() {
                     offset = Some(self.offset.saturating_sub(page.limit));
                 }
@@ -278,7 +299,13 @@ impl Search {
             self.search(ui.ctx(), text, offset);
         }
         if let Some((id, cached)) = selected {
-            self.select(ui.ctx(), id, cached);
+            self.expanded = true;
+            self.selection = Selection {
+                details: load(ui.ctx(), id.uuid),
+                hit: Some(id),
+                expected: cached,
+                ..Default::default()
+            };
         }
         self.download.poll(ui, "Saving download…");
         if let Load::Ready(path) = &self.download {
@@ -286,6 +313,9 @@ impl Search {
         }
         let sel = &mut self.selection;
         let Some(hit) = sel.hit.clone() else { return };
+        if !details(ui, &mut self.expanded) {
+            return;
+        }
         let id = hit.uuid;
         ui.strong(format!("{} · {}", hit.manufacturer, hit.part_number));
         ui.separator();
@@ -295,16 +325,18 @@ impl Search {
         );
         sel.details.poll(ui, "Loading part details…");
         if matches!(sel.details, Load::Error(_)) && ui.button("Retry part details").clicked() {
-            sel.details = Load::start(ui.ctx(), move || Catalog::default().detail(id));
+            sel.details = load(ui.ctx(), id);
         }
         if let Load::Ready(d) = &sel.details
-            && (d.metadata.iter().any(|m| {
-                !m.manufacturer.eq_ignore_ascii_case(&hit.manufacturer)
-                    || !m.part_number.eq_ignore_ascii_case(&hit.part_number)
-            }) || sel
-                .expected
-                .as_ref()
-                .is_some_and(|old| d.fixed_resistor() != old.fixed_resistor()))
+            && (d.uuid != id
+                || d.metadata.iter().any(|m| {
+                    !m.manufacturer.eq_ignore_ascii_case(&hit.manufacturer)
+                        || !m.part_number.eq_ignore_ascii_case(&hit.part_number)
+                })
+                || sel
+                    .expected
+                    .as_ref()
+                    .is_some_and(|old| d.fixed_resistor() != old.fixed_resistor()))
         {
             sel.details =
                 Load::Error("Catalog identity or specifications changed. Search again.".into());
@@ -456,7 +488,7 @@ impl Search {
                 return;
             }
             ui.strong(&part.symbol.name);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let acquire = ui.button("Acquire into project").clicked();
                 let place = ui
                     .add_enabled(can_place, egui::Button::new("Place on schematic"))
@@ -483,5 +515,111 @@ impl Search {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton};
+
+    #[test]
+    fn narrow_catalog_switches_identity_and_discards_late_detail() {
+        let ctx = egui::Context::default();
+        let mut search = Search::default();
+        let hits = [1, 2].map(|n| Hit {
+            uuid: Id::from_u128(n),
+            manufacturer: "Acme".into(),
+            part_number: format!("TEST-{n}"),
+            category: Some("Connector".into()),
+        });
+        search.page = Load::Ready(Results {
+            rows: hits
+                .iter()
+                .map(|h| (h.clone(), "Connector".into(), None))
+                .collect(),
+            message: "Catalog matches · 2".into(),
+            total: 2,
+            examined: 2,
+            limit: COUNT,
+        });
+        let frame = |search: &mut Search, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(256., 900.))),
+                events,
+                ..Default::default()
+            };
+            let detail = |_: &egui::Context, id| {
+                let h = hits.iter().find(|h| h.uuid == id).unwrap();
+                let metadata = serde_json::json!({
+                    "manufacturer":h.manufacturer,
+                    "part_number":h.part_number,
+                    "package":"2 pins"
+                });
+                let body = serde_json::json!({"uuid":id,"metadata":[metadata],"documents":[]});
+                Load::Ready(serde_json::from_value(body).unwrap())
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                search.show_with(ui, &mut "TEST".to_owned(), true, detail);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let click = |search: &mut Search, label: &str| {
+            let labels = frame(search, vec![]);
+            let pos = labels[label];
+            assert!(pos.x < 256.);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(search, vec![Event::PointerMoved(pos), button(true)]);
+            frame(search, vec![button(false)]);
+        };
+        click(&mut search, "TEST-1");
+        assert_eq!(search.selection.hit.as_ref().unwrap().uuid, hits[0].uuid);
+        let footprint = catalog::pattern(ResistorMount::Surface);
+        let symbol = catalog::resistor_symbol(footprint.id);
+        let unit = symbol.id;
+        search.selection.model = Load::Ready(LibraryPart {
+            symbol,
+            footprint,
+            other_units: vec![],
+            alternates: vec![],
+            notices: vec![],
+        });
+        click(&mut search, "Place on schematic");
+        let (_, chosen, place, _) = search.acquired.take().unwrap();
+        assert_eq!(chosen, unit);
+        assert!(place);
+        click(&mut search, "- Details");
+        let collapsed = frame(&mut search, vec![]);
+        assert!(
+            collapsed.contains_key("Catalog matches · 2")
+                && !collapsed.contains_key("Place on schematic")
+        );
+        let (tx, rx) = mpsc::channel();
+        search.selection.details = Load::Pending(rx);
+        click(&mut search, "TEST-2");
+        assert!(tx.send(Err(anyhow::anyhow!("late"))).is_err());
+        assert_eq!(search.selection.hit.as_ref().unwrap().uuid, hits[1].uuid);
+        search.selection.cad = Load::Error("Model unavailable".into());
+        let labels = frame(&mut search, vec![]);
+        assert!(labels.contains_key("Model unavailable") && labels.contains_key("Acme · TEST-2"));
+        assert!(!labels.contains_key("Place on schematic") && search.acquired.is_none());
+        search.linking = true;
+        click(&mut search, "Add Part Choice · Acme TEST-2");
+        assert_eq!(search.linked.unwrap().mpn, "TEST-2");
     }
 }

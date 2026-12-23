@@ -25,29 +25,166 @@ fn search_digikey_link(ui: &mut egui::Ui, number: &str) {
     }
 }
 
+pub(super) fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.), Sense::hover());
+        let center = rect.center() - Vec2::splat(2.);
+        let stroke = Stroke::new(1.4, ui.visuals().text_color());
+        ui.painter().circle_stroke(center, 4., stroke);
+        ui.painter()
+            .line_segment([center + Vec2::splat(3.), rect.right_bottom()], stroke);
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(ui.available_width() - 10.)
+                .hint_text(hint),
+        )
+    })
+    .inner
+}
+
+fn result_header(ui: &mut egui::Ui) {
+    if ui.available_width() < 225. {
+        ui.strong("Manufacturer Part");
+        ui.separator();
+        return;
+    }
+    ui.columns(2, |cols| {
+        cols[0].strong("Manufacturer Part");
+        cols[1].strong("Description");
+    });
+    ui.separator();
+}
+
+fn result_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    number: &str,
+    maker: &str,
+    description: &str,
+    compact: bool,
+) -> egui::Response {
+    let tooltip = format!("{number}\n{maker}\n{description}");
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let narrow = ui.available_width() < 225.;
+    let row = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.;
+        if narrow {
+            ui.strong(number);
+            if !compact {
+                ui.label(maker);
+            }
+            if !description.is_empty() {
+                ui.label(description);
+            }
+            return;
+        }
+        ui.columns(2, |cols| {
+            cols[0].add(
+                egui::Label::new(egui::RichText::new(number).strong())
+                    .truncate()
+                    .sense(Sense::hover()),
+            );
+            if !compact {
+                cols[0].add(egui::Label::new(maker).truncate().sense(Sense::hover()));
+            }
+            cols[1].add(egui::Label::new(description).wrap().sense(Sense::hover()));
+        });
+    });
+    let rect = row.response.rect;
+    let response = ui.interact(rect, row.response.id.with("part"), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), selected, &tooltip)
+    });
+    if selected || response.hovered() || response.has_focus() {
+        let color = if selected {
+            ui.visuals().selection.bg_fill
+        } else {
+            ui.visuals().widgets.hovered.bg_fill
+        };
+        ui.painter()
+            .set(bg, egui::Shape::rect_filled(rect, 0., color));
+    }
+    if !narrow {
+        ui.painter().vline(
+            rect.center().x,
+            rect.y_range(),
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+    }
+    response.on_hover_text(tooltip)
+}
+
+fn details(ui: &mut egui::Ui, expanded: &mut bool) -> bool {
+    ui.separator();
+    if ui
+        .selectable_label(false, if *expanded { "- Details" } else { "+ Details" })
+        .clicked()
+    {
+        *expanded = !*expanded;
+    }
+    *expanded
+}
+
 fn filters(ui: &mut egui::Ui, query: &mut Query, tolerance: &mut String, power: &mut String) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Mount");
-        ui.selectable_value(&mut query.mount, None, "Any");
-        ui.selectable_value(
-            &mut query.mount,
-            Some(ResistorMount::Surface),
-            "Surface mount",
-        );
-        ui.selectable_value(
-            &mut query.mount,
-            Some(ResistorMount::Axial),
-            "Axial through-hole",
-        );
+    ui.collapsing("Filters", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Mount");
+            ui.selectable_value(&mut query.mount, None, "Any");
+            ui.selectable_value(
+                &mut query.mount,
+                Some(ResistorMount::Surface),
+                "Surface mount",
+            );
+            ui.selectable_value(
+                &mut query.mount,
+                Some(ResistorMount::Axial),
+                "Axial through-hole",
+            );
+        });
+        let fields = [
+            ("Package", &mut query.package, 95.),
+            ("Tolerance (%)", &mut *tolerance, 45.),
+            ("Power (mW)", &mut *power, 55.),
+        ];
+        if ui.available_width() < 205. {
+            for (label, value, _) in fields {
+                ui.label(label);
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .desired_width((ui.available_width() - 12.).max(36.)),
+                );
+            }
+        } else {
+            egui::Grid::new("resistor filters")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (label, value, width) in fields {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(value).desired_width(width));
+                        ui.end_row();
+                    }
+                });
+        }
     });
     ui.horizontal_wrapped(|ui| {
-        for (label, value, width) in [
-            ("Package", &mut query.package, 95.),
-            ("Tolerance (%)", tolerance, 45.),
-            ("Power (mW)", power, 55.),
+        if let Some(m) = query.mount
+            && ui
+                .button(match m {
+                    ResistorMount::Surface => "Surface ×",
+                    ResistorMount::Axial => "Axial ×",
+                })
+                .clicked()
+        {
+            query.mount = None;
+        }
+        for (label, value) in [
+            ("Package", &mut query.package),
+            ("Tolerance %", tolerance),
+            ("Power mW", power),
         ] {
-            ui.label(label);
-            ui.add(egui::TextEdit::singleline(value).desired_width(width));
+            if !value.is_empty() && ui.button(format!("{label} {value} ×")).clicked() {
+                value.clear();
+            }
         }
     });
 }
@@ -62,7 +199,8 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Browser {
-    owner: Option<(Option<ProjectRevision>, Tab)>,
+    owner: Option<offline::Owner>,
+    placing: Option<Id>,
     pub(super) candidate: Option<eda_model::sourcing::ManufacturerPart>,
     pub(super) linking: bool,
     pub(super) linked: Option<Product>,
@@ -79,6 +217,8 @@ pub(super) struct Browser {
     tolerance: String,
     power: String,
     page: Page,
+    offsets: Vec<usize>,
+    expanded: bool,
     selected: Option<usize>,
     offer: usize,
     symbol: Option<Id>,
@@ -122,13 +262,20 @@ impl Browser {
         self.mouser = Default::default();
     }
     fn reset_results(&mut self) {
+        self.offsets.clear();
         self.page = Page::default();
         self.selected = None;
         self.pending = None;
         self.message.clear();
     }
     fn search(&mut self, state: &ProjectState, offset: usize) {
+        let mut offsets = std::mem::take(&mut self.offsets);
         self.reset_results();
+        if offset > 0 {
+            offsets.retain(|v| *v < offset);
+            self.offsets = offsets;
+        }
+        self.offsets.push(offset);
         self.query.tolerance_ppm = if self.tolerance.trim().is_empty() {
             None
         } else {
@@ -179,7 +326,7 @@ impl Browser {
     }
     fn finish(&mut self, p: Page) {
         self.message = if p.products.is_empty() {
-            "No matching fixed resistors".into()
+            "No matching fixed resistors. Clear filters or try 20k.".into()
         } else {
             format!("{} manufacturer part(s) on this page", p.products.len())
         };
@@ -192,6 +339,7 @@ impl Browser {
         self.page = p;
     }
     fn choose(&mut self, index: usize, state: &ProjectState) {
+        self.expanded = true;
         self.selected = Some(index);
         let product = &self.page.products[index];
         self.offer = product
@@ -232,6 +380,7 @@ impl Browser {
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} order code", p.supplier));
             egui::ComboBox::from_id_salt("order-code")
+                .wrap()
                 .selected_text(&p.offers[self.offer].sku)
                 .show_ui(ui, |ui| {
                     for (i, o) in p.offers.iter().enumerate() {
@@ -276,7 +425,8 @@ impl Browser {
         if !symbols.iter().any(|s| s.id == reference_symbol.id) {
             symbols.push(&reference_symbol);
         }
-        egui::ComboBox::from_label("Resistor symbol")
+        ui.label("Resistor symbol");
+        egui::ComboBox::from_id_salt("Resistor symbol")
             .selected_text(
                 symbols
                     .iter()
@@ -298,7 +448,8 @@ impl Browser {
             .into_iter()
             .filter(|f| catalog::compatible(symbol, f, r.mount))
             .collect();
-        egui::ComboBox::from_label("PCB footprint")
+        ui.label("PCB footprint");
+        egui::ComboBox::from_id_salt("PCB footprint")
             .selected_text(
                 options
                     .iter()
@@ -329,14 +480,19 @@ impl Browser {
                 format!("Ø{:.2} mm drill", mm(pad.drill))
             };
             ui.label(format!(
-                "Pin {} → pad {}    {:.2} × {:.2} mm · {hole}",
+                "Pin {} to pad {}    {:.2} × {:.2} mm · {hole}",
                 pad.number,
                 pad.number,
                 mm(pad.width),
                 mm(pad.height)
             ));
         }
-        ui.collapsing("Preview symbol and footprint", |ui| {
+        let preview = if ui.available_width() < 225. {
+            "Preview models"
+        } else {
+            "Preview symbol and footprint"
+        };
+        ui.collapsing(preview, |ui| {
             super::super::library::preview_models(ui, symbol, fp, &mut self.preview)
         });
         ui.checkbox(
@@ -371,204 +527,15 @@ impl Browser {
         }
         None
     }
-    fn show(
-        &mut self,
-        ctx: &egui::Context,
-        state: &ProjectState,
-        can_place: bool,
-    ) -> Option<CatalogPart> {
-        if !self.open {
-            return None;
-        }
+    fn show(&mut self, ctx: &egui::Context, state: &ProjectState) {
         let mut open = true;
-        let mut placement = None;
         surface::tool("Manufacturer Part Search")
             .open(&mut open)
             .default_width(590.)
             .default_height(635.)
             .vscroll(true)
             .show(ctx, |ui| {
-                let old = (
-                    self.query.clone(),
-                    self.distributor,
-                    self.exact,
-                    self.tolerance.clone(),
-                    self.power.clone(),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Source");
-                    if self.resolving.is_none() {
-                        ui.selectable_value(
-                            &mut self.distributor,
-                            Source::Datasheets,
-                            "Datasheets.md",
-                        );
-                    }
-                    ui.selectable_value(
-                        &mut self.distributor,
-                        Source::Local,
-                        "Project + examples (offline)",
-                    );
-                    ui.selectable_value(&mut self.distributor, Source::Mouser, "Mouser");
-                    #[cfg(feature = "digikey-production")]
-                    ui.selectable_value(
-                        &mut self.distributor,
-                        Source::DigiKey(Environment::Production),
-                        "DigiKey production",
-                    );
-                    ui.selectable_value(
-                        &mut self.distributor,
-                        Source::DigiKey(Environment::Sandbox),
-                        "DigiKey sandbox",
-                    );
-                });
-                if old.1 != self.distributor {
-                    self.mouser = Default::default();
-                    self.public = Default::default();
-                    self.reset_results();
-                }
-                if ui.button("Clear search").clicked() {
-                    self.query = Default::default();
-                    self.exact = false;
-                    self.tolerance.clear();
-                    self.power.clear();
-                    self.mouser = Default::default();
-                    self.public = Default::default();
-                    self.reset_results();
-                }
-                if self.distributor == Source::Datasheets {
-                    self.public.linking = self.linking;
-                    self.public.show(ui, &mut self.query.text, can_place);
-                    if let Some(p) = self.public.linked.take() {
-                        self.candidate = Some(p);
-                    }
-
-                    return;
-                }
-                if self.distributor == Source::Mouser {
-                    if let Some(product) =
-                        self.mouser
-                            .show(ui, &mut self.query.text, state, &mut self.configure_key)
-                    {
-                        self.distributor = Source::Local;
-                        self.query = Query {
-                            text: product.resistor.mpn.clone(),
-                            ..Default::default()
-                        };
-                        self.exact = true;
-                        self.finish(Page {
-                            products: vec![product],
-                            ..Default::default()
-                        });
-                        self.choose(0, state);
-                        self.mouser = Default::default();
-                    }
-                    return;
-                }
-                if self.distributor == Source::DigiKey(Environment::Sandbox) {
-                    ui.weak(
-                        "Sandbox uses example data and requires your DigiKey sandbox credentials.",
-                    );
-                }
-                ui.horizontal(|ui| {
-                    ui.strong("Fixed resistors");
-                    ui.checkbox(&mut self.exact, "Exact part number");
-                });
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.query.text)
-                        .hint_text("20k, manufacturer part number or DigiKey order code"),
-                );
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if !self.exact {
-                    filters(ui, &mut self.query, &mut self.tolerance, &mut self.power);
-                }
-                if old
-                    != (
-                        self.query.clone(),
-                        self.distributor,
-                        self.exact,
-                        self.tolerance.clone(),
-                        self.power.clone(),
-                    )
-                {
-                    self.reset_results();
-                }
-                if ui.button("Search").clicked() || enter {
-                    if catalog::resistance(&self.query.text).is_none()
-                        && self.query.mount.is_none()
-                        && self.query.package.is_empty()
-                        && self.tolerance.is_empty()
-                        && self.power.is_empty()
-                        && !self.query.text.trim().is_empty()
-                    {
-                        self.exact = true;
-                    }
-                    self.search(state, 0);
-                }
-                if let Some(rx) = &self.pending {
-                    match rx.try_recv() {
-                        Ok(Ok(p)) => {
-                            self.pending = None;
-                            self.finish(p);
-                        }
-                        Ok(Err(e)) => {
-                            self.pending = None;
-                            self.message = e;
-                        }
-                        Err(TryRecvError::Disconnected) => {
-                            self.pending = None;
-                            self.message = "Search interrupted".into();
-                        }
-                        Err(TryRecvError::Empty) => {
-                            ui.spinner();
-                            ctx.request_repaint_after(Duration::from_millis(100));
-                        }
-                    }
-                }
-                ui.label(&self.message);
-                let mut selected = None;
-                egui::ScrollArea::vertical()
-                    .max_height(140.)
-                    .show(ui, |ui| {
-                        for (i, p) in self.page.products.iter().enumerate() {
-                            let r = &p.resistor;
-                            if ui
-                                .selectable_label(
-                                    self.selected == Some(i),
-                                    format!(
-                                        "{} {}   ·   {}   ·   ±{}%   ·   {} mW   ·   {}",
-                                        r.manufacturer,
-                                        r.mpn,
-                                        r.value_label(),
-                                        r.tolerance_ppm as f64 / 1e4,
-                                        r.power_milliwatts,
-                                        r.package
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                selected = Some(i);
-                            }
-                        }
-                    });
-                if let Some(index) = selected {
-                    self.choose(index, state);
-                }
-                if let Some(next) = self.page.next
-                    && ui.button("Next page").clicked()
-                {
-                    self.search(state, next);
-                }
-                if let Some(p) = self.selected.map(|i| self.page.products[i].clone()) {
-                    ui.separator();
-                    if self.linking {
-                        if ui.button("Add Part Choice…").clicked() {
-                            self.linked = Some(p);
-                        }
-                    } else {
-                        placement = self.models(ui, state, &p);
-                    }
-                }
+                self.contents(ui, state, false);
             });
         if self.resolving.is_some()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -582,6 +549,232 @@ impl Browser {
             self.public = Default::default();
             self.mouser = Default::default();
         }
+    }
+    fn contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &ProjectState,
+        can_place: bool,
+    ) -> Option<CatalogPart> {
+        // Both hosts scroll vertically. Let wrapped text below the viewport
+        // reserve its full height before laying out the next control.
+        ui.set_max_height(f32::INFINITY);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let mut placement = None;
+        let old = (
+            self.query.clone(),
+            self.distributor,
+            self.exact,
+            self.tolerance.clone(),
+            self.power.clone(),
+        );
+        let clear = ui
+            .horizontal_wrapped(|ui| {
+                let sources = [
+                    (Source::Datasheets, "Datasheets.md"),
+                    (Source::Local, "Project + examples (offline)"),
+                    (Source::Mouser, "Mouser"),
+                    #[cfg(feature = "digikey-production")]
+                    (
+                        Source::DigiKey(Environment::Production),
+                        "DigiKey production",
+                    ),
+                    (Source::DigiKey(Environment::Sandbox), "DigiKey sandbox"),
+                ];
+                egui::ComboBox::from_id_salt("Source")
+                    .width((ui.available_width() - 65.).max(100.))
+                    .selected_text(
+                        sources
+                            .iter()
+                            .find(|(s, _)| *s == self.distributor)
+                            .map_or("Source", |(_, name)| *name),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (source, name) in sources {
+                            if source != Source::Datasheets || self.resolving.is_none() {
+                                ui.selectable_value(&mut self.distributor, source, name);
+                            }
+                        }
+                    });
+                ui.button("Clear").clicked()
+            })
+            .inner;
+        if old.1 != self.distributor || clear {
+            let text = if clear {
+                String::new()
+            } else {
+                std::mem::take(&mut self.query.text)
+            };
+            self.query = Query {
+                text,
+                ..Default::default()
+            };
+            self.exact = false;
+            self.tolerance.clear();
+            self.power.clear();
+            self.mouser = Default::default();
+            self.public = Default::default();
+            self.reset_results();
+        }
+        if self.distributor == Source::Datasheets {
+            self.public.linking = self.linking;
+            self.public.show(ui, &mut self.query.text, can_place);
+            if let Some(p) = self.public.linked.take() {
+                self.candidate = Some(p);
+            }
+
+            return None;
+        }
+        if self.distributor == Source::Mouser {
+            if let Some(product) =
+                self.mouser
+                    .show(ui, &mut self.query.text, state, &mut self.configure_key)
+            {
+                self.distributor = Source::Local;
+                self.query = Query {
+                    text: product.resistor.mpn.clone(),
+                    ..Default::default()
+                };
+                self.exact = true;
+                self.finish(Page {
+                    products: vec![product],
+                    ..Default::default()
+                });
+                self.choose(0, state);
+                self.mouser = Default::default();
+            }
+            return None;
+        }
+        if self.distributor == Source::DigiKey(Environment::Sandbox) {
+            ui.weak("Sandbox uses example data and requires your DigiKey sandbox credentials.");
+        }
+        let field = search_field(ui, &mut self.query.text, "20k, part number or order code");
+        let submit = ui
+            .horizontal_wrapped(|ui| {
+                let submit = ui.button("Search").clicked();
+                ui.checkbox(&mut self.exact, "Exact part number");
+                submit
+            })
+            .inner;
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if !self.exact {
+            filters(ui, &mut self.query, &mut self.tolerance, &mut self.power);
+        }
+        if old
+            != (
+                self.query.clone(),
+                self.distributor,
+                self.exact,
+                self.tolerance.clone(),
+                self.power.clone(),
+            )
+        {
+            self.reset_results();
+        }
+        if submit || enter {
+            if catalog::resistance(&self.query.text).is_none()
+                && self.query.mount.is_none()
+                && self.query.package.is_empty()
+                && self.tolerance.is_empty()
+                && self.power.is_empty()
+                && !self.query.text.trim().is_empty()
+            {
+                self.exact = true;
+            }
+            self.search(state, 0);
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(Ok(p)) => {
+                    self.pending = None;
+                    self.finish(p);
+                }
+                Ok(Err(e)) => {
+                    self.pending = None;
+                    self.message = e;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.message = "Search interrupted".into();
+                }
+                Err(TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
+        }
+        let mut selected = None;
+        if !self.page.products.is_empty() {
+            result_header(ui);
+            let examples = catalog::examples();
+            egui::ScrollArea::vertical()
+                .id_salt("offline-results")
+                .max_height(
+                    (ui.available_height().min(ui.clip_rect().height()) - 100.).clamp(120., 370.),
+                )
+                .show(ui, |ui| {
+                    for (i, p) in self.page.products.iter().enumerate() {
+                        let r = &p.resistor;
+                        let mut description = format!(
+                            "{} · ±{}% · {} mW · {}",
+                            r.value_label(),
+                            r.tolerance_ppm as f64 / 1e4,
+                            r.power_milliwatts,
+                            r.package
+                        );
+                        if state
+                            .symbols
+                            .catalog_parts
+                            .iter()
+                            .any(|part| part.resistor == *r)
+                        {
+                            description.push_str(" · Project models");
+                        } else if self.distributor == Source::Local
+                            && examples.0.iter().any(|example| example.resistor == *r)
+                        {
+                            description.push_str(" · Example models");
+                        }
+                        if result_row(
+                            ui,
+                            self.selected == Some(i),
+                            &r.mpn,
+                            &r.manufacturer,
+                            &description,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            selected = Some(i);
+                        }
+                    }
+                });
+        }
+        ui.weak(&self.message);
+        if self.offsets.len() > 1 && ui.button("Previous page").clicked() {
+            self.search(state, self.offsets[self.offsets.len() - 2]);
+            return None;
+        }
+        if let Some(index) = selected {
+            self.choose(index, state);
+        }
+        if let Some(next) = self.page.next
+            && ui.button("Next page").clicked()
+        {
+            self.search(state, next);
+        }
+        if let Some(p) = self.selected.map(|i| self.page.products[i].clone())
+            && details(ui, &mut self.expanded)
+        {
+            ui.separator();
+            if self.linking {
+                if ui.button("Add Part Choice…").clicked() {
+                    self.linked = Some(p);
+                }
+            } else {
+                placement = self.models(ui, state, &p);
+            }
+        }
+
         placement
     }
 }
@@ -609,11 +802,7 @@ impl DesktopApp {
             return;
         }
         self.sourcing.owner = Some(owner);
-        let placement = self.sourcing.show(
-            ctx,
-            state,
-            self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
-        );
+        self.sourcing.show(ctx, state);
         if (!self.sourcing.open || self.sourcing.matched)
             && let Some((spec, id)) = self.sourcing.resolving.take()
         {
@@ -623,14 +812,67 @@ impl DesktopApp {
                 self.sourcing.matched || self.sourcing.prior_reselection;
             return;
         }
-        if let Some((part, unit, place, value)) = self.sourcing.public.acquired.take() {
+        if std::mem::take(&mut self.sourcing.configure_key) {
+            self.open_supplier_preferences();
+        }
+    }
+    pub(super) fn search_manufacturer(&mut self) {
+        self.manufacturer.start(&self.component_search);
+        self.manufacturer.owner = Some((self.revision, self.tab));
+        self.reveal(PanelTab::Manufacturer);
+    }
+    pub(super) fn sync_manufacturer(&mut self, open: bool) {
+        if self.tool != Tool::Component || self.symbol != self.manufacturer.placing {
+            self.manufacturer.placing = None;
+        }
+        if !open
+            || self
+                .manufacturer
+                .owner
+                .is_some_and(|previous| previous != (self.revision, self.tab))
+        {
+            if self.manufacturer.placing.is_some() {
+                self.placement_paused = false;
+                self.tool = Tool::Select;
+                self.status = "Placement canceled".into();
+            }
+            let source = self.manufacturer.distributor;
+            self.manufacturer = Browser {
+                distributor: source,
+                ..Default::default()
+            };
+        }
+    }
+    pub(super) fn advance_manufacturer(&mut self, previous: offline::Owner) {
+        if self.manufacturer.placing.is_some()
+            && self.manufacturer.owner == Some(previous)
+            && self.revision == previous.0.map(ProjectRevision::next)
+        {
+            self.manufacturer.owner = Some((self.revision, self.tab));
+            self.manufacturer.placing = self.symbol;
+        }
+    }
+    pub(super) fn manufacturer_panel(&mut self, ui: &mut egui::Ui) {
+        self.sync_manufacturer(true);
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        self.manufacturer.owner = Some((self.revision, self.tab));
+        ui.set_max_width((ui.available_width() - 8.).max(90.));
+        let placement = self.manufacturer.contents(
+            ui,
+            state,
+            self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
+        );
+        if let Some((part, unit, place, value)) = self.manufacturer.public.acquired.take() {
             let fp = part.footprint.id;
             if self.acquire_model(part, fp, unit) {
                 if let Some(value) = value {
                     self.value = value;
                 }
-                self.sourcing.open = false;
+                self.manufacturer.owner = Some((self.revision, self.tab));
                 if place {
+                    self.manufacturer.placing = self.symbol;
                     self.placement_paused = false;
                     self.tool = Tool::Component;
                     self.status = format!("Click the schematic to place {}", self.value);
@@ -638,7 +880,7 @@ impl DesktopApp {
             }
             return;
         }
-        if std::mem::take(&mut self.sourcing.configure_key) {
+        if std::mem::take(&mut self.manufacturer.configure_key) {
             self.open_supplier_preferences();
             return;
         }
@@ -654,8 +896,9 @@ impl DesktopApp {
             {
                 return;
             }
-            self.sourcing.open = false;
             self.select_catalog_part(&p, true);
+            self.manufacturer.owner = Some((self.revision, self.tab));
+            self.manufacturer.placing = self.symbol;
         }
     }
     pub(super) fn select_catalog_part(&mut self, p: &CatalogPart, place: bool) {
@@ -708,5 +951,209 @@ mod browser_links {
             "https://www.digikey.com/en/products?keywords=MCP6H01T-E%2FLT%2BA%26B%231"
         );
         assert!(digikey_search_url("  ").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resistor_resolution_preserves_draft_and_drops_changed_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("choice.edaproj");
+        let state = eda_engine::fixture::power_io();
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.select_tab(Tab::Schematic);
+        let id = Some(state.schematic.components[0].id);
+        app.selection.replace(id);
+        let owner = (app.revision, app.tab);
+        let mut spec = eda_engine::generic::search("20k 0603").remove(0);
+        spec.ratings.order_code = "old".into();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024., 850.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.supplier_dialog(ui.ctx()),
+            );
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Use this order") => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        app.sourcing.resolve(spec.clone(), id, owner, true);
+        app.search_manufacturer();
+        app.sync_manufacturer(false);
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(app.offline.reselected_order);
+        app.offline.assert_resolution(id, "old");
+        app.offline.clear_draft();
+        app.sourcing.resolve(spec.clone(), id, owner, false);
+        app.sourcing.search(&state, 0);
+        app.sourcing.choose(0, &state);
+        let sku = app.sourcing.page.products[0].offers[0].sku.clone();
+        frame(&mut app, vec![]);
+        let pos = frame(&mut app, vec![]).expect("matching offer");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&mut app, vec![click(false)]);
+        assert!(app.offline.reselected_order);
+        app.offline.assert_resolution(id, &sku);
+        app.offline.clear_draft();
+        app.sourcing.resolve(spec, id, owner, true);
+        app.search_manufacturer();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.manufacturer.pending = Some(rx);
+        app.tab = Tab::Pcb;
+        app.sync_manufacturer(true);
+        frame(&mut app, vec![]);
+        assert!(tx.send(Ok(Page::default())).is_err());
+        assert!(app.sourcing.resolving.is_none() && !app.sourcing.open);
+        assert!(app.manufacturer.owner.is_none());
+    }
+
+    #[test]
+    fn minimum_width_offline_inspection() {
+        let state = eda_engine::fixture::power_io();
+        let mut browser = Browser {
+            distributor: Source::Local,
+            ..Default::default()
+        };
+        browser.set_query("20k");
+        browser.search(&state, 0);
+        browser.choose(1, &state);
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let mut labels = std::collections::HashMap::new();
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(152., 810.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::ScrollArea::both()
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            ui.set_max_width(144.);
+                            ui.style_mut().animation_time = 0.;
+                            ui.set_max_height(810.);
+                            browser.contents(ui, &state, true);
+                            assert!(ui.min_rect().width() <= 145., "{:?}", ui.min_rect());
+                        });
+                },
+            );
+            out.textures_delta.clear();
+            labels.clear();
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    labels.insert(
+                        t.galley.text().to_owned(),
+                        Rect::from_min_size(t.pos, t.galley.size()),
+                    );
+                }
+            }
+        }
+        let mut previous = f32::NEG_INFINITY;
+        for prefix in [
+            "Pin 1 to pad",
+            "Pin 2 to pad",
+            "Preview models",
+            "Schematic symbol",
+            "Footprint · top",
+            "Land pattern",
+            "Place on schematic",
+        ] {
+            let rect = labels
+                .iter()
+                .find(|(s, _)| s.starts_with(prefix))
+                .unwrap_or_else(|| panic!("Missing {prefix}: {labels:?}"))
+                .1;
+            assert!(rect.top() >= previous, "{prefix} overlaps: {labels:?}");
+            previous = rect.bottom();
+        }
+        assert!(previous <= 810.);
+    }
+
+    #[test]
+    fn component_enter_follows_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("enter.edaproj");
+        let state = eda_engine::fixture::power_io();
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.select_tab(Tab::Schematic);
+        let symbol = &state.symbols.symbols[0];
+        app.component_source = 1;
+        app.component_search = symbol.name.clone();
+        app.open_parts();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.component_browser(ui),
+            );
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == symbol.name && t.pos.y > 72. => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![enter(true)]);
+        assert_eq!(app.manufacturer.query.text, symbol.name);
+        assert!(app.manufacturer.public.submit_on_open);
+        assert!(app.tool == Tool::Select);
+        app.sync_manufacturer(false);
+        let pos = frame(&mut app, vec![enter(false)]).unwrap();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&mut app, vec![click(false)]);
+        frame(&mut app, vec![enter(true)]);
+        assert_eq!(app.symbol, Some(symbol.id));
+        assert!(app.tool == Tool::Component);
+        assert!(!app.manufacturer.public.submit_on_open);
     }
 }
