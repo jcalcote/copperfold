@@ -151,3 +151,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0146](0146-stock-terminals.md) | Separate new generic placements from saved earlier terminal artwork. |
 | [0147](0147-document-drop.md) | Resolve document drops using receiving-window input and local targets. |
 | [0148](0148-document-guides.md) | Preview pane collapse and insertion before committing a document drop. |
+| [0149](0149-layer-width-inheritance.md) | Keep shared preferred widths intact under a stronger local minimum. |

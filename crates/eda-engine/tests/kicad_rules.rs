@@ -293,6 +293,23 @@ fn guided_bridge_preserves_imported_fanout_and_locked_arc() {
 fn excluded_net_scope_never_becomes_a_global_override() {
     let dir = tempfile::tempdir().unwrap();
     let file = copy(dir.path());
+    let channel = dir.path().join("Channel.kicad_sch");
+    let pcb = file.with_extension("kicad_pcb");
+    fs::write(
+        &channel,
+        fs::read_to_string(&channel)
+            .unwrap()
+            .replace("(no_connect (at 47 50))", "(global_label RET (at 47 50 0))"),
+    )
+    .unwrap();
+    fs::write(
+        &pcb,
+        fs::read_to_string(&pcb)
+            .unwrap()
+            .replacen("(net 1 VCC)", "(net 1 VCC)(net 2 RET)", 1)
+            .replace("(size 2 1)", "(size 2 1)(net 2 RET)"),
+    )
+    .unwrap();
     fs::write(
         file.with_extension("kicad_dru"),
         r#"(version 1)
@@ -310,7 +327,22 @@ fn excluded_net_scope_never_becomes_a_global_override() {
     let path = dir.path().join("reopen.edaproj");
     save_all(&path, &s).unwrap();
     let s = load_project(&path).unwrap();
-    let id = s.pcb.nets[0].id;
+    assert_eq!(s.pcb.board.layers().len(), 4);
+    let net = |name: &str| s.pcb.nets.iter().find(|n| n.name == name).unwrap().id;
+    let id = net("VCC");
+    assert!(
+        !s.pcb
+            .board
+            .routing
+            .rules
+            .iter()
+            .any(|r| r.name == "Unknown exclusion")
+    );
+    assert_eq!(
+        checks::physical::settings(&s, net("RET"), 1).default_track_width,
+        native_um(2000)
+    );
+
     assert_eq!(
         s.pcb
             .board

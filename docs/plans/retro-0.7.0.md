@@ -1,0 +1,17 @@
+# Requalifying 0.7.0
+
+[Policy](retrospective.md) · [prior exit](../verification/retro-w09-exit.md) · [release](../releases/0.7.0.md) · [delivery scope](0.7.0.md) · [register](deferred-capabilities.md).
+
+2026-12-22. Starting at 2aa94baf. 13 commits and 77 changed paths from 08f9b40 to 324f9df. Qualify current main locally. A commit may contribute independent user tasks to several rows. Recheck the original boundaries of each earlier deferral at its row.
+
+| ID | Tagged start, task, result and follow-on | Stage |
+| --- | --- | --- |
+| X01 | 9748b13b. On routed Power IO inspect a physical value by layer, override it, verify with DRC and restore inheritance. Class exclusions, DC-068 and DC-222. | 2aa94baf · reviewed db152e49 · edc2143f · I1–3 fixed · next X02 · [contract](../specs/retro-x01-width.md) · [review](../verification/retro-x01-width.md) |
+| X02 | 6ee63ecb, 946b00d0. Validate schematic sources and reporting, configure pin severity, locate and repair sheet, multipart and bus errors. DC-067. | Queued |
+| X03 | ca9d92c3, 946b00d0. Check board sides, physical limits, missing connections, extended pad and plane contacts and routing angles. Repair and rerun. DC-139 and DC-209. | Queued |
+| X04 | 144477c4. Review omissions, locate and correct a violation, waive with reason, save, revise and revoke. DC-098, DC-100 and DC-207. | Queued |
+| X05 | bbf21efc. Set source widths, review and transfer through ECO, check route and restore. KiCad and agent paths. DC-054. | Queued |
+| X06 | 99e32e6b, 946b00d0. Set object-pair spacing, verify scopes, regions and opposing nets through interactive preview and batch repair. DC-221. | Queued |
+| X07 | ca9d92c3, 946b00d0. Set fabrication checks for openings, thermal relief and escape, verify saved output after repair. DC-099 and DC-239. | Queued |
+| X08 | ca9d92c3, 946b00d0. Set branch, paired transitions and parallel exposure limits, inspect route measurements and correct topology. DC-240. | Queued |
+| X09 | 64934ccd, 2cbb928f, fa6532dc, 946b00d0, d18544a4, 106e2348, 324f9dfb. Reconcile coverage controls, searchable dashboards, archive images, tutorial repair, packaging and release evidence. | Queued |

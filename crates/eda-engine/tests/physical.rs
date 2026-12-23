@@ -861,3 +861,53 @@ fn drc_checks_inner_via_lands_and_identifies_a_via_only_policy_conflict() {
                 && f.explanation.contains("0.45 mm"))
     );
 }
+
+#[test]
+fn local_layer_minimum_raises_only_an_inherited_target() {
+    let mut e = board();
+    let s = e.snapshot();
+    let [net, other] = [0, 1].map(|i| s.pcb.nets[i].id);
+    let mut p = scoped_power();
+    p.classes.push(NetClass {
+        name: "Power".into(),
+        nets: vec![net, other],
+    });
+    p.rules[1].class = Some("Power".into());
+    p.rules[0].net = Some(net);
+    p.rules[0].width = Some([Some(360), None, None]);
+    let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
+    e.execute(e.revision(), set(&p)).unwrap();
+    let s = e.snapshot();
+    let r = resolve(s, net, 1, &checks::constraints(s));
+    assert_eq!(r.sources[0], [Some(0), Some(1), Some(1)]);
+    assert_eq!(
+        eda_engine::planning::route_width(&r.settings),
+        native_um(360)
+    );
+    assert_eq!(s.pcb.board.routing, p);
+    for (n, l) in [(other, 1), (net, 2)] {
+        assert_eq!(
+            settings(s, n, l).preferred_track_width,
+            Some(native_um(292))
+        );
+    }
+    let rev = e.revision();
+    for cells in [[Some(550), None, None], [Some(360), Some(292), None]] {
+        let mut bad = p.clone();
+        bad.rules[0].width = Some(cells);
+        assert!(e.execute(rev, set(&bad)).is_err());
+        assert_eq!(e.revision(), rev);
+    }
+    p.rules[1].width = Some([150, 380, 500].map(Some));
+    e.execute(rev, set(&p)).unwrap();
+    assert_eq!(
+        settings(e.snapshot(), net, 1).preferred_track_width,
+        Some(native_um(380))
+    );
+    p.rules[0].disabled = true;
+    e.execute(e.revision(), set(&p)).unwrap();
+    assert_eq!(
+        settings(e.snapshot(), net, 1).default_track_width,
+        native_um(150)
+    );
+}

@@ -35,3 +35,5 @@ REF-13 · 2026-12-22 · [W06 inventory](retro-w06-drawings.md#independent-discov
 REF-14 · 2026-12-22 · [W07 inventory](retro-w07-updates.md#independent-discovery). Library updates and parameter differences.
 
 REF-15 · 2026-12-22 · [W08 inventory](retro-w08-replace.md#independent-discovery). Regular and generic component replacement.
+
+REF-16 · 2026-12-22 · [X01 inventory](retro-x01-width.md#independent-discovery). Physical width selection, layer table, verification and recovery.

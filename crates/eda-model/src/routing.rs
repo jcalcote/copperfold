@@ -55,6 +55,18 @@ pub struct Rule {
     pub diameter: Option<[Option<u32>; 3]>,
     pub drill: Option<[Option<u32>; 3]>,
 }
+impl Rule {
+    /// Only this scope can be reset directly from the per-layer net sheet.
+    pub fn local_cell(&self, net: Id, layer: Layer) -> bool {
+        !self.disabled
+            && self.net == Some(net)
+            && self.layer == Some(layer)
+            && self.exclude_nets.is_empty()
+            && self.class.is_none()
+            && self.component.is_none()
+            && self.laser.is_none()
+    }
+}
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Build {

@@ -1,4 +1,5 @@
 use super::*;
+mod sheet;
 use crate::desktop::surface;
 use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
 #[derive(Default)]
@@ -12,7 +13,7 @@ pub(super) struct Editor {
     pub(super) row: usize,
     class: usize,
     filter: String,
-    copied: Option<u32>,
+    cells: sheet::Cells,
     net: Option<Id>,
     layer: Option<Layer>,
     selected_nets: Vec<Id>,
@@ -68,7 +69,7 @@ impl DesktopApp {
                 .into_iter()
                 .enumerate()
                 {
-                    ui.selectable_value(&mut ed.tab, i, title);
+                    ed.tab_button(ui, i, title);
                 }
             });
             ui.separator();
@@ -76,7 +77,9 @@ impl DesktopApp {
                 .id_salt(ed.tab)
                 .max_height((ctx.content_rect().height() - 225.).max(190.))
                 .show(ui, |ui| {
-                    ui.set_min_width(815.);
+                    if ed.tab != 8 {
+                        ui.set_min_width(815.);
+                    }
                     match ed.tab {
                         0 => ed.rules(ui, &mut p, &state),
                         1 => ed.classes(ui, &mut p, &state),
@@ -121,6 +124,7 @@ impl DesktopApp {
                 apply = ui
                     .add_enabled(
                         !stale
+                            && !ed.pending_cell()
                             && valid.is_ok()
                             && self
                                 .state
@@ -143,6 +147,8 @@ impl DesktopApp {
         }
         if !reload && open {
             ed.draft = Some(p)
+        } else {
+            ed.cancel_cell();
         }
         self.physical_ui = ed;
         self.show_constraints = open;
@@ -215,6 +221,15 @@ fn unique(prefix: &str, names: impl Iterator<Item = String>) -> String {
         .unwrap()
 }
 impl Editor {
+    fn tab_button(&mut self, ui: &mut egui::Ui, tab: usize, title: &str) {
+        let button =
+            egui::Button::selectable(self.tab == tab, title).wrap_mode(egui::TextWrapMode::Extend);
+        if ui.add_enabled(!self.pending_cell(), button).clicked() && self.tab != tab {
+            self.tab = tab;
+            self.cancel_cell();
+        }
+    }
+
     fn classes(&mut self, ui: &mut egui::Ui, p: &mut Policy, s: &ProjectState) {
         ui.horizontal(|ui| {
             if ui.button("Add Class").clicked() {
@@ -532,6 +547,9 @@ impl Editor {
                     }
                 });
         });
+        if ui.link("Back to Physical by Net").clicked() {
+            self.tab = 8;
+        }
         self.net = Some(id);
         self.layer = Some(layer);
         let base = eda_engine::checks::constraints(s);
@@ -728,14 +746,7 @@ fn scoped_cell(
     source: Option<usize>,
     value: Option<u32>,
 ) {
-    let local = source.filter(|&i| {
-        let r = &p.rules[i];
-        r.net == Some(net)
-            && r.layer == Some(layer)
-            && r.class.is_none()
-            && r.component.is_none()
-            && r.laser.is_none()
-    });
+    let local = source.filter(|&i| p.rules[i].local_cell(net, layer));
     let i = if let Some(i) = local {
         i
     } else if value.is_some() {
@@ -772,173 +783,6 @@ fn scoped_cell(
 }
 
 impl Editor {
-    fn sheet(&mut self, ui: &mut egui::Ui, s: &ProjectState, p: &mut Policy) {
-        let b = &s.pcb.board;
-        let mut layer = self
-            .layer
-            .filter(|l| b.mask() & l.bit() != 0)
-            .unwrap_or(b.layers()[0]);
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_label("Copper layer")
-                .selected_text(b.title(layer))
-                .show_ui(ui, |ui| {
-                    for l in b.layers() {
-                        ui.selectable_value(&mut layer, l, b.title(l));
-                    }
-                });
-            ui.label("Filter nets");
-            ui.text_edit_singleline(&mut self.filter);
-        });
-        self.layer = Some(layer);
-        ui.small("Effective values · Drag or click a value to override this net on this layer. Right-click for Copy, Paste and Remove. Select a net for details.");
-        let base = eda_engine::checks::constraints(s);
-        let query = self.filter.to_lowercase();
-        let mut nets: Vec<_> = s
-            .pcb
-            .nets
-            .iter()
-            .filter(|n| n.name.to_lowercase().contains(&query))
-            .collect();
-        nets.sort_by_key(|n| &n.name);
-        let mut edit = None;
-        egui::Grid::new("effective_net_table")
-            .striped(true)
-            .min_col_width(105.)
-            .show(ui, |ui| {
-                for title in [
-                    "Net",
-                    "Min width",
-                    "Preferred",
-                    "Max width",
-                    "Clearance",
-                    "Limits",
-                ] {
-                    ui.strong(title);
-                }
-                ui.end_row();
-                for n in nets {
-                    let e = eda_engine::checks::physical::resolve(s, n.id, layer.bit(), &base);
-                    let v = &e.settings;
-                    let selected = self.selected_nets.contains(&n.id);
-                    let response = ui.selectable_label(selected, &n.name).on_hover_text(
-                        "Ctrl-click multiple nets, then right-click to create a class",
-                    );
-                    if response.clicked() {
-                        if ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
-                            if selected {
-                                self.selected_nets.retain(|id| *id != n.id)
-                            } else {
-                                self.selected_nets.push(n.id)
-                            }
-                        } else {
-                            self.selected_nets = vec![n.id];
-                            self.net = Some(n.id);
-                            self.tab = 3;
-                        }
-                    }
-                    response.context_menu(|ui| {
-                        ui.menu_button("Classes", |ui| {
-                            ui.menu_button("Add Selected to Class", |ui| {
-                                if ui.button("New Class").clicked() {
-                                    let mut nets = if selected {
-                                        self.selected_nets.clone()
-                                    } else {
-                                        vec![n.id]
-                                    };
-                                    nets.retain(|id| s.pcb.nets.iter().any(|n| n.id == *id));
-                                    self.class = p.classes.len();
-                                    p.classes.push(NetClass {
-                                        name: unique(
-                                            "Class",
-                                            p.classes.iter().map(|c| c.name.clone()),
-                                        ),
-                                        nets,
-                                    });
-                                    self.filter.clear();
-                                    self.tab = 1;
-                                    ui.close();
-                                }
-                            });
-                        });
-                    });
-                    let values = [
-                        Some(v.default_track_width),
-                        v.preferred_track_width,
-                        v.maximum_track_width,
-                        Some(v.copper_clearance),
-                    ];
-                    for (col, cell) in values.into_iter().enumerate() {
-                        let src = if col == 3 {
-                            e.clearance
-                        } else {
-                            e.sources[0][col]
-                        };
-                        let label = src.map_or_else(
-                            || "Inherited".to_string(),
-                            |i| format!("#{} {}", i + 1, b.routing.rules[i].name),
-                        );
-                        let mut um =
-                            (cell.unwrap_or(v.default_track_width) as f64 * 0.00254).round() as u32;
-                        let hidden = self.hide_defaults && src.is_none();
-                        let response = if cell.is_some() && !hidden {
-                            field(ui, &mut um, self.mm, cell)
-                        } else {
-                            ui.button("+")
-                        }
-                        .on_hover_text(label);
-                        if response.changed() || ((cell.is_none() || hidden) && response.clicked())
-                        {
-                            edit = Some((n.id, col, src, Some(um.clamp(1, 100000))));
-                        }
-                        response.context_menu(|ui| {
-                            if cell.is_some() && ui.button("Copy (whole µm)").clicked() {
-                                self.copied = Some(um);
-                                ui.ctx().copy_text(display(um, self.mm));
-                                ui.close();
-                            }
-                            if let Some(v) = self.copied
-                                && (1..=100000).contains(&v)
-                                && ui.button("Paste copied cell").clicked()
-                            {
-                                edit = Some((n.id, col, src, Some(v)));
-                                ui.close();
-                            }
-                            if let Some(i) = src {
-                                let r = &p.rules[i];
-                                if r.net == Some(n.id)
-                                    && r.layer == Some(layer)
-                                    && r.class.is_none()
-                                    && r.component.is_none()
-                                    && r.laser.is_none()
-                                    && ui.button("Remove rule for this cell").clicked()
-                                {
-                                    edit = Some((n.id, col, src, None));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    if e.conflict.is_some() || !values[..3].iter().flatten().is_sorted() {
-                        ui.colored_label(Color32::ORANGE, "Conflict");
-                    } else {
-                        ui.label(
-                            if e.sources[0].iter().any(Option::is_some) || e.clearance.is_some() {
-                                "Scoped"
-                            } else {
-                                "Inherited"
-                            },
-                        );
-                    }
-                    ui.end_row();
-                }
-            });
-        if let Some((net, col, src, value)) = edit {
-            scoped_cell(p, net, layer, col, src, value);
-        }
-    }
-}
-
-impl Editor {
     pub(super) fn document(
         &mut self,
         ui: &mut egui::Ui,
@@ -960,11 +804,11 @@ impl Editor {
                 (6, "Clearance & Escape"),
                 (7, "Routing Costs"),
             ] {
-                ui.selectable_value(&mut self.tab, i, title);
+                self.tab_button(ui, i, title);
             }
         });
         ui.horizontal_wrapped(|ui|{
- if self.mm.is_some(){let mut show=!self.hide_defaults;ui.checkbox(&mut show,"Show Default Values");self.hide_defaults = !show;}
+ if self.mm.is_some(){self.view_options(ui);}
  ui.strong(match self.mm{None=>"µm",Some(true)=>"mm",Some(false)=>"mil"});
  ui.small("PCB overrides · Whole µm precision. First enabled match per cell. Save PCB separately.");
  });
@@ -980,17 +824,23 @@ impl Editor {
         if dialog {
             ui.horizontal(|ui| {
                 action.0 = ui
-                    .add_enabled(valid.is_ok(), egui::Button::new("Apply"))
+                    .add_enabled(
+                        valid.is_ok() && !self.pending_cell(),
+                        egui::Button::new("Apply"),
+                    )
                     .clicked();
                 action.1 = ui
-                    .add_enabled(valid.is_ok(), egui::Button::new("OK"))
+                    .add_enabled(
+                        valid.is_ok() && !self.pending_cell(),
+                        egui::Button::new("OK"),
+                    )
                     .clicked();
                 action.2 = ui.button("Cancel").clicked();
                 action.3 = ui.button("Switch to Document View").clicked();
             });
         }
         egui::ScrollArea::both().id_salt(("pcb rules",self.tab)).max_height((ui.ctx().content_rect().height()-260.).max(170.)).show(ui,|ui|{
- ui.set_min_width(815.);
+ if self.tab!=8 {ui.set_min_width(815.);}
  match self.tab{
  1=>{for g in s.pcb.applied_constraints.iter().filter_map(eda_engine::requirements::group){ui.label(format!("Source · {} · {}",g.name,s.pcb.nets.iter().filter(|n|g.nets.contains(&n.id)).map(|n|n.name.as_str()).collect::<Vec<_>>().join(", ")));}self.classes(ui,p,&s)}
  2=>profiles(ui,p,self.mm),

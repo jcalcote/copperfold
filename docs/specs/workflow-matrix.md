@@ -2698,3 +2698,14 @@ CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public source
 | W09a | All 20 commits and 121 paths accounted for. Thirteen disposable projects retained geometry and findings. | Extracted Linux MCP with raw UTF-8, reviewed changes and fresh sessions. Windows runtime unverified. |
 | W09b | Reopened r2 C4 at 35 V with pending ECO. Candidate required local approval. | Extracted X11 and Wayland, P P through ActiveBOM and library reuse. Cancelled changed draft and repeated unchanged. Initial voltage entry differed. R1 context chooser on both. |
 | W09c | Offline and Pages Atlas matched native examples. Invalid bank and shape edits blocked export. | Chrome mobile and desktop widths, keyboard, warning, correction, history filters and links. Local generation only. |
+
+### 2026-12-22 · X01 · Physical by net and layer
+
+[Public references and tutorial adaptation](retro-x01-width.md) · [Independent comparison and acceptance](../verification/retro-x01-width.md) · RUL-002/004/005. Disposable routed Power IO, X11 and native Wayland. Alternate commands and untested paths are listed in the review.
+
+| Task | Design result | Interaction and recovery |
+| --- | --- | --- |
+| X01a | Managed and legacy copies kept distinct flows. Filtered Ctrl-selection persisted GND and VIN12. | Design → Constraint Manager, Physical or Physical by Net, search, clear, custom-only, Ctrl+Q, class context. |
+| X01b | Local Top only. Bottom independent. Preferred 292 stored, 360 effective, parent 420 followed. | Upper selection, lower layer entry, Applicable Rules and return. Painted markers and live values on both. X11 narrow reflow. |
+| X01c | Disabled and shared sources, unknown KiCad exclusion, second net and reopen checked. Conflict and syntax errors blocked applying. | +, units, Enter, Escape, primary drag, right and middle guards, Ctrl+C/V, remove, undo/redo. DC-068 and 222 remain open. |
+| X01d | 360 µm yielded two narrower tracks. Reset, save, reopen and rerun clean without geometry change. | Ctrl+S or Apply PCB Rules, Save All, Tools → Design Rule Check, filter, double-click, Edit Rule, repair and rerun. DC-281–282 open. |

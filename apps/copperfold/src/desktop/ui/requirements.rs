@@ -12,6 +12,7 @@ pub(super) struct Flow {
     pub open: [bool; 2],
     source: Draft<Vec<Constraint>>,
     board: Draft<Policy>,
+    cell_pending: bool,
     pub dialog: bool,
     guarded: [bool; 2],
     confirm: Option<(usize, bool)>,
@@ -658,7 +659,7 @@ impl Flow {
                         .is_some_and(|c| c.text != c.initial)
                     || self.source_ui.class.is_some()
             } else {
-                self.board.value != self.board.base
+                self.cell_pending || self.board.value != self.board.base
             }
     }
     pub fn editing(&self) -> bool {
@@ -710,6 +711,8 @@ impl DesktopApp {
                 };
             }
         } else {
+            self.physical_ui.cancel_cell();
+            self.flow.cell_pending = false;
             self.flow.board.load(
                 s.pcb.board.routing.clone(),
                 s.pcb.revision,
@@ -860,6 +863,10 @@ impl DesktopApp {
                 }
             })
         } else {
+            ensure!(
+                !self.physical_ui.pending_cell(),
+                "Finish or cancel the Physical cell edit before saving."
+            );
             self.flow.dirty(1).then(|| Command::SetRoutingPolicy {
                 policy: self.flow.board.value.clone(),
             })
@@ -1034,6 +1041,12 @@ impl DesktopApp {
         }
     }
     fn draft_history(&mut self, i: usize, redo: bool) {
+        if i == 1 && self.physical_ui.pending_cell() {
+            self.physical_ui.cancel_cell();
+            self.flow.cell_pending = false;
+            self.sync_guard();
+            return;
+        }
         let d = &mut self.flow;
         if i == 0 && d.source_ui.edit.take().is_some_and(|c| c.text != c.initial) {
             self.sync_guard();
@@ -1084,6 +1097,9 @@ impl DesktopApp {
             } else {
                 self.flow.source_ui.mm = !self.flow.source_ui.mm;
             }
+        }
+        if i == 1 && self.physical_ui.tab == 8 && ui.ctx().egui_wants_keyboard_input() {
+            return;
         }
         if key(egui::Key::Z) {
             self.draft_history(i, false);
@@ -1159,6 +1175,9 @@ impl DesktopApp {
                 self.project_close_menu(ui);
             });
             self.window_documents(ui);
+            if i == 1 && !rules {
+                ui.menu_button("View", |ui| self.physical_ui.view_options(ui));
+            }
             for menu in ["Tools", "Properties"] {
                 ui.menu_button(menu, |ui| {
                     if i == 0 {
@@ -1168,6 +1187,9 @@ impl DesktopApp {
                             ui.selectable_value(&mut self.physical_ui.mm, Some(false), "mil");
                             ui.selectable_value(&mut self.physical_ui.mm, Some(true), "mm");
                         });
+                    }
+                    if i == 1 && !rules && menu == "Properties" {
+                        self.physical_ui.view_options(ui);
                     }
                     if rules && ui.button("Switch to Dialog View").clicked() {
                         self.flow.dialog = true;
@@ -1231,6 +1253,7 @@ impl DesktopApp {
                     self.physical_ui
                         .document(ui, s.clone(), &mut d.value, dialog);
                 d.edit(before);
+                self.flow.cell_pending = self.physical_ui.pending_cell();
                 if switch {
                     self.flow.dialog = false;
                     self.sync_navigation();

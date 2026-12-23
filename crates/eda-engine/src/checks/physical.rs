@@ -190,6 +190,17 @@ pub(crate) fn resolve_process(
             }
         }
     }
+    // A local minimum constrains the inherited routing target. Keep the
+    // original preference on its owner so removing the minimum restores it.
+    if let Some(i) = sources[0][0]
+        && let Some(layer) = p.board.routing.rules[i].layer
+        && mask == layer.bit()
+        && p.board.routing.rules[i].local_cell(net, layer)
+        && sources[0][1].is_none_or(|j| j > i && !p.board.routing.rules[j].local_cell(net, layer))
+        && let Some(pref) = sizes[0][1]
+    {
+        sizes[0][1] = Some(pref.max(sizes[0][0].unwrap()));
+    }
     let dimension = |n: i64| format!("{} mm", crate::requirements::width_mm(n));
     let describe = |i: usize| {
         let values = sizes[i]
