@@ -13,17 +13,17 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **142 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-20.
+The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-23.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
-| Verified | 39 | 39 |
-| Implemented | 5 | 5 |
-| Partial | 77 | 74 |
+| Verified | 40 | 40 |
+| Implemented | 4 | 4 |
+| Partial | 78 | 75 |
 | Absent | 8 | 1 |
 | Unassessed | 2 | 0 |
 | Deferred | 11 | 0 |
-| **Total** | **142** | **119** |
+| **Total** | **143** | **120** |
 
 Verified means the recorded example passed its design and interaction checks. Scope is still open for 12 workflows. Counts cover the inventoried tasks only.
 
@@ -190,6 +190,8 @@ Use an Output Job to generate Gerbers, NC drill files, BOM, pick-and-place and a
 ### Print and prepare drawings
 
 From 0.9.0 onward, open **Power IO/power_io.edaproj** and choose **File → New → Draftsman Document → Board documentation**. Review the fabrication, assembly and parts sheets. Use **Save All** to keep the drawing and project together. Choose **File → Export to PDF** for the active drawing or configure Draftsman PDF in the Output Job. See the [printing and drawing guide](https://jcalcote.github.io/copperfold/guide/#print-and-prepare-drawings).
+
+In the development build, use **Ctrl+P → Pages** to order the layers of a PCB print. For 1:1 output choose **General → Actual Size** with a scale of 1×. The [source guide](docs/for-altium-users.md#print-and-prepare-drawings) covers dimension repair, multi-leader callouts and table reflow. [Linux verification and remaining gaps](docs/specs/workflow-matrix.md#z01--direct-schematic-print)
 
 ## Track revisions with Git
 

@@ -138,17 +138,38 @@ If the view is split, right-click a document tab and choose **Merge All**. In **
 
 ## Print and prepare drawings
 
-**Requires Copperfold 0.9.0 or later.** Press **Ctrl+P** on a schematic, choose **All Pages** and use **Export PDF…**. For a physical board print, open the PCB first, press **Ctrl+P**, select layers, choose **1:1** and check the printer driver for additional scaling.
+**From 0.9.0 onward**, open a schematic or PCB and choose **File → Print** or press **Ctrl+P**. Click a sheet name to preview it. Use the schematic checkboxes to choose which sheets to print. Choose **Export PDF…** and a new filename, or select a CUPS destination and copies before clicking **Print**. Windows uses a PDF viewer. Zoom in to check thin lines. Preview zoom leaves the print scale unchanged.
 
-Move the Print window by its title bar. Click a sheet name to preview it. Schematic checkboxes change which sheets print. A drawing offers all pages or a page range. On CUPS systems, select the destination and copies before clicking **Print**. Windows uses a PDF viewer. Changing the source invalidates the preview. Reload resets temporary choices.
-At small preview sizes, some thin lines may disappear. Zoom in or open the exported PDF to check fine details. Preview zoom leaves the print scale unchanged.
+For a full-size PCB print in the 0.9.0 and 0.10.0 previews, select the layers and choose **1:1**. Check the printer driver for additional scaling.
 
-Choose **File → New → Draftsman Document**. Select **[Default]** for blank A4 or **Board documentation** for fabrication, assembly and parts sheets. Double-click a drawing under **Source Documents** to reopen its tab. Use **Place → Board Assembly View**, then click on paper. Edit the view in **Properties**. Choose **Place → Linear Dimension**, pick two features and click to position the line. Press **Esc** to finish. Check **Tools → Import Changes From PCB** after edits. Replace broken references before publishing.
+### Try a drawing on Power IO
+
+1. Open **Power IO/power_io.edaproj**. Choose **File → New → Draftsman Document**. Select **Board documentation** and click **OK**. Review the fabrication, assembly and parts sheets. For a blank A4 sheet instead, choose **[Default]** and use **Place → Board Assembly View**, then click on the paper.
+2. On the assembly sheet, choose **Place → Linear Dimension**. Pick two features in one view, then click to position the line. Press **Esc** to leave placement, then drag the number to adjust the line’s offset.
+3. Use **Save All** to keep the project manifest, PCB and drawing together. Reopen the project and double-click the drawing under **Source Documents**. Choose **File → Export to PDF** to export the active drawing. Check page orientation, dimensions, captions, drill keys and quantities. Section views show nominal stack construction.
+4. After revising the PCB, open each affected drawing and choose **Tools → Import Changes From PCB**. In the development build, the command shows the board filename in place of **PCB**. Inspect the updated views and repair missing references before publishing. **Ctrl+S** saves the active drawing in its own `.edadwf` file. Use **Save All** to keep the board changes too.
+
+### Print controls in the development build
+
+- **Schematics.** Use **File → Print Preview** or right-click the document in **Projects** and choose **Print Preview**. **Current Page** means the sheet you started from, even after browsing. Use **Pages From** for an inclusive range. A shared child prints once.
+- **PCBs.** Open **Pages → Visibility** to choose layers for one composite. Clear the search before using **Layer Order**. Check the frontmost layer, **Show Holes** and **Mirror Layers**. On **General**, choose **Actual Size** and set **Scale** to 1×. If the artwork would clip, choose larger paper to keep that scale. **Fit On Page** can change physical dimensions.
+- **Drawings.** **Ctrl+P** previews the current sheet. Choose **All Pages** or set both ends of **Pages From** to the same number for one sheet. Browsing leaves the range unchanged. Direct print settings are temporary. If the source changes, reload and check the settings again.
+
+### Revise drawings in the development build
+
+On the original Power IO assembly sheet, choose **Place → Linear Dimension**. Pick the top edge of the assembly outline away from the corners. Move onto empty paper to preview its length. Hover over the bottom edge to see the distance between the edges. Click that edge, then click to the left of the view. Check for **30 mm** regardless of view scale. Right-click to leave placement.
+
+Select a dimension and drag a reference handle to another feature in the same view, or press **F11** and use **Pick feature**. Check older corner measurements after changing the outline. They can follow the overall board bounds. Repick them if the exact corner matters.
+
+To move several objects, **Shift**-click them and choose **M → Move Selection by X, Y**. To move a component caption, hold **Ctrl** and drag it. Press **Space** during the drag to rotate it.
+
+For a parts list, choose **Place → Bill Of Materials**. If rows overflow, select the first table and use **Reflow table across sheets** in Properties. Check the continuations. A missing or repeated row in a series can block even a single-page export.
+
+To label several components from the same BOM row, choose **Place → Annotations → Callout**. Click the first component, click to position the numbered tag, then click the others. Right-click to finish the tag and again to leave placement. Select an existing callout and press **Space** to add a source. Select one of several leaders and press **Shift+Delete** to remove just that branch. **Delete** removes the entire callout.
 
 For one sheet per layer, select a fabrication view and set **Layer → All (for document template)**. Use **Tools → Save as Template** to save a local copy. In **New Document → Templates…**, set the document as default. Choose the layer groups when creating a drawing. The resulting pages follow the destination board. **View Side** controls the direction you look from. The All preview itself cannot be published.
 
-
-**Ctrl+S** saves the active drawing in its own .edadwf file. Use **Save All** to include the project manifest and other edited documents. **File → Export to PDF** writes the active drawing. For a manufacturing package, enable Draftsman PDF in the Output Job, select the drawings and choose combined or separate files. Check crowded labels, drill keys and continued table ranges manually.
+In the Output Job, select **Folder Structure**. Enable the **Schematic Prints, PCB Prints and Draftsman** row and choose **Configure**. Under **Documentation Outputs**, enable **Draftsman PDF** and choose its **Configure…** button. Use checkboxes to include drawings and click a title to preview one. **Export PDF…** here exports the displayed drawing. Choose **Separate PDF per drawing** or leave it clear for a combined file, then **Apply to Job** and generate the job for the selected set.
 
 ### Publish an assembly book
 
@@ -156,7 +177,7 @@ For one sheet per layer, select a fabrication view and set **Layer → All (for 
 
 1. Select the PDF. Add **Report → Bill of Materials** and **Documentation → Draftsman → All Draftsman Documents** if absent. Enable them in that order. Double-click a link number to change its position. Use **Configure** or **Alt+Enter** on a row to review its source. **Preview PDF** on the BOM shows the saved report choices.
 2. Add **Schematic Prints** or **PCB Prints** as needed. Choose all sheets to include future additions or pick sheets in order. For a drawing extract, first select one drawing. Include every page of a continued table. Extracts carry a printed EXTRACT label in clear space along a sheet edge. Leave room for this label. Use **Add Page**, edit the page name and use the arrows to order pages and layers. Choose the paper, scale, color, mirror and holes separately for each PCB page. Copper is positive, including inner planes. Mask pages show openings. Use **Refresh** or **F5** to redraw the preview. **Apply** saves settings in the job. **Cancel** discards edits.
-3. Match the Draftsman row's variant to each linked drawing. For different BOM and drawing populations choose **Choose variants separately for each output**. After changing a drawing's variant or its source, open that drawing and choose **Tools → Import Changes From PCB**. Inspect the entire drawing, including sheets omitted from an extract. Repair missing targets and clipped views. Save All.
+3. Match the Draftsman row's variant to each linked drawing. For different BOM and drawing populations choose **Choose variants separately for each output**. After changing a drawing's variant or its source, open that drawing and use **Tools → Import Changes From PCB** (the board filename in the development build). Inspect the entire drawing, including sheets omitted from an extract. Repair missing targets and clipped views. Save All.
 4. Double-click the PDF container or press **Ctrl+Shift+O**. Enter `Assembly.PDF` for a collated book or choose separate files for `Bill of Materials.pdf` and `Draftsman.pdf`. Separate mode groups all pages of each output. To give each file a custom name, use one collated container per output. Select a portable subfolder under the destination or leave it blank. Use `{ProjectName}` and `{ContainerName}` in the subfolder or collated filename. A separate-file subfolder can also use `{VariantName}` for a single population.
 5. Check the proposed paths. Choose **Generate Content** or **F9**. Either management setting allows direct generation. A later run uses a revision directory to preserve previous results. Review the listed files and populations. A PDF by itself cannot satisfy release checks.
 

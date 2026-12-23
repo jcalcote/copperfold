@@ -2965,3 +2965,12 @@ DOC-002/003/006/012 · 2026-12-23 · [Sources and expected results](retro-z08-pu
 | Z08e | Reopened four-page drawing PDF identical. Stale set and export failed. | MCP get, set, save, PDF, refused overwrite. Command-level check. |
 
 DC-373–376 retain table editing, generated schedules, controlled templates and extended PDF workflows. No physical printer used.
+
+### Z09 · Power IO retrospective
+
+2026-12-23 · [Release walkthrough](retro-z09-exit.md) · [Local package results](../verification/retro-z09-exit.md). See Z01–08 above for public references and limits.
+
+| Task | Design result | Interaction |
+| --- | --- | --- |
+| DOC-002/004/007 | Both desktop runs produced identical three-page PDFs with a moved 50.000 mm measurement. | X11 and Wayland, File → New, Board documentation, inspect sheets, dimension, Escape then drag number, Save All, reopen in Projects and File → Export to PDF. Updated erroneous step 3. |
+| DOC-005 | J1 moved in both reopened outputs, anchored board width stayed fixed. | Packaged MCP edit, visible stale warning, refused export, Tools → Import Changes From, Save All and fresh read. |

@@ -2,9 +2,9 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**DOC · Workflow review 2026-12-20. Scope limited to the tasks below.** [0.9.0 development](../specs/technical-documentation.md)
+**DOC · Workflow review 2026-12-23. Scope limited to the tasks below.** [0.9.0 development](../specs/technical-documentation.md)
 
-[Draftsman chapter audit and outstanding coverage](../plans/draftsman-audit.md)
+[Draftsman chapter audit and outstanding coverage](../plans/draftsman-audit.md) · [Retrospective evidence](../verification/retro-z09-exit.md) · [Open work](../plans/deferred-capabilities.md#discovered-during-the-090-review)
 
 [Tutorial, independent findings and lifecycle checks](../verification/0.9.0-draftsman.md)
 

@@ -71,7 +71,7 @@ Show page number, total and a spinner on a cache miss. All three modes use an im
 
 ### Dimension selection
 
-[Altium linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances), reviewed 2026-12-19. Select the dimension by clicking the number, dimension line, extension lines or end marks. Drag the number to reposition it. Copperfold highlights the strokes and frames the shaped label with two screen pixels of padding. The frame follows text rotation and suffixes. The three-pixel line tolerance and text-first hit priority are Copperfold choices. Direct reference-handle dragging remains open.
+[Altium linear dimension editing](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances), reviewed 2026-12-19. Select the dimension by clicking the number, dimension line, extension lines or end marks. Drag the number to reposition it. Copperfold highlights the strokes and frames the shaped label with two screen pixels of padding. The frame follows text rotation and suffixes. The three-pixel line tolerance and text-first hit priority are Copperfold choices. As of [Z06](retro-z06-dimensions.md) (2026-12-23), drag a selected linear dimension’s reference handle to reattach it to a compatible feature in the same view.
 
 ### Drawing view selection and zoom
 
