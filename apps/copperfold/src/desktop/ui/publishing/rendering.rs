@@ -456,13 +456,8 @@ impl Editor {
                 })?,
                 Mode::Board => pubdoc::pages(&s, "pcb", &book.board)?,
                 Mode::Drawing => {
-                    let d = &book.documents[doc];
-                    {
-                        let (a, b) = range.unwrap_or((1, d.sheets.len()));
-                        a - 1..b
-                    }
-                    .map(|i| book.drawing_output.page(d, &s, i))
-                    .collect::<Result<Vec<_>>>()?
+                    book.drawing_output
+                        .print_pages(&book.documents[doc], &s, range)?
                 }
             };
             let names = pages

@@ -71,7 +71,7 @@ pub struct DrawingSheet {
     pub size: XY,
     pub items: Vec<Object>,
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Assembly,
@@ -502,38 +502,63 @@ impl Drawing {
                 .any(|o| matches!(o.film,Film::Copper(l) if l.bit() & s.pcb.board.mask()==0))
     }
     pub(super) fn check_fields(&self, page: &mut Page, s: &ProjectState, raw: &str, index: usize) {
-        for token in raw
-            .split('{')
-            .skip(1)
-            .filter_map(|t| t.split_once('}').map(|(k, _)| k))
-        {
-            let key = format!("{{{token}}}");
-            let value = self.expand(s, &key, index);
-            if value == key || value.trim().is_empty() {
-                page.warnings
-                    .push(format!("Missing document field {token}"));
-                break;
-            }
+        if let Err(err) = self.expand_fields(s, raw, index, false) {
+            page.warnings.push(err.to_string());
         }
     }
     pub fn expand(&self, s: &ProjectState, text: &str, page: usize) -> String {
-        let mut v = text
-            .replace("{Project}", &s.manifest.name)
-            .replace("{Sheet}", self.sheets.get(page).map_or("", |sh| &sh.name))
-            .replace("{Layer_Count}", &s.pcb.board.stackup().len().to_string())
-            .replace("{Title}", &self.title)
-            .replace("{Author}", &self.author)
-            .replace("{Revision}", &self.revision)
-            .replace("{Number}", &self.number)
-            .replace("{Page}", &(page + 1).to_string())
-            .replace("{Pages}", &self.sheets.len().to_string());
-        for (k, value) in &self.fields {
-            if v.len() > 16384 {
+        self.expand_fields(s, text, page, false)
+            .unwrap_or_else(|_| text.into())
+    }
+    // Only scan the authored template. Project and document values are
+    // literal data, even when they contain another parameter's spelling.
+    pub(super) fn expand_fields(
+        &self,
+        s: &ProjectState,
+        text: &str,
+        page: usize,
+        table: bool,
+    ) -> Result<String> {
+        use std::borrow::Cow;
+        let mut expanded = String::new();
+        let mut rest = text;
+        while let Some((prefix, after)) = rest.split_once('{') {
+            let Some((key, tail)) = after.split_once('}') else {
                 break;
-            }
-            v = v.replace(&format!("{{{k}}}"), value);
+            };
+            let value: Cow<'_, str> = match key {
+                "Project" => (&s.manifest.name).into(),
+                "Sheet" => self
+                    .sheets
+                    .get(page)
+                    .map_or("", |sh| sh.name.as_str())
+                    .into(),
+                "Layer_Count" => s.pcb.board.stackup().len().to_string().into(),
+                "Title" => (&self.title).into(),
+                "Author" => (&self.author).into(),
+                "Revision" => (&self.revision).into(),
+                "Number" => (&self.number).into(),
+                "Page" => (page + 1).to_string().into(),
+                "Pages" => self.sheets.len().to_string().into(),
+                _ => self.fields.get(key).map_or("", String::as_str).into(),
+            };
+            ensure!(!value.trim().is_empty(), "Missing document field {key}");
+            const SEPARATORS: [char; 3] = ['|', '\r', '\n'];
+            ensure!(
+                !table || !(key.contains(SEPARATORS) || value.contains(SEPARATORS)),
+                "Remove pipes and line breaks from table field {key} and its value"
+            );
+            expanded.push_str(prefix);
+            ensure!(
+                expanded.len() + value.len() <= 16384,
+                "Expanded text exceeds 16384 bytes"
+            );
+            expanded.push_str(&value);
+            rest = tail;
         }
-        v
+        expanded.push_str(rest);
+        ensure!(expanded.len() <= 16384, "Expanded text exceeds 16384 bytes");
+        Ok(expanded)
     }
     pub fn render(&self, s: &ProjectState, index: usize) -> Result<Page> {
         self.render_sheet(s, index, None)
@@ -656,19 +681,14 @@ impl Drawing {
             {
                 page.warnings.push(format!("{:?} outside paper", o.kind));
             }
-            for (key, value) in &self.fields {
-                if value.trim().is_empty() && o.text.contains(&format!("{{{key}}}")) {
-                    page.warnings
-                        .push(format!("Fill in document field {key} before publishing"));
-                }
-            }
             let start = page.svg.len();
             if o.kind == Kind::Note {
-                let expanded = self.expand(s, &o.text, index);
-                if !o.text.trim().is_empty() && expanded.trim().is_empty() {
-                    page.warnings.push("Note expands to empty text".into());
-                }
-                self.check_fields(&mut page, s, &o.text, index);
+                let expanded = self
+                    .expand_fields(s, &o.text, index, false)
+                    .unwrap_or_else(|err| {
+                        page.warnings.push(err.to_string());
+                        o.text.clone()
+                    });
                 let font = o.title.font.unwrap_or(TitleFont {
                     mm: 3.,
                     ..Default::default()
@@ -694,14 +714,11 @@ impl Drawing {
             } else if o.kind.graphical() {
                 graphics::draw(&mut page, o)?;
             } else if o.kind.table() {
-                tables::draw(
-                    &mut page,
-                    s,
-                    o,
-                    &self.expand(s, &o.text, index),
-                    self,
-                    &mut frames,
-                )?;
+                let text = self.table_text(s, o, index).unwrap_or_else(|err| {
+                    page.warnings.push(err.to_string());
+                    o.text.clone()
+                });
+                tables::draw(&mut page, s, o, &text, self, &mut frames)?;
             } else if o.kind == Kind::Isometric {
                 if let Err(err) = isometric::draw(&mut page, s, o, &mut frames) {
                     page.text(o.at, "?  Check isometric view", 3., RED);

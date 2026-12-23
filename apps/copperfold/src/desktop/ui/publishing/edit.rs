@@ -61,23 +61,16 @@ pub(super) fn shift(sh: &mut DrawingSheet, ids: HashSet<Id>, delta: [f64; 2]) ->
 }
 // A sheet-local selection cannot detach one range of a multi-sheet schedule.
 fn complete_selection(d: &Drawing, index: usize, ids: &HashSet<Id>) -> bool {
-    let ranged = |o: &Object| {
-        o.kind.table() && !o.subset && (o.table_id != 0 || o.rows != 0 || o.start != 0)
-    };
     d.sheets[index]
         .items
         .iter()
-        .filter(|o| ids.contains(&o.id) && ranged(o))
-        .all(|o| {
+        .filter(|o| ids.contains(&o.id))
+        .filter_map(Object::table_series)
+        .all(|key| {
             d.sheets
                 .iter()
                 .flat_map(|s| &s.items)
-                .filter(|t| {
-                    ranged(t)
-                        && t.kind == o.kind
-                        && t.table_id == o.table_id
-                        && (!matches!(o.kind, Kind::Custom | Kind::Revisions) || t.text == o.text)
-                })
+                .filter(|t| t.table_series() == Some(key))
                 .all(|t| ids.contains(&t.id))
         })
 }
@@ -169,10 +162,11 @@ fn paste(d: &mut Drawing, index: usize, clip: &[Object], delta: [f64; 2]) -> Res
         names.insert(o.id, name);
     }
     let mut copies = Vec::new();
-    for mut o in clip.iter().cloned() {
-        if o.kind.table() && (o.table_id != 0 || o.start != 0 || o.rows != 0) {
+    for original in clip {
+        let mut o = original.clone();
+        if let Some(key) = original.table_series() {
             o.table_id = *series
-                .entry(o.table_id)
+                .entry(key)
                 .or_insert_with(|| (1..).find(|id| used.insert(*id)).unwrap());
         }
         if let Some(name) = names.get(&o.id) {
@@ -970,4 +964,40 @@ impl Editor {
                 .on_hover_text(&self.find.result);
         }
     }
+}
+
+#[test]
+fn copying_multiple_legacy_series_preserves_their_sources() {
+    let s = eda_engine::fixture::power_io();
+    let mut d = Drawing::new(&s, "Schedules");
+    let mut clip = Vec::new();
+    for text in ["Hdr\nA\nB", "Hdr\nC\nD"] {
+        for (start, rows) in [(0, 1), (1, 0)] {
+            let mut t = Object::new(Kind::Custom, [12., 20. + 35. * clip.len() as f64]);
+            t.size = [95., 30.];
+            t.text = text.into();
+            t.start = start;
+            t.rows = rows;
+            clip.push(t);
+        }
+    }
+    d.sheets[0].items.clone_from(&clip);
+    let first = [clip[0].id, clip[1].id].into();
+    assert!(complete_selection(&d, 0, &first));
+    assert!(complete_selection(
+        &d,
+        0,
+        &clip.iter().map(|o| o.id).collect()
+    ));
+    paste(&mut d, 0, &clip, [110., 0.]).unwrap();
+    let copied = &d.sheets[0].items[4..];
+    assert_ne!(copied[0].table_id, 0);
+    assert_eq!(copied[0].table_id, copied[1].table_id);
+    assert_eq!(copied[2].table_id, copied[3].table_id);
+    assert_ne!(copied[0].table_id, copied[2].table_id);
+    pubdoc::pdf(&[d.render(&s, 0).unwrap()]).unwrap();
+    for o in &mut d.sheets[0].items[..4] {
+        o.table_id = 42;
+    }
+    assert!(!complete_selection(&d, 0, &first));
 }

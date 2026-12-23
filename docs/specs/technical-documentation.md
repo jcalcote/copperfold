@@ -198,3 +198,13 @@ DOC-014 · 2026-12-20 · [Draftsman DXF import](https://www.altium.com/documenta
 ## Schematic print review
 
 2026-12-23 · [Z01 references and decisions](retro-z01-print.md) · [Interaction checks](workflow-matrix.md#z01--direct-schematic-print). File → Print Preview and the Print and Print Preview commands on a project schematic open the same Print window as Ctrl+P. A context command can target a closed sheet. Reload uses the active document. Automatic net-label alignment uses sheet geometry in both the editor and publisher. The printed sheet symbol keeps the child filename even when that child is excluded. Links only target included pages. Explicit document numbers are independent of page numbers. Zoom from the preview context menu does not change physical scale. Escape in Copies cancels the pending count.
+
+## Schedule publication
+
+DOC-002/003/006/012 · 2026-12-23 · [Z08](retro-z08-publication.md) · [Checks](../verification/retro-z08-publication.md)
+
+A full continued schedule must cover every row once, including when a print range skips all its sheets. Skip counts preceding rows. Rows set to zero means through the end. Match the table ID and, for manual series, the source text. Use Intentional subset for a labeled extract. Increase the frame height if the header and first wrapped row cannot fit. Reflow from the first frame. Old standalone tables remain separate from older ranged tables with ID zero.
+
+In notes and manual tables, field values are literal. A title containing braces does not trigger a second substitution. Supply missing values before publishing, including Author when the revision row uses {Author}. Keep pipes and line breaks out of manual table values inserted via fields. They separate columns and rows in the authored table.
+
+In Configure Output, click a document title to preview it. Change its checkbox to include or exclude it. Export PDF here writes the displayed document. Apply to Job then save to change future generated output. With the separate-file option the index follows the drawing's position in the project, so selecting the second document alone can produce Drawings-set-02.pdf. Direct print and all-document automation do not inherit this selection.

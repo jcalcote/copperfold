@@ -314,20 +314,7 @@ pub fn print_output(s: &ProjectState, g: G, settings: &PrintSettings) -> Result<
                 let mut series = std::collections::HashMap::new();
                 for (index, sh) in d.sheets.iter().enumerate() {
                     let included = sheets.is_empty() || sheets.contains(&sh.id);
-                    for o in sh.items.iter().filter(|o| {
-                        o.kind.table()
-                            && !o.subset
-                            && (o.table_id != 0 || o.start != 0 || o.rows != 0)
-                    }) {
-                        let key = (
-                            o.kind as usize,
-                            o.table_id,
-                            if matches!(o.kind, Kind::Custom | Kind::Revisions) {
-                                o.text.as_str()
-                            } else {
-                                ""
-                            },
-                        );
+                    for key in sh.items.iter().filter_map(Object::table_series) {
                         ensure!(
                             *series.entry(key).or_insert(included) == included,
                             "Include every sheet in the continued table"

@@ -842,7 +842,7 @@ fn properties(
         if o.kind.table() {
             ui.horizontal(|ui| {
                 ui.label("Table ID");
-                ui.add(DragValue::new(&mut o.table_id).range(0..=9999));
+                ui.add(DragValue::new(&mut o.table_id));
             });
             ui.checkbox(&mut o.subset,"Intentional subset").on_hover_text("Label a partial table in the output. Otherwise use the same table ID on every continuation.");
             ui.horizontal(|ui| {
@@ -1348,4 +1348,23 @@ fn dimension_style_rejects_out_of_range_input_instead_of_clamping() {
     }
     assert_eq!(precision("5"), Some(5.));
     assert_eq!(magnitude("0.127"), Some(0.127));
+}
+
+#[test]
+fn opening_properties_preserves_a_high_reflow_id() {
+    let s = eda_engine::fixture::power_io();
+    let mut d = Drawing::new(&s, "Tall IDs");
+    let mut table = Object::new(Kind::Stack, [12., 20.]);
+    table.table_id = 9999;
+    d.sheets[0].items.push(table);
+    d.sheets[0]
+        .items
+        .push(Object::new(Kind::Stack, [140., 20.]));
+    d.reflow(&s, 0, 1).unwrap();
+    assert_eq!(d.sheets[0].items[1].table_id, 10000);
+    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+        properties(ui, &mut d.sheets[0], 1, &[], &mut None, d.title_font, &s);
+    });
+    output.textures_delta.clear();
+    assert_eq!(d.sheets[0].items[1].table_id, 10000);
 }

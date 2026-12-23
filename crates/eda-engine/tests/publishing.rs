@@ -195,6 +195,7 @@ fn template_rebinds_geometry_and_requires_new_part_targets() {
 fn view_gallery_and_associative_measurements() {
     let s = routed();
     let mut d = Drawing::new(&s, "Views");
+    d.author = "Designer".into();
     for k in Kind::ALL
         .into_iter()
         .filter(|k| k.targets() == 0 && !k.graphical())
@@ -1844,4 +1845,164 @@ fn saved_center_mark_requires_its_round_target_after_refresh() {
     let page = restored.render(&s, 0).unwrap();
     assert!(page.warnings.iter().any(|w| w.contains("Center")));
     assert!(pdf(&[page]).is_err());
+}
+
+#[test]
+fn direct_print_checks_even_fully_excluded_series_and_empty_tails() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Coverage");
+    let profile = DrawingOutput::default();
+    let first = |d: &Drawing| profile.print_pages(d, &s, Some((1, 1)));
+    assert!(profile.print_pages(&d, &s, Some((0, 1))).is_err());
+    assert!(profile.print_pages(&d, &s, Some((1, 2))).is_err());
+    let mut a = Object::new(Kind::Custom, [14., 25.]);
+    a.text = "Pin\nIn\nOut".into();
+    a.table_id = 7;
+    a.rows = 1;
+    let mut sh = DrawingSheet::blank("Pins");
+    sh.items.push(a);
+    d.sheets.push(sh);
+    assert!(first(&d).is_err_and(|err| err.to_string().contains("Pins")));
+    let mut b = Object::new(Kind::Custom, [14., 90.]);
+    b.text = d.sheets[1].items[0].text.clone();
+    b.table_id = 7;
+    b.start = 1;
+    d.sheets[1].items.push(b);
+    assert_eq!(first(&d).unwrap().len(), 1);
+    d.sheets[1].items[0].rows = 2;
+    d.sheets[1].items[1].start = 2;
+    assert!(first(&d).is_err());
+    d.sheets[1].items[1].start = 0;
+    d.sheets[1].items[1].text = "Other\nA\nB".into();
+    assert!(first(&d).is_err());
+    assert!(pdf(&[d.render(&s, 1).unwrap()]).is_err());
+    d.sheets[1].items[1].table_id = 8;
+    assert!(pdf(&[d.render(&s, 1).unwrap()]).is_ok());
+}
+
+#[test]
+fn reflow_leaves_legacy_ranges_alone_and_fails_atomically_on_short_frames() {
+    let s = routed();
+    for kind in [Kind::Bom, Kind::Stack, Kind::DrillTable] {
+        let mut d = Drawing::new(&s, "Standalone and continued");
+        let mut a = Object::new(kind, [10., 20.]);
+        a.rows = 1;
+        let mut b = Object::new(kind, [10., 70.]);
+        b.start = 1;
+        let mut standalone = Object::new(kind, [10., 125.]);
+        standalone.size = [240., 3.];
+        d.sheets[0].items = vec![a, b, standalone];
+        let before = d.clone();
+        assert!(
+            d.reflow(&s, 0, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("height")
+        );
+        assert_eq!(before, d);
+        d.sheets[0].items[2].size[1] = 9.;
+        d.reflow(&s, 0, 2).unwrap();
+        assert_eq!(d.sheets[0].items[..2], before.sheets[0].items[..2]);
+        assert_eq!(d.sheets[0].items[2].table_id, 1);
+        d.sheets[0].items[2].subset = true;
+        assert!(d.reflow(&s, 0, 2).is_err());
+    }
+}
+
+#[test]
+fn manual_fields_and_picked_endpoints_require_repair_after_template_reuse() {
+    let s = routed();
+    let mut d = Drawing::standard(&s);
+    let end = features(&s)
+        .into_iter()
+        .find(|f| f.key.starts_with("end:"))
+        .unwrap();
+    d.sheets[0].items[1].anchors[0] = end.key.clone();
+    let mut table = Object::new(Kind::Custom, [12., 25.]);
+    table.text = "Document | Change\n{Title} | {Revision}".into();
+    let mut sh = DrawingSheet::blank("Manual");
+    sh.items.push(table);
+    d.sheets.push(sh);
+    let bytes = d.template().unwrap();
+    assert!(!std::str::from_utf8(&bytes).unwrap().contains(&end.key));
+    let mut copy = Drawing::from_template(&s, &bytes).unwrap();
+    assert_eq!(copy.sheets[0].items[1].anchors, ["", "BR"]);
+    assert!(pdf(&[copy.render(&s, 0).unwrap()]).is_err());
+    let i = copy.sheets.len() - 1;
+    assert_eq!(copy.sheets[i].items[0].text, d.sheets[i].items[0].text);
+    assert!(pdf(&[copy.render(&s, i).unwrap()]).is_err());
+    copy.revision = "R2".into();
+    assert!(pdf(&[copy.render(&s, i).unwrap()]).is_ok());
+    copy.sheets[i]
+        .items
+        .push(Object::new(Kind::Revisions, [12., 90.]));
+    assert!(pdf(&[copy.render(&s, i).unwrap()]).is_err());
+    copy.author = "Author".into();
+    assert!(pdf(&[copy.render(&s, i).unwrap()]).is_ok());
+}
+
+#[test]
+fn reflow_keeps_wrapped_bom_rows_together_at_a_frame_boundary() {
+    let mut s = routed();
+    for part in &mut s.schematic.components {
+        part.value.push_str(&"x".repeat(53));
+    }
+    let mut d = Drawing::new(&s, "Wrapped");
+    d.variant = None;
+    d.refresh(&s);
+    let mut table = Object::new(Kind::Bom, [14., 25.]);
+    table.size = [268., 7.];
+    d.sheets[0].items.push(table);
+    let before = d.clone();
+    assert!(d.reflow(&s, 0, 0).is_err());
+    assert_eq!(before, d);
+    d.sheets[0].items[0].size[1] = 22.5;
+    d.reflow(&s, 0, 0).unwrap();
+    assert_eq!(d.sheets[0].items[0].rows, 2);
+    assert_eq!(d.sheets[1].items[0].start, 2);
+    let continuation = d.sheets[1].items[0].id;
+    d.sheets[0].items[0].size[1] = 22.4;
+    d.reflow(&s, 0, 0).unwrap();
+    assert_eq!(d.sheets[0].items[0].rows, 1);
+    assert_eq!(d.sheets[1].items[0].start, 1);
+    assert_eq!(d.sheets[1].items[0].id, continuation);
+}
+
+#[test]
+fn field_values_are_literal_and_cannot_create_schedule_rows_or_columns() {
+    let s = routed();
+    let mut d = Drawing::new(&s, "Plan {Revision}");
+    d.revision.clear();
+    d.fields.insert("foo".into(), "{notdefined}".into());
+    d.fields.insert("notdefined".into(), "unexpected".into());
+    let mut note = Object::new(Kind::Note, [12., 125.]);
+    note.text = "{Title} {foo}".into();
+    d.sheets[0].items.push(note);
+    for (start, rows, y) in [(0, 1, 25.), (1, 0, 75.)] {
+        let mut t = Object::new(Kind::Custom, [12., y]);
+        t.text = "What|Ref\nA|{foo}\nB|{Title}".into();
+        t.table_id = 1;
+        t.start = start;
+        t.rows = rows;
+        d.sheets[0].items.push(t);
+    }
+    let p = d.render(&s, 0).unwrap();
+    assert!(p.svg.contains("Plan {Revision} {notdefined}"));
+    assert!(p.svg.contains(">{notdefined}<") && p.svg.contains(">Plan {Revision}<"));
+    assert!(!p.svg.contains("unexpected"));
+    pdf(&[p]).unwrap();
+    d.sheets[0].items.remove(0);
+    for unsafe_value in ["one\nInjected|two", "one|two", "one\rtwo"] {
+        d.fields.insert("foo".into(), unsafe_value.into());
+        let p = d.render(&s, 0).unwrap();
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("pipes and line breaks"))
+        );
+        assert!(!p.svg.contains("Injected"));
+        assert!(pdf(&[p]).is_err());
+    }
+    d.fields.insert("foo".into(), "White".into());
+    pdf(&[d.render(&s, 0).unwrap()]).unwrap();
 }

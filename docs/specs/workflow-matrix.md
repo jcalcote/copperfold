@@ -2951,3 +2951,17 @@ DOC-004/004a · 2026-12-23 · [Sources and tasks](retro-z06-dimensions.md) · [E
 | DOC-013 Z07c | Region went from four vertices to five and back in saved geometry. Three-point arc present in independent PDF. | Direct Place, Backspace, close, select and Ctrl-drag. Midpoint moves side. |
 | DOC-008 Z07d | Found BOM on first and Atlas on second sheet in separate drawings. | Ctrl+F, Enter, F3, result and selection at minimum size. Advanced search DC-370. |
 | DOC-014 Z07e | Overhanging TEXT rejected before mutation, inch line became 25.4 mm and three other items remained editable. | File → Import from DXF on page two, typed path, error, retry, Ctrl+S, fresh reopen. |
+
+### Z08 · Tables and publication
+
+DOC-002/003/006/012 · 2026-12-23 · [Sources and expected results](retro-z08-publication.md) · [Review and limits](../verification/retro-z08-publication.md). X11 and native Wayland on disposable Power IO unless specified.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z08a | J1 and J2 printed as item 7 quantity 2. Skip J1 split marked DNP from fitted J2 in separate MCP check. | Main Place → Bill Of Materials below assembly, click, Escape, Projects Save and tab Close. |
+| Z08b | 16 distinct items across ANSI B and A4. Missing row blocked export even outside the selected range. | F11 height 27 mm, Reflow, select continuation, save, reopen, change Skip from 6 to 5 and retry after failure. |
+| Z08c | Shared format retained different sheet names and contents. Existing file protected. | Typed path, Save Sheet Template, Load, apply to all. Tools → Save as Template, cancel and retry. |
+| Z08d | Drawing 2 preview PDF and separately named job file identical, three A4 pages. One-page range exported ANSI B while viewing excluded A4. | Configure, choose preview separately from inclusion, Apply to Job, Ctrl+S, F9. Ctrl+P, Pages From, Export PDF and recovery. |
+| Z08e | Reopened four-page drawing PDF identical. Stale set and export failed. | MCP get, set, save, PDF, refused overwrite. Command-level check. |
+
+DC-373–376 retain table editing, generated schedules, controlled templates and extended PDF workflows. No physical printer used.

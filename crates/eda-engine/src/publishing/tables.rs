@@ -1,6 +1,11 @@
 use super::*;
 type Cells = Vec<Vec<String>>;
-fn cells<'a>(s: &ProjectState, kind: Kind, text: &'a str) -> Result<(Vec<&'a str>, Cells)> {
+fn cells<'a>(
+    s: &ProjectState,
+    variant: Option<Id>,
+    kind: Kind,
+    text: &'a str,
+) -> Result<(Vec<&'a str>, Cells)> {
     let mut rows = Vec::<Vec<String>>::new();
     let header = match kind {
         Kind::Stack => {
@@ -29,9 +34,13 @@ fn cells<'a>(s: &ProjectState, kind: Kind, text: &'a str) -> Result<(Vec<&'a str
             vec!["Key", "Program", "Tool mm", "Shape / L mm", "Hits"]
         }
         Kind::Bom => {
-            for (i, line) in crate::assembly::bom_for(s, crate::assembly::job_variant(s), true)
-                .iter()
-                .enumerate()
+            for (i, line) in crate::assembly::bom_for(
+                s,
+                variant.and_then(|id| s.manifest.variants.get(&id)),
+                true,
+            )
+            .iter()
+            .enumerate()
             {
                 rows.push(vec![
                     (i + 1).to_string(),
@@ -85,7 +94,7 @@ fn wrap(row: &[String]) -> Cells {
     lines
 }
 pub(super) fn ranges(s: &ProjectState, kind: Kind, first: usize) -> Vec<(usize, usize)> {
-    let Ok((_, rows)) = cells(s, kind, "") else {
+    let Ok((_, rows)) = cells(s, s.output_job.variant_id, kind, "") else {
         return vec![(0, 0)];
     };
     paginate(&rows, &[first])
@@ -108,21 +117,42 @@ fn paginate(rows: &Cells, limits: &[usize]) -> Vec<(usize, usize)> {
     ranges.push((start, 0));
     ranges
 }
-// A standalone table must cover the source, unless its author explicitly
-// labels it as an extract. Older paginated books have no ID, so use just
-// their ranged objects as the implicit series for that kind.
-fn complete(d: &Drawing, o: &Object, count: usize) -> bool {
-    if o.table_id == 0 && o.start == 0 && o.rows == 0 {
-        return true;
+impl Object {
+    /// Manual series predating positive IDs are identified by literal source.
+    /// Unrestricted zero-ID tables and deliberate extracts stand alone.
+    pub fn table_series(&self) -> Option<(Kind, u32, &str)> {
+        if !self.kind.table()
+            || self.subset
+            || (self.table_id == 0 && self.start == 0 && self.rows == 0)
+        {
+            return None;
+        }
+        let source = if self.table_id == 0 && matches!(self.kind, Kind::Custom | Kind::Revisions) {
+            self.text.as_str()
+        } else {
+            ""
+        };
+        Some((self.kind, self.table_id, source))
     }
+}
+
+fn complete(d: &Drawing, o: &Object, count: usize) -> bool {
+    let Some(series) = o.table_series() else {
+        return true;
+    };
     let mut ranges = Vec::new();
-    for t in d.sheets.iter().flat_map(|sh| &sh.items).filter(|t| {
-        t.kind == o.kind
-            && t.table_id == o.table_id
-            && !t.subset
-            && (t.table_id != 0 || t.start != 0 || t.rows != 0)
-            && (!matches!(o.kind, Kind::Custom | Kind::Revisions) || t.text == o.text)
-    }) {
+    for t in d
+        .sheets
+        .iter()
+        .flat_map(|sh| &sh.items)
+        .filter(|t| t.table_series() == Some(series))
+    {
+        if matches!(o.kind, Kind::Custom | Kind::Revisions) && t.text != o.text {
+            return false;
+        }
+        if t.start > 0 && t.start >= count {
+            return false;
+        }
         ranges.push((
             t.start,
             if t.rows == 0 {
@@ -142,6 +172,30 @@ fn complete(d: &Drawing, o: &Object, count: usize) -> bool {
     }
     next == count
 }
+// Direct print can omit the entire series. Check its logical coverage
+// without rendering or imposing the print profile on excluded sheets.
+pub(super) fn check_excluded(d: &Drawing, s: &ProjectState, index: usize) -> Result<()> {
+    let sh = &d.sheets[index];
+    for o in sh.items.iter().filter(|o| o.table_series().is_some()) {
+        let text = d.table_text(s, o, index)?;
+        let (_, rows) = cells(s, d.variant, o.kind, &text)?;
+        ensure!(
+            complete(d, o, rows.len()),
+            "{} — {}",
+            sh.name,
+            series_warning(o)
+        );
+    }
+    Ok(())
+}
+
+fn series_warning(o: &Object) -> String {
+    format!(
+        "{:?} table {} has missing or overlapping rows, an empty continuation or mismatched source. Check ranges or mark an intentional subset.",
+        o.kind, o.table_id
+    )
+}
+
 pub(super) fn draw(
     p: &mut Page,
     s: &ProjectState,
@@ -150,9 +204,9 @@ pub(super) fn draw(
     d: &Drawing,
     frames: &mut pdf::Frames,
 ) -> Result<()> {
-    let (header, rows) = cells(s, o.kind, text)?;
+    let (header, rows) = cells(s, d.variant, o.kind, text)?;
     if !o.subset && !complete(d, o, rows.len()) {
-        p.warnings.push(format!("{:?} table {} has missing or overlapping rows. Check ranges or mark an intentional subset.",o.kind,o.table_id));
+        p.warnings.push(series_warning(o));
     }
     let [x, y] = o.at;
     let [w, h] = o.size;
@@ -235,6 +289,14 @@ pub(super) fn draw(
 }
 
 impl Drawing {
+    pub(super) fn table_text(&self, s: &ProjectState, o: &Object, index: usize) -> Result<String> {
+        if matches!(o.kind, Kind::Custom | Kind::Revisions) {
+            self.expand_fields(s, &o.text, index, true)
+        } else {
+            Ok(String::new())
+        }
+    }
+
     /// Preserve user sheets and other objects when a schedule contracts.
     pub fn reflow(&mut self, source: &ProjectState, page: usize, index: usize) -> Result<()> {
         let o = self
@@ -250,9 +312,7 @@ impl Drawing {
         );
         let kind = o.kind;
         let id = o.table_id;
-        let mut state = source.clone();
-        state.output_job.variant_id = self.variant;
-        let (_, rows) = cells(&state, kind, "")?;
+        let (_, rows) = cells(source, self.variant, kind, "")?;
         let mut spans = vec![];
         let mut next = 1;
         for (p, sheet) in self.sheets.iter().enumerate() {
@@ -263,9 +323,8 @@ impl Drawing {
                 .filter(|(_, t)| t.kind == kind)
             {
                 next = next.max(t.table_id.saturating_add(1));
-                if t.table_id == id
-                    && !t.subset
-                    && (id != 0 || t.start != 0 || t.rows != 0 || (p, i) == (page, index))
+                if (p, i) == (page, index)
+                    || (o.table_series().is_some() && o.table_series() == t.table_series())
                 {
                     ensure!(
                         t.start != 0 || (p, i) == (page, index),
@@ -285,6 +344,25 @@ impl Drawing {
             })
             .collect::<Vec<_>>();
         let parts = paginate(&rows, &capacities);
+        for (n, &(start, count)) in parts.iter().enumerate() {
+            let height = spans
+                .get(n)
+                .map_or(150., |&(_, p, i)| self.sheets[p].items[i].size[1]);
+            let end = if count == 0 {
+                rows.len()
+            } else {
+                start + count
+            };
+            let lines = 1 + rows[start..end]
+                .iter()
+                .map(|row| wrap(row).len())
+                .sum::<usize>();
+            ensure!(
+                height / lines as f64 * 0.53 >= 1.4,
+                "Table frame {} is too short for its header and wrapped rows. Increase the height before reflow.",
+                n + 1
+            );
+        }
         ensure!(id != 0 || next < u32::MAX, "No available table ID");
         ensure!(
             self.sheets.len() + parts.len().saturating_sub(spans.len()) <= 256,

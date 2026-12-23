@@ -50,6 +50,23 @@ impl DrawingOutput {
         );
         Ok(())
     }
+    /// Direct drawing print uses inclusive, one-based sheet numbers.
+    pub fn print_pages(
+        &self,
+        d: &Drawing,
+        s: &ProjectState,
+        range: Option<(usize, usize)>,
+    ) -> Result<Vec<Page>> {
+        let (first, last) = range.unwrap_or((1, d.sheets.len()));
+        ensure!(
+            first > 0 && first <= last && last <= d.sheets.len(),
+            "Invalid drawing page range"
+        );
+        for i in (0..first - 1).chain(last..d.sheets.len()) {
+            tables::check_excluded(d, s, i)?;
+        }
+        (first - 1..last).map(|i| self.page(d, s, i)).collect()
+    }
     pub fn page(&self, d: &Drawing, s: &ProjectState, i: usize) -> Result<Page> {
         self.layout_page(d.render(s, i)?)
     }
