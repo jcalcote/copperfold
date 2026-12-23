@@ -2447,6 +2447,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.drc_dialog = true;
                     ui.close();
                 }
+                if active && self.tab==Tab::Pcb && !self.mechanical.active {
+                    if ui.add_enabled(self.tool==Tool::Select,egui::Button::new("Browse Violations    Shift+V")).clicked(){self.browse_violations();ui.close();}
+                    if ui.button("Reset Error Markers    T, M").clicked(){self.reset_error_markers();ui.close();}
+                }
             });
             ui.menu_button("View", |ui| {self.full_button(ui);
                 if let Some(e)=self.active_drawing(){e.view_menu(ui);}

@@ -2731,3 +2731,15 @@ CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public source
 | X03c | Routed preview board exposed 45° junctions at 90°. Permitted layer guard rejected top before drawing. | Design → Constraint Manager, Save to PCB, Ctrl+W → top pad then bottom tab and through pad, Escape twice, Tools → Design Rule Check. No general copper contour check. |
 | X03d | Assigned plane path length, actual contact and bent routes tested in engine. No assignment yielded no distance violation. | Enabled 2500 µm, closed without applying a change and confirmed on reopen. Plane routing gestures unverified. |
 | X03e | Undo and redo invalidated prior list. 43 findings after reopen. MCP stale edit and 181° rejected. KiCad single 65° retained. | Apply PCB Rules on legacy fixture. Refresh cancelled on managed board. Dedicated tabs and value fields replace graphical editors. |
+
+### 2026-12-22 · X04 · PCB violation review
+
+[Reference and tutorial](retro-x04-waivers.md) · [Two reviews and detailed evidence](../verification/retro-x04-waivers.md) · RUL-004–005. Private X11 and native Wayland, same Rust candidate. DC-026, 098, 152, 207, 290 and 291 remain distinct.
+
+| ID | Design check | Interaction check |
+| --- | --- | --- |
+| X04a | U1 six faults to zero. Scoped Electrical six active of seven. Stale report retained six with navigation disabled. | Tools, Report Options, Used On, testpoint exclusions, follow link, repair matrix and per-pad overrides, rerun. Create Violations off kept report and Messages available. |
+| X04b | Filter unro, GND → +5V → GND on the compatibility copy. | T,D,R and Ctrl+Shift+F3/F4, right-click another row, reveal waived and step. |
+| X04c | C2.1 retained active edge and waived open on one pad. | Shift+V, click away, empty and Tools entry, T,M, Panels → PCB Rules And Violations → Electrical and lower list details. |
+| X04d | Individual decision 42→41 active, revoke 42, undo and rerun 41. | Wrong-row control, blocked background click, Escape, author, Tab, reason, Enter. Revoke from Details. |
+| X04e | Raw six retained, 6/5 → 4/3 → 0/0 raw/active on repair. Undo, redo and reopen preserved local attribution. Orphan revocation persisted. | MCP single-key lifecycle and stale input. No mapping of external design-rule exclusions into waivers. |

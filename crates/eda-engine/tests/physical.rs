@@ -213,7 +213,7 @@ fn excluded_nets_inherit_the_next_matching_rule_across_reopen() {
 
 #[test]
 fn waivers_require_a_live_unique_result_and_never_hide_raw_evidence() {
-    use eda_engine::reporting::{finding_key, waivers};
+    use eda_engine::reporting::{WaiverReview, finding_key, waiver_metadata, waivers};
     let mut s = board().snapshot().clone();
     s.pcb.tracks[0].width = native_um(100);
     let raw = checks::drc(&s);
@@ -221,21 +221,43 @@ fn waivers_require_a_live_unique_result_and_never_hide_raw_evidence() {
     let key = finding_key(f);
     let mut e = Engine::new(s);
     let edit = |enabled, reason: &str| Command::SetDrcWaiver {
+        author: if enabled {
+            " Local \"Reviewer\" ".into()
+        } else {
+            String::new()
+        },
         enabled,
         key: key.clone(),
         reason: reason.into(),
     };
     let rev = e.revision();
-    assert!(e.execute(rev, edit(true, " ")).is_err());
+    for bad in [" ", "x\n", "x\u{2028}y", &"ü".repeat(257)] {
+        assert!(e.execute(rev, edit(true, bad)).is_err());
+    }
+    assert!(waiver_metadata(&e.snapshot().manifest).is_empty());
     let reason = "Reviewed \"thin\" stub · test";
     e.execute(rev, edit(true, reason)).unwrap();
     assert!(e.execute(rev, edit(false, "")).is_err());
     assert_eq!(checks::drc(e.snapshot()), raw);
+    let metadata = waiver_metadata(&e.snapshot().manifest);
+    assert_eq!(metadata[&key].author, r#"Local "Reviewer""#);
+    assert!(e.execute(e.revision(), edit(false, "invalid")).is_err());
+    assert_eq!(
+        WaiverReview::new(&e.snapshot().manifest, &raw).applied[&key],
+        reason
+    );
+    let dup = WaiverReview::new(&e.snapshot().manifest, &[f.clone(), f.clone()]);
+    assert!(dup.applied.is_empty() && dup.ambiguous.contains(&key));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("waiver.edaproj");
     eda_format::project_io::save_all(&path, e.snapshot()).unwrap();
     let mut s = eda_format::project_io::load_project(&path).unwrap();
     assert_eq!(waivers(&s.manifest)[&key], reason);
+    assert_eq!(waiver_metadata(&s.manifest), metadata);
+    let mut old = s.manifest.clone();
+    old.extensions.remove("extension.drc_waiver_metadata");
+    assert!(waiver_metadata(&old).is_empty());
+    assert_eq!(WaiverReview::new(&old, &raw).applied[&key], reason);
     assert!(checks::drc(&s).iter().any(|f| finding_key(f) == key));
     s.pcb.tracks[0].width += 1;
     assert!(!checks::drc(&s).iter().any(|f| finding_key(f) == key));
@@ -243,6 +265,12 @@ fn waivers_require_a_live_unique_result_and_never_hide_raw_evidence() {
     assert!(e.execute(e.revision(), edit(true, reason)).is_err());
     let change = e.execute(e.revision(), edit(false, "")).unwrap();
     assert!(waivers(&e.snapshot().manifest).is_empty());
+    assert!(
+        !e.snapshot()
+            .manifest
+            .extensions
+            .contains_key("extension.drc_waiver_metadata")
+    );
     e.execute(
         e.revision(),
         Command::Undo {
@@ -251,6 +279,45 @@ fn waivers_require_a_live_unique_result_and_never_hide_raw_evidence() {
     )
     .unwrap();
     assert_eq!(waivers(&e.snapshot().manifest)[&key], reason);
+    assert_eq!(waiver_metadata(&e.snapshot().manifest), metadata);
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: change.transaction_id.unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(waiver_metadata(&e.snapshot().manifest).is_empty());
+    assert!(waivers(&e.snapshot().manifest).is_empty());
+}
+
+#[test]
+fn waiver_digest_tracks_evidence_but_not_object_order() {
+    use eda_engine::reporting::finding_key;
+    let mut s = board().snapshot().clone();
+    s.pcb.tracks[0].width = native_um(100);
+    let mut f = checks::drc(&s)
+        .into_iter()
+        .find(|f| f.rule_id == "DRC_TRACK_WIDTH")
+        .unwrap();
+    f.object_ids.push(s.pcb.id);
+    let k = finding_key(&f);
+    f.object_ids.reverse();
+    assert_eq!(k, finding_key(&f));
+    for field in 0..8 {
+        let mut other = f.clone();
+        match field {
+            0 => other.document_id = eda_model::Id::new_v4(),
+            1 => other.object_ids[0] = eda_model::Id::new_v4(),
+            2 => other.position = Some(eda_model::Point::new(123, 456)),
+            3 => other.required = None,
+            4 => other.measured = None,
+            5 => other.severity = eda_model::Severity::Fatal,
+            6 => other.rule_id.push('x'),
+            _ => other.explanation.push('x'),
+        }
+        assert_ne!(k, finding_key(&other), "{field}");
+    }
 }
 
 #[test]

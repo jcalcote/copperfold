@@ -130,8 +130,11 @@ const CLOSED: &[&str] = &[
 ];
 
 pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
-    if !CLOSED.contains(&tool) && tool != "eda.pcb_edit_primitive" {
+    if !CLOSED.contains(&tool) && !matches!(tool, "eda.pcb_edit_primitive" | "eda.drc_set_waiver") {
         return false;
+    }
+    if tool == "eda.drc_set_waiver" {
+        p.insert("author".into(),json!({"type":"string","description":"Optional local author, one line up to 512 bytes. Never inferred. Omit when revoking."}));
     }
     let id = json!({"type":"string","format":"uuid"});
     let ids = json!({"type":"array","items":id});
@@ -288,7 +291,7 @@ fn close(schema: &mut Value) {
 }
 
 pub(super) fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
-    if !CLOSED.contains(&name) && name != "eda.pcb_edit_primitive" {
+    if !CLOSED.contains(&name) && !matches!(name, "eda.pcb_edit_primitive" | "eda.drc_set_waiver") {
         return Ok(());
     }
     static TOOLS: std::sync::OnceLock<Vec<rmcp::model::Tool>> = std::sync::OnceLock::new();

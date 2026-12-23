@@ -276,3 +276,9 @@ For `eda.copper_preview` and `eda.copper_tools`, legacy `stitch` and `shield` re
 [Source diagnostics](retro-x02-sources.md). On projects with a PCB, read `eda.drc_review` for the project revision, PCB findings and unavailable checks, ERC report modes in `erc` and effective pair modes in `matrix`. The structured result includes 66 unordered type pairs and 11 Unconnected keys. Use `eda.erc_run` for schematic findings. Compare revisions when combining separate reads.
 
 For `eda.project_set_erc_mode`, provide `expected_revision`, the exact `rule_id` (such as `pair_Input_Passive` or `pair_Passive_Unconnected`) and `mode` (`warning`, `error`, `fatal`, `no_report` or `inherit`). Explicit suppression differs from removing an override. Unsupported or out-of-order keys fail. Recheck the project and save the manifest after an accepted edit.
+
+### PCB waiver review · 2026-12-22
+
+[X04](retro-x04-waivers.md) · [Storage and identity](../adr/0150-waiver-evidence.md). Use `eda.drc_review` to obtain `project_revision`, `raw_count`, `active_count`, and per-finding `key`, `finding` and `waived`. The `waivers` map still includes saved reasons after repair. Read `waiver_metadata` by key for `created_unix_ns` and local `author` when available. Older decisions may have no metadata. Use the per-finding flag to identify an applied decision.
+
+Call `eda.drc_set_waiver` with that revision as `expected_revision`, one unique current key, `enabled` true, a required reason, and optionally an author. Each field is one line up to 512 UTF-8 bytes after trimming. Revoke using false and an empty reason with no author. Read fresh evidence before each write. `eda.drc_run` returns every raw finding regardless of waiver. A waiver cannot certify release.

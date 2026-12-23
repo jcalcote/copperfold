@@ -41,3 +41,5 @@ REF-16 · 2026-12-22 · [X01 inventory](retro-x01-width.md#independent-discovery
 REF-17 · 2026-12-22 · [X02 inventory](retro-x02-sources.md#independent-discovery). Connection Matrix, Error Reporting and source repair.
 
 REF-18 · 2026-12-22 · [X03 inventory](retro-x03-integrity.md#independent-discovery). Electrical, permitted sides, acute angle and SMD to plane screens.
+
+REF-19 · 2026-12-22 · [X04 inventory](retro-x04-waivers.md#independent-discovery). Setup, panel, Messages, violation details, waiver and report views.

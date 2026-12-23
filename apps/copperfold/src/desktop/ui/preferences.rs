@@ -518,6 +518,7 @@ pub(super) struct PreferencesDialog {
     provider: Provider,
     error: Option<Problem>,
     chord: Option<Tab>,
+    drc_prefix: bool,
     visited: EditorPages,
 }
 #[derive(Default)]
@@ -654,6 +655,7 @@ impl DesktopApp {
         self.preferences_dialog.nav = Default::default();
         self.preferences_dialog.nav.reveal(page);
         self.preferences_dialog.chord = None;
+        self.preferences_dialog.drc_prefix = false;
     }
     pub(super) fn open_template_preferences(&mut self) {
         self.open_page(PreferencePage::Templates);
@@ -1521,6 +1523,7 @@ fn scene_steps_survive_restart_and_reject_invalid_input() {
 impl DesktopApp {
     pub(super) fn preference_keys(&mut self, ui: &egui::Ui) -> bool {
         let chord = self.preferences_dialog.chord.take();
+        let drc = std::mem::take(&mut self.preferences_dialog.drc_prefix);
         if !self.tab.is_design()
             || self.tool != Tool::Select
             || self.dragging
@@ -1545,8 +1548,18 @@ impl DesktopApp {
             return false;
         }
         let prefix = free::exact_key(ui, egui::Key::T, |m| m.is_none());
-        if prefix || chord == Some(self.tab) {
-            if free::exact_key(ui, egui::Key::P, |m| m.is_none()) {
+        if prefix || chord == Some(self.tab) || drc && self.tab == Tab::Pcb {
+            let plain = |key| free::exact_key(ui, key, |m| m.is_none());
+            let waiting = self.tab == Tab::Pcb && (drc || plain(egui::Key::D));
+            if waiting && plain(egui::Key::R) {
+                self.check(Operation::DrcRun);
+                return true;
+            }
+            if self.tab == Tab::Pcb && !waiting && plain(egui::Key::M) {
+                self.reset_error_markers();
+                return true;
+            }
+            if !waiting && free::exact_key(ui, egui::Key::P, |m| m.is_none()) {
                 self.open_page(if self.tab == Tab::Pcb {
                     self.preferences_dialog
                         .visited
@@ -1570,9 +1583,19 @@ impl DesktopApp {
                     )
                 })
             }) {
+                if waiting {
+                    self.preferences_dialog.drc_prefix = true;
+                    self.status = "Tools · Design Rule Check · R Run".into();
+                    return true;
+                }
                 self.preferences_dialog.chord = Some(self.tab);
-                self.status = "Tools · P Preferences".into();
-            } else if self.status == "Tools · P Preferences" {
+                self.status = if self.tab == Tab::Pcb {
+                    "Tools · D Design Rule Check · M Reset Error Markers · P Preferences"
+                } else {
+                    "Tools · P Preferences"
+                }
+                .into();
+            } else if self.status.starts_with("Tools · ") {
                 self.status.clear();
             }
         }

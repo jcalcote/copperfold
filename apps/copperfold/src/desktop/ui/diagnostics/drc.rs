@@ -98,7 +98,7 @@ const CLASSES: [&str; 8] = [
     "SMT",
 ];
 impl Settings {
-    fn grid(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+    fn grid(&mut self, ui: &mut egui::Ui, s: &ProjectState, height: f32) {
         let limits = eda_engine::checks::constraints(s);
         if self.category.is_empty() {
             self.category = "All";
@@ -112,7 +112,7 @@ impl Settings {
             .filter(|r| self.category == "All" || self.category == category(r))
             .collect();
         egui::ScrollArea::vertical()
-            .max_height(290.)
+            .max_height(height)
             .show(ui, |ui| {
                 egui::Grid::new("checks").striped(true).show(ui, |ui| {
                     ui.strong("Rule type");
@@ -199,7 +199,7 @@ impl Coverage {
     }
 }
 struct Generated {
-    reasons: BTreeMap<String, String>,
+    metadata: BTreeMap<String, reporting::WaiverMetadata>,
     labels: BTreeMap<Id, String>,
     path: PathBuf,
     bytes: Vec<u8>,
@@ -210,6 +210,10 @@ struct Generated {
 }
 #[derive(Default)]
 pub(super) struct BoardReview {
+    cursor: Option<(ProjectRevision, Id, Point)>,
+    browse: bool,
+    reveal_selection: bool,
+    reset: Option<ProjectRevision>,
     settings: Settings,
     draft: Option<Settings>,
     coverage: Coverage,
@@ -245,13 +249,19 @@ impl DesktopApp {
             b.online = None;
             b.show_online = false;
         } else if let Some(revision) = self.revision
-            && b.online.as_ref().is_none_or(|r| r.revision != revision)
+            && b.online
+                .as_ref()
+                .is_none_or(|r| !r.current(Some(revision), Some(s)))
         {
-            let findings = eda_engine::checks::drc(s)
+            let raw = eda_engine::checks::drc(s);
+            let review = reporting::WaiverReview::new(&s.manifest, &raw);
+            let findings = raw
                 .into_iter()
                 .filter(|f| b.settings.online.contains(key(f)))
                 .collect();
             b.online = Some(Report {
+                document: s.pcb.id,
+                review,
                 findings,
                 revision,
                 omitted: 0,
@@ -270,7 +280,7 @@ impl DesktopApp {
         let mut run = false;
         let mut ok = false;
         let modal = surface::dialog(ctx, "design_rule_checker").show(ctx, |ui| {
-            surface::title(ui, "Design Rule Checker", surface::Size::Review);
+            let bounds = surface::title(ui, "Design Rule Checker", surface::Size::Review);
             ui.strong("Report Options");
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut draft.file, "Create Report File");
@@ -286,7 +296,7 @@ impl DesktopApp {
                 "Online DRC · check on each project revision",
             );
             ui.strong("Rules to Check");
-            draft.grid(ui, s);
+            draft.grid(ui, s, (bounds.y - 205.).clamp(60., 290.));
             ui.horizontal(|ui| {
                 run = ui
                     .add_enabled(
@@ -344,6 +354,7 @@ impl DesktopApp {
         );
         let mut findings: Vec<Finding> =
             serde_json::from_value(response.result.context("Missing results")?)?;
+        let review = reporting::WaiverReview::new(&s.manifest, &findings);
         findings.retain(|f| enabled(key(f)));
         let mut coverage = Coverage {
             checks: rules()
@@ -368,6 +379,8 @@ impl DesktopApp {
             coverage.partial |= coverage.truncated > 0;
         }
         let report = Report {
+            document: s.pcb.id,
+            review,
             revision: response.project_revision,
             omitted: coverage
                 .checks
@@ -391,6 +404,7 @@ impl DesktopApp {
             d.board.full = Some((report.clone(), coverage.clone()));
         }
         d.board.coverage = coverage;
+        d.board.reset = None;
         d.board.show_online = false;
         d.board.highlight = None;
         d.board.details = None;
@@ -421,7 +435,9 @@ impl DesktopApp {
             Id::new_v4()
         ));
         let state = self.state.as_ref().unwrap();
-        let reasons = waivers(&state.manifest);
+        let reasons = &report.review.applied;
+        let mut metadata = reporting::waiver_metadata(&state.manifest);
+        metadata.retain(|k, _| reasons.contains_key(k));
         let labels: BTreeMap<_, _> = report
             .findings
             .iter()
@@ -432,11 +448,15 @@ impl DesktopApp {
         let rows: Vec<_> = report
             .findings
             .iter()
-            .map(|f| serde_json::json!({"finding":f,"waiver":reasons.get(&finding_key(f))}))
+            .map(|f| {
+                let k = finding_key(f);
+                serde_json::json!({"finding":f,"waiver":reasons.get(&k),"waiver_metadata":metadata.get(&k),"ambiguous":report.review.ambiguous.contains(&k)})
+            })
             .collect();
+        let waived = rows.iter().filter(|r| r["waiver"].is_string()).count();
         let bytes = serde_json::to_vec_pretty(&serde_json::json!({
             "project":root.file_name().unwrap().to_string_lossy(),"revision":report.revision,"coverage":coverage.label(),
-            "checks":coverage.checks,"count":rows.len(),"findings":rows,"object_labels":labels
+            "checks":coverage.checks,"count":rows.len(),"active_count":rows.len()-waived,"waived_count":waived,"findings":rows,"object_labels":labels
         }))?;
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
         temp.write_all(&bytes)?;
@@ -447,7 +467,7 @@ impl DesktopApp {
             .detached(free::Snapshot::read_reserved(&path, None)?);
         self.diagnostics.board.files.push(Generated {
             labels,
-            reasons,
+            metadata,
             path,
             bytes,
             report: report.clone(),
@@ -559,17 +579,18 @@ impl DesktopApp {
                 file.rule = None;
             }
             ui.label(format!(
-                "Revision {} · {} findings · {} warnings",
+                "Revision {} · {} · {} active warnings",
                 report.revision.sequence,
-                report.findings.len(),
+                report.totals(),
                 report
                     .findings
                     .iter()
-                    .filter(|f| f.severity == Severity::Warning)
+                    .filter(|f| f.severity == Severity::Warning
+                        && !report.review.applied.contains_key(&finding_key(f)))
                     .count()
             ));
         });
-        let fresh = Some(report.revision) == self.revision;
+        let fresh = report.current(self.revision, self.state.as_ref());
         if !fresh {
             ui.colored_label(
                 Color32::ORANGE,
@@ -577,17 +598,26 @@ impl DesktopApp {
             );
         }
         ui.label(file.coverage.label());
-        let stored = &file.reasons;
+        let stored = &report.review.applied;
         ui.columns(2, |columns| {
             egui::ScrollArea::vertical()
                 .id_salt("checks")
                 .show(&mut columns[0], |ui| {
                     for &(rule, state) in &file.coverage.checks {
-                        let count = report.findings.iter().filter(|f| key(f) == rule).count();
+                        let rows = report.findings.iter().filter(|f| key(f) == rule);
+                        let count = rows.clone().count();
+                        let waived = rows
+                            .filter(|f| stored.contains_key(&finding_key(f)))
+                            .count();
+                        let counts = if waived == 0 {
+                            count.to_string()
+                        } else {
+                            format!("{} active · {waived} waived", count - waived)
+                        };
                         if ui
                             .selectable_label(
                                 file.rule.as_deref() == Some(rule),
-                                format!("{} · {state} · {count}", name(rule)),
+                                format!("{} · {state} · {counts}", name(rule)),
                             )
                             .clicked()
                         {
@@ -613,8 +643,10 @@ impl DesktopApp {
                             {
                                 jump = Some((f.clone(), None));
                             }
+                            measurements(ui, f);
                             if let Some(reason) = stored.get(&finding_key(f)) {
                                 ui.label(format!("Waived · {reason}"));
+                                ui.label(attribution(file.metadata.get(&finding_key(f))));
                             }
                             for &id in &f.object_ids {
                                 if let Some(label) = file.labels.get(&id)
@@ -757,7 +789,7 @@ impl DesktopApp {
             ui.label("Add a PCB to check design rules.");
             return;
         };
-        let stored = waivers(&s.manifest);
+        let metadata = reporting::waiver_metadata(&s.manifest);
         let d = &mut self.diagnostics;
         let b = &mut d.board;
         let mut run = None;
@@ -890,7 +922,7 @@ impl DesktopApp {
             self.selection.replace(None);
             return;
         }
-        ui.checkbox(&mut d.hide_waived, "Hide waived");
+        hide_waived(ui, &mut d.show_waived);
         let Some(report) = (if b.show_online {
             b.online.as_mut()
         } else {
@@ -899,97 +931,162 @@ impl DesktopApp {
             ui.label("Run DRC with Create Violations on.");
             return;
         };
-        let fresh = self.revision == Some(report.revision);
+        let fresh = report.current(self.revision, Some(s));
+        let stored = &report.review.applied;
         if !fresh {
             ui.colored_label(Color32::ORANGE, "Stale · rerun to inspect");
         }
-        let mut groups = BTreeMap::new();
+        let mut groups = [BTreeMap::new(), BTreeMap::new()];
         for (i, f) in report.findings.iter().enumerate() {
             let id = key(f);
             if b.class != "All" && category(id) != b.class
                 || b.rule.as_ref().is_some_and(|r| r != id)
-                || d.hide_waived && stored.contains_key(&finding_key(f))
             {
                 continue;
             }
-            groups.entry(id).or_insert_with(Vec::new).push((i, f));
+            groups[usize::from(stored.contains_key(&finding_key(f)))]
+                .entry(id)
+                .or_insert_with(Vec::new)
+                .push((i, f));
         }
         ui.label(format!(
-            "{} displayed · revision {}",
-            groups.values().map(Vec::len).sum::<usize>(),
+            "{} · r{}",
+            report.totals(),
             report.revision.sequence
         ));
         let mut ids = vec![];
         let mut revoke = None;
         let mut focus = None;
-        for (id, items) in groups {
-            let header = egui::CollapsingHeader::new(format!("{} ({})", name(id), items.len()))
-                .id_salt(id)
-                .default_open(true)
+        let mut selected = report.selected;
+        // A previous row above the click can still have its details laid out
+        // this frame. Reveal once after that extra height has gone away.
+        let reveal = std::mem::take(&mut b.reveal_selection);
+        for (section, group) in groups.into_iter().enumerate() {
+            let count = group.values().map(Vec::len).sum::<usize>();
+            if section == 1 && count == 0 {
+                continue;
+            }
+            let title = if section == 0 {
+                "Violations"
+            } else {
+                "Waived Violations"
+            };
+            if section == 1 && !d.show_waived {
+                if ui.link(format!("Show {count} waived")).clicked() {
+                    d.show_waived = true;
+                }
+                continue;
+            }
+            ui.strong(format!("{title} ({count})"));
+            egui::ScrollArea::vertical()
+                .id_salt(title)
+                .animated(!reveal)
+                .max_height((ui.clip_rect().height() * 0.26).max(80.))
                 .show(ui, |ui| {
-                    for (i, f) in items {
-                        let k = finding_key(f);
-                        let reason = stored.get(&k);
-                        let label = if reason.is_some() {
-                            format!("[Waived] {}", f.explanation)
-                        } else {
-                            f.explanation.clone()
-                        };
-                        let row = ui.add_enabled(
-                            fresh,
-                            egui::Button::selectable(report.selected == Some(i), label),
-                        );
-                        if row.clicked() {
-                            report.selected = Some(i);
-                            focus = Some(f.clone());
-                        }
-                        if row.double_clicked() {
-                            b.details = Some((report.revision, vec![f.clone()]));
-                        }
-                        if fresh {
-                            row.context_menu(|ui| {
-                                if ui.button("Violation Details").clicked() {
-                                    b.details = Some((report.revision, vec![f.clone()]));
-                                    ui.close();
-                                }
-                                if reason.is_some() {
-                                    if ui.button("Revoke Waiver").clicked() {
-                                        revoke = Some(k.clone());
-                                        ui.close();
+                    for (id, items) in group {
+                        let header =
+                            egui::CollapsingHeader::new(format!("{} ({})", name(id), items.len()))
+                                .id_salt((section, id))
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    for (i, f) in items {
+                                        let k = finding_key(f);
+                                        let reason = stored.get(&k);
+                                        let label = if reason.is_some() {
+                                            format!("[Waived] {}", f.explanation)
+                                        } else {
+                                            f.explanation.clone()
+                                        };
+                                        let row = ui
+                                            .push_id((report.revision.sequence, i, &k), |ui| {
+                                                ui.add_enabled(
+                                                    fresh,
+                                                    egui::Button::selectable(
+                                                        selected == Some(i),
+                                                        &label,
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&label)
+                                            })
+                                            .inner;
+                                        if reveal && report.selected == Some(i) {
+                                            row.scroll_to_me(None);
+                                        }
+                                        if row.clicked() {
+                                            b.reveal_selection = true;
+                                            selected = Some(i);
+                                            focus = Some(f.clone());
+                                        }
+                                        if row.double_clicked() {
+                                            b.details = Some((report.revision, vec![f.clone()]));
+                                        }
+                                        if fresh {
+                                            row.context_menu(|ui| {
+                                                if ui
+                                                    .button("Properties · Violation Details")
+                                                    .clicked()
+                                                {
+                                                    b.details =
+                                                        Some((report.revision, vec![f.clone()]));
+                                                    ui.close();
+                                                }
+                                                if reason.is_some() {
+                                                    if ui
+                                                        .button("Unwaive Selected Violations")
+                                                        .clicked()
+                                                    {
+                                                        revoke = Some(k.clone());
+                                                        ui.close();
+                                                    }
+                                                } else if ui
+                                                    .add_enabled(
+                                                        !report.review.ambiguous.contains(&k),
+                                                        egui::Button::new(
+                                                            "Waive Selected Violations…",
+                                                        ),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    d.waiver = report.draft(f);
+                                                    ui.close();
+                                                }
+                                            });
+                                        }
+                                        if selected == Some(i) {
+                                            if let Some(reason) = reason {
+                                                ui.label(reason);
+                                                if fresh {
+                                                    ui.label(attribution(metadata.get(&k)));
+                                                }
+                                            }
+                                            ui.label(&f.explanation);
+                                            measurements(ui, f);
+                                            for &id in &f.object_ids {
+                                                ui.label(object_name(s, id));
+                                            }
+                                        }
                                     }
-                                } else if ui.button("Waive Selected Violations…").clicked() {
-                                    d.waiver = Some((k.clone(), String::new(), report.revision));
-                                    ui.close();
-                                }
-                            });
+                                });
+                        if header.header_response.double_clicked() {
+                            edit = Some(id.to_owned());
                         }
-                        if report.selected == Some(i) {
-                            if let Some(reason) = reason {
-                                ui.label(reason);
+                        header.header_response.context_menu(|ui| {
+                            if ui.button("Run DRC Rule").clicked() {
+                                run = Some(Some(vec![id.to_owned()]));
+                                ui.close();
                             }
-                            measurements(ui, f);
-                            for &id in &f.object_ids {
-                                ui.label(object_name(s, id));
+                            if ui.button("Edit Rule").clicked() {
+                                edit = Some(id.to_owned());
+                                ui.close();
                             }
-                        }
+                        });
                     }
                 });
-            if header.header_response.double_clicked() {
-                edit = Some(id.to_owned());
-            }
-            header.header_response.context_menu(|ui| {
-                if ui.button("Run DRC Rule").clicked() {
-                    run = Some(Some(vec![id.to_owned()]));
-                    ui.close();
-                }
-                if ui.button("Edit Rule").clicked() {
-                    edit = Some(id.to_owned());
-                    ui.close();
-                }
-            });
         }
+        report.selected = selected;
         if let Some(k) = revoke {
-            self.apply_waiver(k, String::new(), false);
+            self.apply_waiver(k, String::new(), false, String::new());
             return;
         }
         if let Some(id) = edit {
@@ -1007,7 +1104,7 @@ impl DesktopApp {
             for (i, f) in report.findings.iter().enumerate() {
                 if (b.class == "All" || category(key(f)) == b.class)
                     && b.rule.as_ref().is_none_or(|r| r == key(f))
-                    && (!d.hide_waived || !stored.contains_key(&finding_key(f)))
+                    && (d.show_waived || !stored.contains_key(&finding_key(f)))
                     && (!magnify || report.selected == Some(i))
                 {
                     ids.extend(&f.object_ids);
@@ -1019,12 +1116,15 @@ impl DesktopApp {
         }
         if let Some(f) = focus {
             ids = f.object_ids.clone();
+            b.highlight = Some((report.revision, vec![f.clone()]));
             if options.zoom || magnify {
                 let old = self.selection.ids.clone();
                 self.locate_finding(Check::Drc, &f, None);
                 if !options.select || !options.clear {
                     self.selection.ids = old;
                 }
+            } else if let Some(layer) = finding_layer(s, &f, None) {
+                self.show_finding_layer(layer);
             }
         }
         if !ids.is_empty() {
@@ -1070,7 +1170,7 @@ fn usage_net(s: &ProjectState, stage: Stage, f: &Finding) -> Option<Id> {
     })?;
     eda_engine::probe_rules::specified(&s.pcb.applied_constraints, stage, net).map(|_| net)
 }
-fn measurements(ui: &mut egui::Ui, f: &Finding) {
+pub(super) fn measurements(ui: &mut egui::Ui, f: &Finding) {
     if let (Some(m), Some(r)) = (f.measured, f.required) {
         ui.label(format!(
             "Measured {} mm · required {} mm",
@@ -1084,7 +1184,12 @@ impl DesktopApp {
         let Some((revision, findings)) = &self.diagnostics.board.details else {
             return;
         };
-        if self.revision != Some(*revision) {
+        if self.revision != Some(*revision)
+            || !self
+                .state
+                .as_ref()
+                .is_some_and(|s| findings.iter().all(|f| f.document_id == s.pcb.id))
+        {
             self.diagnostics.board.details = None;
             return;
         }
@@ -1092,16 +1197,41 @@ impl DesktopApp {
         let mut jump = None;
         let mut edit = None;
         let mut highlight = None;
-        surface::tool("Violation Details")
+        let Some(report) = self
+            .panel_report()
+            .filter(|r| r.current(self.revision, self.state.as_ref()))
+        else {
+            return;
+        };
+        let mut draft = None;
+        let mut revoke = None;
+        let metadata = self
+            .state
+            .as_ref()
+            .map(|s| reporting::waiver_metadata(&s.manifest))
+            .unwrap_or_default();
+        surface::tool("Violation Details [mm]")
             .open(&mut open)
             .default_width(480.)
             .vscroll(true)
             .show(ctx, |ui| {
                 for f in findings {
+                    let k = finding_key(f);
                     ui.strong(name(key(f)));
                     ui.label(&f.explanation);
                     measurements(ui, f);
-                    ui.horizontal(|ui| {
+                    if let Some(reason) = report.review.applied.get(&k) {
+                        ui.label(format!("Waived · {reason}"));
+                        ui.label(attribution(metadata.get(&k)));
+                        if ui.button("Revoke Waiver").clicked() {
+                            revoke = Some(k);
+                        }
+                    } else if report.review.ambiguous.contains(&k) {
+                        ui.label("Duplicate evidence · cannot waive");
+                    } else if ui.button("Waive this violation…").clicked() {
+                        draft = report.draft(f);
+                    }
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Jump").clicked() {
                             jump = Some((f.clone(), None));
                         }
@@ -1128,6 +1258,13 @@ impl DesktopApp {
                     ui.separator();
                 }
             });
+        if let Some(k) = revoke {
+            self.apply_waiver(k, String::new(), false, String::new());
+            return;
+        }
+        if draft.is_some() {
+            self.diagnostics.waiver = draft;
+        }
         if !open || edit.is_some() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.diagnostics.board.details = None;
         }
@@ -1143,28 +1280,36 @@ impl DesktopApp {
     }
     fn near_checks(&self, v: &View, pos: Pos2) -> Vec<Finding> {
         let Some(s) = &self.state else { return vec![] };
-        let Some(report) = self
-            .panel_report()
-            .filter(|r| Some(r.revision) == self.revision)
-        else {
+        let Some(report) = self.panel_report().filter(|r| {
+            r.current(self.revision, Some(s)) && self.diagnostics.board.reset != self.revision
+        }) else {
             return vec![];
         };
         let hits = self.context_candidates(s, v, pos);
-        let stored = waivers(&s.manifest);
         report
             .findings
             .iter()
             .filter(|f| {
-                !stored.contains_key(&finding_key(f))
-                    && (f.position.is_some_and(|p| v.screen(p).distance(pos) <= 10.)
-                        || f.object_ids.iter().any(|id| {
-                            hits.iter().any(|(hit, _)| hit == id)
-                                || object_position(s, Tab::Pcb, *id)
-                                    .is_some_and(|p| v.screen(p).distance(pos) <= 8.)
-                        }))
+                f.position.is_some_and(|p| v.screen(p).distance(pos) <= 10.)
+                    || f.object_ids.iter().any(|id| {
+                        hits.iter().any(|(hit, _)| hit == id)
+                            || object_position(s, Tab::Pcb, *id)
+                                .is_some_and(|p| v.screen(p).distance(pos) <= 8.)
+                    })
             })
             .cloned()
             .collect()
+    }
+    pub(in crate::desktop::ui) fn reset_error_markers(&mut self) {
+        let b = &mut self.diagnostics.board;
+        b.reset = self.revision;
+        b.highlight = None;
+        b.details = None;
+        self.diagnostics.marker = None;
+        self.status = "Error markers reset · findings and waivers retained".into();
+    }
+    pub(in crate::desktop::ui) fn browse_violations(&mut self) {
+        self.diagnostics.board.browse = true;
     }
     pub(in crate::desktop::ui) fn drc_cursor(
         &mut self,
@@ -1172,15 +1317,31 @@ impl DesktopApp {
         r: &egui::Response,
         v: &View,
     ) {
+        let b = &mut self.diagnostics.board;
         if r.clicked() {
-            self.diagnostics.board.highlight = None;
-            self.diagnostics.board.details = None;
+            b.highlight = None;
+            b.details = None;
         }
-        if let Some(p) = r.hover_pos()
-            && !ui.ctx().egui_wants_keyboard_input()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::V))
+        if !b.browse
+            && let (Some(pos), Some(revision), Some(s)) =
+                (r.hover_pos(), self.revision, self.state.as_ref())
         {
-            let list = self.near_checks(v, p);
+            b.cursor = Some((revision, s.pcb.id, v.native_at_step(pos, 1)));
+        }
+        if std::mem::take(&mut b.browse)
+            || (!ui.ctx().egui_wants_keyboard_input()
+                && ui.memory(|m| m.top_modal_layer().is_none())
+                && free::exact_key(ui, egui::Key::V, |m| m.shift && !m.alt && !m.ctrl))
+        {
+            let target = b.cursor.filter(|(rev, id, _)| {
+                Some(*rev) == self.revision && self.state.as_ref().is_some_and(|s| s.pcb.id == *id)
+            });
+            b.highlight = None;
+            let list = target
+                .map(|(_, _, p)| v.screen(p))
+                .filter(|p| v.rect.contains(*p))
+                .map(|p| self.near_checks(v, p))
+                .unwrap_or_default();
             if list.is_empty() {
                 self.status = "No current violations at cursor".into();
                 self.diagnostics.board.details = None;
@@ -1227,25 +1388,30 @@ impl DesktopApp {
             return;
         }
         let Some(s) = &self.state else { return };
-        let Some(report) = self
-            .panel_report()
-            .filter(|r| Some(r.revision) == self.revision)
-        else {
+        let Some(report) = self.panel_report().filter(|r| {
+            r.current(self.revision, Some(s)) && self.diagnostics.board.reset != self.revision
+        }) else {
             return;
         };
-        let stored = waivers(&s.manifest);
+        let stored = &report.review.applied;
         let draw = |f: &Finding, bright: bool| {
-            if !stored.is_empty() && stored.contains_key(&finding_key(f)) {
-                return;
-            }
+            let waived = !stored.is_empty() && stored.contains_key(&finding_key(f));
             let mark = |at| {
                 p.circle_stroke(
                     v.screen(at),
-                    if bright { 14. } else { 6. },
+                    if bright {
+                        14.
+                    } else if waived {
+                        10.
+                    } else {
+                        6.
+                    },
                     Stroke::new(
                         2.,
                         if bright {
                             Color32::YELLOW
+                        } else if waived {
+                            Color32::LIGHT_BLUE
                         } else {
                             Color32::LIGHT_RED
                         },
@@ -1433,6 +1599,298 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn waiver_navigation_follows_visible_rows_and_keeps_snapshot() -> anyhow::Result<()> {
+        use egui::{Key, Modifiers};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.edaproj");
+        let s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/compat/0.1.0/power_io.edaproj"),
+        )?;
+        eda_format::project_io::save_all(&path, &s)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+        app.select_tab(Tab::Pcb);
+        let ctx = egui::Context::default();
+        let press = |app: &mut DesktopApp, key| {
+            for pressed in [true, false] {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key,
+                            pressed,
+                            physical_key: None,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ui| app.editor_keys(ui),
+                )
+                .textures_delta
+                .clear();
+            }
+        };
+        for k in [Key::T, Key::D, Key::R] {
+            press(&mut app, k);
+        }
+        let before = app.panel_report().unwrap().clone();
+        let hits = before.drc_order("unro", false);
+        assert!(hits.len() >= 3);
+        let k = finding_key(&before.findings[hits[0]]);
+        app.diagnostics.board.settings.file = true;
+        app.apply_waiver(k.clone(), "test".into(), true, "Ada".into());
+        let file = &app.diagnostics.board.files[0];
+        let bytes: serde_json::Value = serde_json::from_slice(&file.bytes)?;
+        assert_eq!(bytes["waived_count"], 1);
+        assert_eq!(
+            bytes["findings"][hits[0]]["waiver_metadata"]["author"],
+            "Ada"
+        );
+        assert!(!before.current(app.revision, app.state.as_ref()));
+        let after = app.panel_report().unwrap().clone();
+        assert_eq!(after.drc_order("UnRo", true), hits);
+        assert_eq!(after.drc_order("UnRo", false), hits[1..]);
+        app.select_tab(Tab::Pcb);
+        app.diagnostics.filter = "unro".into();
+        app.diagnostics.reports[1].as_mut().unwrap().selected = Some(hits[0]);
+        for (step, i) in [
+            (MessageStep::Next, hits[1]),
+            (MessageStep::Previous, *hits.last().unwrap()),
+            (MessageStep::Next, hits[1]),
+        ] {
+            app.step_message(step);
+            assert_eq!(app.panel_report().unwrap().selected, Some(i));
+            assert!(app.diagnostics.scroll_message);
+        }
+        app.diagnostics.filter = "absent".into();
+        app.step_message(MessageStep::Next);
+        assert_eq!(app.panel_report().unwrap().selected, Some(hits[1]));
+        for k in [Key::T, Key::M] {
+            press(&mut app, k);
+        }
+        assert_eq!(app.diagnostics.board.reset, app.revision);
+        assert_eq!(app.panel_report().unwrap().review.applied[&k], "test");
+        app.state.as_mut().unwrap().pcb.id = Id::new_v4();
+        assert!(!after.current(app.revision, app.state.as_ref()));
+        app.state.as_mut().unwrap().pcb.id = s.pcb.id;
+        app.diagnostics.board.settings.file = false;
+        app.apply_waiver(k.clone(), String::new(), false, String::new());
+        assert_eq!(app.panel_report().unwrap().drc_order("unro", false), hits);
+        let file = &app.diagnostics.board.files[0];
+        assert_eq!(file.metadata[&k].author, "Ada");
+        assert!(!file.report.current(app.revision, app.state.as_ref()));
+        Ok(())
+    }
+
+    #[test]
+    fn through_pad_mask_review_activates_reported_face_and_fits_default_dock() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mask.edaproj");
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        s.pcb
+            .applied_constraints
+            .retain(|c| c.rule_id != "DRC_MASK_SLIVER");
+        s.pcb.applied_constraints.push(eda_model::Constraint {
+            id: Id::new_v4(),
+            rule_id: "DRC_MASK_SLIVER".into(),
+            scope_kind: "project".into(),
+            scope_id: s.manifest.id,
+            value: "2".into(),
+            unit: "mm".into(),
+        });
+        eda_format::project_io::save_all(&path, &s)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+        app.select_tab(Tab::Pcb);
+        app.try_batch(None)?;
+        let raw = &app.panel_report().unwrap().findings;
+        let bottom = raw
+            .iter()
+            .find(|f| {
+                f.rule_id == "DRC_MASK_SLIVER"
+                    && f.explanation.starts_with("bottom ")
+                    && f.object_ids.iter().all(|&id| {
+                        eda_model::pcb::DropPad::capture(&s, id).is_some_and(|p| p.layers & 3 == 3)
+                    })
+            })
+            .unwrap()
+            .clone();
+        let top = raw
+            .iter()
+            .find(|f| {
+                f.rule_id == bottom.rule_id
+                    && f.explanation.starts_with("top ")
+                    && f.object_ids == bottom.object_ids
+            })
+            .unwrap()
+            .clone();
+        assert_ne!(finding_key(&bottom), finding_key(&top));
+        let mut plain = bottom.clone();
+        plain.rule_id = "DRC_CLEARANCE".into();
+        assert_eq!(finding_layer(&s, &plain, None), None);
+        for target in [None, Some(bottom.object_ids[0])] {
+            app.locate_finding(Check::Drc, &bottom, target);
+            assert_eq!(app.layer, Layer::BottomCopper);
+            app.locate_finding(Check::Drc, &top, target);
+            assert_eq!(app.layer, Layer::TopCopper);
+        }
+        app.apply_waiver(finding_key(&top), "review".into(), true, String::new());
+        app.diagnostics.filter = "bottom solder mask".into();
+        app.step_message(MessageStep::Next);
+        assert_eq!(app.layer, Layer::BottomCopper);
+        let report = app.panel_report().unwrap();
+        let f = &report.findings[report.selected.unwrap()];
+        let primitive = object_name(&s, f.object_ids[0]);
+        for width in [836., 1276.] {
+            let ctx = egui::Context::default();
+            surface::install(&ctx);
+            for frame in 0..4 {
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 103.));
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::ScrollArea::both()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_max_width(bounds.width());
+                                ui.set_max_height(bounds.height());
+                                app.messages_panel(ui);
+                            });
+                    },
+                );
+                out.textures_delta.clear();
+                if frame == 3 {
+                    for label in [
+                        "Saved waivers",
+                        "Error   DRC_MASK_SLIVER",
+                        "Waive Violation",
+                        "Edit Rule",
+                        "Locate violation",
+                        &primitive,
+                    ] {
+                        assert!(
+                            out.shapes.iter().any(|item| {
+                                let egui::Shape::Text(t) = &item.shape else {
+                                    return false;
+                                };
+                                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                                t.galley.text().starts_with(label)
+                                    && item
+                                        .clip_rect
+                                        .intersect(bounds)
+                                        .expand(1.)
+                                        .contains_rect(rect)
+                            }),
+                            "{label} clipped at {width}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn selecting_after_scrolling_reveals_reflowed_row_only_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("review.edaproj");
+        let state = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/compat/0.1.0/power_io.edaproj"),
+        )?;
+        eda_format::project_io::save_all(&path, &state)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+        app.select_tab(Tab::Pcb);
+        app.try_batch(None)?;
+        // Two rows with more than a viewport of detail each. Selecting the second
+        // removes the first row's details on the following layout pass.
+        let report = app.diagnostics.reports[1].as_mut().unwrap();
+        let mut hit = report.findings[0].clone();
+        hit.object_ids = state.pcb.pads.iter().take(16).map(|pad| pad.id).collect();
+        report.findings = vec![hit.clone(), hit];
+        report.findings[0].explanation = "First".into();
+        report.findings[1].explanation = "Later".into();
+        report.selected = Some(0);
+        let ctx = egui::Context::default();
+        surface::install(&ctx);
+        let frame = |app: &mut DesktopApp, label: &str, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.violations_panel(ui);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|item| {
+                let egui::Shape::Text(t) = &item.shape else {
+                    return None;
+                };
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                (t.galley.text() == label && item.clip_rect.expand(1.).contains_rect(rect))
+                    .then(|| rect.center())
+            })
+        };
+        let scroll = |app: &mut DesktopApp, pos| {
+            frame(
+                app,
+                "Later",
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0., -25.),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            for _ in 0..40 {
+                frame(app, "Later", vec![]);
+            }
+        };
+        frame(&mut app, "First", vec![]);
+        let first = frame(&mut app, "First", vec![]).unwrap();
+        scroll(&mut app, first);
+        let pos = frame(&mut app, "Later", vec![]).unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                "Later",
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.panel_report().unwrap().selected, Some(1));
+        frame(&mut app, "Later", vec![]);
+        let later = frame(&mut app, "Later", vec![]).unwrap();
+        scroll(&mut app, later);
+        assert!(frame(&mut app, "Later", vec![]).is_none());
+        Ok(())
+    }
+    #[test]
     fn original_batch_catalog_keeps_all_checks() {
         for (id, class) in [
             ("DRC_UNROUTED", "Electrical"),
@@ -1512,12 +1970,19 @@ mod tests {
         std::fs::write(&file.path, b"unrelated")?;
         assert!(current_file(file).is_err());
         assert!(a.execute_result(Command::SetDrcWaiver {
+            author: String::new(),
             key: k.clone(),
             reason: "Review".into(),
             enabled: true
         }));
         assert!(waivers(&a.state.as_ref().unwrap().manifest).contains_key(&k));
-        assert!(!a.diagnostics.board.files[0].reasons.contains_key(&k));
+        assert!(
+            !a.diagnostics.board.files[0]
+                .report
+                .review
+                .applied
+                .contains_key(&k)
+        );
         a.try_batch(Some(vec![Stage::Assembly.style_key().into()]))?;
         let hits = &a.panel_report().unwrap().findings;
         assert_eq!(hits.len(), s.pcb.vias.len());

@@ -1042,8 +1042,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.eco_validate", "Inspect ECO row validity and dependencies.", vec!["proposal", "enabled_row_ids"]),
         ("eda.eco_execute", "Apply valid selected ECO rows as one transaction.", vec!["expected_revision", "proposal", "enabled_row_ids"]),
         ("eda.erc_run", "Run schematic electrical checks on one revision.", vec![]),
-        ("eda.drc_review","Review raw findings with keys, waivers, unconfigured checks and ERC settings. Use drc_run for unfiltered electrical evidence.",vec![]),
-        ("eda.drc_set_waiver","Waive one current DRC key with a reason or revoke with enabled false and empty reason. Raw findings remain visible.",vec!["expected_revision","key","reason","enabled"]),
+        ("eda.drc_review","Review raw findings with keys, applied status, saved waivers, optional metadata, unconfigured checks and ERC settings. Use drc_run for unfiltered electrical evidence.",vec![]),
+        ("eda.drc_set_waiver","Waive one unique DRC key with a required single-line reason up to 512 bytes and optional local author. Revoke with enabled false, empty reason and no author. Raw findings remain visible.",vec!["expected_revision","key","reason","enabled"]),
         ("eda.drc_run", "Run PCB design-rule checks on one revision.", vec![]),
         ("eda.history_undo", "Undo the latest transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
         ("eda.history_redo", "Redo the most recently undone transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
@@ -1631,12 +1631,17 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
                 use eda_engine::{checks,reporting as r};
                 let base=checks::constraints(&s);
-                let findings:Vec<_>=checks::drc(&s).into_iter().map(|f|json!({"key":r::finding_key(&f),"finding":f})).collect();
+                let raw=checks::drc(&s);
+                let review=r::WaiverReview::new(&s.manifest,&raw);
+                let findings:Vec<_>=raw.into_iter().map(|f|{
+                    let key=r::finding_key(&f);
+                    json!({"key":key,"finding":f,"waived":review.applied.contains_key(&key),"ambiguous":review.ambiguous.contains(&key)})
+                }).collect();
                 let skipped:std::collections::BTreeMap<_,_>=r::DRC_RULES.iter().filter_map(|id|Some((*id,r::unavailable(&s,&base,id)?))).collect();
                 let erc:std::collections::BTreeMap<_,_>=r::ERC_RULES.iter().map(|(id,_)|(*id,r::mode(&s.manifest,id))).collect();
                 let mut pairs:std::collections::BTreeMap<_,_>=r::PIN_TYPES.iter().enumerate().flat_map(|(i,&a)|r::PIN_TYPES[..=i].iter().map(move|&b|(a,b))).map(|(a,b)|(r::pair_key(a,b),r::pair_mode(&s.manifest,a,b).0)).collect();
                 pairs.extend(r::PIN_TYPES.iter().map(|&a|(r::unconnected_key(a),r::unconnected(&s.manifest,a).0)));
-                return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"findings":findings,"waivers":r::waivers(&s.manifest),"unavailable":skipped,"erc":erc,"matrix":pairs})));
+                return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"findings":findings,"waivers":r::waivers(&s.manifest),"waiver_metadata":r::waiver_metadata(&s.manifest),"active_count":findings.len()-review.applied.len(),"raw_count":findings.len(),"unavailable":skipped,"erc":erc,"matrix":pairs})));
             }
             "eda.drc_run" => self.client.request(Operation::DrcRun),
             "eda.project_save_all"|"eda.document_save" => {
@@ -2046,6 +2051,58 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn waiver_review_keeps_legacy_strings_and_checks_optional_author() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Review.edaproj");
+        let state = load_project(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/compat/0.1.0/power_io.edaproj"),
+        )?;
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+            update_review: Default::default(),
+        };
+        let review = || invoke(&mcp, "eda.drc_review", json!({}));
+        let first = review();
+        let key = first["findings"][0]["key"].as_str().unwrap();
+        let tool = "eda.drc_set_waiver";
+        let raw = || invoke(&mcp, "eda.drc_run", json!({}))["result"].clone();
+        let baseline = raw();
+        let mut args = json!({"expected_revision":first["project_revision"],"key":key,"enabled":true,"reason":" reason "});
+        for bad in [
+            json!({"author":4}),
+            json!({"created_unix_ns":0}),
+            json!({"enabled":1}),
+        ] {
+            let mut payload = args.as_object().unwrap().clone();
+            payload.extend(bad.as_object().unwrap().clone());
+            assert!(mcp.call(tool, payload).is_err());
+            assert_eq!(review(), first);
+        }
+        assert!(invoke(&mcp, tool, args.clone())["error_code"].is_null());
+        let second = review();
+        assert_eq!(second["waivers"][key], "reason");
+        assert_eq!(second["waiver_metadata"][key]["author"], "");
+        assert_eq!(second["findings"][0]["waived"], true);
+        assert_eq!(raw(), baseline);
+        args["author"] = json!("Ada");
+        assert_eq!(
+            invoke(&mcp, tool, args.clone())["error_code"],
+            "StaleRevision"
+        );
+        args["expected_revision"] = second["project_revision"].clone();
+        assert!(invoke(&mcp, tool, args)["error_code"].is_null());
+        let third = review();
+        assert_eq!(third["waiver_metadata"][key]["author"], "Ada");
+        assert!(invoke(&mcp,tool,json!({"expected_revision":third["project_revision"],"key":key,"enabled":false,"reason":""}))["error_code"].is_null());
+        assert_eq!(review()["waiver_metadata"], json!({}));
+        Ok(())
     }
 
     #[test]

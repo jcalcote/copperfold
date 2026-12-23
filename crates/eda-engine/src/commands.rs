@@ -408,6 +408,8 @@ pub enum Command {
         junction_id: Id,
     },
     SetDrcWaiver {
+        #[serde(default)]
+        author: String,
         key: String,
         reason: String,
         enabled: bool,
@@ -3989,11 +3991,12 @@ fn apply_reporting(
             Ok((vec![junction_id], vec![state.schematic.id], vec![]))
         }
         Command::SetDrcWaiver {
+            author,
             key,
             reason,
             enabled,
         } => {
-            crate::reporting::set_waiver(state, key, reason, enabled)?;
+            crate::reporting::set_waiver(state, key, reason, enabled, author)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::SetProjectOptions {

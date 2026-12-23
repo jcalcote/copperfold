@@ -271,18 +271,77 @@ pub fn waivers(m: &Manifest) -> std::collections::BTreeMap<String, String> {
         .filter_map(|(k, v)| Some((k.clone(), serde_json::from_str::<String>(v).ok()?)))
         .collect()
 }
+
+const METADATA: &str = "extension.drc_waiver_metadata";
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaiverMetadata {
+    pub created_unix_ns: u64,
+    pub author: String,
+}
+
+fn single_line(value: &str) -> bool {
+    value.trim().len() <= 512
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+pub fn valid_waiver(reason: &str, author: &str) -> bool {
+    !reason.trim().is_empty() && single_line(reason) && single_line(author)
+}
+
+// Values in native manifest extensions must themselves be quoted strings or integers.
+// Bind metadata to the reason as well as the key so older clients editing a reason
+// do not accidentally attribute it to someone else.
+pub fn waiver_metadata(m: &Manifest) -> std::collections::BTreeMap<String, WaiverMetadata> {
+    let saved = waivers(m);
+    m.extensions
+        .get(METADATA)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let data = serde_json::from_str::<String>(v).ok()?;
+            let (reason, meta): (String, WaiverMetadata) = serde_json::from_str(&data).ok()?;
+            (saved.get(k) == Some(&reason) && valid_waiver(&reason, &meta.author))
+                .then(|| (k.clone(), meta))
+        })
+        .collect()
+}
+
+/// Snapshot before scoping or truncation. A duplicate outside the visible set
+/// must still prevent the other occurrence from being waived.
+#[derive(Clone, Default)]
+pub struct WaiverReview {
+    pub applied: std::collections::BTreeMap<String, String>,
+    pub ambiguous: std::collections::BTreeSet<String>,
+}
+impl WaiverReview {
+    pub fn new(m: &Manifest, raw: &[eda_model::Finding]) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let mut ambiguous = std::collections::BTreeSet::new();
+        for f in raw {
+            let k = finding_key(f);
+            if !seen.insert(k.clone()) {
+                ambiguous.insert(k);
+            }
+        }
+        let mut applied = waivers(m);
+        applied.retain(|k, v| seen.contains(k) && !ambiguous.contains(k) && valid_waiver(v, ""));
+        Self { applied, ambiguous }
+    }
+}
 pub(crate) fn set_waiver(
     s: &mut eda_model::ProjectState,
     key: String,
     reason: String,
     enabled: bool,
+    author: String,
 ) -> Result<(), crate::EngineError> {
     use crate::EngineError;
     if enabled {
-        let reason = reason.trim();
-        if reason.is_empty() || reason.len() > 512 || reason.chars().any(char::is_control) {
+        if !valid_waiver(&reason, &author) {
             return Err(EngineError::SlideBlocked(
-                "Give a single-line waiver reason up to 512 bytes",
+                "Give a reason and optional author, each one line up to 512 bytes",
             ));
         }
         if crate::checks::drc(s)
@@ -295,23 +354,39 @@ pub(crate) fn set_waiver(
                 "Select a unique current violation. Run DRC again.",
             ));
         }
-        s.manifest
-            .extensions
-            .entry(WAIVERS.into())
-            .or_default()
-            .insert(
-                key,
-                serde_json::to_string(reason).expect("serializable reason"),
-            );
+        let reason = reason.trim();
+        let meta = WaiverMetadata {
+            created_unix_ns: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| d.as_nanos().try_into().ok())
+                .ok_or(EngineError::SlideBlocked("Invalid system time"))?,
+            author: author.trim().to_owned(),
+        };
+        let data = serde_json::to_string(&(reason, meta)).expect("serializable metadata");
+        for (section, value) in [(WAIVERS, reason), (METADATA, &data)] {
+            s.manifest
+                .extensions
+                .entry(section.into())
+                .or_default()
+                .insert(
+                    key.clone(),
+                    serde_json::to_string(value).expect("serializable string"),
+                );
+        }
     } else {
-        let section = s
-            .manifest
-            .extensions
-            .get_mut(WAIVERS)
-            .ok_or(EngineError::UnknownId)?;
-        section.remove(&key).ok_or(EngineError::UnknownId)?;
-        if section.is_empty() {
-            s.manifest.extensions.remove(WAIVERS);
+        if !reason.is_empty() || !author.is_empty() || !waivers(&s.manifest).contains_key(&key) {
+            return Err(EngineError::SlideBlocked(
+                "Revoke a saved waiver with an empty reason and author",
+            ));
+        }
+        for name in [WAIVERS, METADATA] {
+            if let Some(section) = s.manifest.extensions.get_mut(name) {
+                section.remove(&key);
+                if section.is_empty() {
+                    s.manifest.extensions.remove(name);
+                }
+            }
         }
     }
     Ok(())

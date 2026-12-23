@@ -149,7 +149,9 @@ Manual route preview now checks permitted layers and uses the batch native clear
 
 ## DRC review and waivers · R9
 
-[Altium violation review](https://www.altium.com/documentation/altium-designer/pcb/drc/interrogating-resolving-design-violations), reviewed 2026-12-18. Run Tools → Design Rule Check. Messages accepts a text filter and offers Waive Violation on a fresh selected result. Right-click a single result in Messages or PCB Rules and Violations for Waive Selected Violations. Supply a single-line reason. Cancel or Escape abandons the draft. Apply reruns DRC. Hide waived filters both views. Saved waivers in Messages allows revocation after the original finding disappears.
+[Reference, gestures and acceptance](retro-x04-waivers.md), reviewed 2026-12-22. With PCB focus use Tools → Design Rule Check or T,D,R to run. T,M resets markers. Messages steps through visible findings with Ctrl+Shift+F3 and Ctrl+Shift+F4. Double-click a message to locate. Right-click a single result in Messages or PCB Rules And Violations to waive it. On the idle board use Shift+V over a violation or Tools → Browse Violations. Violation Details offers the same individual decision. During routing Shift+V remains via size selection.
+
+Check the primitives in the confirmation, enter an optional local author and a required reason. Escape or Cancel abandons the draft. The reason requirement is stricter than Altium. Applying or revoking reruns the check. Clear Hide waived to inspect waived entries, or use Saved waivers in Messages to revoke after repair. Active, waived and raw counts refer to the displayed report scope. Check omitted and truncated counts before relying on them.
 
 Copperfold stores a reason under the digest of the raw finding in the project manifest. The digest includes the rule, document, sorted object IDs, position, severity, measurement, threshold and explanation where present. It describes the finding, not the entire geometry. Identical reported evidence may recur after edits. A new waiver requires a unique live match and a fresh project revision. Undo restores the prior record. Counts, raw DRC, routing and fabrication checks retain all evidence.
 
