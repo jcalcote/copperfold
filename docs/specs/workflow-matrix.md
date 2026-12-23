@@ -2668,3 +2668,13 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | W06a | Preview did not mutate the project. Preset change invalidated Use and retained input. | Both Properties → Configure Generic → Review datasheet dimensions, Preview, selected bad row, corrected, changed preset, re-previewed and used in draft. |
 | W06b | MCP checked four units, precision, limits, missing target, invalid rows and eight calculated lands. | Both desktop radial cases used mm. SOIC adaptation used MCP. Inline fields and subsequent preview substitute for wizard pages. |
 | W06c | Reopened diameter Manual, height citation unconfirmed and intact, original revision basis preserved. Fresh MCP transfer required new approval and successor ECO. | Both changed one mapped dimension, inspected local source, applied, undid, redid and saved. Transfer and order comparison through MCP. |
+
+### 2026-12-22 · W07 project library synchronization
+
+CMP-004–006 · [Scope, selected updates and instance wizard](retro-w07-updates.md) · [Altium sources A–G, independent reviews and replay](../verification/retro-w07-updates.md). Both = KWin X11 and native Wayland. Local revisions and transactional validation substitute for provider and library ECO. See [DC-038, 103, 274–276](../plans/deferred-capabilities.md).
+
+| ID | Design outcome | Interaction check |
+| --- | --- | --- |
+| W07a | Selected C72 excluded C73. Whole project identified three logical capacitors including one shared by two channels. | Both Tools routes, Browse, Enter, invalid path correction and sheet All Off. Independent X11 scope and compact checks. No dedicated shortcut established. |
+| W07b | C72 and C74 retained 25 V while C73 took 35 V. Explicit same-revision recovery reset 330 µF to 470 µF without advancing. | Both Next, filtered list, Keep, hidden count, direct Finish, review rows, Escape and Done. Independent X11 Back and stale review. Compact Wayland untested. |
+| W07c | Fresh read of saved copies, MCP undo/redo and rejection of swapped plans. Separate ECO blocked attached track. | Both Apply Changes, Review PCB ECO and ActiveBOM. Use Close before Save All in temporary order view. See replay for visual differences. |

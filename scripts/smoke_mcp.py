@@ -562,7 +562,16 @@ def main():
         review = call("eda.library_preview_updates", {"plan":plan})
         assert review["changes"][0]["after"]["value"] == "680uF", review
         assert review["project_revision"] == updated["project_revision"]
-        updated = variant_call("eda.library_apply_updates", review["project_revision"],plan=plan)
+        confirmed = dict(plan=plan, expected_revision=review["project_revision"], review=review["review"])
+        altered = dict(plan, entries=[successor,entry])
+        assert call("eda.library_apply_updates", dict(confirmed, plan=altered))["error_code"]
+        assert call("eda.library_apply_updates", confirmed)["error_code"]
+        confirmed["review"] = call("eda.library_preview_updates", {"plan":plan})["review"]
+        assert call("eda.library_preview_updates", {"plan":dict(plan,edits=[])})["error_code"]
+        assert call("eda.library_apply_updates", confirmed)["error_code"]
+        confirmed["review"] = call("eda.library_preview_updates", {"plan":plan})["review"]
+        updated = call("eda.library_apply_updates", confirmed)
+        assert call("eda.library_apply_updates", confirmed)["error_code"]
         assert updated["error_code"] is None, updated
         assert "CAP-1" not in call("eda.active_bom", {})["csv"]
         replacement = call("eda.generic_preview", {"spec": mapped["proposal"]["spec"]})
@@ -572,7 +581,7 @@ def main():
         plan = dict(edits=[dict(component_id=c1["component_id"],action=action)])
         review = call("eda.library_preview_updates", {"plan":plan})
         assert review["changes"][0]["after"]["value"] == "10uF", review
-        updated = variant_call("eda.library_apply_updates",review["project_revision"],plan=plan)
+        updated = variant_call("eda.library_apply_updates",review["project_revision"],plan=plan,review=review["review"])
         assert updated["error_code"] is None, updated
         trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
                      entry=False, width_um=450)

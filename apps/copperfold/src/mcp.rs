@@ -20,9 +20,15 @@ struct RoutingSession {
     job: eda_engine::planning::Job,
     requires_review: bool,
 }
+struct UpdateReview {
+    token: Id,
+    revision: ProjectRevision,
+    plan: Value,
+}
 #[derive(Clone)]
 struct EdaMcp {
     client: Client,
+    update_review: std::sync::Arc<std::sync::Mutex<Option<UpdateReview>>>,
     routing: std::sync::Arc<std::sync::Mutex<Option<RoutingSession>>>,
 }
 
@@ -685,6 +691,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         tool,
         "eda.library_scan" | "eda.library_preview_updates" | "eda.library_apply_updates"
     ) {
+        if tool == "eda.library_apply_updates" {
+            properties.insert("review".into(), json!({"type":"string","format":"uuid"}));
+        }
         let entries = json!({"type":"array","items":{"type":"object"},"description":"Validated .edarev JSON entries. Successor indices are zero-based."});
         if tool == "eda.library_scan" {
             properties.insert("entries".into(), entries);
@@ -692,7 +701,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             let id = json!({"type":"string","format":"uuid"});
             let flag = json!({"type":"boolean"});
             let action = json!({"oneOf":[
-                {"type":"object","additionalProperties":false,"required":["kind","entry"],"properties":{"kind":{"const":"update"},"entry":{"type":"integer","minimum":0},"keep_value":flag,"keep_ratings":flag,"keep_mode":flag}},
+                {"type":"object","additionalProperties":false,"required":["kind","entry"],"properties":{"kind":{"enum":["update","restore"]},"entry":{"type":"integer","minimum":0},"keep_value":flag,"keep_ratings":flag,"keep_mode":flag}},
                 {"type":"object","additionalProperties":false,"required":["kind","symbol_id","footprint_id","value","pin_map"],"properties":{"kind":{"const":"replace"},"symbol_id":id,"footprint_id":id,"value":{"type":"string"},"pin_map":{"type":"object","additionalProperties":{"type":"string"}}}}
             ]});
             properties.insert("plan".into(),json!({"type":"object","additionalProperties":false,"required":["edits"],"properties":{"entries":entries,"edits":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["component_id","action"],"properties":{"component_id":id,"action":action}}}}}));
@@ -978,8 +987,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.footprint_batch_preview","Omit tables for CSV templates. Otherwise supply one CSV string per table in integer micrometres. Set calculation.density to all, most, nominal or least. Blank below_face_um disables generated solids. Reports create, reuse, linked STEP and error per output.",vec![]),
         ("eda.footprint_batch_generate","Generate previewed CSV tables in the project footprint library as one transaction. Existing variants are preserved. Errors block all changes.",vec!["expected_revision","tables"]),
         ("eda.library_scan","Scan logical instances and physical channel references against .edarev entries. Missing originals, edits and conflicts require review.",vec!["entries"]),
-        ("eda.library_preview_updates","Preview selected updates or project library replacements. Map every old pin number to a new one. Reports before/after, ERC and project-wide PCB ECO impact without applying.",vec!["plan"]),
-        ("eda.library_apply_updates","Apply the reviewed plan at the preview revision as one undoable schematic change. Review ActiveBOM and propose PCB ECO separately.",vec!["expected_revision","plan"]),
+        ("eda.library_preview_updates","Preview explicit individual updates, restore local edits from the exact linked entry, or review replacements. Returns a single-use review for this plan. A new preview invalidates the last review. Map every old pin number to a new one. Reports before/after, ERC and project-wide PCB ECO impact without applying.",vec!["plan"]),
+        ("eda.library_apply_updates","All clients including replacements must return review and project_revision as expected_revision from library_preview_updates in this process with the unchanged plan. Preview again after any failed attempt. PCB ECO separate.",vec!["expected_revision","plan","review"]),
         ("eda.library_capture_revision","Return a portable generic revision from a spec or placed component_id. Supply both to derive an updated draft.",vec![]),
         ("eda.library_compare_revision","Compare a revision. Supply a place or edit target for a review token. Without target, inspect only, optionally against component_id.",vec!["entry"]),
         ("eda.library_use_revision","Apply after eda.library_compare_revision. Return its review and project_revision as expected_revision with the unchanged entry and target. Older clients must compare again with target.",vec!["expected_revision","entry","target","review"]),
@@ -1343,6 +1352,20 @@ impl EdaMcp {
         }
     }
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
+        // Serialize preview and consumption. Even malformed calls retire the old review.
+        let mut slot = if matches!(
+            name,
+            "eda.library_preview_updates" | "eda.library_apply_updates"
+        ) {
+            Some(
+                self.update_review
+                    .lock()
+                    .map_err(|_| "Review unavailable")?,
+            )
+        } else {
+            None
+        };
+        let prior = slot.as_mut().and_then(|review| review.take());
         contract::validate(name, &args)?;
         if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
             return Err("Missing item (explicit null required for deletion)".into());
@@ -1365,6 +1388,13 @@ impl EdaMcp {
  let plan=batch::preview(&self.client.snapshot().map_err(|e|e.to_string())?,&tables).map_err(|e|e.to_string())?;
  return Ok(CallToolResult::structured(json!(plan)))
  },
+ "eda.library_apply_updates"=>{
+    let retry="Run eda.library_preview_updates again and return its review with the identical plan and expected_revision.";
+    let reviewed=prior.ok_or(retry)?;
+    let revision=arg_revision(&mut args)?;
+    if args.remove("review")!=Some(json!(reviewed.token)) || revision!=reviewed.revision || args.remove("plan").as_ref()!=Some(&reviewed.plan) || !args.is_empty(){return Err(retry.into());}
+    self.client.execute(revision,Command::UpdateFromLibraries{plan:Box::new(strict::decode(&reviewed.plan)?)})
+ },
  "eda.library_scan"|"eda.library_preview_updates"=>{
  use eda_engine::component_library::updates;
  let resp=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
@@ -1374,8 +1404,14 @@ impl EdaMcp {
  let rows=updates::scan(&s,&entries).map_err(|e|format!("{e:#}"))?;
  json!({"project_revision":resp.project_revision,"rows":rows})
  }else{
- let plan=serde_json::from_value(args.remove("plan").ok_or("Missing plan")?).map_err(|e|e.to_string())?;
- json!(updates::preview(&s,resp.project_revision,&plan).map_err(|e|format!("{e:#}"))?.0)
+ let raw=args.remove("plan").ok_or("Missing plan")?;
+ if !args.is_empty(){return Err("Only plan is accepted".into());}
+ let plan=strict::decode(&raw)?;
+ let mut result=json!(updates::preview(&s,resp.project_revision,&plan).map_err(|e|format!("{e:#}"))?.0);
+ let token=Id::new_v4();
+ result["review"]=json!(token);
+ *slot.as_deref_mut().unwrap()=Some(UpdateReview{token,revision:resp.project_revision,plan:raw});
+ result
  };
  return Ok(CallToolResult::structured(out))
  },
@@ -1692,7 +1728,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 let command_name = match name {
                     "eda.footprint_batch_generate"=>"generate_footprints",
                     "eda.set_active_bom"=>"set_active_bom","eda.edit_solutions"=>"edit_solutions",
-                    "eda.library_apply_updates"=>"update_from_libraries",
+
                     "eda.library_use_revision"=>"use_revision",
                     "eda.variant_create"=>"create_variant",
                     "eda.variant_edit"=>"edit_variant",
@@ -1918,6 +1954,7 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
     let server = EdaMcp {
         client: client.clone(),
         routing: Default::default(),
+        update_review: Default::default(),
     };
     if preparing {
         let desktop = Client::attach_as(path, eda_engine::undo::Origin::Desktop)?;
@@ -2019,6 +2056,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            update_review: Default::default(),
         };
         let mut spec = eda_engine::generic::family("electro").unwrap().draft();
         spec.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
@@ -2091,6 +2129,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            update_review: Default::default(),
         };
         let spec = eda_engine::generic::family("r").unwrap().draft();
         let capture = invoke(&mcp, "eda.library_capture_revision", json!({"spec":spec}));
@@ -2149,6 +2188,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            update_review: Default::default(),
         };
         for query in [Value::Null, json!(17)] {
             assert!(
@@ -2223,6 +2263,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            update_review: Default::default(),
         };
         let family = &invoke(&mcp, "eda.generic_search", json!({"query":"electro"}))["parts"][0];
         let mut spec = family["spec"].clone();
@@ -2301,6 +2342,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client,
             routing: Default::default(),
+            update_review: Default::default(),
         };
         invoke(
             &mcp,
@@ -2338,6 +2380,7 @@ mod save_tests {
                 EdaMcp {
                     client,
                     routing: Default::default(),
+                    update_review: Default::default(),
                 },
                 path,
                 rev,
@@ -2455,6 +2498,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            update_review: Default::default(),
         };
         let r = desktop.request(Operation::AddDocument {
             expected_revision: desktop.request(Operation::DocumentStatus)?.project_revision,

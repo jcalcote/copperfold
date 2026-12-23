@@ -468,3 +468,95 @@ fn revision_comparison_guards_both_models_and_preserves_redo() {
         Some(&first.identity)
     );
 }
+
+#[test]
+fn only_explicit_restore_can_reuse_link_and_forks_block_the_whole_snapshot() {
+    let mut e = Engine::new(fixture::empty_project("restore"));
+    let sheet = e.snapshot().schematic.sheets[0].id;
+    let mut spec = generic::search("20k 0805").remove(0);
+    let first = capture(e.snapshot(), spec.clone(), None, None).unwrap();
+    let a = place(&mut e, sheet, "R1", 30, &first);
+    let b = place(&mut e, sheet, "R2", 60, &first);
+    spec.value = "22k".into();
+    let successor = capture(e.snapshot(), spec.clone(), Some(a), None).unwrap();
+    spec.value = "47k".into();
+    let fork = capture(e.snapshot(), spec.clone(), Some(a), None).unwrap();
+    let gap = capture(e.snapshot(), spec.clone(), None, Some(&successor)).unwrap();
+    let other = capture(e.snapshot(), spec, None, None).unwrap();
+    let mut plan = Plan {
+        entries: vec![successor.clone(), successor.clone()],
+        edits: vec![change(a), change(b)],
+    };
+    preview(e.snapshot(), e.revision(), &plan).unwrap();
+    let start = e.revision();
+    let before = e.snapshot().clone();
+    for entries in [
+        vec![successor.clone(), fork],
+        vec![gap],
+        vec![other],
+        vec![first.clone()],
+    ] {
+        plan.entries = entries;
+        assert!(preview(e.snapshot(), start, &plan).is_err());
+        assert!(e.execute(start, command(&plan)).is_err());
+        assert_eq!(e.revision(), start);
+        assert_eq!(e.snapshot(), &before);
+    }
+    let restore = Action::Restore {
+        entry: 0,
+        keep_value: false,
+        keep_ratings: false,
+        keep_mode: false,
+    };
+    plan.edits = vec![Edit {
+        component_id: a,
+        action: restore.clone(),
+    }];
+    assert!(preview(e.snapshot(), start, &plan).is_err());
+    run(
+        &mut e,
+        Command::SetComponent {
+            component_id: a,
+            designator: None,
+            value: Some("33k".into()),
+            footprint_id: None,
+        },
+    );
+    let local = e.snapshot().clone();
+    assert!(first.compare(&local, Some(a)).is_err());
+    let rows = scan(&local, &plan.entries).unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r.component_id == a).unwrap().restore,
+        Some(0)
+    );
+    assert_eq!(
+        rows.iter().find(|r| r.component_id == b).unwrap().restore,
+        None
+    );
+    let mut invalid = plan.clone();
+    invalid.entries = vec![successor];
+    assert!(preview(&local, e.revision(), &invalid).is_err());
+    invalid.entries = vec![first.clone()];
+    invalid.edits.push(Edit {
+        component_id: b,
+        action: restore,
+    });
+    assert!(e.execute(e.revision(), command(&invalid)).is_err());
+    assert_eq!(e.snapshot(), &local);
+    let result = run(&mut e, command(&plan));
+    assert_eq!(
+        e.snapshot().schematic.components,
+        before.schematic.components
+    );
+    let transaction_id = result.transaction_id.unwrap();
+    run(&mut e, Command::Undo { transaction_id });
+    assert_eq!(
+        e.snapshot().schematic.components,
+        local.schematic.components
+    );
+    run(&mut e, Command::Redo { transaction_id });
+    assert_eq!(
+        e.snapshot().schematic.components,
+        before.schematic.components
+    );
+}

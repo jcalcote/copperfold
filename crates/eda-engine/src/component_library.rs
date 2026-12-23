@@ -202,6 +202,14 @@ impl Entry {
         Ok(())
     }
     pub fn compare(&self, s: &ProjectState, id: Option<Id>) -> Result<Vec<String>> {
+        self.compare_source(s, id, false)
+    }
+    fn compare_source(
+        &self,
+        s: &ProjectState,
+        id: Option<Id>,
+        restore: bool,
+    ) -> Result<Vec<String>> {
         self.validate()?;
         portable(s, &self.spec, id)?;
         let fp = self.spec.footprint()?;
@@ -216,7 +224,12 @@ impl Entry {
         if let Some(id) = id {
             let c = local(s, id)?;
             let mut local_spec = current(s, id, &self.spec)?;
-            if let Some(old) = &c.part_options.library_revision {
+            if restore {
+                ensure!(
+                    c.part_options.library_revision.as_deref() == Some(&self.identity),
+                    "Restore requires the exact linked revision"
+                );
+            } else if let Some(old) = &c.part_options.library_revision {
                 ensure!(
                     self.identity.family_id == old.family_id
                         && Some(&old.digest) == self.parent.as_ref()

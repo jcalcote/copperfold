@@ -2395,7 +2395,10 @@ self.requirement_menu(ui,active);
                 if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui,self.state.as_ref()));return;}
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
                 if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
- if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() && ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
+ if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() {
+ if ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
+ if ui.add_enabled(!self.update_selection().is_empty(),egui::Button::new("Update Selected From Libraries…")).clicked(){self.start_updates(None,true);ui.close();}
+ }
  if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
  if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard);ui.close();}
  if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){

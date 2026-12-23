@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Debug, Clone, Serialize)]
 pub struct Row {
     pub component_id: Id,
+    pub sheet_id: Id,
     pub sheet: String,
+    pub restore: Option<usize>,
     pub references: Vec<String>,
     pub revision: Option<u32>,
     pub status: String,
@@ -77,12 +79,16 @@ pub fn scan(s: &ProjectState, entries: &[Entry]) -> Result<Vec<Row>> {
     for c in &s.schematic.components {
         let old = c.part_options.library_revision.as_deref();
         let mut successor = None;
+        let mut restore = None;
         let mut modified = false;
         let status = if let Some(r) = old {
             let all = families.get(&r.family_id).map_or(&[][..], Vec::as_slice);
             let base = all.iter().find(|(_, e)| e.identity == *r);
-            if let Some((_, e)) = base {
+            if let Some((index, e)) = base {
                 modified = differs(s, c, e)?;
+                if modified {
+                    restore = Some(*index);
+                }
             }
             let mut next = all.iter().filter(|(_, e)| {
                 e.parent.as_ref() == Some(&r.digest)
@@ -121,6 +127,8 @@ pub fn scan(s: &ProjectState, entries: &[Entry]) -> Result<Vec<Row>> {
         }
         rows.push(Row {
             selectable,
+            sheet_id: c.sheet_id,
+            restore: restore.filter(|_| selectable),
             component_id: c.id,
             sheet: s
                 .schematic
@@ -170,6 +178,15 @@ pub enum Action {
         #[serde(default)]
         keep_mode: bool,
     },
+    Restore {
+        entry: usize,
+        #[serde(default)]
+        keep_value: bool,
+        #[serde(default)]
+        keep_ratings: bool,
+        #[serde(default)]
+        keep_mode: bool,
+    },
     Replace {
         symbol_id: Id,
         footprint_id: Id,
@@ -181,11 +198,27 @@ fn update(
     s: &mut ProjectState,
     c: &Component,
     entry: &Entry,
-    keep_value: bool,
-    keep_ratings: bool,
-    keep_mode: bool,
+    action: &Action,
+    notes: &mut Vec<String>,
 ) -> Result<ApplyEffects> {
-    entry.compare(s, Some(c.id))?;
+    let (Action::Update {
+        keep_value,
+        keep_ratings,
+        keep_mode,
+        ..
+    }
+    | Action::Restore {
+        keep_value,
+        keep_ratings,
+        keep_mode,
+        ..
+    }) = *action
+    else {
+        unreachable!()
+    };
+    let restore = matches!(action, Action::Restore { .. });
+    let comparison = entry.compare_source(s, Some(c.id), restore)?;
+    let mut local_spec = current(s, c.id, &entry.spec)?;
     let mut spec = entry.spec.clone();
     let generated = spec.part()?;
     ensure!(
@@ -214,6 +247,59 @@ fn update(
         spec.mode = c.part_options.symbol_mode;
     }
     let import_choices = design(&spec)? == design(&entry.spec)?;
+    let same_design = design(&spec)? == design(&local_spec)?;
+    if same_design {
+        spec.ratings.clone_from(&local_spec.ratings);
+    }
+    local_spec.ratings.invalidate();
+    let mut effective = spec.clone();
+    effective.ratings.invalidate();
+    ensure!(
+        !restore || effective != local_spec,
+        "No local differences to restore. Clear retention options or exclude this instance."
+    );
+    let action = if restore {
+        "Restore"
+    } else if c.part_options.library_revision.is_none() {
+        "Adopt"
+    } else {
+        "Update"
+    };
+    notes.push(format!(
+        "{action} · source r{} · {} · {:?} · {}",
+        entry.identity.number, entry.spec.value, entry.spec.mode, entry.identity.digest
+    ));
+    for (keep, label) in [
+        (keep_value, "Value"),
+        (keep_ratings, "Ratings"),
+        (keep_mode, "Symbol mode"),
+    ] {
+        if keep {
+            notes.push(format!("{label} · keep local"));
+        }
+    }
+    differences(
+        notes,
+        "Source -> effective",
+        &serde_json::to_value(&entry.spec)?,
+        &serde_json::to_value(&effective)?,
+    );
+    if import_choices {
+        notes.extend(comparison);
+    } else {
+        notes.push("Effective design differs from source. Skip incoming Part Choices.".into());
+        for part in &entry.candidates {
+            notes.push(format!("Excluded · {} {}", part.manufacturer, part.mpn));
+        }
+        notes.push(
+            if same_design {
+                "Identical requirements · retain local review and ordering"
+            } else {
+                "Requirements changed · review and ordering do not transfer"
+            }
+            .into(),
+        );
+    }
     let mut effects = generic::put(
         s,
         spec,
@@ -378,7 +464,19 @@ fn replace(
 }
 
 pub(crate) fn apply(s: &mut ProjectState, plan: &Plan) -> Result<ApplyEffects> {
+    execute(s, plan, &mut HashMap::new())
+}
+fn execute(
+    s: &mut ProjectState,
+    plan: &Plan,
+    notes: &mut HashMap<Id, Vec<String>>,
+) -> Result<ApplyEffects> {
     ensure!(!plan.edits.is_empty(), "Select components first");
+    // Validate the complete snapshot, including competing and unused entries.
+    let rows: HashMap<_, _> = scan(s, &plan.entries)?
+        .into_iter()
+        .map(|r| (r.component_id, r))
+        .collect();
     let mut done = HashSet::new();
     let mut effects = ApplyEffects::default();
     for edit in &plan.edits {
@@ -390,19 +488,41 @@ pub(crate) fn apply(s: &mut ProjectState, plan: &Plan) -> Result<ApplyEffects> {
             c.designator
         );
         let result = match &edit.action {
-            Action::Update {
-                entry,
-                keep_value,
-                keep_ratings,
-                keep_mode,
-            } => update(
-                s,
-                &c,
-                plan.entries.get(*entry).context("Missing library entry")?,
-                *keep_value,
-                *keep_ratings,
-                *keep_mode,
-            ),
+            Action::Update { entry, .. } | Action::Restore { entry, .. } => {
+                let candidate = plan
+                    .entries
+                    .get(*entry)
+                    .with_context(|| format!("{} · Missing library entry", c.designator))?;
+                let row = &rows[&c.id];
+                if matches!(edit.action, Action::Restore { .. }) {
+                    ensure!(
+                        row.restore
+                            .is_some_and(|i| plan.entries[i].identity == candidate.identity),
+                        "{} · Restore requires local edits and the exact linked revision",
+                        c.designator
+                    );
+                } else if c.part_options.library_revision.is_some() {
+                    ensure!(
+                        row.successor
+                            .is_some_and(|i| plan.entries[i].identity == candidate.identity),
+                        "{} · {}. Supply one direct successor of the linked revision",
+                        c.designator,
+                        row.status
+                    );
+                }
+                let detail = notes.entry(c.id).or_default();
+                detail.push(format!(
+                    "{} · {}{}",
+                    row.references.join(", "),
+                    row.status,
+                    if row.modified {
+                        " · locally modified"
+                    } else {
+                        ""
+                    }
+                ));
+                update(s, &c, candidate, &edit.action, detail)
+            }
             Action::Replace {
                 symbol_id,
                 footprint_id,
@@ -440,6 +560,7 @@ pub struct Summary {
 pub struct Change {
     pub component_id: Id,
     pub notes: Vec<String>,
+    pub references: Vec<String>,
     pub before: Summary,
     pub after: Summary,
 }
@@ -475,7 +596,7 @@ fn describe(
             .collect::<Vec<_>>()
             .join(",");
         terminals.push(format!(
-            "{} {} · {:?} → {}",
+            "{} {} · {:?} -> {}",
             p.number, p.name, p.electrical_type, numbers
         ));
     }
@@ -558,7 +679,8 @@ pub fn preview(
     plan: &Plan,
 ) -> Result<(Review, ProjectState)> {
     let mut trial = s.clone();
-    apply(&mut trial, plan)?;
+    let mut details = HashMap::new();
+    execute(&mut trial, plan, &mut details)?;
     let mut refs = HashMap::<Id, HashSet<String>>::new();
     for (c, _, name) in crate::channels::occurrences(&s.schematic) {
         refs.entry(c.id).or_default().insert(name);
@@ -572,7 +694,7 @@ pub fn preview(
         let references = refs
             .get(&id)
             .context("No physical instance for this sheet")?;
-        let mut notes = vec![];
+        let mut notes = details.remove(&id).unwrap_or_default();
         let c = local(&trial, id)?;
         if let Some(spec) = Spec::from_component(&trial, c)
             && spec.physical.is_some()
@@ -599,6 +721,11 @@ pub fn preview(
         );
         changes.push(Change {
             notes,
+            references: {
+                let mut names = references.iter().cloned().collect::<Vec<_>>();
+                names.sort();
+                names
+            },
             component_id: id,
             before: describe(s, id, &before, references)?,
             after: describe(&trial, id, &after, references)?,

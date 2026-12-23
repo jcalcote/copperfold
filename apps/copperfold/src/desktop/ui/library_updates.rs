@@ -5,6 +5,49 @@ use eda_engine::{
     generic,
 };
 
+type TypeKey = (Id, Option<String>);
+fn all<T: std::hash::Hash + Eq>(
+    ui: &mut egui::Ui,
+    selected: &mut HashSet<T>,
+    options: impl Iterator<Item = T>,
+) -> bool {
+    if ui.button("All On").clicked() {
+        selected.extend(options);
+        ui.close();
+        true
+    } else if ui.button("All Off").clicked() {
+        selected.clear();
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+fn displayed_status(r: &Row) -> std::borrow::Cow<'_, str> {
+    if r.modified {
+        format!("{} · edited", r.status).into()
+    } else {
+        r.status.as_str().into()
+    }
+}
+fn matches_filter(r: &Row, filter: &str) -> bool {
+    format!(
+        "{} {} {}",
+        r.references.join(", "),
+        r.sheet,
+        displayed_status(r)
+    )
+    .to_lowercase()
+    .contains(filter)
+}
+fn restore(entry: usize) -> Action {
+    Action::Restore {
+        entry,
+        keep_value: false,
+        keep_mode: false,
+        keep_ratings: false,
+    }
+}
 #[derive(Default)]
 pub(super) struct Dialog {
     project: ProjectView,
@@ -18,6 +61,15 @@ pub(super) struct Dialog {
     focus: Option<Id>,
     error: String,
     trial: Option<Box<(Review, ProjectState)>>,
+    sheets: HashSet<Id>,
+    keys: HashMap<Id, TypeKey>,
+    placed: HashMap<Id, (String, String)>,
+    names: HashMap<TypeKey, String>,
+    types: HashSet<TypeKey>,
+    captured: HashSet<Id>,
+    selected_only: bool,
+    restricted: bool,
+    refine: bool,
     page: usize,
     complete: bool,
 }
@@ -61,10 +113,41 @@ impl Dialog {
         self.entries.clear();
         self.rows.clear();
         self.page = 0;
+        self.query.clear();
+        self.keys.clear();
+        self.names.clear();
+        self.placed.clear();
+        self.types.clear();
+        self.sheets = s.schematic.sheets.iter().map(|sheet| sheet.id).collect();
+        for c in &s.schematic.components {
+            let source = c.part_options.library_revision.as_deref();
+            let key = (c.symbol_id, source.map(|r| r.digest.clone()));
+            let name = s
+                .symbols
+                .symbols
+                .iter()
+                .find(|sym| sym.id == c.symbol_id)
+                .map_or("Missing", |sym| sym.name.as_str());
+            self.names.insert(
+                key.clone(),
+                format!(
+                    "{name} · {}",
+                    source.map_or("Project".into(), |r| format!(
+                        "{:.8} r{}",
+                        r.family_id.to_string(),
+                        r.number
+                    ))
+                ),
+            );
+            self.placed.insert(c.id, (name.to_owned(), c.value.clone()));
+            self.types.insert(key.clone());
+            self.keys.insert(c.id, key);
+        }
         match load(&self.directory).and_then(|entries| Ok((scan(s, &entries)?, entries))) {
             Ok((rows, entries)) => {
                 self.rows = rows;
                 self.entries = entries;
+                self.retain_scope();
                 if !self.rows.iter().any(|r| Some(r.component_id) == self.focus) {
                     self.focus = self.rows.first().map(|r| r.component_id);
                 }
@@ -75,35 +158,69 @@ impl Dialog {
             }
         }
     }
-    fn plan(&self) -> Plan {
-        let mut plan = Plan::default();
-        let mut indices = HashMap::new();
-        for row in &self.rows {
-            let component_id = row.component_id;
-            if let Some(mut action) = self.edits.get(&component_id).cloned() {
-                if let Action::Update { entry, .. } = &mut action {
-                    *entry = *indices.entry(*entry).or_insert_with(|| {
-                        plan.entries.push(self.entries[*entry].clone());
-                        plan.entries.len() - 1
-                    });
-                }
-                plan.edits.push(Edit {
-                    component_id,
-                    action,
-                });
-            }
-        }
-        plan
+    fn allowed(&self, r: &Row) -> bool {
+        !self.selected_only || self.captured.contains(&r.component_id)
     }
-    fn select(&mut self, ui: &mut egui::Ui, s: &ProjectState, rev: ProjectRevision) {
+    fn in_scope(&self, r: &Row) -> bool {
+        self.allowed(r)
+            && self.sheets.contains(&r.sheet_id)
+            && self.types.contains(&self.keys[&r.component_id])
+    }
+    fn retain_scope(&mut self) {
+        let mut edits = std::mem::take(&mut self.edits);
+        edits.retain(|id, _| {
+            self.rows
+                .iter()
+                .any(|r| r.component_id == *id && self.in_scope(r))
+        });
+        self.edits = edits;
+        if !self
+            .rows
+            .iter()
+            .any(|r| Some(r.component_id) == self.focus && self.in_scope(r))
+        {
+            self.focus = self
+                .rows
+                .iter()
+                .find(|r| self.in_scope(r))
+                .map(|r| r.component_id);
+        }
+        self.error.clear();
+    }
+    fn plan(&self) -> Plan {
+        Plan {
+            entries: self.entries.clone(),
+            edits: self
+                .rows
+                .iter()
+                .filter(|r| self.in_scope(r))
+                .filter_map(|r| {
+                    let component_id = r.component_id;
+                    Some(Edit {
+                        component_id,
+                        action: self.edits.get(&component_id)?.clone(),
+                    })
+                })
+                .collect(),
+        }
+    }
+    fn scope(&mut self, ui: &mut egui::Ui, s: &ProjectState, rev: ProjectRevision) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Library folder");
             let path = ui.add(
                 egui::TextEdit::singleline(&mut self.directory)
-                    .desired_width(330.)
+                    .id(egui::Id::unique("library updates folder"))
+                    .desired_width(350.)
                     .hint_text("Folder containing .edarev files"),
             );
             let mut rescan = path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if path.changed() {
+                self.edits.clear();
+                self.rows.clear();
+                self.entries.clear();
+                self.revision = None;
+                self.error.clear();
+            }
             if ui.button("Browse…").clicked()
                 && let Some(p) = rfd::FileDialog::new().pick_folder()
             {
@@ -113,82 +230,167 @@ impl Dialog {
             if ui.button("Scan").clicked() || rescan {
                 self.refresh(s, rev);
             }
-            ui.label(format!(
-                "{} revisions · {} instances",
-                self.entries.len(),
-                self.rows.len()
-            ));
+            ui.label(format!("{} source files", self.entries.len()));
         });
-        if self.scanned != self.directory {
-            ui.label("Scan the new folder to refresh the list and reset your selection.");
+        if self.revision.is_none() {
+            ui.label("Scan to refresh the list. A new scan clears pending changes.");
             return;
         }
+        if self.entries.is_empty() {
+            ui.label("No .edarev sources loaded. Choose a library folder or continue for project replacements.");
+        }
+        ui.separator();
+        let mut changed = false;
+        ui.columns(2,|cols|{
+            let left=&mut cols[0];
+            left.strong("Schematic documents");
+            egui::ScrollArea::vertical().id_salt("scope sheets").max_height(200.).auto_shrink([false,true]).show(left,|ui|{
+                for sheet in &s.schematic.sheets{
+                    let n=self.rows.iter().filter(|r|r.sheet_id==sheet.id&&self.allowed(r)).count();
+                    let mut on=self.sheets.contains(&sheet.id);
+                    let check=ui.checkbox(&mut on,format!("{}  ({n})",sheet.name)).on_hover_text(sheet.id.to_string());
+                    if check.changed(){
+                        if on {self.sheets.insert(sheet.id);} else {self.sheets.remove(&sheet.id);}
+                        changed=true;
+                    }
+                    check.context_menu(|ui|changed|=all(ui,&mut self.sheets,s.schematic.sheets.iter().map(|s|s.id)));
+                }
+            });
+            left.separator();
+            left.strong("Settings");
+            changed|=left.add_enabled(!self.restricted&&!self.captured.is_empty(),egui::Checkbox::new(&mut self.selected_only,format!("Selected Parts Only ({})",self.captured.len()))).changed();
+            left.label("Update each shared component once. All physical references on its channels will change.");
+            left.label("Right-click a sheet or type for All On / All Off. Narrowing scope removes excluded changes.");
+            let mut groups=std::collections::BTreeMap::<_,Vec<_>>::new();
+            for r in &self.rows {
+                if self.allowed(r)&&self.sheets.contains(&r.sheet_id){
+                    let key=self.keys[&r.component_id].clone();
+                    groups.entry((&self.names[&key],key)).or_default().push(r);
+                }
+            }
+            let right=&mut cols[1];
+            right.strong(format!("Component types and sources ({})",groups.len()));
+            egui::ScrollArea::vertical().id_salt("scope types").max_height(305.).auto_shrink([false,true]).show(right,|ui|{
+                for ((name,key),rows) in &groups{
+                    let mut on=self.types.contains(key);
+                    let n=rows.iter().filter(|r|r.successor.is_some()).count();
+                    let check=ui.checkbox(&mut on,format!("{name}   ·   {} placed   ·   {n} updates",rows.len())).on_hover_text(format!("Symbol {} · {}",key.0,key.1.as_deref().unwrap_or("Unlinked")));
+                    if check.changed(){
+                        if on {self.types.insert(key.clone());} else {self.types.remove(key);}
+                        changed=true;
+                    }
+                    check.context_menu(|ui|changed|=all(ui,&mut self.types,groups.keys().map(|(_,key)|key.clone())));
+                }
+            });
+        });
+        if changed {
+            self.retain_scope();
+        }
+    }
+    fn choose(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui|{
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Filter sheet, reference or status"));
-            if ui.button("Select unmodified updates").on_hover_text("Across all sheets, including filtered rows. Skips missing originals and local edits.").clicked(){
+            if ui.button("Select unmodified updates").on_hover_text("All in scope, including filtered rows. Skips missing originals and local edits.").clicked(){
                 for r in &self.rows{
-                    if !r.modified && r.status=="Update available" && let Some(i)=r.successor {
+                    if self.in_scope(r)&&!r.modified&&r.status=="Update available"&&let Some(i)=r.successor {
                         self.edits.entry(r.component_id).or_insert_with(||update(i));
                     }
                 }
+                self.error.clear();
             }
-            if ui.button("Clear selection").clicked(){self.edits.clear();}
-            ui.strong(format!("{} selected",self.edits.len()));
+            if ui.button("Clear selection").clicked(){self.edits.clear();self.error.clear();}
+        });
+    }
+    fn instances(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Filter sheet, reference or status"),
+            );
+            self.choose(ui);
         });
         let filter = self.query.to_lowercase();
-        egui::ScrollArea::vertical()
+        let rows = self
+            .rows
+            .iter()
+            .filter(|r| self.in_scope(r) && matches_filter(r, &filter))
+            .map(|r| r.component_id)
+            .collect::<HashSet<_>>();
+        if !self.focus.is_some_and(|id| rows.contains(&id)) {
+            self.focus = self
+                .rows
+                .iter()
+                .find(|r| rows.contains(&r.component_id))
+                .map(|r| r.component_id);
+        }
+        egui::ScrollArea::both()
             .id_salt("instances")
-            .max_height(215.)
+            .max_height(200.)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("instances").striped(true).show(ui, |ui| {
                     for col in [
-                        "Apply",
+                        "Update",
                         "References",
                         "Sheet",
-                        "Revision",
+                        "Placed",
+                        "Library",
                         "Source status",
                         "Action",
                     ] {
                         ui.strong(col);
                     }
                     ui.end_row();
-                    for r in &self.rows {
-                        let refs = r.references.join(", ");
-                        if !format!("{} {} {}", refs, r.sheet, r.status)
-                            .to_lowercase()
-                            .contains(&filter)
-                        {
-                            continue;
-                        }
+                    for r in self.rows.iter().filter(|r| rows.contains(&r.component_id)) {
                         let id = r.component_id;
                         let mut selected = self.edits.contains_key(&id);
+                        let default = r.successor.map(update).or_else(|| r.restore.map(restore));
                         if ui
                             .add_enabled(
-                                selected || r.successor.is_some(),
+                                selected || default.is_some(),
                                 egui::Checkbox::without_text(&mut selected),
                             )
                             .changed()
                         {
                             self.focus = Some(id);
-                            if let Some(i) = r.successor.filter(|_| selected) {
-                                self.edits.insert(id, update(i));
+                            if let Some(a) = default.filter(|_| selected) {
+                                self.edits.insert(id, a);
                             } else {
                                 self.edits.remove(&id);
                             }
                         }
-                        if ui.selectable_label(self.focus == Some(id), refs).clicked() {
+                        if ui
+                            .selectable_label(self.focus == Some(id), r.references.join(", "))
+                            .on_hover_text(id.to_string())
+                            .clicked()
+                        {
                             self.focus = Some(id);
                         }
                         ui.label(&r.sheet);
-                        ui.label(r.revision.map_or("—".into(), |n| format!("r{n}")));
+                        let (symbol, value) = &self.placed[&id];
+                        ui.label(format!(
+                            "{symbol} {value} {}",
+                            r.revision.map_or(String::new(), |n| format!("r{n}"))
+                        ));
+                        let target = match self.edits.get(&id) {
+                            Some(Action::Update { entry, .. } | Action::Restore { entry, .. }) => {
+                                Some(*entry)
+                            }
+                            Some(Action::Replace { .. }) => None,
+                            None => r.successor.or(r.restore),
+                        };
+                        ui.label(target.map_or("—".into(), |i| {
+                            let e = &self.entries[i];
+                            format!("{} {} r{}", e.spec.family, e.spec.value, e.identity.number)
+                        }));
                         if r.modified {
-                            ui.colored_label(Color32::ORANGE, format!("{} · edited", r.status));
+                            ui.colored_label(Color32::ORANGE, displayed_status(r).as_ref());
                         } else {
-                            ui.label(&r.status);
+                            ui.label(displayed_status(r).as_ref());
                         }
                         ui.label(match self.edits.get(&id) {
+                            Some(Action::Update { .. }) if r.revision.is_none() => "Adopt",
                             Some(Action::Update { .. }) => "Update",
+                            Some(Action::Restore { .. }) => "Restore",
                             Some(Action::Replace { .. }) => "Replace",
                             None => "—",
                         });
@@ -197,17 +399,6 @@ impl Dialog {
                 });
             });
         ui.separator();
-        if ui
-            .add_enabled(!self.edits.is_empty(), egui::Button::new("Review Changes…"))
-            .clicked()
-        {
-            self.error.clear();
-            self.page = 0;
-            match preview(s, rev, &self.plan()) {
-                Ok(t) => self.trial = Some(Box::new(t)),
-                Err(e) => self.error = format!("{e:#}"),
-            }
-        }
         let Some(id) = self.focus else { return };
         let Some(c) = s.schematic.components.iter().find(|c| c.id == id) else {
             return;
@@ -220,7 +411,27 @@ impl Dialog {
             ui.label("Locked and multi-part components require separate package review.");
             return;
         }
+        let row = self.rows.iter().find(|r| r.component_id == id).unwrap();
+        match row.status.as_str() {
+            "Missing revision" | "Missing step or other branch" | "Conflicting successors" => {
+                ui.label("Scan a folder with the original and a single direct successor, or exclude this row.");
+            }
+            "Update · original missing" => {
+                ui.label("Original missing. Check local values manually before selecting.");
+            }
+            _ => {}
+        }
         ui.horizontal_wrapped(|ui| {
+            if let Some(i) = row.restore
+                && ui
+                    .button(format!(
+                        "Restore linked r{}",
+                        self.entries[i].identity.number
+                    ))
+                    .clicked()
+            {
+                self.edits.insert(id, restore(i));
+            }
             if let Some(i) = self
                 .rows
                 .iter()
@@ -239,8 +450,18 @@ impl Dialog {
                 && c.part_options.generic.is_some()
                 && !self.entries.is_empty()
             {
-                ui.menu_button("Link revision…", |ui| {
+                ui.menu_button("Adopt revision…", |ui| {
                     for (i, e) in self.entries.iter().enumerate() {
+                        if let Err(err) = e.compare(s, Some(id)) {
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new(format!(
+                                    "{} {} · {err}",
+                                    e.spec.family, e.spec.value
+                                )),
+                            );
+                            continue;
+                        }
                         if ui
                             .button(format!(
                                 "{} {} r{} · {}",
@@ -298,12 +519,20 @@ impl Dialog {
             }
         });
         match self.edits.get_mut(&id) {
-            Some(Action::Update {
-                entry,
-                keep_value,
-                keep_ratings,
-                keep_mode,
-            }) => {
+            Some(
+                Action::Restore {
+                    entry,
+                    keep_value,
+                    keep_ratings,
+                    keep_mode,
+                }
+                | Action::Update {
+                    entry,
+                    keep_value,
+                    keep_ratings,
+                    keep_mode,
+                },
+            ) => {
                 ui.label(format!(
                     "Proposed r{} · {}",
                     self.entries[*entry].identity.number, self.entries[*entry].spec.value
@@ -313,6 +542,11 @@ impl Dialog {
                     ui.checkbox(keep_value, "Value");
                     ui.checkbox(keep_ratings, "Ratings");
                     ui.checkbox(keep_mode, "Symbol mode");
+                    if ui.button("Reset defaults").clicked() {
+                        *keep_mode = false;
+                        *keep_value = false;
+                        *keep_ratings = false;
+                    }
                 });
             }
             Some(Action::Replace {
@@ -429,10 +663,46 @@ fn column(ui: &mut egui::Ui, s: &ProjectState, id: Id, x: &Summary, iec: bool) {
     }
 }
 impl DesktopApp {
+    pub(super) fn update_selection(&self) -> HashSet<Id> {
+        let Some(s) = &self.state else {
+            return HashSet::new();
+        };
+        let schematic = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&s.schematic);
+        let ids = self
+            .selection
+            .ids
+            .iter()
+            .chain(
+                self.documents
+                    .selections
+                    .iter()
+                    .filter(|(tab, _)| tab.is_schematic() && **tab != self.tab)
+                    .flat_map(|(_, ids)| ids),
+            )
+            .copied()
+            .collect::<HashSet<_>>();
+        schematic
+            .components
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .map(|c| c.id)
+            .collect()
+    }
     pub(super) fn open_updates(&mut self, id: Option<Id>) {
+        self.start_updates(id, false);
+    }
+    pub(super) fn start_updates(&mut self, id: Option<Id>, restricted: bool) {
         if let Some(rev) = self.revision {
             let mut d = Dialog {
                 focus: id,
+                captured: self.update_selection(),
+                restricted,
+                selected_only: restricted,
+                refine: id.is_some(),
                 directory: if id.is_some() {
                     String::new()
                 } else {
@@ -463,29 +733,33 @@ impl DesktopApp {
             ui.set_width((ctx.content_rect().width()-80.).clamp(370.,930.));
             if !d.complete {ui.set_height((ctx.content_rect().height()-75.).clamp(300.,640.));}
             ui.horizontal(|ui|{
-                ui.heading("Update From Libraries");
-                if ui.button(if d.complete{"Close"}else{"Cancel"}).clicked(){close=true;}
+                ui.heading(if d.restricted{"Update Selected From Libraries"}else{"Update From Libraries"});
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui|if ui.button("×").on_hover_text("Close").clicked(){close=true;});
             });
             ui.separator();
-            if d.revision!=Some(rev){
+            if d.revision.is_some_and(|r|r!=rev){
                 ui.label("Project changed. Scan again to rebuild the selection.");
                 if ui.button("Rescan").clicked(){d.complete=false;d.refresh(s,rev);}
                 return;
             }
             if d.complete{
                 ui.label(format!("Updated {} component(s) in one undoable edit. PCB unchanged. Save All to keep the changes.",d.edits.len()));
+                egui::ScrollArea::vertical().max_height(200.).show(ui,|ui|{
+                    for r in &d.rows{if d.edits.contains_key(&r.component_id){ui.label(format!("Done · {} · {}",r.sheet,r.references.join(", ")));}}
+                });
                 ui.horizontal(|ui|{
                     eco=ui.button("Review PCB ECO…").clicked();
                     bom=ui.button("ActiveBOM…").clicked();
                 });
                 return;
             }
-            if !d.error.is_empty(){ui.colored_label(Color32::ORANGE,&d.error);}
-            content(ui, &mut d, s, rev, self.preferences.iec_symbols, &mut apply);
+            if !d.error.is_empty(){egui::ScrollArea::vertical().id_salt("errors").max_height(52.).show(ui,|ui|{ui.colored_label(Color32::ORANGE,&d.error);});}
+            content(ui, &mut d, s, rev, self.preferences.iec_symbols, &mut apply,&mut close);
         });
         if !d.directory.is_empty() && d.directory == d.scanned && d.error.is_empty() {
             self.offline.directory.clone_from(&d.directory);
         }
+        close |= modal.should_close();
         if apply && !close {
             if self.execute_result(Command::UpdateFromLibraries {
                 plan: Box::new(d.plan()),
@@ -494,6 +768,7 @@ impl DesktopApp {
                 d.trial = None;
                 d.revision = self.revision;
             } else {
+                d.trial = None;
                 d.error = self.status.clone();
             }
         }
@@ -501,7 +776,7 @@ impl DesktopApp {
             self.propose();
         } else if bom {
             self.open_bom();
-        } else if !close && !modal.should_close() {
+        } else if !close {
             self.library_updates = Some(d);
         }
     }
@@ -514,37 +789,61 @@ fn content(
     rev: ProjectRevision,
     iec: bool,
     apply: &mut bool,
+    close: &mut bool,
 ) {
+    let height = (ui.available_height() - 70.).max(160.);
     if let Some(t) = &d.trial {
         let (review, trial) = t.as_ref();
-        let mut back = false;
-        ui.horizontal_wrapped(|ui| {
-            back = ui.button("Back").clicked();
-            ui.strong(format!("Review {} of {}", d.page + 1, review.changes.len()));
-            if ui
-                .add_enabled(d.page > 0, egui::Button::new("Previous"))
-                .clicked()
-            {
-                d.page -= 1;
-            }
-            if ui
-                .add_enabled(d.page + 1 < review.changes.len(), egui::Button::new("Next"))
-                .clicked()
-            {
-                d.page += 1;
-            }
-            *apply = ui.button("Apply Changes").clicked();
-        });
-        ui.label(format!("Whole project · ERC findings {} -> {} · ECO rows {} -> {} · {} routes at risk · {} wires changed",review.erc_before,review.erc_after,review.eco_before,review.eco_after,review.routes_at_risk.len(),review.changed_wires));
+        ui.strong(format!(
+            "Validated {} changes · PCB unchanged · {} wires changed",
+            review.changes.len(),
+            review.changed_wires
+        ));
+        ui.label(format!(
+            "Project ERC {} -> {}   ·   PCB ECO rows {} -> {}   ·   {} routes at risk after changes",
+            review.erc_before,
+            review.erc_after,
+            review.eco_before,
+            review.eco_after,
+            review.routes_at_risk.len()
+        ));
+        egui::ScrollArea::both()
+            .id_salt("validated")
+            .max_height(80.)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (i, change) in review.changes.iter().enumerate() {
+                    let row = d
+                        .rows
+                        .iter()
+                        .find(|r| r.component_id == change.component_id)
+                        .unwrap();
+                    ui.selectable_value(
+                        &mut d.page,
+                        i,
+                        format!(
+                            "Passed   ·   {}   ·   {}   ·   {} -> {}",
+                            row.sheet,
+                            change.references.join(", "),
+                            change.before.value,
+                            change.after.value
+                        ),
+                    );
+                }
+            });
         let change = &review.changes[d.page];
         let id = change.component_id;
-        if let Some(r) = d.rows.iter().find(|r| r.component_id == id) {
-            ui.strong(format!("{} · {}", r.sheet, r.references.join(", ")));
-        }
         egui::ScrollArea::vertical()
             .id_salt(("compare", id))
-            .max_height((ui.ctx().content_rect().height() - 240.).max(190.))
+            .max_height((ui.available_height() - 45.).max(120.))
+            .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.strong(format!(
+                    "{}   ·   {} of {}",
+                    change.references.join(", "),
+                    d.page + 1,
+                    review.changes.len()
+                ));
                 if let Action::Replace { pin_map, .. } = &d.edits[&id] {
                     ui.label(format!(
                         "Terminal mapping · {}",
@@ -560,20 +859,111 @@ fn content(
                 }
                 ui.columns(2, |cols| {
                     cols[0].heading("Current");
-                    cols[1].heading("Proposed");
+                    cols[1].heading("Effective result");
                     column(&mut cols[0], s, id, &change.before, iec);
                     column(&mut cols[1], trial, id, &change.after, iec);
                 });
+                ui.collapsing("Project ERC, PCB ECO and attached routes", |ui| {
+                    for (title, state) in [("Before", s), ("After", trial)] {
+                        ui.strong(title);
+                        for finding in eda_engine::checks::erc(state) {
+                            ui.label(format!("{} · {}", finding.rule_id, finding.explanation));
+                        }
+                        if !state.pcb.id.is_nil() {
+                            let proposal = eda_engine::eco::propose(state, rev);
+                            for row in &proposal.rows {
+                                let (kind, name) = super::eco_dialog::describe(
+                                    &row.operation,
+                                    &proposal,
+                                    Some(state),
+                                );
+                                ui.label(format!("{kind} · {name}"));
+                                if let EcoOperation::UpdateFootprint {
+                                    affected_route_ids, ..
+                                } = &row.operation
+                                {
+                                    for id in affected_route_ids {
+                                        ui.label(format!("Attached route · {id}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for id in &review.routes_at_risk {
+                        ui.label(format!("Route at risk · {id}"));
+                    }
+                });
             });
-        if back {
-            d.trial = None;
-            d.error.clear();
-        }
-    } else {
-        egui::ScrollArea::vertical()
-            .max_height((ui.ctx().content_rect().height() - 155.).max(210.))
-            .show(ui, |ui| d.select(ui, s, rev));
+        ui.separator();
+        ui.horizontal(|ui| {
+            *close = ui.button("Cancel").clicked() || *close;
+            if ui.button("Back").clicked() {
+                d.trial = None;
+            } else {
+                *apply = ui.button("Apply Changes").clicked();
+            }
+        });
+        return;
     }
+    egui::ScrollArea::vertical()
+        .id_salt(("updates", d.refine))
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if d.refine {
+                let before = d.edits.clone();
+                d.instances(ui, s);
+                if before != d.edits {
+                    d.error.clear();
+                }
+            } else {
+                d.scope(ui, s, rev);
+                d.choose(ui);
+            }
+        });
+    ui.separator();
+    let scope = d.rows.iter().filter(|r| d.in_scope(r)).count();
+    let filter = d.query.to_lowercase();
+    let selected = d
+        .rows
+        .iter()
+        .filter(|r| d.edits.contains_key(&r.component_id));
+    let hidden = selected
+        .clone()
+        .filter(|r| !matches_filter(r, &filter))
+        .count();
+    let count: usize = selected.map(|r| r.references.len()).sum();
+    ui.strong(format!("{scope} in scope   ·   {} selected   ·   {hidden} hidden by filter   ·   {count} physical references",d.edits.len()));
+    ui.horizontal(|ui| {
+        *close = ui.button("Cancel").clicked() || *close;
+        if ui
+            .add_enabled(d.refine, egui::Button::new("Back"))
+            .clicked()
+        {
+            d.refine = false;
+        }
+        if ui
+            .add_enabled(!d.refine && scope > 0, egui::Button::new("Next"))
+            .clicked()
+        {
+            d.refine = true;
+        }
+        if ui
+            .add_enabled(!d.edits.is_empty(), egui::Button::new("Finish"))
+            .on_hover_text("Validate and compare before applying")
+            .clicked()
+        {
+            d.error.clear();
+            d.page = 0;
+            match preview(s, rev, &d.plan()) {
+                Ok(t) => d.trial = Some(Box::new(t)),
+                Err(err) => {
+                    d.error =
+                        format!("Validation failed · {err:#}. Revise the selection and retry.")
+                }
+            }
+        }
+    });
 }
 
 // The editor projects a single sheet into state. Cache the complete project only
@@ -651,4 +1041,26 @@ fn library_and_bom_include_the_inactive_sheet() {
         .get(&app, app.revision.unwrap())
         .unwrap();
     assert_eq!(eda_engine::assembly::bom_for(&project, None, true).len(), 1);
+}
+
+#[test]
+fn filter_matches_displayed_local_edit_status() {
+    let mut row = Row {
+        component_id: Id::new_v4(),
+        sheet_id: Id::new_v4(),
+        sheet: "Power".into(),
+        references: vec!["C72".into()],
+        revision: Some(1),
+        successor: Some(1),
+        restore: Some(0),
+        modified: true,
+        selectable: true,
+        status: "Update available".into(),
+    };
+    assert_eq!(displayed_status(&row), "Update available · edited");
+    assert!(matches_filter(&row, "edited"));
+    assert!(matches_filter(&row, "update available · edited"));
+    row.modified = false;
+    assert!(!matches_filter(&row, "edited"));
+    assert!(matches_filter(&row, "update available"));
 }

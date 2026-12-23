@@ -50,7 +50,7 @@ impl Review {
 }
 
 // Capture names at comparison time so deleted/renamed objects remain recognizable in the receipt.
-fn describe(
+pub(super) fn describe(
     operation: &EcoOperation,
     proposal: &EcoProposal,
     state: Option<&ProjectState>,
