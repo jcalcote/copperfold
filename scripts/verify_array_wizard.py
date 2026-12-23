@@ -40,6 +40,14 @@ def main():
       check(result.textContent.includes(word),'can '+i);
       check(document.querySelectorAll('.canView:not([hidden]) svg').length===1,'can preview');
     }
+    const spacing=document.getElementById('canPitch'), side=document.getElementById('canSide');
+    can.selectedIndex=0;
+    for(const value of ['',0,10.01,21]){
+      spacing.value=value;spacing.oninput();
+      check(side.hidden && result.textContent.includes('Check'),'invalid can spacing '+value);
+    }
+    spacing.value=11;spacing.oninput();
+    check(!side.hidden && result.textContent.includes('Fits'),'can recovery');
     const bodySelect=document.getElementById('bodySelect'), bodyCanvas=document.getElementById('bodyCanvas');
     check(bodySelect.options.length===16,'body samples');
     for(let i=0;i<16;i++){
@@ -114,7 +122,37 @@ def main():
     check(JSON.parse(document.getElementById('recipe').value)[0].pitch_x_um===2000,'pitch');
     document.querySelectorAll('#templates button')[5].click();
     check(document.querySelectorAll('#board text').length===8,'banks');
+    const switchBank=i=>document.querySelectorAll('#tabs button')[i].click();
+    const blocked=label=>check(!document.getElementById('recipe').value &&
+        document.getElementById('error').textContent.includes(label) &&
+        !document.getElementById('board').childElementCount,'invalid draft '+label);
+    input('x_um','');
+    switchBank(1);
+    blocked('Array 1');
+    input('x_um',2);
+    blocked('Center X');
+    switchBank(0);
+    check(document.getElementById('array-x_um').value==='','retain blank center');
+    input('x_um',0);
+    check(JSON.parse(document.getElementById('recipe').value)[1].x_um===2000,'bank recovery');
     document.querySelectorAll('#templates button')[6].click();
+    input('ring_um',0);
+    input('shape','rectangle');
+    blocked('Radius');
+    check(document.getElementById('array-ring_um').value==='0','retain zero radius');
+    input('ring_um',5);
+    check(JSON.parse(document.getElementById('recipe').value)[0].shape==='rectangle','shape recovery');
+    input('ring_um',0);
+    [...document.querySelectorAll('#tabs button')].find(b=>b.textContent==='Grid').click();
+    check(hint.textContent.includes('Discarded invalid Radius'),'removed field warning');
+    document.querySelectorAll('#templates button')[6].click();
+    for(const [key,bad,good] of [['ring_um',0,5],['x_um','',0],['spacing_mdeg',1.0001,0]]){
+        input(key,bad);
+        check(!document.getElementById('recipe').value && document.getElementById('error').textContent &&
+              !document.getElementById('board').childElementCount,'invalid '+key);
+        input(key,good);
+        check(document.getElementById('recipe').value,'recover '+key);
+    }
     input('spacing_mdeg',-45);
     check(Math.abs(layout(arrays)[2].y+5000)<0.001,'clockwise');
     const recipe=document.getElementById('recipe'),failure=document.getElementById('error');
@@ -199,7 +237,9 @@ def main():
     check(arrays[0].body.width_um===16000,"measured width");
     document.documentElement.dataset.verified='yes';
     """.replace("EXPECTED", json.dumps(expected)).replace("GUIDE_DATA", json.dumps(data["guides"]))
-    html = render(data).replace("})();", "window.addEventListener('load',()=>{" + test + "});})();")
+    # Inject only in the wizard closure, not the preceding CSV demo.
+    before, after = render(data).rsplit("})();", 1)
+    html = before + "window.addEventListener('load',()=>{" + test + "});})();" + after
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / "test.html"
         page.write_text(html, encoding="utf8")

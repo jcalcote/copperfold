@@ -2688,3 +2688,13 @@ CMP-007 · [Accepted comparison](retro-w08-replace.md) and [REF-15 public source
 | W08a | Selected 0805 with 1k and 100 mW filters. Cleared requirements on the destination, preserved peer data. Grouped C74 exposed both occurrences. | Both Properties ellipsis, double-click generic Replace, alternate body context, Item Manager manual choice, ActiveBOM cell Operations → Change. Empty search disabled OK. Independent compact X11. |
 | W08b | Duplicate target rejected. Swapped R1 rotated 180° to 0° preserving terminal nets, wiring and instance. Reversed the change on reopened copies. | Both dropdown corrections, Finish, two at-risk tracks, Apply and Done. Direct pin editing and independent model mapping remain distinct. |
 | W08c | ECO showed existing R72 plus footprint and regroup. Four unchanged tracks. Known stale RLC assignment blocked through remote edit, Undo restored sweep and Redo blocked it again. | Both Review PCB ECO, Close, ActiveBOM Escape, Ctrl+Z/Y, Save All, F9. Wayland Alt+Tab returned to dashboard. CLI and MCP covered separately. |
+
+### 2026-12-22 · W09 · 0.6.0 reconciliation
+
+[Contract and source boundary](retro-w09-exit.md) · [Results and limitations](../verification/retro-w09-exit.md). W01–08 cover Altium references. Local distribution checks have no Altium equivalent.
+
+| Task | Design and saved result | Interaction and recovery |
+| --- | --- | --- |
+| W09a | All 20 commits and 121 paths accounted for. Thirteen disposable projects retained geometry and findings. | Extracted Linux MCP with raw UTF-8, reviewed changes and fresh sessions. Windows runtime unverified. |
+| W09b | Reopened r2 C4 at 35 V with pending ECO. Candidate required local approval. | Extracted X11 and Wayland, P P through ActiveBOM and library reuse. Cancelled changed draft and repeated unchanged. Initial voltage entry differed. R1 context chooser on both. |
+| W09c | Offline and Pages Atlas matched native examples. Invalid bank and shape edits blocked export. | Chrome mobile and desktop widths, keyboard, warning, correction, history filters and links. Local generation only. |

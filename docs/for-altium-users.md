@@ -44,13 +44,27 @@ The Components panel uses local definitions and independent catalogs. Your Altiu
 
 ## Reuse a component and review purchasing
 
-For a radial capacitor, start from the package dimensions in **Configure Generic**. Under **Review datasheet dimensions**, identify the drawing and page, select the units and map the relevant rows. For example, `height = 12 ± 0.5` in mm gives an upper limit of 12.5 mm. Review every retained default. A person or agent must read the drawing. Copperfold checks the mapped values and generates a preview.
+### Try a drawing on two copies of Power IO
 
-**Save new revision** creates a portable `.edarev` file for a generic design. Browse the folder through **Components → Component revisions**. To update a placed generic, use **Configure Generic → Open revision** and review the comparison. Linked instances accept a direct successor. Saving a revision alone changes no placed instance.
+These steps follow the current source build. Earlier downloads may use **Review Changes** where this guide says **Finish**. Use the guide bundled with your download for its controls.
 
-Open **Tools → Update From Libraries** from a schematic and scan your revision folder. Check the affected references. Updating one repeated sheet definition changes every channel that uses it. **Select unmodified updates** includes filtered rows and skips local edits. Click a reference to choose which local values, ratings and symbol styles to keep. Use **Review Changes** before applying.
+1. In the first schematic, choose a generic polarized electrolytic capacitor in **Components**, then **Radial package from dimensions**. Try 470 µF, 25 V and a 10 mm case on 5 mm centers. Open **Review datasheet dimensions**. For practice enter document `RG`, revision `B`, drawing `Case C`, page 4, units mm and the row `height = 12 ± 0.5`. A person or agent reads the drawing and maps each row.
+2. Choose **Preview dimensions** and check the 11.5 to 12.5 mm range and every retained default. Correct any errors and preview again. Choose **Use in draft**. Editing a mapped dimension detaches its source. Check polarity, pad numbers, hole size and clearance. Enable **Produce 3D / STEP model** and inspect the leads and body. This is an approximation. An attached STEP takes precedence on the board. Cancel to discard the draft or choose **Place** and click on the sheet. Right-click to end placement.
+3. Open **Project → ActiveBOM**, select the new reference and choose **Add Part Choice**. Record the manufacturer, part number, drawing and ratings. Use **Add supplier offer** and check date, source, stock, currency, unit price, minimum and order multiple. Choose **Save choice**. Only use **Approve** after checking the drawing, ratings, pin mapping and mechanical fit. Check the board count and fitted variant before **Export order review**. Inspect warnings and totals. Choose **Save Part Choices · Symbol Library** to keep the decisions.
+4. On the placed part choose **Configure Generic → Save new revision**. Choose a new `.edarev` file. Saving alone leaves the instance unchanged. In the second copy, open **Components → Manage, create and import → Component revisions**. Type the folder path, choose **Refresh**, select the file and choose **Place**. Inspect the snapshot and place it unchanged. Ticking **I reviewed the value, ratings, dimensions and pin mapping** before placement triggers a local edit warning and omits the revision link and reusable candidates. Leave it unchecked. After placement, review the part independently in **Configure Generic** and check candidates, fit and approvals in **ActiveBOM**.
+5. On that linked part, open **Configure Generic**, revise the rating and save a successor to a new file in the same folder. Cancel the local edit. Follow the update steps below. To compare one file directly, use **Configure Generic → Open revision**. Reopen the file to refresh the snapshot.
 
-To change devices, right-click the symbol and choose **Replace Component**. Choose an acquired project symbol, check its linked footprint and map every old pin to a new one. Only single-part devices with matching visible pin counts and no hidden or shared pins are supported. Check polarity and function yourself. Review the new requirements and **ActiveBOM**, then use **Review PCB ECO** to transfer changes to the board. Undo reverses the schematic batch in one step before any further edit.
+For related sizes, use **Tools → Footprints Batch Generator**. Add CSV files using the supplied templates, preview all rows and correct errors before generating. Choose a generated footprint under **Project variants** in the package editor. Generation alone leaves placed parts unchanged. For calculated chip and SOIC packages compare the density levels and review any overrides.
+
+### Update or replace schematic parts
+
+In **Tools → Update From Libraries**, scan the folder containing the original and one direct successor. Rescanning clears pending changes. Set the sheet and type scope. **Select unmodified updates** includes filtered rows in scope and skips local edits and missing originals. Choose **Next** to inspect individual references, hidden selections and local values, ratings and symbol modes to keep. **Restore linked r…** discards local differences without advancing the link. A repeated sheet definition changes every listed channel.
+
+To substitute a different device, right-click the symbol and choose **Replace Component**, or use **Properties → General → Design Item ID → …**. Search project symbols and check the linked footprint. Remove generic filters to include candidates with missing or different specifications. Choose **OK**, check the proposed value and map each old pin to a distinct new pin. For example, on a two-pin resistor with reversed connections, map 1 → 2 and 2 → 1. Use unlocked single-part devices with equal pin counts and no hidden or shared pins. Check polarity, function and ratings independently. Replacement clears the old library link and requirements.
+
+For either operation, choose **Finish** to validate without writing. Compare the models, pin and pad bindings, wire changes, ERC, purchasing effects and pending PCB changes. Use **Back** to correct the proposal and **Finish** again, or **Cancel** to discard it. If the project changed, rescan and review again. **Apply Changes** commits the selection as one undoable schematic edit. Inspect **ActiveBOM** and **Review PCB ECO**. Board changes require separate execution. Check the result with **Save All** and reopen.
+
+### Save purchasing decisions
 
 Use **File → New → ActiveBOM Document** to save a production quantity, columns and named layouts. **Project → ActiveBOM** opens the existing document or lets you review choices without adding one. To reuse the layout in new projects, choose **Preferences → Data Management → Templates → Defaults → Add → From File → ActiveBOM Document**. Check the production quantity before accepting it.
 
@@ -172,6 +186,8 @@ The CLI publishes without interactive review. For staged MCP use `eda.release_pr
 **Project → History & Version Control** uses your installed Git and local working tree. Save All before committing. Use **Show History** to compare revisions. A hosted Workspace is unnecessary. Object-linked review comments and simultaneous managed editing are unavailable.
 
 An MCP client can attach to the same project session as the desktop. Review changes on screen and use ordinary Undo when needed. If a client reports a stale revision, read the latest design before retrying the edit.
+
+For scripts upgrading to the current source build, compare with `eda.library_compare_revision` before `eda.library_use_revision`. Include the exact entry and placement or edit target in both requests. For batches and mapped replacements, use `eda.library_preview_updates` before `eda.library_apply_updates` with the identical plan. Pass the returned `review` and use `project_revision` as `expected_revision` in the same MCP process. Repeat the comparison or preview after changes, reconnection or an apply attempt. A new batch preview supersedes the old one even if it fails.
 
 ## Report a difference
 

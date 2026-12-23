@@ -60,6 +60,9 @@ const examples={
  'Staggered':[{...stock.Row4[0],rows:3,stagger_x_um:1270,omit:"1,6",bga:true}]
 };
 let arrays=[],index=0;
+// Keep unfinished numeric edits outside the exportable recipe. Controls are
+// recreated when switching banks or changing the set of applicable fields.
+const unfinished=new WeakMap();
 const guides=/*GUIDES*/;
 $('guides').add(new Option('Choose a pattern…',''));
 for(const key of Object.keys(guides))$('guides').add(new Option(key,key));
@@ -136,21 +139,28 @@ function controls(){
      el.value=a[k];
    }else if(bool){el.type='checkbox';el.checked=a[k]}
    else if(typeof a[k]==='string'){el.value=a[k];el.maxLength=k==='first'?18:k==='omit'?8192:20480}
-   else{el.type='number';el.step=1/scale;el.value=a[k]/scale}
+   else{
+     el.type='number';el.required=true;el.step=1/scale;el.value=a[k]/scale;
+     if(k==='ring_um')el.min=0.001;
+     const draft=unfinished.get(a)?.get(k);
+     if(draft)el.value=draft.value;
+   }
    if(bool)label.append(el,' '+title);else label.append(title,el);
    $('fields').append(label);
    el.oninput=()=>{
+     if(!el.validity.valid){
+       if(!unfinished.has(a))unfinished.set(a,new Map());
+       unfinished.get(a).set(k,{value:el.value,title});
+       draw();return;
+     }
+     unfinished.get(a)?.delete(k);
      const previous=nominal(a);
      a[k]=bool?el.checked:typeof a[k]==='number'?Number(el.value)*scale:el.value;
      if(scale===1000)a[k]=Math.round(a[k]);
-     if(k==='ring_um'&&a[k]<=0){
-       a[k]=1;
-       el.value=0.001;
-     }
      if(a.guide&&!a.body.round){
        const sizes=nominal(a);
        ['width_um','height_um'].forEach((n,i)=>{
-         if(a.body[n]===previous[i]){
+         if(a.body[n]===previous[i]&&!unfinished.get(a.body)?.has(n)){
            a.body[n]=sizes[i];$('body-'+n).value=sizes[i]/1000;
          }
        });
@@ -384,9 +394,26 @@ function draw(){
    if(a.square_first&&a.columns*a.rows===1)hints.push('Uncheck “Rectangular first pad” to use the selected shape on this single pad.');
    if(a.shape==='obround'&&a.width_um===a.height_um)hints.push('Equal width and height give a circle. Change one dimension to elongate the oval.');
  }
+ // A mode change can remove a field altogether (e.g. circular to grid).
+ for(const [owner,prefix] of [[a,'array-'],[arrays[0].body,'body-']]){
+   for(const [key,draft] of unfinished.get(owner)||[]){
+     const field=$(prefix+key);
+     if(!field||field.disabled){
+       unfinished.get(owner).delete(key);
+       hints.push('Discarded invalid '+draft.title+' because this mode does not use it.');
+     }
+   }
+ }
  $('shapeHint').textContent=hints.join(' ');
  board.replaceChildren();$('error').textContent='';$('summary').textContent='';$('recipe').value='';
  try{
+  const invalid=$('fields').querySelector('input:invalid');
+  if(invalid)throw Error(invalid.parentElement.firstChild.textContent+': '+invalid.validationMessage);
+  for(const [i,array] of arrays.entries()){
+    if(i===index)continue;
+    const pending=unfinished.get(array)?.values().next().value;
+    if(pending)throw Error('Array '+(i+1)+': correct '+pending.title+' before exporting.');
+  }
   const pads=layout(arrays);
   let minX=Math.min(...pads.map(p=>p.x-p.w/2)),maxX=Math.max(...pads.map(p=>p.x+p.w/2));
   let minY=Math.min(...pads.map(p=>p.y-p.h/2)),maxY=Math.max(...pads.map(p=>p.y+p.h/2));

@@ -21,6 +21,11 @@ The server advertises a stable `eda.*` tool namespace. Use `tools/list` for the 
 | `eda.constraints_set` | Supported constraint mutation. |
 | `eda.eco_propose`, `eda.eco_validate`, `eda.eco_execute` | ECO review and application. |
 | `eda.pcb_move_component`, `eda.pcb_commit_route`, `eda.pcb_commit_route_with_vias` | Board mutations. |
+| `eda.datasheet_dimensions`, `eda.generic_preview`, `eda.schematic_put_generic` | Discover drawing fields with `spec`, then supply mapped `evidence`. Inspect the proposed spec, defaults and generated geometry before placing or editing. Use `include_step: true` on preview for an enabled generated model. |
+| `eda.footprint_batch_preview`, `eda.footprint_batch_generate` | Preview with no arguments for templates. Preview the filled `tables`, correct errors and generate the reviewed set in the project library. |
+| `eda.active_bom`, `eda.edit_solutions` | Inspect demand, offers and order CSV for a board count. Use the line’s `design_id` to edit candidates. Approval is a separate edit. |
+| `eda.library_capture_revision`, `eda.library_compare_revision`, `eda.library_use_revision` | Capture a portable generic entry. Compare it for a specific target before using it. The client handles file I/O. |
+| `eda.library_scan`, `eda.library_preview_updates`, `eda.library_apply_updates` | Scan decoded entries, then preview and apply a selection of updates, restorations or replacements. Review the board ECO separately. |
 | `eda.erc_run`, `eda.drc_run` | Read-only checks. |
 | `eda.history_get`, `eda.history_undo`, `eda.history_redo_tip`, `eda.history_redo`, `eda.document_save`, `eda.project_save_all`, `eda.outputs_set`, `eda.outputs_generate` | Undo, redo, persistence, output-job settings, and output. |
 
@@ -49,6 +54,12 @@ The original tools reject unknown top-level fields. Pass UUID strings and use th
 If an edit reports a stale revision, read the current project and review the change again. After a timeout, check the affected objects before retrying. For long routing trials use `eda.routing_status` or `eda.routing_cancel` with the job ID.
 
 The broader contract for long checks, ECO proposals, saves and output generation remains a target. It calls for request IDs, progress tied to a revision, cancellation before commit, transaction or no-op receipts and status lookup after timeouts. Do not assume every tool implements those guarantees. The [stdio regression](../../scripts/smoke_mcp.py) checks discovery, edits, stale revisions and saving.
+
+**Migrating component scripts to the current source build.** Older clients must supply a `review` on both revision use and library apply. See [component management](component-management.md) and the [Power IO replay](../../scripts/smoke_mcp.py).
+
+- For one revision, include the exact `entry` and `target` in both compare and use. A comparison for inspection alone does not authorize placement or editing.
+- For a batch, preview the complete `plan`. Each edit pairs a `component_id` with an `action`. An update indexes the plan’s entries from zero. For `kind: "replace"` specify a project `symbol_id`, linked `footprint_id`, `value` and a complete old-to-new `pin_map` such as `{"1":"2","2":"1"}`. Verify function, polarity, nets, wires and sourcing effects before applying the identical plan.
+- In the same MCP process pass the returned `review` and set `expected_revision` to the returned `project_revision`. Compare or preview again after changes, reconnection or an apply attempt. Even a failed new batch preview supersedes the previous review.
 
 External component libraries expose read-only search and preview, plus a revision-checked import command. Use `source: "official:all"` for the complete LibrePCB catalog. Search returns up to 100 entries and accepts an optional zero-based `offset`. Parameters, results and placement behavior are specified in [Library import](library-import.md).
 

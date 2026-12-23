@@ -14,12 +14,12 @@
 <div class="demo">
 <div>
 <label>Case Ø × height (mm) <select id="canSize"><option>10 × 12.5</option><option>10 × 20</option><option>12.5 × 12.5</option></select></label>
-<label>Height limit (mm) <input id="canLimit" type="number" min="1" max="24" value="16" step=".5"></label>
-<label>Center spacing (mm) <input id="canPitch" type="number" min="1" max="20" value="11" step=".25"></label>
+<label>Height limit (mm) <input id="canLimit" type="number" required min="1" max="24" value="16" step=".5"></label>
+<label>Center spacing (mm) <input id="canPitch" type="number" required min="1" max="20" value="11" step=".25"></label>
 <output id="canResult" aria-live="polite"></output>
 </div>
 <!--variants-->
-<div class="side"><svg viewBox="0 0 330 215" aria-label="Side view of selected can and fixed neighbor">
+<div class="side" id="canSide"><svg viewBox="0 0 330 215" aria-label="Side view of selected can and fixed neighbor">
 <path d="M5 195H327" stroke="#276d53" stroke-width="6"/>
 <rect id="canNeighbor" y="92" width="80" height="100" fill="#c7d8df"/>
 <rect id="canBody" rx="4" fill="#245e83" opacity=".85"/>
@@ -34,7 +34,13 @@
    const views=[...document.querySelectorAll('.canView')];
    views.forEach((v,i)=>v.hidden=i!==size.selectedIndex);
    const {d,h}=views[size.selectedIndex].dataset,limit=el('canLimit').valueAsNumber,spacing=el('canPitch').valueAsNumber;
-   if(!el('canLimit').validity.valid || !el('canPitch').validity.valid || !(spacing>0 && limit>0)){el('canResult').textContent='Check dimensions';return;}
+   const invalid=!el('canLimit').validity.valid || !el('canPitch').validity.valid;
+   el('canSide').hidden=invalid;
+   if(invalid){
+     el('canResult').textContent='Check height (1–24 mm in 0.5 steps) and spacing (1–20 mm in 0.25 steps)';
+     el('canResult').style.color='#ab3717';
+     return;
+   }
    const body=el('canBody');
    body.setAttribute('x',80-4*d);body.setAttribute('width',8*d);
    body.setAttribute('y',192-8*h);body.setAttribute('height',8*h);

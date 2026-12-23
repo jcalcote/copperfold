@@ -169,9 +169,9 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 
 ### Component management
 
-Use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Component revisions**.
+Use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Manage, create and import → Component revisions**.
 
-From the schematic, **Tools → Update From Libraries** compares revisions across sheets. Review the selected changes, inspect pin mappings for replacement devices and transfer board changes through the PCB ECO.
+On the current source build, **Tools → Update From Libraries** compares revisions across sheets. To substitute another project device, right-click the symbol, choose **Replace Component** and map the pins. In either case choose **Finish** to validate, then **Back** to revise or **Apply Changes** to update the schematic. Review the PCB ECO separately. [Try a drawing on two projects](docs/for-altium-users.md)
 
 **Project → ActiveBOM** lets you review manufacturer alternatives, supplier offers and order quantities for the selected variant. Stock and price observations need manual refresh. See the [component workflow](docs/specs/component-management.md) and [package calculations](docs/specs/parametric-packaging.md).
 
