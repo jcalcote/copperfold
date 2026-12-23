@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(super) struct NewProject {
+    focus_name: bool,
     edit_session: egui::Id,
     name: String,
     location: String,
@@ -41,6 +42,7 @@ impl Default for NewProject {
     fn default() -> Self {
         let location = default_parent();
         Self {
+            focus_name: true,
             edit_session: egui::Id::unique(eda_model::Id::new_v4()),
             name: "New PCB Project".into(),
             git: false,
@@ -369,25 +371,105 @@ impl NewProject {
         Ok(())
     }
 
-    fn fields(&mut self, ui: &mut egui::Ui) {
+    fn location(ui: &mut egui::Ui) {
+        ui.weak("LOCATIONS");
+        ui.add_space(6.);
+        egui::Frame::NONE
+            .fill(ui.visuals().widgets.hovered.bg_fill)
+            .inner_margin(7)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Button::new((surface::gutter("Local"), "Local Projects"))
+                        .sense(egui::Sense::hover())
+                        .frame(false),
+                );
+            });
+    }
+
+    fn sources(&mut self, ui: &mut egui::Ui) {
+        ui.label("Project Type");
+        ui.separator();
         let prior = self.picker.selection();
-        ui.group(|ui| {
-            ui.label("Location  ·  Local Projects");
-            ui.label("Project Type  ·  PCB");
-            self.picker.controls(
-                ui,
-                &mut self.starter,
-                &mut self.parameters,
-                &self.name,
-                &mut self.error,
-            );
-        });
+        self.picker.controls(
+            ui,
+            &mut self.starter,
+            &mut self.parameters,
+            &self.name,
+            &mut self.error,
+        );
         if prior != self.picker.selection() {
             self.managed = self
                 .picker
                 .mode()
                 .unwrap_or_else(|| Preferences::load().unwrap_or_default().manager);
         }
+    }
+
+    fn fields(&mut self, ui: &mut egui::Ui) {
+        ui.label("Project Name");
+        let mut name = egui::TextEdit::singleline(&mut self.name)
+            .desired_width(f32::INFINITY)
+            .id(self.edit_session.with("name"))
+            .show(ui);
+        if self.focus_name {
+            name.response.request_focus();
+            name.state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(self.name.chars().count()),
+                )));
+            name.state.store(ui.ctx(), name.response.id);
+            name.response.scroll_to_me(None);
+            self.focus_name = false;
+        }
+        if name.response.changed() {
+            self.error.clear();
+        }
+
+        ui.add_space(6.);
+        let hint =
+            "Choose the parent folder. Copperfold creates a subfolder with the project name.";
+        ui.label("Folder").on_hover_text(hint);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 40.).max(60.);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.location)
+                        .desired_width(width)
+                        .id(self.edit_session.with("location")),
+                )
+                .on_hover_text(hint)
+                .changed()
+            {
+                self.error.clear();
+            }
+            if ui
+                .add_sized([26., 20.], egui::Button::new("…"))
+                .on_hover_text(hint)
+                .clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .set_title("Choose parent folder")
+                    .pick_folder()
+            {
+                if let Some(parent) = p.to_str() {
+                    self.location = parent.into();
+                    self.error.clear();
+                } else {
+                    self.error = "Choose a folder with a UTF-8 path".into();
+                }
+            }
+        });
+        ui.small("Project file to create under this parent folder");
+        match self.destination() {
+            Ok(p) => ui.label(p.display().to_string()),
+            Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
+        };
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        }
+        ui.add_space(8.);
         if self.picker.has_preview() {
             ui.label(match self.picker.mode() {
                 Some(true) => "Template · Constraint Manager",
@@ -401,57 +483,92 @@ impl NewProject {
         } else {
             "Use PCB Rules and separate schematic Source Rules."
         });
-        ui.label("Project name");
-        if ui
-            .add(egui::TextEdit::singleline(&mut self.name).id(self.edit_session.with("name")))
-            .changed()
-        {
-            self.error.clear();
-        }
-
-        let hint = "Copperfold creates a folder here with the project’s name and saves the project files inside it.";
-        ui.label("Parent folder").on_hover_text(hint);
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.location)
-                        .id(self.edit_session.with("location")),
-                )
-                .on_hover_text(hint)
-                .changed()
-            {
-                self.error.clear();
-            }
-            if ui.button("Browse…").on_hover_text(hint).clicked()
-                && let Some(p) = rfd::FileDialog::new()
-                    .set_title("Choose parent folder")
-                    .pick_folder()
-            {
-                if let Some(parent) = p.to_str() {
-                    self.location = parent.into();
-                    self.error.clear();
-                } else {
-                    self.error = "Choose a folder with a UTF-8 path".into();
-                }
-            }
-        });
         ui.checkbox(&mut self.git, "Use Git version control")
                 .on_hover_text("Use an enclosing repository or create a local one. Review and commit from Projects.");
-        ui.collapsing("Parameters", |ui| {
-            if self.parameters.create_ui(ui) {
-                self.error.clear();
+        ui.add_space(8.);
+        egui::CollapsingHeader::new(egui::RichText::new("Parameters").strong())
+            .id_salt(self.edit_session.with("parameters"))
+            .show(ui, |ui| {
+                if self.parameters.create_ui(ui) {
+                    self.error.clear();
+                }
+            });
+        if let Err(e) = eda_model::parameters::Parameter::validate(&self.parameters.rows) {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let wide = rect.width() >= 740.;
+        let mut pane = |index, left: f32, right: f32| {
+            let mut bounds = rect;
+            bounds.min.x += rect.width() * left;
+            bounds.max.x = rect.left() + rect.width() * right;
+            if right < 1. {
+                bounds.max.x -= 7.;
             }
-        });
-        let path = self.destination();
-        match &path {
-            Ok(p) => {
-                ui.label("Project file to create");
-                ui.label(p.display().to_string())
-            }
-            Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
+            let bg = if index == 1 {
+                ui.visuals().extreme_bg_color
+            } else {
+                ui.visuals().faint_bg_color
+            };
+            ui.painter().rect(
+                bounds,
+                2.,
+                bg,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt((self.edit_session, index))
+                    .max_rect(bounds.shrink(9.)),
+            );
+            child.set_clip_rect(bounds.intersect(ui.clip_rect()));
+            child.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            child.visuals_mut().collapsing_header_frame = true;
+            egui::ScrollArea::vertical()
+                .animated(false)
+                .auto_shrink([false, false])
+                .min_scrolled_height(1.)
+                .show(&mut child, |ui| {
+                    if !wide || index == 0 {
+                        Self::location(ui);
+                    }
+                    if !wide {
+                        ui.separator();
+                    }
+                    if !wide || index == 1 {
+                        self.sources(ui);
+                    }
+                    if !wide {
+                        ui.separator();
+                    }
+                    if !wide || index == 2 {
+                        self.fields(ui);
+                    }
+                    // Tab can focus clipped controls. Follow focus only when it
+                    // changes so users can still scroll away to inspect a source.
+                    // read_response processes pointer events again, which would
+                    // surrender the focus requested after the opening click.
+                    if !ui.input(|i| i.pointer.any_click() || i.pointer.any_pressed())
+                        && let Some(id) = ui.memory(|m| m.focused())
+                        && let Some(r) = ui.ctx().read_response(id)
+                        && r.layer_id == ui.layer_id()
+                        && r.gained_focus()
+                        && bounds.x_range().contains(r.rect.center().x)
+                        && !r.interact_rect.contains_rect(r.rect)
+                    {
+                        r.scroll_to_me(None);
+                    }
+                });
         };
-        if !self.error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+        if wide {
+            pane(0, 0., 0.21);
+            pane(1, 0.21, 0.57);
+            pane(2, 0.57, 1.);
+        } else {
+            pane(0, 0., 1.);
         }
     }
 
@@ -459,31 +576,50 @@ impl NewProject {
         let mut create = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         surface::dialog(ctx, "create project").show(ctx, |ui| {
-            ui.set_width(420.0_f32.min(ctx.content_rect().width() - 32.));
-            ui.horizontal(|ui| {
-                ui.heading("Create Project");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    cancel |= ui.button("×").on_hover_text("Close").clicked();
-                });
-            });
-            egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 115.).max(100.))
-                .show(ui, |ui| {
-                    self.fields(ui);
-                });
-            let valid = eda_model::parameters::Parameter::validate(&self.parameters.rows);
-            if let Err(e) = &valid {
-                ui.colored_label(ui.visuals().warn_fg_color, e);
-            }
-            ui.horizontal(|ui| {
-                create = ui
-                    .add_enabled(
-                        self.destination().is_ok() && valid.is_ok() && self.picker.ready(),
-                        egui::Button::new("Create"),
-                    )
-                    .clicked();
-                cancel |= ui.button("Cancel").clicked();
-            });
+            let size = ctx.content_rect().size();
+            let width = (size.x - 42.).clamp(180., 940.);
+            ui.set_width(width);
+            let (title, _) = ui.allocate_exact_size(egui::vec2(width, 24.), egui::Sense::hover());
+            ui.painter().text(
+                title.center(),
+                egui::Align2::CENTER_CENTER,
+                "Create Project",
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            let close = egui::Rect::from_min_size(
+                title.right_top() - egui::vec2(32., 0.),
+                egui::vec2(32., 22.),
+            );
+            cancel |= ui
+                .place(close, egui::Button::new("×"))
+                .on_hover_text("Close")
+                .clicked();
+            let (body, _) = ui.allocate_exact_size(
+                egui::vec2(width, (size.y - 122.).clamp(35., 450.)),
+                egui::Sense::hover(),
+            );
+            self.body(ui, body);
+            ui.add_space(5.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 26.),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let size = egui::vec2(82., 26.);
+                    cancel |= ui.add(egui::Button::new("Cancel").min_size(size)).clicked();
+                    create = ui
+                        .add_enabled(
+                            self.destination().is_ok()
+                                && eda_model::parameters::Parameter::validate(
+                                    &self.parameters.rows,
+                                )
+                                .is_ok()
+                                && self.picker.ready(),
+                            egui::Button::new("Create").min_size(size),
+                        )
+                        .clicked();
+                },
+            );
         });
         if cancel || create {
             self.error.clear();
@@ -1368,27 +1504,41 @@ impl Startup {
             }
             self.preferences = None;
         }
+        let wide = ui.available_width() >= 620.;
+        let projects = |ui: &mut egui::Ui| {
+            let fill = egui::Color32::from_gray(if ui.visuals().dark_mode { 77 } else { 218 });
+            egui::Frame::NONE.fill(fill).inner_margin(4).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label("Projects");
+            });
+            let group = self.files.workspace.row(ui, &[]);
+            group.context_menu(|ui| {
+                self.files.workspace.rename_menu(ui);
+                self.files.workspace.menu(ui, &mut self.files.requests);
+                if ui.button("Save All").clicked() {
+                    if self.files.workspace.dirty(&[]) {
+                        self.files.workspace.save = Some(false);
+                    }
+                    ui.close();
+                }
+                if ui.button("Add Existing Project…").clicked() {
+                    open = true;
+                    ui.close();
+                }
+            });
+            if self.files.workspace.focused && ui.small_button("Save").clicked() {
+                self.files.workspace.save = Some(false);
+            }
+        };
+        if wide {
+            egui::Panel::left("startup projects")
+                .exact_size(268.)
+                .show(ui, projects);
+        } else {
+            egui::Panel::top("startup group").show(ui, projects);
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Projects");
-                let group = self.files.workspace.row(ui, &[]);
-                group.context_menu(|ui| {
-                    self.files.workspace.rename_menu(ui);
-                    self.files.workspace.menu(ui, &mut self.files.requests);
-                    if ui.button("Save All").clicked() {
-                        if self.files.workspace.dirty(&[]) {
-                            self.files.workspace.save = Some(false);
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Add Existing Project…").clicked() {
-                        open = true;
-                        ui.close();
-                    }
-                });
-                if self.files.workspace.focused && ui.small_button("Save").clicked() {
-                    self.files.workspace.save = Some(false);
-                }
                 if free::quick(ui) {
                     self.files.requests = free::pick();
                 }
@@ -1401,7 +1551,8 @@ impl Startup {
                     }
                 });
             });
-            ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("New Project…").clicked() {
                     self.error.clear();
                     self.new_project.begin(
@@ -1535,6 +1686,156 @@ mod tests {
             location: parent.display().to_string(),
             name: name.into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn startup_click_leaves_name_selected_for_immediate_typing() {
+        let root = tempfile::tempdir().unwrap();
+        for size in [egui::vec2(420., 320.), egui::vec2(1180., 750.)] {
+            let mut project = form(root.path(), "New PCB Project");
+            let ctx = egui::Context::default();
+            let mut open = false;
+            let mut pos = egui::Pos2::ZERO;
+            for step in 0..5 {
+                let events = match step {
+                    1 | 2 => vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: step == 1,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    4 => vec![egui::Event::Text("Blink".into())],
+                    _ => vec![],
+                };
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.add_space(105.);
+                        let new = ui.button("New Project…");
+                        pos = new.rect.center();
+                        open |= new.clicked();
+                        if open {
+                            assert!(!project.dialog(&ctx, &mut open));
+                        }
+                    },
+                )
+                .textures_delta
+                .clear();
+            }
+            assert!(open);
+            assert_eq!(project.name, "Blink");
+        }
+    }
+
+    #[test]
+    fn narrow_create_follows_tab_through_folder_browse_and_options() {
+        let root = tempfile::tempdir().unwrap();
+        let mut project = form(root.path(), "New PCB Project");
+        let folder = project.edit_session.with("location");
+        let ctx = egui::Context::default();
+        let mut open = true;
+        let mut frame = |tab: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420., 320.),
+                )),
+                events: if tab {
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            };
+            ctx.run_ui(input, |_| {
+                assert!(!project.dialog(&ctx, &mut open));
+            })
+            .textures_delta
+            .clear();
+        };
+        frame(false);
+        frame(false);
+        for i in 0..5 {
+            frame(true);
+            // Outside run_ui, read_response reports the preceding pass.
+            frame(false);
+            frame(false);
+            let id = ctx.memory(|m| m.focused()).unwrap();
+            if i == 0 {
+                assert_eq!(id, folder);
+            }
+            let r = ctx.read_response(id).unwrap();
+            assert!(
+                r.interact_rect.contains_rect(r.rect),
+                "step {i}: {:?} vs {:?}",
+                r.rect,
+                r.interact_rect
+            );
+        }
+    }
+
+    #[test]
+    fn create_modal_selects_name_and_keeps_actions_visible() {
+        let root = tempfile::tempdir().unwrap();
+        for size in [egui::vec2(1280., 800.), egui::vec2(400., 310.)] {
+            let mut project = form(root.path(), "New PCB Project");
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut open = true;
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |_| {
+                        assert!(!project.dialog(&ctx, &mut open));
+                    },
+                );
+                output.textures_delta.clear();
+                let mut labels = std::collections::HashMap::new();
+                for shape in output.shapes {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        labels.insert(t.galley.text().to_owned(), t.pos);
+                    }
+                }
+                labels
+            };
+            frame(vec![]);
+            let labels = frame(vec![]);
+            assert!(screen.contains(labels["Cancel"]));
+            assert!(labels["Create"].x < labels["Cancel"].x);
+            if size.x > 1000. {
+                assert!(labels["LOCATIONS"].x < labels["Project Type"].x);
+                assert!(labels["Project Type"].x < labels["Project Name"].x);
+            }
+            let edited = frame(vec![egui::Event::Text("Multivibrator".into())]);
+            assert_eq!(edited["Create"], labels["Create"]);
+            frame(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert!(!open);
+            assert_eq!(project.name, "Multivibrator");
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         }
     }
 

@@ -12,7 +12,7 @@
 54e8aee · [spec](../specs/visual-v3.md) 1736596c · reviewed 14d34d9f · compact hierarchy, file and status icons, focus and empty state.
 
 ## V4 · Create Project
-Pending V3 · local template and destination selection, creation and first document.
+6456cd2 · [contract](../specs/visual-v4.md) 8250d33e · reviewed c8b12851 · local template and destination selection, creation and first document.
 
 ## V5 · Editor
 Pending V4 · tabs and floating editing commands, preserve DC-253.

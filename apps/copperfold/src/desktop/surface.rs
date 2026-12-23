@@ -166,6 +166,18 @@ pub(super) fn document_icon(p: &egui::Painter, center: Pos2, kind: &str, color: 
                 line(0., 4., -6., -4., Color32::RED);
             }
         }
+        "Local" => {
+            block(-8., -7., 16., 12., color);
+            block(-7., -6., 14., 10., Color32::from_rgb(86, 182, 227));
+            block(-1., 5., 2., 2., color);
+            block(-5., 7., 10., 1., color);
+        }
+        "Empty folder" => {
+            let red = Color32::from_rgb(225, 77, 67);
+            block(-7., -6., 6., 4., red);
+            block(-7., -4., 14., 10., red);
+            line(-6., -3., 6., -3., Color32::LIGHT_RED);
+        }
         "Folder" | "Open" | "Open Project" => {
             let fill = if kind == "Folder" { mint } else { gold };
             block(-7., -6., 6., 4., fill);

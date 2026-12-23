@@ -281,11 +281,11 @@ impl DesktopApp {
                 }
             });
         } else if !matched && !create {
-            ui.weak(if empty {
-                "No Documents Added"
+            if empty {
+                empty_project_row(ui);
             } else {
-                "No matching documents"
-            });
+                ui.weak("No matching documents");
+            }
         }
     }
     fn folder(&mut self, ui: &mut egui::Ui, folder: &Folder, search: &str, source: bool) {
@@ -378,6 +378,30 @@ impl DesktopApp {
         });
     }
 }
+fn empty_project_row(ui: &mut egui::Ui) {
+    let label = "No Documents Added";
+    ui.horizontal_top(|ui| {
+        ui.add_space(ui.spacing().indent);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(16., 16.), egui::Sense::hover());
+        surface::document_icon(
+            ui.painter(),
+            rect.center(),
+            "Empty folder",
+            ui.visuals().text_color(),
+        );
+        let width = (ui.clip_rect().right() - ui.next_widget_position().x - 4.).max(1.);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 16.),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.add(egui::Label::new(label).wrap());
+            },
+        );
+    })
+    .response
+    .on_hover_text(label);
+}
+
 fn visible(m: &Member, search: &str) -> bool {
     format!(
         "{} {}",
@@ -516,6 +540,30 @@ fn status_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn narrow_empty_project_label_wraps_inside_dock() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_clip_rect(egui::Rect::from_min_size(
+                ui.next_widget_position(),
+                egui::vec2(125., 120.),
+            ));
+            empty_project_row(ui);
+        });
+        out.textures_delta.clear();
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "No Documents Added" => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(text.galley.rows.len() > 1);
+        assert!(text.galley.rows[0].size.x < 35.);
+        assert!(text.pos.x + text.galley.size().x <= 125.);
+    }
+
     #[test]
     fn insight_status_direction_and_stable_ties() {
         for (asc, desc) in [(4, 7), (5, 8), (6, 9), (10, 11)] {

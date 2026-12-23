@@ -2598,3 +2598,5 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | V2c–d | Search and panel arrangement left design files intact | X11 and Wayland clear and focus transfer. Narrow caption and overflow via focused tests |
 | [V3a–c](visual-v3.md) | Two-sheet Power IO child, board, libraries and project retained identities | X11 open and modified indicators and clean Git distinguished, Wayland inactive project Options switched to correct owner |
 | V3d–e | Grid edit saved and reopened on its own sheet | X11 tree, tab and File icons, collapsed parent restored after search. Wayland empty project, context add, startup File → New and cancel |
+| [V4a–c](visual-v4.md) | Occupied destination unchanged, starter produced sheet and board | X11 startup and local template selected, Wayland File → New → Project and Escape with dirty sheet retained |
+| V4d–e | Empty project acquired logic.edasch and reopened with correct membership | X11 red empty folder, context Add New, first Ctrl+S cancel and retry. Hosted creation outside scope |

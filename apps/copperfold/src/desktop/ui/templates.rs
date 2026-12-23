@@ -123,6 +123,14 @@ impl Preview {
     }
 }
 
+fn source_row(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::selectable(selected, (text, egui::Atom::grow()))
+            .wrap()
+            .min_size(egui::vec2(ui.available_width(), 22.)),
+    )
+}
+
 enum Choice {
     Empty,
     Starter,
@@ -200,55 +208,62 @@ impl Picker {
                 action = self.pending.take();
             }
         } else {
-            if ui
-                .radio(
-                    self.ready() && !*starter && self.preview.is_none(),
-                    "<Empty>",
-                )
-                .clicked()
-                && (!self.ready() || *starter || self.preview.is_some())
-            {
-                action = Some(Choice::Empty)
-            }
-            if ui
-                .radio(
-                    self.ready() && *starter,
-                    "Copperfold starter · bypass document defaults",
-                )
-                .on_hover_text("Schematic, PCB, symbol and footprint libraries and Output Job")
-                .clicked()
-                && (!self.ready() || !*starter)
-            {
-                action = Some(Choice::Starter)
-            }
-            if self.settings.enabled() {
-                ui.horizontal(|ui| {
-                    ui.strong("Local");
-                    if ui.button("Refresh").clicked() {
-                        action = Some(Choice::Refresh);
+            egui::CollapsingHeader::new(egui::RichText::new("PCB").strong())
+                .default_open(true)
+                .show(ui, |ui| {
+                    let empty = self.ready() && !*starter && self.preview.is_none();
+                    if source_row(ui, empty, "<Empty>").clicked() && !empty {
+                        action = Some(Choice::Empty);
+                    }
+                    let selected = self.ready() && *starter;
+                    if source_row(ui, selected, "Copperfold starter")
+                        .on_hover_text(
+                            "Schematic, PCB, symbol and footprint libraries and Output Job",
+                        )
+                        .clicked()
+                        && !selected
+                    {
+                        action = Some(Choice::Starter);
+                    }
+                    if self.settings.enabled() {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Button::new((
+                                    crate::desktop::surface::gutter("Local"),
+                                    egui::RichText::new("Local").strong(),
+                                ))
+                                .sense(egui::Sense::hover())
+                                .frame(false),
+                            );
+                            if ui.button("Refresh").clicked() {
+                                action = Some(Choice::Refresh);
+                            }
+                        });
+                        self.browser.poll(ui);
+                        ui.indent("local templates", |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("pcb templates")
+                                .max_height(130.)
+                                .show(ui, |ui| {
+                                    for e in &self.browser.catalog.entries {
+                                        let selected = self.ready()
+                                            && self
+                                                .preview
+                                                .as_ref()
+                                                .is_some_and(|p| p.entry.path == e.path);
+                                        let label = e.label(&self.settings.folder);
+                                        if source_row(ui, selected, &label)
+                                            .on_hover_text(e.path.display().to_string())
+                                            .clicked()
+                                            && !selected
+                                        {
+                                            action = Some(Choice::Local(e.clone()))
+                                        }
+                                    }
+                                });
+                        });
                     }
                 });
-                self.browser.poll(ui);
-                egui::ScrollArea::vertical()
-                    .id_salt("pcb templates")
-                    .max_height(88.)
-                    .show(ui, |ui| {
-                        for e in &self.browser.catalog.entries {
-                            let selected = self.ready()
-                                && self
-                                    .preview
-                                    .as_ref()
-                                    .is_some_and(|p| p.entry.path == e.path);
-                            if ui
-                                .selectable_label(selected, e.label(&self.settings.folder))
-                                .clicked()
-                                && !selected
-                            {
-                                action = Some(Choice::Local(e.clone()))
-                            }
-                        }
-                    });
-            }
         }
         if let Some(choice) = action {
             self.choose(choice, discard, starter, params, error);
@@ -260,6 +275,8 @@ impl Picker {
             );
         } else if let Some(p) = &mut self.preview {
             p.contents(ui, Some(name.trim()));
+        } else if *starter {
+            ui.small("Copperfold starter bypasses document defaults.");
         }
     }
 
