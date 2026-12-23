@@ -506,6 +506,7 @@ pub(super) struct SlideOptions {
     pub zero: bool,
     pub push_vias: bool,
     pub push_first: bool,
+    pub allow_jump: bool,
 }
 pub(super) fn slide(
     state: &mut ProjectState,
@@ -517,6 +518,7 @@ pub(super) fn slide(
         zero,
         push_vias,
         push_first,
+        allow_jump,
     }: SlideOptions,
 ) -> Result<Vec<Id>> {
     let track = state
@@ -649,6 +651,34 @@ pub(super) fn slide(
                 last_error = e
             }
             Err(_) => {}
+        }
+    }
+    // A shove samples the sweep so it cannot tunnel through a neighbor.
+    // After both shove and hug fail, try one *landing* past a pad or via.
+    // Keep all obstacles in the scene, including normally pushable ones.
+    if allow_jump
+        && crate::geometry::lands(state).iter().any(|land| {
+            let (u, v) = frame.project(land.shape.center().into());
+            land.layers & track.layer.bit() != 0
+                && land.net_id != Some(track.net_id)
+                && at(frame, old, u).is_some_and(|y| (y - v) * (target as f64 - v) < 0.)
+        })
+    {
+        let mut trial = state.clone();
+        if let Ok(ids) = crate::route_nodes::slide_tracks_with_miter(
+            &mut trial, id, index, offset, false, zero, false,
+        ) && trial
+            .pcb
+            .tracks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| at(frame, &t.vertices, grab as f64))
+            .is_some_and(|h| (h - target as f64).abs() < 1.)
+        {
+            crate::route_nodes::validate(state, &trial, &ids)?;
+            checks::physical::guard_sizes(state, &trial, false)?;
+            *state = trial;
+            return Ok(ids);
         }
     }
     // Preserve existing branch and miter handling for a normal unobstructed slide.

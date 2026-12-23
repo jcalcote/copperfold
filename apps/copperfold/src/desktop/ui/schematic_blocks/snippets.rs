@@ -151,6 +151,7 @@ impl Item {
                 }
                 if let Some(bounds) = schematic_object_bounds(&self.preview) {
                     let view = View {
+                        pcb_origin: None,
                         rect,
                         camera: Camera::fit(rect, bounds),
                     };

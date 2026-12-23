@@ -648,6 +648,7 @@ fn harness_caption_clears_elbow_and_scalar_lead() {
     });
     for scale in [3., 10.] {
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(850., 640.)),
             camera: Camera {
                 vertical: 1.,

@@ -550,6 +550,7 @@ mod tests {
             .unwrap();
         let pin = app.simulation.targets.pins[&r.id][0].clone();
         let view = View {
+            pcb_origin: None,
             rect,
             camera: app.schematic_camera.unwrap(),
         };

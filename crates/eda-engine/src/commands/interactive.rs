@@ -201,6 +201,48 @@ impl Step {
         Some((plan, active))
     }
 
+    /// Explain a retained span only if both terminals are on prior routing.
+    /// A new pad-to-pad connection may have no old span to remove.
+    pub fn retention_hint(&self, s: &ProjectState) -> Option<&'static str> {
+        let net = self.net?;
+        let start = self.vertices.first()?.to_native().ok()?;
+        let end = self.vertices.last()?.to_native().ok()?;
+        if self.loop_removal == LoopRemoval::Off || self.vertices.len() < 2 {
+            return None;
+        }
+        let old_at = |(p, l)| {
+            s.pcb.tracks.iter().any(|t| {
+                t.net_id == net
+                    && t.layer == l
+                    && !self.prior.contains(&t.id)
+                    && t.vertices
+                        .windows(2)
+                        .any(|w| crate::connectivity::on_segment(p, w[0], w[1]))
+            })
+        };
+        if !old_at(self.origin) || !old_at((end, self.layer)) {
+            return None;
+        }
+        let Some((plan, prior)) = self.replacement(s, net, start, end) else {
+            return Some(
+                "Kept existing copper · no unique safe span. Check grazing contacts, branches and locks.",
+            );
+        };
+        let width = parse_length(&self.width, Unit::Millimeter).ok()?;
+        let narrowest = s
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| prior.contains(&t.id))
+            .map(|t| t.width)
+            .fold(width, i64::min);
+        s.pcb
+            .tracks
+            .iter()
+            .any(|t| t.width > narrowest && plan.intervals.iter().any(|e| e.track == t.id))
+            .then_some("Kept wider routing · match the existing width along the full bypass.")
+    }
+
     pub(super) fn commit(self, s: &mut ProjectState) -> Result<ApplyEffects, EngineError> {
         let bad = EngineError::InvalidGeometry;
         let width = parse_length(&self.width, Unit::Millimeter)
@@ -362,6 +404,14 @@ impl Step {
         crate::checks::physical::guard(s, &ids)?;
         if !self.ignore || self.transition.is_some() {
             crate::route_nodes::validate(s, s, &ids)?
+        }
+        if self.trim
+            && self.loop_removal != LoopRemoval::Off
+            && self.radius_native.is_none()
+            && self.radius_um.is_none()
+        {
+            let cuts = crate::unroute::trim_interior(s, net, &ids[..created], &self.prior);
+            ids.extend(cuts);
         }
         ids.extend(removed);
         Ok((ids, vec![s.pcb.id], vec![]))

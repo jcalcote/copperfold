@@ -1168,6 +1168,7 @@ fn wire_entry_adjacent_top_captions_after_left_expansion() {
     ctx.run_ui(Default::default(), |ui| {
         for scale in [4., 16., 50.] {
             let view = View {
+                pcb_origin: None,
                 rect: ui.max_rect(),
                 camera: Camera {
                     scale,

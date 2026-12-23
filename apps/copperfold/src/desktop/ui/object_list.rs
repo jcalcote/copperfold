@@ -603,13 +603,18 @@ impl DesktopApp {
             return;
         };
         self.object_list.update(s, rev, self.tab);
-        let step = grid_native_step(self.grid);
+        let pitch = pcb_pitch(self.grid);
+        let origin = self.pcb_ui.origin;
+        let aligned = |position: i64, offset: i64| {
+            let index = ((position as f64 - offset as f64) / pitch).round() as i64;
+            grid_coordinate(offset, pitch, index) == position
+        };
         let mut ids: Vec<_> = self
             .object_list
             .rows
             .iter()
             .filter(|r| {
-                r.kind == "Pad" && (r.at.x.rem_euclid(step) != 0 || r.at.y.rem_euclid(step) != 0)
+                r.kind == "Pad" && (!aligned(r.at.x, origin.x) || !aligned(r.at.y, origin.y))
             })
             .map(|r| r.id)
             .collect();

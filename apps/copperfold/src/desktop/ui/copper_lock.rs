@@ -130,6 +130,7 @@ mod tests {
             .join("../../fixtures/power_io_routed/power_io.edaproj");
         let mut state = eda_format::project_io::load_project(&fixture).unwrap();
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
             camera: Camera {
                 center: Vec2::ZERO,

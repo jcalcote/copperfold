@@ -289,7 +289,11 @@ impl Editor {
             });
         }
         self.camera = Some(camera);
-        let view = View { rect, camera };
+        let view = View {
+            pcb_origin: None,
+            rect,
+            camera,
+        };
         let painter = ui.painter_at(rect);
         self.draw_films(ui, &painter, view);
         let stroke = egui::Stroke::new(1.5, Color32::YELLOW);
@@ -390,6 +394,7 @@ mod tests {
             ..Default::default()
         };
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.)),
             camera: Camera {
                 center: Vec2::ZERO,

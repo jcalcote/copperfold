@@ -722,6 +722,7 @@ pub struct DesktopApp {
     sch_nets: schematic_nets::NetNavigator,
     board_net_search: String,
     net_name_query: Option<String>,
+    room_boundary: Option<net_tools::Boundary>,
     unroute_pending: Option<net_tools::Pending>,
     styles: Option<symbol_styles::Styles>,
     colors: colors::Colors,
@@ -1056,6 +1057,7 @@ impl DesktopApp {
             sch_nets: Default::default(),
             board_net_search: String::new(),
             net_name_query: None,
+            room_boundary: None,
             unroute_pending: None,
             styles: None,
             colors: Default::default(),
@@ -1583,6 +1585,7 @@ impl DesktopApp {
         self.designator_editor = None;
         self.pad_masks = None;
         self.net_name_query = None;
+        self.room_boundary = None;
         self.unroute_pending = None;
         self.jump.open = false;
         self.pcb_ui.clear_gesture();
@@ -2331,18 +2334,7 @@ self.requirement_menu(ui,active);
                             self.request_unroute(None);
                             ui.close();
                         }
-                        if ui.button("Component").clicked(){
-                            self.reset_editor_interaction();
-                            self.tool=Tool::UnrouteComponent;
-                            self.status="Pick a component or click empty space for designators · Esc to finish".into();
-                            ui.close();
-                        }
-                        if ui.button("Connection").clicked() {
-                            self.reset_editor_interaction();
-                            self.tool=Tool::UnrouteConnection;
-                            self.status="Pick a track, via or pad to un-route one connection · Esc to finish".into();
-                            ui.close();
-                        }
+                        ui.separator();
                         if ui.button("Net").clicked() {
                             self.reset_editor_interaction();
                             self.tool = Tool::Unroute;
@@ -2351,6 +2343,19 @@ self.requirement_menu(ui,active);
                                     .into();
                             ui.close();
                         }
+                        if ui.button("Connection").clicked() {
+                            self.reset_editor_interaction();
+                            self.tool=Tool::UnrouteConnection;
+                            self.status="Pick a track, via or pad to un-route one connection · Esc to finish".into();
+                            ui.close();
+                        }
+                        if ui.button("Component").clicked(){
+                            self.reset_editor_interaction();
+                            self.tool=Tool::UnrouteComponent;
+                            self.status="Pick a component or click empty space for designators · Esc to finish".into();
+                            ui.close();
+                        }
+                        if ui.button("Room").clicked(){self.start_pick(room_pick::Stage::Unroute);ui.close();}
                     });
                     if ui.button("Interactive Routing    Ctrl+W").clicked() {
                         self.bar_tool(Tool::Route);
@@ -2778,7 +2783,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 ui.separator();
                 if self.tab == Tab::Pcb {
                     ui.label(self.layer_title(self.layer));
-                    let p = self.pause_position;
+                    let p = self.pcb_ui.cursor;
                     let o = self.pcb_ui.origin;
                     let f = if self.pcb_grid_mils {
                         0.0001
@@ -5346,6 +5351,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && let Some(pointer) = virtual_cursor.or_else(|| response.hover_pos())
         {
             self.pause_position = view.native(pointer, 0.);
+            if self.tab == Tab::Pcb {
+                self.pcb_ui.cursor = view.native(pointer, self.snap_step());
+            }
         }
         let frozen =
             (self.placement_paused || self.command_help).then(|| view.screen(self.pause_position));
@@ -5653,6 +5661,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 !self.gesture.following
                     && (self.gesture.transition.is_none() || hit.kind == "Via" || hit.kind == "Pad")
             });
+        if let Some(hit) = &copper_target {
+            self.pcb_ui.cursor = hit.position;
+        }
         let mut route_blocked = None;
         let mut planned_tracks = Vec::new();
         let mut live = Vec::new();
@@ -7540,6 +7551,7 @@ impl DesktopApp {
             || self.route_edit.is_some()
             || self.edit_loops.is_some()
             || self.unlock_copper.is_some()
+            || self.room_boundary.is_some()
             || self.unroute_pending.is_some()
             || self.net_name_query.is_some()
         {
@@ -8210,7 +8222,11 @@ impl eframe::App for DesktopApp {
                 self.paint_static_board(
                     ui.painter(),
                     state,
-                    &View { rect, camera },
+                    &View {
+                        pcb_origin: Some(self.pcb_ui.origin),
+                        rect,
+                        camera,
+                    },
                     &self.selection,
                 );
             }
@@ -8735,12 +8751,29 @@ impl Camera {
 
 #[derive(Clone, Copy, PartialEq)]
 struct View {
+    pcb_origin: Option<Point>,
     rect: Rect,
     camera: Camera,
 }
 
 fn visible_canvas(available: Rect, clip: Rect) -> Rect {
     available.intersect(clip)
+}
+
+// PCB pitches are entered with four decimal places. Recover the metric
+// value before multiplying so neither native rounding nor f32 pitch
+// error accumulates. Fractional mil choices use their native step.
+fn pcb_pitch(grid: f32) -> f64 {
+    let metric = (f64::from(grid) * 10_000.).round() / 10_000.;
+    if metric as f32 == grid {
+        metric * 50_000_000. / 127.
+    } else {
+        grid_native_step(grid) as f64
+    }
+}
+
+fn grid_coordinate(origin: i64, pitch: f64, index: i64) -> i64 {
+    origin.saturating_add((pitch * index as f64).round() as i64)
 }
 
 impl View {
@@ -8758,6 +8791,17 @@ impl View {
             + (point - self.rect.center()) * Vec2::new(1., self.camera.vertical) / self.camera.scale
     }
     fn native(&self, point: Pos2, grid: f32) -> Point {
+        if let Some(origin) = self.pcb_origin
+            && grid > 0.
+        {
+            let world = self.world_mm(point);
+            let pitch = pcb_pitch(grid);
+            let snap = |mm: f32, offset: i64| {
+                let index = ((f64::from(mm) * 50_000_000. / 127. - offset as f64) / pitch).round();
+                grid_coordinate(offset, pitch, index as i64)
+            };
+            return Point::new(snap(world.x, origin.x), snap(world.y, origin.y));
+        }
         self.native_at_step(point, grid_native_step(grid))
     }
     fn native_at_step(&self, point: Pos2, step: i64) -> Point {
@@ -9886,10 +9930,11 @@ fn board_fill(outline: &[Pos2], color: Color32) -> egui::Mesh {
 }
 
 fn draw_grid(painter: &egui::Painter, view: &View, grid_mm: f32, fine: Color32, coarse: Color32) {
-    let step = grid_native_step(grid_mm);
+    let step = pcb_pitch(grid_mm);
+    let origin = view.pcb_origin.unwrap_or_default();
     let snap_pixels = step as f32 / NATIVE_PER_MM * view.camera.scale;
     let stride = grid_display_stride(snap_pixels);
-    let dot_step = step * stride;
+    let dot_step = step * stride as f64;
     let dot_pixels = snap_pixels * stride as f32;
     let radius = (0.75 + (dot_pixels - 16.0) / 80.0).clamp(0.75, 1.35);
     let world = Rect::from_two_pos(
@@ -9898,13 +9943,18 @@ fn draw_grid(painter: &egui::Painter, view: &View, grid_mm: f32, fine: Color32, 
     );
     let upper_left = world.min;
     let lower_right = world.max;
-    let left = (f64::from(upper_left.x) * f64::from(NATIVE_PER_MM)) as i64;
-    let top = (f64::from(upper_left.y) * f64::from(NATIVE_PER_MM)) as i64;
-    let right = (f64::from(lower_right.x) * f64::from(NATIVE_PER_MM)) as i64;
-    let bottom = (f64::from(lower_right.y) * f64::from(NATIVE_PER_MM)) as i64;
-    for ix in left.div_euclid(dot_step)..=right.div_euclid(dot_step) + 1 {
-        for iy in top.div_euclid(dot_step)..=bottom.div_euclid(dot_step) + 1 {
-            let point = view.screen(Point::new(ix * dot_step, iy * dot_step));
+    let range = |min: f32, max: f32, offset: i64| {
+        let index = |mm: f32| {
+            ((f64::from(mm) * 50_000_000. / 127. - offset as f64) / dot_step).floor() as i64
+        };
+        index(min)..=index(max) + 1
+    };
+    for ix in range(upper_left.x, lower_right.x, origin.x) {
+        for iy in range(upper_left.y, lower_right.y, origin.y) {
+            let point = view.screen(Point::new(
+                grid_coordinate(origin.x, dot_step, ix),
+                grid_coordinate(origin.y, dot_step, iy),
+            ));
             if view.rect.contains(point) {
                 let major = ix.rem_euclid(5) == 0 && iy.rem_euclid(5) == 0;
                 painter.circle_filled(
@@ -11155,9 +11205,19 @@ mod workspace_tests {
         let rect = Rect::from_min_size(Pos2::new(30.0, 20.0), Vec2::new(900.0, 600.0));
         let mut camera = Camera::fit(rect, bounds(&state, Tab::Schematic));
         let anchor = Pos2::new(220.0, 310.0);
-        let before = View { rect, camera }.native(anchor, 0.001);
+        let before = View {
+            pcb_origin: None,
+            rect,
+            camera,
+        }
+        .native(anchor, 0.001);
         camera.zoom_at(rect, anchor, 2.0);
-        let after = View { rect, camera }.native(anchor, 0.001);
+        let after = View {
+            pcb_origin: None,
+            rect,
+            camera,
+        }
+        .native(anchor, 0.001);
         assert!((before.x - after.x).abs() < 1000);
         assert!((before.y - after.y).abs() < 1000);
 
@@ -11166,14 +11226,33 @@ mod workspace_tests {
             .components
             .first()
             .expect("fixture component");
-        let original = View { rect, camera }.screen(component.position);
+        let original = View {
+            pcb_origin: None,
+            rect,
+            camera,
+        }
+        .screen(component.position);
         assert_eq!(
-            schematic_component_at(&state, &View { rect, camera }, original, 8.),
+            schematic_component_at(
+                &state,
+                &View {
+                    pcb_origin: None,
+                    rect,
+                    camera
+                },
+                original,
+                8.
+            ),
             Some(component.id)
         );
         let pan = Vec2::new(40.0, -25.0);
         camera.pan(pan);
-        let moved = View { rect, camera }.screen(component.position);
+        let moved = View {
+            pcb_origin: None,
+            rect,
+            camera,
+        }
+        .screen(component.position);
         assert!((moved.x - original.x - pan.x).abs() < 0.01);
         assert!((moved.y - original.y - pan.y).abs() < 0.01);
     }
@@ -11228,6 +11307,7 @@ mod workspace_tests {
         let body = super::FootprintBody::from_model(fp);
         for scale in [8., 32.] {
             let view = View {
+                pcb_origin: None,
                 rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
                 camera: Camera {
                     center: Vec2::ZERO,
@@ -11274,6 +11354,7 @@ mod workspace_tests {
             .find(|f| f.id == part.footprint_id)
             .unwrap();
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
             camera: Camera {
                 center: Vec2::ZERO,
@@ -11294,20 +11375,25 @@ mod workspace_tests {
 
     #[test]
     fn pcb_grid_uses_the_snap_origin_in_metric_and_imperial_units() {
-        let view = View {
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
-            camera: Camera {
-                vertical: -1.,
-                center: Vec2::new(-3., 7.),
-                scale: 20.,
-            },
-        };
-        assert_eq!(grid_native_step(super::MM_PER_MIL), 10_000);
-        for mm in [0.5, 10. * super::MM_PER_MIL] {
-            let step = grid_native_step(mm);
-            let p = Point::new(-11 * step, 17 * step);
-            assert_eq!(view.native(view.screen(p), mm), p);
-            assert!(view.screen(p).y < view.screen(Point::new(p.x, p.y - step)).y);
+        for origin in [Point::default(), Point::new(-10087, 44439)] {
+            let view = View {
+                pcb_origin: Some(origin),
+                rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
+                camera: Camera {
+                    vertical: -1.,
+                    center: Vec2::new(-3., 7.),
+                    scale: 20.,
+                },
+            };
+            for mm in ["55", "500", "-55", "-500"] {
+                let n = eda_model::units::parse_length(mm, eda_model::Unit::Millimeter).unwrap();
+                let p = Point::new(n + origin.x, origin.y - n);
+                for grid in [0.1, 0.5] {
+                    assert_eq!(view.native(view.screen(p), grid), p);
+                }
+            }
+            let p = Point::new(origin.x + 12345 * 100_000, origin.y - 12345 * 100_000);
+            assert_eq!(view.native(view.screen(p), 10. * super::MM_PER_MIL), p);
         }
     }
 
@@ -11343,6 +11429,7 @@ mod workspace_tests {
     fn schematic_pointer_uses_the_same_lattice_as_grid_dots_and_fanout() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera {
                 vertical: 1.,
@@ -11378,6 +11465,7 @@ mod workspace_tests {
             .expect("J3 IO_IN label");
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 680.0));
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
@@ -11428,6 +11516,7 @@ mod workspace_tests {
             .expect("fixture wire");
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 680.0));
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
@@ -11450,6 +11539,7 @@ mod workspace_tests {
         let rect = visible_canvas(available, clip);
         assert_eq!(rect.width(), 342.0);
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
@@ -11497,6 +11587,7 @@ mod workspace_tests {
         camera.center_on(component.position);
         assert_eq!(
             View {
+                pcb_origin: None,
                 rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0)),
                 camera,
             }
@@ -11672,6 +11763,7 @@ mod workspace_tests {
         let mut state = eda_engine::fixture::empty_project("Hotspot");
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.));
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
@@ -11731,6 +11823,7 @@ mod workspace_tests {
         );
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };
@@ -11760,6 +11853,7 @@ mod workspace_tests {
         );
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
         let view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&state, Tab::Schematic)),
         };

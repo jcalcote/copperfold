@@ -130,7 +130,12 @@ const CLOSED: &[&str] = &[
 ];
 
 pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
-    if !CLOSED.contains(&tool) && !matches!(tool, "eda.pcb_edit_primitive" | "eda.drc_set_waiver") {
+    if !CLOSED.contains(&tool)
+        && !matches!(
+            tool,
+            "eda.pcb_edit_primitive" | "eda.drc_set_waiver" | "eda.pcb_unroute_room"
+        )
+    {
         return false;
     }
     if tool == "eda.drc_set_waiver" {
@@ -298,7 +303,12 @@ fn close(schema: &mut Value) {
 }
 
 pub(super) fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
-    if !CLOSED.contains(&name) && !matches!(name, "eda.pcb_edit_primitive" | "eda.drc_set_waiver") {
+    if !CLOSED.contains(&name)
+        && !matches!(
+            name,
+            "eda.pcb_edit_primitive" | "eda.drc_set_waiver" | "eda.pcb_unroute_room"
+        )
+    {
         return Ok(());
     }
     static TOOLS: std::sync::OnceLock<Vec<rmcp::model::Tool>> = std::sync::OnceLock::new();
@@ -509,4 +519,21 @@ fn requirements_set_advertises_and_accepts_only_decimal_units() {
             valid
         );
     }
+}
+
+#[test]
+fn room_unroute_requires_revision_and_explicit_boundary_choice() {
+    let mut args = json!({"room_name":"Input","include_crossing":false,"expected_revision":{"session_id":Id::new_v4(),"sequence":3}});
+    let valid =
+        |value: &Value| validate("eda.pcb_unroute_room", value.as_object().unwrap()).is_ok();
+    assert!(valid(&args));
+    args["include_locked"] = json!(true);
+    assert!(valid(&args));
+    for field in ["expected_revision", "include_crossing", "room_name"] {
+        let mut missing = args.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(!valid(&missing));
+    }
+    args["include_crossing"] = json!("no");
+    assert!(!valid(&args));
 }

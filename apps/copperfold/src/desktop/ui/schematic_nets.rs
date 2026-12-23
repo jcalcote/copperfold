@@ -630,6 +630,7 @@ fn navigator_preserves_channel_across_net_selection_and_board_return() {
         let (_, _, at) =
             eda_engine::eco::reference_target(state, package, Some(pad.footprint_pad_id)).unwrap();
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
             camera: Camera {
                 scale: 25.,

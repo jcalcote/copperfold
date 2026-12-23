@@ -652,3 +652,295 @@ fn generated_drop_requires_the_exact_placed_pad_and_source_geometry() {
     }
     assert_eq!(load_project(&path).unwrap().pcb, good.pcb);
 }
+
+fn input_room() -> ProjectState {
+    let mut s = load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    s.pcb
+        .board
+        .placement
+        .rooms
+        .push(eda_model::placement::Room {
+            name: "Input".into(),
+            outline: [(1, 9), (12, 9), (12, 16), (1, 16)]
+                .map(|(x, y)| Point::new(x * 393701, y * 393701))
+                .to_vec(),
+            members: s
+                .pcb
+                .components
+                .iter()
+                .filter(|c| matches!(c.designator.as_str(), "J1" | "F1"))
+                .map(|c| c.id)
+                .collect(),
+            max_height_um: 0,
+            exclude_others: false,
+            locked: false,
+            members_locked: false,
+            placement_only: false,
+        });
+    s
+}
+
+#[test]
+fn input_room_preserves_downstream_and_logical_nets() {
+    let s = input_room();
+    let vin = s.pcb.nets.iter().find(|n| n.name == "VIN12").unwrap().id;
+    let command = |include_crossing| Command::UnrouteRoom {
+        room_name: "Input".into(),
+        include_crossing,
+        include_locked: false,
+    };
+    let mut e = Engine::new(s.clone());
+    let rev = e.revision();
+    let tx = e
+        .execute(rev, command(false))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(
+        e.snapshot().pcb.tracks,
+        s.pcb
+            .tracks
+            .iter()
+            .filter(|t| t.net_id != vin)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    assert!(e.execute(rev, command(true)).is_err());
+    let tx = e
+        .execute(e.revision(), command(true))
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert!(e.snapshot().pcb.tracks.len() < s.pcb.tracks.len() - 1);
+    assert_eq!(e.snapshot().pcb.nets, s.pcb.nets);
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+}
+
+#[test]
+fn room_lock_decision_is_atomic_across_both_sides_of_a_via() {
+    let mut s = input_room();
+    let via = s
+        .pcb
+        .vias
+        .iter_mut()
+        .find(|v| v.position == Point::new(5_511_811, 5_708_661))
+        .unwrap();
+    via.locked = true;
+    let id = via.id;
+    let arms: Vec<_> = s
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| t.vertices.contains(&via.position))
+        .cloned()
+        .collect();
+    assert_eq!(arms.len(), 2);
+    let onward: Vec<_> = s
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| {
+            t.vertices.contains(&Point::new(5_118_110, 5_511_811))
+                && !t.vertices.contains(&Point::new(4_330_709, 4_724_409))
+        })
+        .collect();
+    assert_eq!(onward.len(), 2);
+    let remove = |include_locked| Command::UnrouteRoom {
+        room_name: "Input".into(),
+        include_crossing: true,
+        include_locked,
+    };
+    for include in [false, true] {
+        let mut e = Engine::new(s.clone());
+        let tx = e
+            .execute(e.revision(), remove(include))
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let result = &e.snapshot().pcb;
+        assert_eq!(result.vias.iter().any(|v| v.id == id), !include);
+        for t in &arms {
+            assert_eq!(result.tracks.contains(t), !include)
+        }
+        for t in &onward {
+            assert!(result.tracks.contains(t));
+        }
+        assert_eq!(
+            result.tracks.len(),
+            s.pcb.tracks.len() - if include { 5 } else { 3 }
+        );
+        reopen(e.snapshot());
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })
+            .unwrap();
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+        assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    }
+}
+
+#[test]
+fn room_refuses_branches_and_unknown_names_and_tests_whole_path() {
+    let mut s = input_room();
+    let vin = s.pcb.nets.iter().find(|n| n.name == "VIN12").unwrap().id;
+    let cmd = |include_crossing| Command::UnrouteRoom {
+        room_name: "Input".into(),
+        include_crossing,
+        include_locked: true,
+    };
+    let t = s.pcb.tracks.iter_mut().find(|t| t.net_id == vin).unwrap();
+    t.vertices.insert(1, Point::new(2_000_000, 3_000_000));
+    let mut branch = t.clone();
+    branch.id = Id::new_v4();
+    branch.vertices = vec![branch.vertices[1], Point::new(2_000_000, 2_500_000)];
+    let mut e = Engine::new(s.clone());
+    assert!(
+        e.execute(e.revision(), cmd(false))
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    e.execute(e.revision(), cmd(true)).unwrap();
+    assert!(!e.snapshot().pcb.tracks.iter().any(|t| t.net_id == vin));
+    s.pcb.tracks.push(branch);
+    for rename in [false, true] {
+        if rename {
+            s.pcb.board.placement.rooms[0].name = "Changed".into()
+        }
+        let mut e = Engine::new(s.clone());
+        assert!(e.execute(e.revision(), cmd(true)).is_err());
+        assert_eq!(e.snapshot().pcb, s.pcb);
+    }
+}
+
+#[test]
+fn room_refuses_off_center_branches_on_either_via_land() {
+    let s = input_room();
+    let center = Point::new(5_511_811, 5_708_661);
+    let via = s.pcb.vias.iter().find(|v| v.position == center).unwrap();
+    let track = s
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.vertices.contains(&center))
+        .unwrap();
+    let cmd = |include_locked| Command::UnrouteRoom {
+        room_name: "Input".into(),
+        include_crossing: true,
+        include_locked,
+    };
+    // The last half-unit belongs to the end cap of the 98425-wide trace.
+    // Include a separated control just beyond the sum of radii.
+    for layer in [eda_model::Layer::TopCopper, eda_model::Layer::BottomCopper] {
+        for dx in [0, 105_000, 150_000, 167_322, 167_323] {
+            let mut state = s.clone();
+            let mut branch = track.clone();
+            branch.id = Id::new_v4();
+            branch.layer = layer;
+            branch.locked = true;
+            branch.vertices = vec![
+                Point::new(center.x + dx, center.y),
+                Point::new(center.x + 500_000, center.y),
+            ];
+            state.pcb.tracks.push(branch.clone());
+            for include_locked in [false, true] {
+                let mut e = Engine::new(state.clone());
+                let result = e.execute(e.revision(), cmd(include_locked));
+                if dx <= 167_322 {
+                    assert!(result.is_err(), "offset {dx}, {layer:?}");
+                    assert_eq!(e.snapshot().pcb, state.pcb);
+                } else {
+                    result.unwrap();
+                    assert!(!e.snapshot().pcb.vias.contains(via));
+                    assert!(e.snapshot().pcb.tracks.contains(&branch));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn room_uses_free_pads_as_boundaries_and_starts_and_refuses_unmodeled_strokes() {
+    let mut s = input_room();
+    let vin = s.pcb.nets.iter().find(|n| n.name == "VIN12").unwrap().id;
+    let track = s
+        .pcb
+        .tracks
+        .iter()
+        .find(|t| t.net_id == vin)
+        .unwrap()
+        .clone();
+    let at = Point::new(2_200_000, 4_724_409);
+    let cmd = Command::UnrouteRoom {
+        room_name: "Input".into(),
+        include_crossing: true,
+        include_locked: false,
+    };
+    s.pcb.board.placement.rooms[0].outline = [(1, 11), (4, 11), (4, 13), (1, 13)]
+        .map(|(x, y)| Point::new(x * 393701, y * 393701))
+        .to_vec();
+    let pad = eda_model::primitive::Primitive {
+        id: Id::new_v4(),
+        kind: Kind::Pad,
+        points: vec![at],
+        width: 200000,
+        height: 200000,
+        net_id: Some(vin),
+        ..Default::default()
+    };
+    assert!(pad.valid());
+    s.pcb.board.primitives.push(pad);
+    let mut e = Engine::new(s.clone());
+    let tx = e
+        .execute(e.revision(), cmd.clone())
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(
+        e.snapshot()
+            .pcb
+            .tracks
+            .iter()
+            .find(|t| t.id == track.id)
+            .unwrap()
+            .vertices,
+        [at, track.vertices[1]]
+    );
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    s.pcb.board.placement.rooms[0].outline = [(5, 11), (6, 11), (6, 13), (5, 13)]
+        .map(|(x, y)| Point::new(x * 393701, y * 393701))
+        .to_vec();
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), cmd.clone()).unwrap();
+    assert!(!e.snapshot().pcb.tracks.iter().any(|t| t.net_id == vin));
+    s.pcb.board.primitives.clear();
+    let stroke = eda_model::primitive::Primitive {
+        id: Id::new_v4(),
+        kind: Kind::Line,
+        points: vec![at, Point::new(at.x, at.y + 500000)],
+        width: 100000,
+        locked: true,
+        net_id: Some(vin),
+        ..Default::default()
+    };
+    assert!(stroke.valid());
+    s.pcb.board.primitives.push(stroke);
+    s.pcb.board.placement.rooms[0].outline = [(1, 11), (4, 11), (4, 13), (1, 13)]
+        .map(|(x, y)| Point::new(x * 393701, y * 393701))
+        .to_vec();
+    let mut e = Engine::new(s.clone());
+    assert!(e.execute(e.revision(), cmd).is_err());
+    assert_eq!(e.snapshot().pcb, s.pcb);
+}

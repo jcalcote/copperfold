@@ -880,6 +880,7 @@ mod tests {
         app.view_top_copper = true;
         app.layer = Layer::TopCopper;
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
             camera: Camera {
                 center: Vec2::new(10., 26.),
@@ -925,6 +926,7 @@ mod tests {
         };
         s.pcb.board.primitives.push(oblique.clone());
         let zoom = View {
+            pcb_origin: None,
             rect: view.rect,
             camera: Camera {
                 center: Vec2::new(mid.x as f32, mid.y as f32) / NATIVE_PER_MM,

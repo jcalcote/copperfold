@@ -81,7 +81,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             }
             "strict_matching" | "visible_grid" | "mirrored" | "reset_designators"
             | "keep_connections" | "reset_duplicates" | "enabled" | "bottom" | "drill_enabled"
-            | "drc_enabled" => "boolean",
+            | "drc_enabled" | "include_crossing" => "boolean",
             _ => "string",
         };
         properties.insert((*name).into(), json!({"type": kind}));
@@ -560,7 +560,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     ) {
         properties.insert("radius_um".into(),json!({"type":"integer","minimum":1,"description":"Optional tangent corner radius per continuous track run, in micrometers."}));
         properties.insert("auto_neck".into(),json!({"type":"boolean","default":false,"description":"Reduce obstructed runs to the scoped minimum width where it clears copper."}));
-        properties.insert("remove_antennas".into(),json!({"type":"boolean","default":false,"description":"When loop removal is enabled, trim unconnected tails at the two route contacts. Preserve via-ended stubs."}));
+        properties.insert("remove_antennas".into(),json!({"type":"boolean","default":false,"description":"When loop removal is enabled, trim unconnected tails at route contacts including interior intersections. Preserve via-ended stubs."}));
         properties.insert("loop_removal".into(),json!({"type":"string","enum":["off","tracks","with_vias"],"default":"off","description":"Replace one redundant unbranched span on rejoin. Preserve existing loops, testpoints and branches."}));
         properties.insert("walkaround".into(),json!({"type":"boolean","default":false,"description":"Plan 45-degree detours around obstacles. Combine with push_obstacles for HugNPush."}));
     }
@@ -573,8 +573,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             | "eda.pcb_unroute_all"
             | "eda.pcb_unroute_connection"
             | "eda.pcb_unroute_component"
+            | "eda.pcb_unroute_room"
     ) {
-        properties.insert("include_locked".into(),json!({"type":"boolean","description":"Explicit true removes locked routing too. False keeps it. Omission skips locks for All and Component and rejects locked Net and Connection edits."}));
+        properties.insert("include_locked".into(),json!({"type":"boolean","description":"Explicit true removes locked routing too. False keeps it. Omission skips locks for All, Room and Component and rejects locked Net and Connection edits."}));
     }
     if tool == "eda.pcb_commit_route_with_vias" {
         properties.insert("legs".into(),json!({"type":"array","minItems":2,"items":{
@@ -951,6 +952,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),
         ("eda.pcb_move_board","Translate the board and on-board design objects together.",vec!["expected_revision","offset"]),
         ("eda.pcb_set_via_drills","Change the drill size of a group of vias while retaining every copper diameter.",vec!["expected_revision","via_ids","drill","unit"]),
+        ("eda.pcb_unroute_room","Remove pad-to-pad paths in a named room. Include crossing paths to the next pad when requested. Preserve outside-to-outside paths and entire locked connections by default.",vec!["expected_revision","room_name","include_crossing"]),
         ("eda.pcb_unroute_component","Remove component connections up to the next pads, preserving locked objects by default.",vec!["expected_revision","component_id"]),
         ("eda.pcb_unroute_connection","Remove one connection at the picked track, via or pad; stop at pads and branches.",vec!["expected_revision","object_id","position","layer"]),
         ("eda.pcb_set_copper_locked","Lock or unlock the geometry of the specified PCB tracks and vias.",vec!["expected_revision","object_ids","enabled"]),
@@ -1788,6 +1790,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",
+                    "eda.pcb_unroute_room" => "unroute_room",
                     "eda.pcb_unroute_component" => "unroute_component",
                     "eda.pcb_unroute_connection" => "unroute_connection",
                     "eda.pcb_set_copper_locked" => "set_copper_locked",

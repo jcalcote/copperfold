@@ -944,6 +944,7 @@ mod tests {
                     let index = eda_engine::alignment::PinLeads::new(&sch);
                     for scale in [2.5, 14.] {
                         let view = View {
+                            pcb_origin: None,
                             rect: Rect::from_center_size(Pos2::ZERO, Vec2::splat(800.)),
                             camera: Camera {
                                 center: Vec2::ZERO,
@@ -1004,6 +1005,7 @@ mod tests {
         let index = eda_engine::alignment::PinLeads::new(&sch);
         for hide_value in [false, true] {
             let view = View {
+                pcb_origin: None,
                 rect: Rect::from_center_size(Pos2::new(300., 300.), Vec2::splat(600.)),
                 camera: Camera {
                     center: Vec2::ZERO,
@@ -1077,6 +1079,7 @@ mod tests {
             .run_ui(Default::default(), |ui| {
                 let measure = |scale| {
                     let view = View {
+                        pcb_origin: None,
                         rect: Rect::from_center_size(Pos2::ZERO, Vec2::splat(800.)),
                         camera: Camera {
                             center: Vec2::ZERO,

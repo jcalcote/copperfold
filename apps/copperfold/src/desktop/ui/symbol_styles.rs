@@ -385,6 +385,7 @@ fn preview(ui: &mut egui::Ui, label: &str, s: &Symbol, select: Option<usize>) ->
         max.y = max.y.max(p.y);
     }
     let view = View {
+        pcb_origin: None,
         rect,
         camera: Camera::fit(
             rect.shrink(7.),

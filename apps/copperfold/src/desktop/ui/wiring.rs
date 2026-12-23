@@ -260,6 +260,7 @@ mod tests {
         app.grid = 1.;
         app.preferences.wiring = wire_settings::Settings::default();
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1400.)),
             camera: Camera {
                 scale: 10.,

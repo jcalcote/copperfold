@@ -142,6 +142,36 @@ fn remove_old_layer_transitions_only_with_permission_and_never_testpoints() {
     assert!(replaced.pcb.vias.is_empty());
     assert_eq!(replaced.pcb.tracks.len(), 3);
     assert!(replaced.pcb.tracks.iter().all(|t| t.layer == TopCopper));
+    let mut grazing = detour(&s, LoopRemoval::WithVias);
+    if let Command::CommitRoute { vertices, .. } = &mut grazing {
+        for bend in &mut vertices[1..3] {
+            bend.y = "4160000".into();
+        }
+    }
+    let mut e = Engine::new(s.clone());
+    e.execute(e.revision(), grazing).unwrap();
+    assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    for dx in [110_000, 160_000, 170_000, 170_001] {
+        let mut branched = s.clone();
+        let mut branch = track(&s, TopCopper, 12, 12);
+        branch.vertices = vec![
+            Point::new(4_800_000 + dx, 4_000_000),
+            Point::new(5_500_000, 4_000_000),
+        ];
+        branch.locked = true;
+        branched.pcb.tracks.push(branch.clone());
+        let result = routed(&branched, LoopRemoval::WithVias);
+        if dx <= 170_000 {
+            assert_eq!(result.pcb.vias, branched.pcb.vias);
+            assert_eq!(&result.pcb.tracks[..4], branched.pcb.tracks.as_slice());
+            let (preview, _) =
+                preview_route_copper(&branched, detour(&branched, LoopRemoval::WithVias)).unwrap();
+            assert!(preview.removed.is_empty() && preview.tracks.is_empty());
+        } else {
+            assert!(result.pcb.vias.is_empty());
+            assert!(result.pcb.tracks.contains(&branch));
+        }
+    }
     s.pcb.vias[0].testpoints[0] = true;
     let protected = routed(&s, LoopRemoval::WithVias);
     assert_eq!(protected.pcb.vias, s.pcb.vias);
@@ -884,4 +914,167 @@ fn permitted_foil_applies_to_route_preview_commit_and_via_exit() {
     }
     s.pcb.board.routing.planning.nets.clear();
     assert!(preview_route_copper(&s, run).is_ok());
+}
+
+#[test]
+fn interior_crossing_trims_only_the_new_dead_side_of_a_tee() {
+    let mut s = board();
+    let mut stub = track(&s, TopCopper, 15, 15);
+    stub.vertices[1] = point(15, 16);
+    s.pcb.tracks.push(stub.clone());
+    let mut unrelated = stub.clone();
+    unrelated.id = Id::new_v4();
+    unrelated.vertices = vec![point(17, 10), point(17, 7)];
+    s.pcb.tracks.push(unrelated.clone());
+    let mut cmd = click(&s, &[point(9, 12), point(21, 12)], vec![], "0.3");
+    let Command::RouteStep { step } = &mut cmd else {
+        unreachable!()
+    };
+    step.origin = (point(9, 12), TopCopper);
+    let mut on = cmd.clone();
+    let Command::RouteStep { step } = &mut on else {
+        unreachable!()
+    };
+    step.trim = true;
+    let (edits, _) = preview_route_copper(&s, cmd).unwrap();
+    assert!(edits.tracks.is_empty());
+    let (edits, _) = preview_route_copper(&s, on.clone()).unwrap();
+    assert_eq!(edits.tracks.len(), 1);
+    assert_eq!(edits.tracks[0].vertices, [point(15, 10), point(15, 12)]);
+    let mut e = Engine::new(s.clone());
+    let transaction_id = e
+        .execute(e.revision(), on.clone())
+        .unwrap()
+        .transaction_id
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks[1], edits.tracks[0]);
+    assert_eq!(e.snapshot().pcb.tracks[0], s.pcb.tracks[0]);
+    assert_eq!(e.snapshot().pcb.tracks[2], unrelated);
+    e.execute(e.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    e.execute(e.revision(), Command::Redo { transaction_id })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.tracks[1], edits.tracks[0]);
+    for i in 0..5 {
+        let mut protected = s.clone();
+        match i {
+            0 => protected.pcb.tracks[1].locked = true,
+            1 => protected.pcb.tracks[1].width = 150_000,
+            2 => protected.pcb.nets[0].preserve_loops = true,
+            3 => protected
+                .pcb
+                .board
+                .primitives
+                .push(locked_line(stub.net_id, point(15, 16))),
+            _ => protected.pcb.vias.push(Via {
+                id: Id::new_v4(),
+                net_id: stub.net_id,
+                position: point(15, 16),
+                diameter: 240000,
+                drill: 120000,
+                layer_mask: 3,
+                micro: None,
+                locked: false,
+                tented: [false; 2],
+                testpoints: [false; 4],
+            }),
+        }
+        let (edits, _) = preview_route_copper(&protected, on.clone()).unwrap();
+        assert!(edits.tracks.is_empty() && edits.removed.is_empty());
+    }
+}
+
+#[test]
+fn vin12_rejoins_both_directions_and_explains_uncertain_contact() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let s = eda_format::project_io::load_project(&fixture).unwrap();
+    let vin = s.pcb.nets.iter().find(|n| n.name == "VIN12").unwrap().id;
+    let old = s.pcb.tracks.iter().find(|t| t.net_id == vin).unwrap();
+    let [a, b] = [old.vertices[0], *old.vertices.last().unwrap()];
+    let run = |a: Point, b: Point, prior: Vec<Id>, origin: Point| {
+        let Command::RouteStep { mut step } = click(&s, &[a, b], prior, "0.50") else {
+            unreachable!()
+        };
+        step.net = Some(vin);
+        step.origin = (origin, TopCopper);
+        step
+    };
+    for (a, b) in [(a, b), (b, a)] {
+        for x in [1_968_504, 2_165_354] {
+            let turn = Point::new(x, 3_740_157);
+            let mut e = Engine::new(s.clone());
+            let first = e
+                .execute(
+                    e.revision(),
+                    Command::RouteStep {
+                        step: run(a, turn, vec![], a),
+                    },
+                )
+                .unwrap();
+            let step = run(turn, b, first.changed_object_ids, a);
+            assert_eq!(step.retention_hint(e.snapshot()), None);
+            let tx = e
+                .execute(e.revision(), Command::RouteStep { step })
+                .unwrap()
+                .transaction_id
+                .unwrap();
+            assert!(!e.snapshot().pcb.tracks.contains(old));
+            e.execute(e.revision(), Command::Undo { transaction_id: tx })
+                .unwrap();
+            assert!(e.snapshot().pcb.tracks.contains(old));
+        }
+    }
+    let mut grazing = s.clone();
+    let mut copper = old.clone();
+    copper.id = Id::new_v4();
+    copper.vertices = vec![
+        Point::new(a.x + 800_000, a.y - 190_000),
+        Point::new(a.x + 800_000, a.y - 850_000),
+    ];
+    grazing.pcb.tracks.push(copper);
+    let mut step = run(a, b, vec![], a);
+    step.vertices.insert(
+        1,
+        Coordinate {
+            x: "5.5".into(),
+            y: "14".into(),
+            unit: Unit::Millimeter,
+        },
+    );
+    assert!(step.retention_hint(&grazing).unwrap().contains("grazing"));
+    let mut e = Engine::new(grazing);
+    e.execute(e.revision(), Command::RouteStep { step })
+        .unwrap();
+    assert!(e.snapshot().pcb.tracks.contains(old));
+}
+
+fn locked_line(net_id: Id, at: Point) -> eda_model::primitive::Primitive {
+    let p = eda_model::primitive::Primitive {
+        id: Id::new_v4(),
+        kind: eda_model::primitive::Kind::Line,
+        points: vec![at, Point::new(at.x + 2_000_000, at.y)],
+        width: 100000,
+        locked: true,
+        net_id: Some(net_id),
+        ..Default::default()
+    };
+    assert!(p.valid());
+    p
+}
+#[test]
+fn locked_free_stroke_blocks_rejoin_or_trimming_that_would_strand_it() {
+    for x in [15, 25] {
+        let mut s = board();
+        s.pcb
+            .board
+            .primitives
+            .push(locked_line(s.pcb.nets[0].id, point(x, 10)));
+        let mut e = Engine::new(s.clone());
+        e.execute(e.revision(), trim(&s, LoopRemoval::Tracks))
+            .unwrap();
+        assert!(e.snapshot().pcb.tracks.contains(&s.pcb.tracks[0]));
+        assert_eq!(e.snapshot().pcb.board.primitives, s.pcb.board.primitives);
+    }
 }

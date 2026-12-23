@@ -2307,3 +2307,20 @@ fn logical_annotation_reserves_case_insensitive_physical_overrides() {
     );
     assert_eq!(after.pcb, state.pcb);
 }
+
+#[test]
+fn dual_explicit_unroute_still_protects_off_center_blind_via_branches() {
+    let (mut s, _) = convert_project(&source()).unwrap();
+    let v = &s.pcb.vias[0];
+    let mut branch = s.pcb.tracks[0].clone();
+    branch.id = eda_model::Id::new_v4();
+    branch.locked = true;
+    branch.layer = Layer::Inner(1);
+    branch.vertices = vec![
+        eda_model::Point::new(v.position.x, v.position.y + v.diameter / 2),
+        eda_model::Point::new(v.position.x, v.position.y + native_um(1000)),
+    ];
+    s.pcb.tracks.push(branch);
+    let arc = s.pcb.board.primitives.iter().find(|o| o.routed).unwrap();
+    assert!(eda_engine::unroute::connection(&s, arc.id, arc.path()[3], Layer::TopCopper).is_none());
+}

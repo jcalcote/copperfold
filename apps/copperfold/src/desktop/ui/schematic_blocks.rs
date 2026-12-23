@@ -1179,6 +1179,7 @@ fn bus_entry_snap_uses_transformed_trunk_tip_for_both_pickups() {
     let page = &s.schematic.sheets[0];
     let entry = &page.buses[6];
     let view = View {
+        pcb_origin: None,
         rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1200.)),
         camera: Camera {
             scale: 25.,

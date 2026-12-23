@@ -334,6 +334,7 @@ impl DesktopApp {
             }
         }
         let view = View {
+            pcb_origin: (tab == Tab::Pcb).then_some(self.pcb_ui.origin),
             rect,
             camera: *camera,
         };

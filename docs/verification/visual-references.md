@@ -81,3 +81,7 @@ REF-36 · 2026-12-23 · [Z06 inventory](retro-z06-dimensions.md#independent-disc
 REF-37 · 2026-12-23 · [Z07 inventory](retro-z07-graphics.md#independent-discovery). Graphics, callouts and DXF.
 
 REF-38 · 2026-12-23 · [Z08 inventory](retro-z08-publication.md#independent-discovery). Tables, formats, templates and publication.
+
+REF-39 · 2026-12-23 · [Interactive routing](https://www.altium.com/documentation/altium-designer/pcb/routing/interactive) · [M02 inventory](011-m02.md) · Track sliding, routing options, crosshair and room context, boundary and lock decisions. Exact modal layout is local.
+
+REF-39 addition · 2026-12-23 · [Route → Un-Route submenu](https://files.doc.altium.com/sites/default/files/wiki_attachments/323246/Menu-Unroute.webp) · public PCB editor screenshot checked at full resolution. All separated from Net, Connection, Component and Room. Underlined mnemonics visible. No inference about the following modal.

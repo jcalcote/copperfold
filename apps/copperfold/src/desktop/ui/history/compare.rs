@@ -558,6 +558,7 @@ impl Comparison {
                 let scale = ((rect.width() - 46.).max(1.) / fit.width().max(span))
                     .min((rect.height() - 46.).max(1.) / fit.height().max(span));
                 let view = View {
+                    pcb_origin: None,
                     rect,
                     camera: Camera {
                         vertical: 1.,

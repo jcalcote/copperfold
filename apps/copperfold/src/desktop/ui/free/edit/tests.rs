@@ -168,6 +168,7 @@ fn track_snap_obstacle_and_lock() -> Result<()> {
     let mut s = Snapshot::read(&path)?;
     let d = s.draft.as_mut().unwrap();
     let view = View {
+        pcb_origin: None,
         rect: Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(1000., 600.)),
         camera: Camera {
             center: egui::Vec2::ZERO,
@@ -354,6 +355,7 @@ fn motionless_release_and_escape_never_edit() -> Result<()> {
     let draft = tab.draft.as_mut().unwrap();
     let page = Design::board(&pcb)?;
     let v = View {
+        pcb_origin: None,
         rect: Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(1000., 600.)),
         camera: Camera {
             center: egui::Vec2::ZERO,

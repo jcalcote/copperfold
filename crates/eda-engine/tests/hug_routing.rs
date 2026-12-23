@@ -803,3 +803,110 @@ fn width_search_fits_exact_gaps_even_when_manual_rounding_allows_one_more_unit()
         assert_eq!(e.snapshot().pcb.tracks[0].width, ceiling);
     }
 }
+
+#[test]
+fn far_side_slide_lands_beyond_locked_via_only_when_clear() {
+    let (mut s, t) = corridor(1);
+    s.pcb.vias[0].position.y = 5_800_000;
+    s.pcb.vias[0].locked = true;
+    s.pcb.tracks.push(t.clone());
+    for push_first in [false, true] {
+        let command = |dy| {
+            let mut cmd = slide(&t, 0, Point::new(8_000_000, 5_000_000), Point::new(0, dy));
+            if let Command::SlideTrackSegment {
+                push_first: pref, ..
+            } = &mut cmd
+            {
+                *pref = push_first;
+            }
+            cmd
+        };
+        let mut e = Engine::new(s.clone());
+        assert!(e.execute(e.revision(), command(800_000)).is_err());
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+        assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+        let mut shown = s.clone();
+        edit_routed_copper(&mut shown, &command(1_500_000)).unwrap();
+        let result = e.execute(e.revision(), command(1_500_000)).unwrap();
+        assert_eq!(shown.pcb.tracks, e.snapshot().pcb.tracks);
+        assert_eq!(shown.pcb.vias, s.pcb.vias);
+        let path = &shown.pcb.tracks[0].vertices;
+        assert_eq!(path.first(), t.vertices.first());
+        assert_eq!(path.last(), t.vertices.last());
+        assert!(
+            path.windows(2)
+                .any(|p| p[0].y == 6_500_000 && p[1].y == 6_500_000)
+        );
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+        assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
+    }
+}
+
+#[test]
+fn pad_jump_keeps_both_terminal_contacts_and_stop_still_blocks() {
+    let mut s = power_io();
+    s.pcb.vias.clear();
+    s.pcb
+        .components
+        .retain(|c| matches!(c.designator.as_str(), "J1" | "F1" | "TP1"));
+    s.pcb
+        .pads
+        .retain(|p| s.pcb.components.iter().any(|c| c.id == p.component_id));
+    let vin = s.pcb.nets.iter().find(|n| n.name == "VIN12").unwrap().id;
+    s.pcb.tracks.retain(|t| t.net_id == vin);
+    let f = s
+        .pcb
+        .components
+        .iter_mut()
+        .find(|c| c.designator == "F1")
+        .unwrap();
+    f.position.x += 6_000_000;
+    s.pcb.tracks[0].vertices[1].x += 6_000_000;
+    let track = &s.pcb.tracks[0];
+    let grab = Point::new(5_118_110, track.vertices[0].y);
+    let mut cmd = slide(track, 0, grab, Point::new(0, 1_800_000));
+    let mut stop = cmd.clone();
+    if let Command::SlideTrackSegment {
+        push_obstacles,
+        hug_at,
+        ..
+    } = &mut stop
+    {
+        *push_obstacles = false;
+        *hug_at = None;
+    }
+    for push_first in [false, true] {
+        if let Command::SlideTrackSegment {
+            push_first: first, ..
+        } = &mut cmd
+        {
+            *first = push_first;
+        }
+        let mut e = Engine::new(s.clone());
+        let tx = e
+            .execute(e.revision(), cmd.clone())
+            .unwrap()
+            .transaction_id
+            .unwrap();
+        let p = &e.snapshot().pcb.tracks[0].vertices;
+        assert_eq!(p.first(), track.vertices.first());
+        assert_eq!(p.last(), track.vertices.last());
+        assert!(p.windows(2).any(|a| a[0].y == grab.y + 1_800_000
+            && a[1].y == a[0].y
+            && (a[0].x..a[1].x).contains(&grab.x)));
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })
+            .unwrap();
+        assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
+    }
+    if let Command::SlideTrackSegment { offset, .. } = &mut stop {
+        *offset = coord(Point::new(0, 787_402));
+    }
+    assert!(edit_routed_copper(&mut s, &stop).is_err());
+}

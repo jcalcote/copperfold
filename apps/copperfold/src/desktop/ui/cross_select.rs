@@ -509,6 +509,7 @@ fn selection_probe_is_independent_until_an_explicit_jump() {
         .find(|p| p.source_component_id == c.physical_id())
         .unwrap();
     let view = View {
+        pcb_origin: None,
         rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
         camera: Camera {
             scale: 25.,

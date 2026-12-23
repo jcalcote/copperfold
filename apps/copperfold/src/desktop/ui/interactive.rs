@@ -257,6 +257,10 @@ impl DesktopApp {
                     eda_engine::commands::interactive::rejoins(board, net, end, target)
                 })
         });
+        let hint = match &cmd {
+            Command::RouteStep { step } if rejoined => step.retention_hint(board),
+            _ => None,
+        };
         let old = (!rejoined && !finish).then(|| ids(board));
         let revision = self.revision;
         if !self.execute_result(cmd) || self.revision == revision {
@@ -272,7 +276,9 @@ impl DesktopApp {
         self.save_sources();
         if finish {
             self.clear_draft();
-            self.status = "Connection completed · choose the next start".into();
+            self.status = hint
+                .unwrap_or("Connection completed · choose the next start")
+                .into();
             return;
         }
         let Some(action) = &self.history_actions[0] else {
@@ -313,7 +319,9 @@ impl DesktopApp {
                 self.set_width_mode(self.width_mode)
             }
         }
-        self.status = "Run placed · Backspace retracts · Esc keeps placed copper".into();
+        self.status = hint
+            .unwrap_or("Run placed · Backspace retracts · Esc keeps placed copper")
+            .into();
     }
     pub(super) fn retract_run(&mut self) {
         if self.gesture.following {

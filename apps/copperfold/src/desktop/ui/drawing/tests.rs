@@ -209,6 +209,7 @@ fn box_hits_distinguish_edges_and_inside() {
     let (_dir, app, ctx) = setup();
     let mut s = app.page().unwrap().clone();
     let v = View {
+        pcb_origin: None,
         rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(1000., 800.)),
         camera: app.schematic_camera.unwrap(),
     };

@@ -773,6 +773,7 @@ impl Command {
             | Self::SetBoardOutline { .. }
             | Self::MoveBoard { .. }
             | Self::SetViaDrills { .. }
+            | Self::UnrouteRoom { .. }
             | Self::UnrouteComponent { .. }
             | Self::UnrouteConnection { .. }
             | Self::SetCopperLocked { .. }

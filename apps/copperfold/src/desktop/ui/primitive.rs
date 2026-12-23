@@ -1729,6 +1729,7 @@ mod tests {
         };
         let d = fixed::transform::Dimensions::read(&o.path());
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.)),
             camera: Camera {
                 center: Vec2::ZERO,

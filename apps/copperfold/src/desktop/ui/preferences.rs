@@ -1361,8 +1361,14 @@ mod tests {
         bindings.navigate(&mut camera, rect, pos, &[wheel(egui::Modifiers::CTRL)]);
         assert!(camera.scale > start.scale);
         assert!(
-            (View { rect, camera }.world_mm(pos)
+            (View {
+                pcb_origin: None,
+                rect,
+                camera
+            }
+            .world_mm(pos)
                 - View {
+                    pcb_origin: None,
                     rect,
                     camera: start
                 }

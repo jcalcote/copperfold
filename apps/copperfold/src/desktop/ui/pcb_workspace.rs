@@ -131,6 +131,7 @@ impl FootprintBody {
 
 pub(super) struct PcbWorkspace {
     pub legend: Option<designators::Drag>,
+    pub cursor: Point,
     pub origin: Point,
     pub setting_origin: bool,
     pub grid_dialog: bool,
@@ -158,6 +159,7 @@ impl Default for PcbWorkspace {
     fn default() -> Self {
         Self {
             legend: None,
+            cursor: Point::default(),
             origin: Point::default(),
             setting_origin: false,
             grid_dialog: false,
@@ -904,6 +906,7 @@ mod tests {
             .join("../../fixtures/power_io_routed/power_io.edaproj");
         let state = eda_format::project_io::load_project(&manifest).unwrap();
         let view = View {
+            pcb_origin: None,
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.)),
             camera: Camera {
                 center: Vec2::new(42.42, 13.08),

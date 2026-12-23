@@ -8,6 +8,13 @@ fn name(state: &ProjectState, net: Option<Id>) -> &str {
         .map_or("all nets", |n| &n.name)
 }
 
+fn object_count(count: usize) -> String {
+    format!(
+        "{count} routing object{}",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
 fn removal_color(locked: bool) -> Color32 {
     if locked {
         Color32::ORANGE
@@ -16,7 +23,16 @@ fn removal_color(locked: bool) -> Color32 {
     }
 }
 
+pub(super) struct Boundary {
+    revision: ProjectRevision,
+    board: Id,
+    name: String,
+    counts: [usize; 2],
+}
 pub(super) struct Pending {
+    board: Id,
+    keep: usize,
+
     revision: ProjectRevision,
     command: Command,
     scope: String,
@@ -188,7 +204,10 @@ impl DesktopApp {
         let Some(revision) = self.revision else {
             return;
         };
+        let Some(state) = &self.state else { return };
         let request = Pending {
+            board: state.pcb.id,
+            keep: total - locked,
             command,
             scope,
             revision,
@@ -207,61 +226,166 @@ impl DesktopApp {
                 Command::UnrouteNet { include_locked, .. }
                 | Command::UnrouteConnection { include_locked, .. } => *include_locked = Some(true),
                 Command::UnrouteAll { include_locked }
+                | Command::UnrouteRoom { include_locked, .. }
                 | Command::UnrouteComponent { include_locked, .. } => *include_locked = true,
                 _ => return,
             }
         }
-        let count = if include {
-            request.total
-        } else {
-            request.total - request.locked
-        };
+        let count = if include { request.total } else { request.keep };
         if count == 0 {
             self.status = format!("No removable routing on {}", request.scope);
         } else if self.execute_result(request.command) {
             self.selection.replace(None);
             self.status = format!(
-                "Un-routed {} · {} routing objects changed",
-                request.scope, count
+                "Un-routed {} · {} changed",
+                request.scope,
+                object_count(count)
             );
         }
     }
+    pub(super) fn request_room_unroute(&mut self, name: &str) {
+        let (Some(s), Some(revision)) = (&self.state, self.revision) else {
+            return;
+        };
+        let mut counts = [0; 2];
+        for crossing in [false, true] {
+            match eda_engine::unroute::room(s, name, crossing, true) {
+                Ok(plan) => counts[crossing as usize] = plan.track_count() + plan.vias.len(),
+                Err(e) => {
+                    self.status = e.to_string();
+                    return;
+                }
+            }
+        }
+        self.room_boundary = Some(Boundary {
+            revision,
+            board: s.pcb.id,
+            name: name.to_owned(),
+            counts,
+        });
+    }
+    fn boundary_dialog(&mut self, ctx: &egui::Context, request: Boundary) {
+        let Some(s) = &self.state else { return };
+        if Some(request.revision) != self.revision
+            || self.tab != Tab::Pcb
+            || request.board != s.pcb.id
+        {
+            self.status = "Board changed · choose the room again".into();
+            return;
+        }
+        let mut choice = None;
+        let modal = surface::dialog(ctx, "room_boundary").show(ctx, |ui| {
+            ui.set_max_width((ctx.content_rect().width() - 48.).clamp(150., 360.));
+            ui.heading(format!("Un-Route Room · {}", request.name));
+            ui.label("Include connections crossing the room boundary?");
+            ui.label(format!(
+                "Yes · {} up to the next pads",
+                object_count(request.counts[1])
+            ));
+            ui.label(format!(
+                "No · {} wholly inside the room",
+                object_count(request.counts[0])
+            ));
+            ui.label("Connections with both pads outside stay routed.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close()
+                }
+                if ui.button("Yes").clicked() {
+                    choice = Some(true)
+                }
+                if ui.button("No").clicked() {
+                    choice = Some(false)
+                }
+            });
+        });
+        if modal.should_close() || ctx.input(|i| i.pointer.secondary_clicked()) {
+            self.status = "Un-Route canceled".into();
+        } else if let Some(include_crossing) = choice {
+            let resolve =
+                |include| eda_engine::unroute::room(s, &request.name, include_crossing, include);
+            let (Ok(plan), Ok(keep)) = (resolve(true), resolve(false)) else {
+                self.status = "Room changed · retry".into();
+                return;
+            };
+            let locked = plan.locked_count(&s.pcb);
+            if !self.routing_allowed(&plan) {
+                return;
+            }
+            let pending = Pending {
+                revision: request.revision,
+                board: request.board,
+                scope: format!("Room · {}", request.name),
+                command: Command::UnrouteRoom {
+                    room_name: request.name,
+                    include_crossing,
+                    include_locked: false,
+                },
+                locked,
+                total: plan.track_count() + plan.vias.len(),
+                keep: keep.track_count() + keep.vias.len(),
+            };
+            if locked == 0 {
+                self.clear_routing(pending, false)
+            } else {
+                self.unroute_pending = Some(pending)
+            }
+        } else {
+            self.room_boundary = Some(request);
+        }
+    }
     pub(super) fn unroute_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(request) = self.room_boundary.take() {
+            self.boundary_dialog(ctx, request);
+            return;
+        }
         let Some(request) = self.unroute_pending.take() else {
             return;
         };
-        if Some(request.revision) != self.revision || self.tab != Tab::Pcb {
+        if Some(request.revision) != self.revision
+            || self.tab != Tab::Pcb
+            || self
+                .state
+                .as_ref()
+                .is_none_or(|s| s.pcb.id != request.board)
+        {
             self.status = "Board changed · choose routing again".into();
             return;
         }
         let mut choice = None;
         let modal = surface::dialog(ctx, "locked_unroute").show(ctx, |ui| {
+            ui.set_max_width((ctx.content_rect().width() - 48.).clamp(150., 360.));
             ui.heading(format!("Un-Route {}", request.scope));
             ui.label(format!(
-                "{} of {} routing objects are locked.",
-                request.locked, request.total
+                "Routing objects · {} total · {} locked",
+                request.total, request.locked
             ));
             ui.label(format!(
-                "Keep Locked changes {} unlocked objects and preserves {} locked objects.",
-                request.total - request.locked,
-                request.locked
+                "Keep Locked changes {}.",
+                object_count(request.keep)
             ));
             ui.label("Include locked copper in this operation?");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Cancel").clicked() {
                     ui.close();
                 }
                 if ui.button("Keep Locked").clicked() {
                     choice = Some(false);
                 }
-                if ui.button("Include Locked").clicked() {
+                let protected = matches!(request.command, Command::UnrouteRoom { .. })
+                    && self.preferences.routing.protect_locked;
+                if ui
+                    .add_enabled(!protected, egui::Button::new("Include Locked"))
+                    .on_disabled_hover_text("Protect Locked Objects is enabled")
+                    .clicked()
+                {
                     choice = Some(true);
                 }
             });
         });
         if let Some(include) = choice {
             self.clear_routing(request, include);
-        } else if modal.should_close() {
+        } else if modal.should_close() || ctx.input(|i| i.pointer.secondary_clicked()) {
             self.status = "Un-Route canceled".into();
         } else {
             self.unroute_pending = Some(request);

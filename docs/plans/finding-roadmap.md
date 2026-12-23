@@ -85,12 +85,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | ID | Task | Area | Class | Need | Size | Milestone | Prerequisites |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | DC-204 | Slide across complex obstacles | PCB | Fundamental | Required | Large | M02 · Routing continuity | - |
-| DC-206 | Reproduce same-net grazing contacts | PCB | Verification | Required | Medium | M02 · Routing continuity | - |
-| DC-208 | Trim intermediate route contacts | Rules | Fundamental | Required | Large | M02 · Routing continuity | - |
-| DC-090 | Unroute around protected copper | PCB | Fundamental | Required | Medium | M02 · Routing continuity | - |
 | DC-205 | Extend object locking | PCB | Usability | Desirable | Medium | M02 · Routing continuity | - |
 | DC-092 | Distinguish physical keypad keys | Desktop | Verification | Undecided | Small | M02 · Routing continuity | - |
-| DC-084 | Preserve fractional grid pitch | PCB | Fundamental | Required | Large | M02 · Routing continuity | - |
 | DC-094 | Extend unassigned copper routing | PCB | Advanced | Desirable | Medium | M02 · Routing continuity | - |
 | DC-207 | Reconcile live PCB checks | Rules | Verification | Required | Large | M03 · Live board checks | - |
 | DC-284 | Detect fragile partial contacts | Rules | Fundamental | Required | Large | M03 · Live board checks | - |
@@ -137,6 +133,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-185 | Preserve layer cues under highlights | PCB | Usability | Desirable | Small | M06 · Placement and reuse | - |
 | DC-086 | Qualify coupled and bundle routing | PCB | Verification | Required | Large | M07 · Interactive routing depth | - |
 | DC-093 | Follow curved obstacles | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
+| DC-379 | Extend room traversal through protected junctions | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-223 | Shrink tracks within rooms | PCB | Advanced | Desirable | Medium | M07 · Interactive routing depth | - |
 | DC-224 | Control gloss and retrace | PCB | Usability | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-225 | Extend teardrop geometry | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
@@ -288,6 +285,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
+| DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-001 | Reset preference branches | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-002 | Transfer safe preferences | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-003 | Customize shortcuts | Desktop | Usability | Required | Large | M22 · Workspace and input | - |

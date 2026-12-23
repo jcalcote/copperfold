@@ -15,6 +15,7 @@ pub(super) struct Pick {
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     Move,
+    Unroute,
     Copy(Option<usize>),
     Fanout(bool),
     Carry {
@@ -59,6 +60,17 @@ pub(super) fn hit(rooms: &[Room], v: &View, at: Pos2) -> Option<(usize, Handle)>
         .map(|i| (i, Handle::Body))
 }
 
+fn unambiguous(rooms: &[Room], v: &View, at: Pos2) -> Result<usize, &'static str> {
+    let mut hits = rooms
+        .iter()
+        .enumerate()
+        .filter(|(_, room)| hit(std::slice::from_ref(*room), v, at).is_some());
+    let (index, _) = hits.next().ok_or("No room here · retry or Esc")?;
+    if hits.next().is_some() {
+        return Err("Overlapping rooms · pick a unique area or edge");
+    }
+    Ok(index)
+}
 impl DesktopApp {
     pub(super) fn start_pick(&mut self, stage: Stage) {
         self.reset_editor_interaction();
@@ -67,6 +79,7 @@ impl DesktopApp {
             stage,
         });
         self.status=match stage{
+            Stage::Unroute=>"Un-Route Room · pick a room · click or Enter · Esc cancels",
             Stage::Move=>"Pick room to move · click or Enter · Esc cancels",
             Stage::Copy(None)=>"Copy Room Formats · pick source room · click or Enter · Esc cancels",
             Stage::Copy(Some(_))=>"Pick destination room · click or Enter · Esc cancels",
@@ -84,6 +97,14 @@ impl DesktopApp {
             return;
         };
         ui.menu_button("Room Actions", |ui| {
+            if ui.button("Unroute Room").clicked() {
+                self.reset_editor_interaction();
+                match unambiguous(&s.pcb.board.placement.rooms, v, at) {
+                    Ok(i) => self.request_room_unroute(&s.pcb.board.placement.rooms[i].name),
+                    Err(message) => self.status = message.into(),
+                }
+                ui.close();
+            }
             if ui.button("Auto Route Room").clicked() {
                 self.batch_room(s.pcb.board.placement.rooms[index].name.clone());
                 ui.close();
@@ -199,6 +220,23 @@ impl DesktopApp {
         let confirm = r.clicked() || key(Key::Enter);
         let mut point = v.native(at, self.grid);
         match pick.stage {
+            Stage::Unroute => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                match unambiguous(rooms, v, at) {
+                    Ok(i) => {
+                        paint_outline(p, v, &rooms[i], Color32::GOLD);
+                        self.status = format!(
+                            "Un-Route Room · {} · click or Enter · Esc cancels",
+                            rooms[i].name
+                        );
+                        if confirm {
+                            self.request_room_unroute(&rooms[i].name);
+                            return true;
+                        }
+                    }
+                    Err(message) => self.status = message.into(),
+                }
+            }
             Stage::Move | Stage::Copy(_) => {
                 if let Some((index, _)) = hit(rooms, v, at) {
                     paint_outline(p, v, &rooms[index], Color32::GOLD);

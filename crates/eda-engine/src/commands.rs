@@ -524,6 +524,12 @@ pub enum Command {
         drill: String,
         unit: Unit,
     },
+    UnrouteRoom {
+        room_name: String,
+        include_crossing: bool,
+        #[serde(default)]
+        include_locked: bool,
+    },
     UnrouteComponent {
         component_id: Id,
         #[serde(default)]
@@ -1764,6 +1770,9 @@ impl Engine {
             &command,
             Command::UnrouteAll {
                 include_locked: true
+            } | Command::UnrouteRoom {
+                include_locked: true,
+                ..
             } | Command::UnrouteComponent {
                 include_locked: true,
                 ..
@@ -2249,6 +2258,7 @@ pub fn edit_routed_copper(
                         zero: *zero_miter,
                         push_vias: *push_vias,
                         push_first: *push_first && *push_obstacles,
+                        allow_jump: *push_obstacles,
                     },
                 )
             } else {
@@ -4370,6 +4380,14 @@ fn apply_reporting(
             }
             apply_unroute(state, plan, include_locked == Some(false))
         }
+        Command::UnrouteRoom {
+            room_name,
+            include_crossing,
+            include_locked,
+        } => {
+            let plan = crate::unroute::room(state, &room_name, include_crossing, include_locked)?;
+            apply_unroute(state, plan, false)
+        }
         Command::UnrouteComponent {
             component_id,
             include_locked,
@@ -6361,6 +6379,10 @@ fn apply_reporting(
                 )?;
             }
             crate::checks::physical::guard(state, &changed)?;
+            if remove_antennas && loop_removal != LoopRemoval::Off && radius_um.is_none() {
+                let cuts = crate::unroute::trim_interior(state, net_id, &changed[..created], &[]);
+                changed.extend(cuts);
+            }
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }
@@ -6523,6 +6545,10 @@ fn apply_reporting(
                 )?;
             }
             crate::checks::physical::guard(state, &changed)?;
+            if remove_antennas && loop_removal != LoopRemoval::Off && radius_um.is_none() {
+                let cuts = crate::unroute::trim_interior(state, net_id, &changed[..created], &[]);
+                changed.extend(cuts);
+            }
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }

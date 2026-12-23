@@ -1,8 +1,14 @@
 //! Follow one unbranched PCB connection. A stored polyline can contain a
 //! T-junction, so the removable intervals are finer than track record IDs.
+mod contacts;
+mod interior;
+mod room;
 use crate::connectivity::on_segment;
 use crate::geometry::{Shape, lands, separation};
+use contacts::Contacts;
 use eda_model::{Id, Layer, Point, ProjectState};
+pub(crate) use interior::trim_interior;
+pub use room::room;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy)]
@@ -10,6 +16,12 @@ pub struct Interval {
     pub track: Id,
     pub layer: Layer,
     pub ends: [Point; 2],
+}
+
+impl Interval {
+    fn shape(&self, width: i64) -> Shape {
+        Shape::Capsule(self.ends[0].into(), self.ends[1].into(), width as f64 / 2.)
+    }
 }
 
 pub struct Connection {
@@ -208,7 +220,7 @@ fn span(
 /// A dangling arm is removable only from a new route contact up to a free
 /// endpoint. Never run past a junction, through a land or across a layer.
 fn antennas(
-    endpoints: [Site; 2],
+    endpoints: &[Site],
     pieces: &[Interval],
     neighbors: &HashMap<Site, Vec<usize>>,
     node: impl Fn(Point, Layer) -> Site,
@@ -216,7 +228,7 @@ fn antennas(
     protected: impl Fn(&Interval) -> bool,
 ) -> HashSet<usize> {
     let mut trim = HashSet::new();
-    for start in endpoints {
+    for &start in endpoints {
         for &first in neighbors.get(&start).into_iter().flatten() {
             let (mut site, mut index) = (start, first);
             let mut arm = HashSet::new();
@@ -268,9 +280,18 @@ impl Network {
         via_sites: HashMap<Point, u64>,
         terminals: Option<Terminals>,
     ) -> Self {
+        Self::build_at(tracks, lands, via_sites, terminals.into_iter().flatten())
+    }
+
+    fn build_at<'a>(
+        tracks: &[&eda_model::Track],
+        lands: impl Iterator<Item = &'a crate::geometry::Copper>,
+        via_sites: HashMap<Point, u64>,
+        contacts: impl Iterator<Item = (Point, Layer)>,
+    ) -> Self {
         // Sort sites by X so a segment tests only contacts within its X extent.
         let mut sites = std::array::from_fn::<_, 64, _>(|_| BTreeSet::new());
-        for (p, l) in terminals.into_iter().flatten() {
+        for (p, l) in contacts {
             sites[l.bit().trailing_zeros() as usize].insert((p.x, p.y));
         }
         for t in tracks {
@@ -403,7 +424,7 @@ fn trace(
                 .filter(|p| !p.shelved && p.zone == eda_model::pcb::Zone::Pour(track.net_id))
                 .fold(0, |mask, p| mask | layer_bit(p.layer));
             remove.extend(antennas(
-                ends,
+                &ends,
                 pieces,
                 neighbors,
                 node,
@@ -471,8 +492,12 @@ fn trace(
         .collect();
     // Some legacy drawings have overlapping copper with no centerline node.
     // Do not delete through such a contact: its branch boundary is ambiguous.
-    let copper = crate::geometry::copper(state);
-    let widths: HashMap<_, _> = tracks.iter().map(|t| (t.id, t.width)).collect();
+    let contacts = if terminals.is_none() {
+        Contacts::for_connection(state, track.net_id)
+    } else {
+        Contacts::new(state)
+    };
+    let routes: HashMap<_, _> = tracks.iter().map(|t| (t.id, *t)).collect();
     let land_ids: HashSet<_> = lands.iter().map(|p| p.object_id).collect();
     // Several short chords can contact the same track cap at a tangent.
     // Limit the exception to the neighborhood of a shared arc endpoint.
@@ -487,17 +512,14 @@ fn trace(
         }
     }
     for e in &intervals {
-        let width = widths[&e.track];
-        let shape = Shape::Capsule(e.ends[0].into(), e.ends[1].into(), width as f64 / 2.);
-        if copper.iter().any(|other| {
+        let width = routes[&e.track].width;
+        let shape = e.shape(width);
+        if contacts.outside_graph(shape, e.layer.bit(), &routes, |id| land_ids.contains(&id)) {
+            return None;
+        }
+        if contacts.copper.iter().any(|other| {
             if other.object_id == e.track || other.layers & layer_bit(e.layer) == 0 {
                 return false;
-            }
-            if !land_ids.contains(&other.object_id)
-                && other.net_id != Some(track.net_id)
-                && separation(shape, other.shape) == 0.
-            {
-                return true;
             }
             match other.shape {
                 Shape::Capsule(a, b, _) if other.net_id == Some(track.net_id) => {
@@ -507,7 +529,7 @@ fn trace(
                             points.iter().any(|&p| {
                                 let cap = Shape::Circle(
                                     p.into(),
-                                    width.max(widths[&other.object_id]) as f64 / 2.,
+                                    width.max(routes[&other.object_id].width) as f64 / 2.,
                                 );
                                 separation(shape, cap) == 0. && separation(other.shape, cap) == 0.
                             })
@@ -571,6 +593,9 @@ fn trace(
             .iter()
             .any(|v| v.locked && vias.contains(&v.id))
     {
+        return None;
+    }
+    if !vias.is_empty() && contacts.shared_via(&graph, &vias, &removed, &routes) {
         return None;
     }
     Some(Connection {
@@ -644,16 +669,23 @@ pub(crate) fn replace_if_wide(
     }) {
         return vec![];
     }
-    // A prior run can have switched layers on an existing via.
-    if state.pcb.vias.iter().any(|v| {
-        plan.vias.contains(&v.id)
-            && state
-                .pcb
-                .tracks
-                .iter()
-                .any(|t| traversed.contains(&t.id) && t.vertices.contains(&v.position))
-    }) {
-        return vec![];
+    // The active bypass isn't present in the old graph. It can reuse a
+    // transition without passing through the center of the via land.
+    if !plan.vias.is_empty() {
+        let copper = crate::geometry::copper(state);
+        if copper
+            .iter()
+            .filter(|land| plan.vias.contains(&land.object_id))
+            .any(|land| {
+                copper.iter().any(|run| {
+                    traversed.contains(&run.object_id)
+                        && land.layers & run.layers != 0
+                        && separation(land.shape, run.shape) == 0.
+                })
+            })
+        {
+            return vec![];
+        }
     }
     plan.apply(state)
 }

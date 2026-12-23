@@ -603,7 +603,11 @@ impl Design {
                 (ui.input(|i| i.smooth_scroll_delta.y) * 0.002).exp(),
             );
         }
-        let v = View { rect, camera: *cam };
+        let v = View {
+            pcb_origin: None,
+            rect,
+            camera: *cam,
+        };
         let pan_id = r.id.with("pan");
         if draft.placing.is_none()
             && ui.is_enabled()

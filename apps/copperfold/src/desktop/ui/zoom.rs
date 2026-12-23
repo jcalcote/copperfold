@@ -514,6 +514,7 @@ impl DesktopApp {
                 camera.scale = camera.scale.max(10.);
             }
             let screen = View {
+                pcb_origin: None,
                 rect,
                 camera: *camera,
             }
@@ -547,6 +548,7 @@ impl DesktopApp {
                     if area.width() > 2. && area.height() > 2. {
                         reset_fine = true;
                         camera.center = View {
+                            pcb_origin: None,
                             rect,
                             camera: *camera,
                         }
@@ -604,6 +606,7 @@ impl DesktopApp {
         let anchor = rect.center() + history.anchor.unwrap_or_default() * rect.size();
         if std::mem::take(&mut nav.home) {
             camera.center = View {
+                pcb_origin: None,
                 rect,
                 camera: *camera,
             }
@@ -691,6 +694,7 @@ impl DesktopApp {
         }
         (
             View {
+                pcb_origin: pcb.then_some(self.pcb_ui.origin),
                 rect,
                 camera: *camera,
             },
@@ -1111,6 +1115,7 @@ mod tests {
             .unwrap();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(900.));
         let mut view = View {
+            pcb_origin: None,
             rect,
             camera: Camera::fit(rect, bounds(&s, Tab::Schematic)),
         };
@@ -1157,6 +1162,7 @@ mod tests {
             canvas_frame(&ctx, &mut app, vec![]);
             canvas_frame(&ctx, &mut app, vec![key(Key::Enter)]);
             let view = View {
+                pcb_origin: None,
                 rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.)),
                 camera: app.schematic_camera.unwrap(),
             };
@@ -1374,7 +1380,14 @@ mod tests {
         canvas_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
         let initial = app.pcb_camera.unwrap();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.));
-        let world = |camera| View { rect, camera }.world_mm(at);
+        let world = |camera| {
+            View {
+                pcb_origin: None,
+                rect,
+                camera,
+            }
+            .world_mm(at)
+        };
         let mut fine = key(Key::PageUp);
         if let egui::Event::Key { modifiers, .. } = &mut fine {
             *modifiers = Modifiers::SHIFT;

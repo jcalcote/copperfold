@@ -741,7 +741,11 @@ impl Browser {
             camera.zoom_at(rect, pointer.unwrap_or(rect.center()), zoom);
         }
         self.camera = Some(camera);
-        let view = View { rect, camera };
+        let view = View {
+            pcb_origin: None,
+            rect,
+            camera,
+        };
         let p = ui.painter_at(rect);
         let hit = self.paint(&p, &view, sym, items, pointer);
         if let Some(f) = self.magnify {
@@ -752,7 +756,11 @@ impl Browser {
                 camera.scale *= f;
                 self.paint(
                     &p.with_clip_rect(lens),
-                    &View { rect: lens, camera },
+                    &View {
+                        pcb_origin: None,
+                        rect: lens,
+                        camera,
+                    },
                     sym,
                     items,
                     None,
