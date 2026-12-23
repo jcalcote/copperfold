@@ -728,6 +728,12 @@ impl DesktopApp {
         let position_for = |id: Id| finding_position(state, tab, finding, id);
         let mut ids = finding.object_ids.clone();
         selection::retain_present(&mut ids, state, tab);
+        // A pair transition finding lists the vias before its lane tracks.
+        // Preserve that focus independently of the sorted multi-selection.
+        let transition = (finding.rule_id == "DRC_DIFFERENTIAL_PAIR")
+            .then(|| ids.first().copied())
+            .flatten()
+            .filter(|id| state.pcb.vias.iter().any(|v| v.id == *id));
         ids.sort_unstable();
         ids.dedup();
         if target.is_some_and(|id| position_for(id).is_none()) {
@@ -737,7 +743,11 @@ impl DesktopApp {
         let position = target
             .and_then(position_for)
             .or(finding.position)
-            .or_else(|| ids.first().copied().and_then(position_for));
+            .or_else(|| {
+                transition
+                    .or_else(|| ids.first().copied())
+                    .and_then(position_for)
+            });
         let Some(position) = position else {
             self.status = "No drawing target available".into();
             return;

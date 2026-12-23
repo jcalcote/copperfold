@@ -49,3 +49,5 @@ REF-20 · 2026-12-23 · [X05 inventory](retro-x05-widths.md#independent-discover
 REF-21 · 2026-12-23 · [X06 inventory](retro-x06-spacing.md#independent-discovery). Binary scope, matrix, routing feedback, checks and repair.
 
 REF-22 · 2026-12-23 · [X07 inventory](retro-x07-process.md#independent-discovery). Mask, paste, relief, plane escape, review and release.
+
+REF-23 · 2026-12-23 · [X08 inventory](retro-x08-signals.md#independent-discovery). Topology, exposure and pairs.

@@ -15,12 +15,12 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB05 | Unassigned pad | Partial | DRC_UNCONNECTED_PIN on component pads without a net or connecting track (including continuous pad extensions), opt-in |
 | PCB06 | Disconnected copper | Partial | DRC_UNROUTED groups tracks, lands, continuous filled pad extensions, fixed copper and assigned pours. Detached custom pad fragments need review |
 | PCB07 | Vertical electrical separation | Deferred | No stack clearance solver |
-| PCB08 | Daisy chain branch distance | Partial | DRC_DAISY_STUB measures leaf to first junction on explicit daisy nets. No arc or via barrel length |
+| PCB08 | Daisy chain branch distance | Partial | DRC_DAISY_STUB measures a free end or terminal load to the first junction. A dangling extension past a load is excluded. No arc or via barrel length |
 | PCB09 | Total signal distance | Partial | DRC_HIGH_SPEED · Endpoint length including traversed barrels and supplied pin lengths |
 | PCB10 | Group length matching | Partial | DRC_HIGH_SPEED · Group range against length and delay budgets |
 | PCB11 | Backdrill stub | Deferred | Partial spans supported, no backdrill analysis |
 | PCB12 | Via budget | Partial | DRC_HIGH_SPEED · Traversed vias per path |
-| PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED joins collinear aggressor intervals per victim segment and excludes the declared mate. No field solver |
+| PCB13 | Parallel run coupling | Partial | DRC_HIGH_SPEED sums same-layer exposure by net pair along an xSignal. Differential pairs excluded. No adjacent-layer check or field solver |
 | PCB14 | Reference continuity | Partial | DRC_HIGH_SPEED · Projected reference pour and return via checks |
 | PCB15 | Via beneath surface pad | Partial | DRC_ROUTING_PLAN optional overlap prohibition |
 | PCB16 | Sharp internal corner | Partial | DRC_ACUTE_ANGLE at straight track junctions including T branches |

@@ -394,8 +394,14 @@ pub(super) fn stubs(
             .chain(candidate)
             .filter(|t| t.net_id == net.id)
             .collect();
+        let changed_vias: Vec<_> = pcb
+            .vias
+            .iter()
+            .filter(|v| v.net_id == net.id && changed.is_some_and(|set| set.contains(&v.id)))
+            .collect();
         if tracks.is_empty()
-            || changed.is_some_and(|set| !tracks.iter().any(|t| set.contains(&t.id)))
+            || changed_vias.is_empty()
+                && changed.is_some_and(|set| !tracks.iter().any(|t| set.contains(&t.id)))
         {
             continue;
         }
@@ -425,24 +431,35 @@ pub(super) fn stubs(
             })
         };
         for (&start, neighbors) in &graph.neighbors {
-            if neighbors.len() != 1 || on_pad(start).is_some_and(|a| ends.contains(&a.object_id)) {
+            if neighbors.len() != 1 {
                 continue;
             }
+            let mut load = on_pad(start);
+            if load.is_some_and(|a| ends.contains(&a.object_id)) {
+                continue;
+            }
+            let mut origin = start.0;
             let mut at = start;
             let mut edge = neighbors[0];
             let mut ids = Vec::new();
             let mut length = 0.;
-            loop {
+            let mut via_changed = false;
+            // An unbranched path cannot legitimately revisit an edge.
+            for _ in 0..graph.pieces.len() {
                 let piece = graph.pieces[edge];
                 let [a, b] = piece.ends;
                 length += (a.x.abs_diff(b.x) as f64).hypot(a.y.abs_diff(b.y) as f64);
                 ids.push(piece.track);
                 at = graph.site(if a == at.0 { b } else { a }, piece.layer);
+                via_changed |= changed_vias
+                    .iter()
+                    .any(|v| v.position == at.0 && pcb.board.expand(v.layer_mask) & at.1 != 0);
                 let next = &graph.neighbors[&at];
                 if next.len() > 2 {
                     if length.round() > native_um(limit) as f64
                         && changed.is_none_or(|set| {
-                            ids.iter().any(|id| set.contains(id))
+                            via_changed
+                                || ids.iter().any(|id| set.contains(id))
                                 || next.iter().any(|&i| set.contains(&graph.pieces[i].track))
                         })
                     {
@@ -460,13 +477,25 @@ pub(super) fn stubs(
                                     net.name
                                 ),
                             ),
-                            start.0,
+                            origin,
                         ));
                     }
                     break;
                 }
-                if next.len() != 2 || on_pad(at).is_some() {
+                if next.len() != 2 {
                     break;
+                }
+                if let Some(pad) = on_pad(at) {
+                    // Two pads form a through-chain. A free tail beyond a
+                    // single load leaves the stub from that load to the tee.
+                    if load.is_some() || ends.contains(&pad.object_id) {
+                        break;
+                    }
+                    load = Some(pad);
+                    origin = at.0;
+                    ids.clear();
+                    length = 0.;
+                    via_changed = false;
                 }
                 edge = if next[0] == edge { next[1] } else { next[0] };
             }

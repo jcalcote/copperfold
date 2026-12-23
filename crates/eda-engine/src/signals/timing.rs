@@ -6,8 +6,17 @@ use eda_model::{
     stack::native_um,
     timing::{Leg, Path, Plan, Profile},
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 const MM: f64 = 0.00000254;
+#[derive(Default, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ParallelStatus {
+    #[default]
+    Disabled,
+    Unavailable,
+    PairExcluded,
+    Measured,
+}
 #[derive(Default, Serialize, Debug)]
 pub struct Measurement {
     pub name: String,
@@ -24,6 +33,10 @@ pub struct Measurement {
     pub mismatch_mm: Option<f64>,
     pub mismatch_ps: Option<f64>,
     pub parallel_mm: f64,
+    pub parallel_status: ParallelStatus,
+    pub parallel_measured_net: Option<Id>,
+    pub parallel_opposing_net: Option<Id>,
+    pub parallel_excluded_nets: Vec<Id>,
     pub branches: usize,
     pub issues: Vec<String>,
     pub notes: Vec<String>,
@@ -63,12 +76,14 @@ pub(super) fn validate(s: &ProjectState, plan: &Plan) -> Result<()> {
     }
     let mut names = HashSet::new();
     for p in &plan.paths {
+        if p.parallel_um.is_some() != p.proximity_um.is_some() {
+            return Err(invalid("Enable Max parallel and Within together"));
+        }
         if !text(&p.name)
             || !names.insert(p.name.to_lowercase())
             || p.legs.is_empty()
             || p.min_um.zip(p.max_um).is_some_and(|(a, b)| a > b)
             || p.min_ps.zip(p.max_ps).is_some_and(|(a, b)| a > b)
-            || p.parallel_um.is_some() != p.proximity_um.is_some()
             || p.group.is_empty() && (p.skew_um.is_some() || p.skew_ps.is_some())
             || !p.profile.is_empty() && !plan.profiles.iter().any(|r| r.name == p.profile)
         {
@@ -288,56 +303,50 @@ fn walk(
         .count();
     Ok(path)
 }
-fn parallel(e: Edge, s: &ProjectState, net: Id, gap: u32) -> f64 {
-    let x = (e.b.0.x - e.a.0.x) as f64;
-    let y = (e.b.0.y - e.a.0.y) as f64;
-    let len = x.hypot(y);
-    let mate = s
-        .pcb
-        .board
-        .signals
-        .pairs
-        .iter()
-        .find(|d| d.nets().contains(&net));
-    let mut runs = HashMap::<(Id, i64), Vec<(f64, f64)>>::new();
-    for t in s.pcb.tracks.iter().filter(|t| {
-        Some(t.layer) == e.layer
-            && t.net_id != net
-            && !mate.is_some_and(|d| d.nets().contains(&t.net_id))
-    }) {
+// Each path edge is visited once. Merge same-opponent projections here
+// (even on opposite sides), then add across edges of the same net only.
+fn parallel(
+    e: Edge,
+    s: &ProjectState,
+    net: Id,
+    gap: u32,
+    excluded: &HashSet<Id>,
+    totals: &mut BTreeMap<(Id, Id), f64>,
+) {
+    let vector = |p: Point| {
+        (
+            i128::from(p.x) - i128::from(e.a.0.x),
+            i128::from(p.y) - i128::from(e.a.0.y),
+        )
+    };
+    let (x, y) = vector(e.b.0);
+    let len = (x as f64).hypot(y as f64);
+    let mut runs = HashMap::<Id, Vec<(f64, f64)>>::new();
+    for t in
+        s.pcb.tracks.iter().filter(|t| {
+            Some(t.layer) == e.layer && t.net_id != net && !excluded.contains(&t.net_id)
+        })
+    {
+        let radii = (e.width as f64 + t.width as f64) / 2.;
         for w in t.vertices.windows(2) {
-            let proj = |q: Point| {
-                let u = (q.x - e.a.0.x) as f64;
-                let v = (q.y - e.a.0.y) as f64;
-                ((u * x + v * y) / len, (u * y - v * x) / len)
-            };
-            let (a, h) = proj(w[0]);
-            let (b, k) = proj(w[1]);
-            if (h - k).abs() < 0.01
-                && h.abs() <= native_um(gap) as f64 + (e.width + t.width) as f64 / 2.
+            let [(u, v), (a, b)] = [vector(w[0]), vector(w[1])];
+            let cross = u * y - v * x;
+            if cross != a * y - b * x
+                || ((cross.abs() as f64 / len) - radii).round() > native_um(gap) as f64
             {
-                let bounds = (a.min(b).max(0.), a.max(b).min(len));
-                if bounds.1 > bounds.0 {
-                    runs.entry((t.net_id, h.round() as i64))
-                        .or_default()
-                        .push(bounds);
-                }
+                continue;
+            }
+            let start = (u * x + v * y) as f64 / len;
+            let end = (a * x + b * y) as f64 / len;
+            let bounds = (start.min(end).max(0.), start.max(end).min(len));
+            if bounds.1 > bounds.0 {
+                runs.entry(t.net_id).or_default().push(bounds);
             }
         }
     }
-    let mut longest = 0_f64;
-    for ranges in runs.values_mut() {
-        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (mut start, mut end) = (0., -2.);
-        for &(lo, hi) in ranges.iter() {
-            if lo > end + 0.01 {
-                start = lo;
-            }
-            end = end.max(hi);
-            longest = longest.max(end - start);
-        }
+    for (opponent, ranges) in runs {
+        *totals.entry((net, opponent)).or_default() += super::measure::coverage(ranges) * MM;
     }
-    longest * MM
 }
 fn reference(s: &ProjectState, e: Edge, r: &Profile) -> bool {
     let (Some(l), Some(net)) = (r.reference, r.reference_net) else {
@@ -355,6 +364,15 @@ fn measure(
     let plan = &s.pcb.board.timing;
     let nets = endpoints(s, p)?;
     out.nets = nets.clone();
+    let mut totals = BTreeMap::new();
+    let paired: HashSet<_> = s
+        .pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .flat_map(|pair| pair.nets())
+        .collect();
     let mut delay = Some(0.);
     let mut holes = HashSet::new();
     for (l, net) in p.legs.iter().zip(nets) {
@@ -372,8 +390,10 @@ fn measure(
             }
             if let Some(layer) = e.layer {
                 out.path_mm += e.mm;
-                if let Some(gap) = p.proximity_um {
-                    out.parallel_mm = out.parallel_mm.max(parallel(e, s, net, gap));
+                if let Some(gap) = p.proximity_um
+                    && !paired.contains(&net)
+                {
+                    parallel(e, s, net, gap, &paired, &mut totals);
                 }
                 let r = plan
                     .profiles
@@ -469,10 +489,45 @@ fn measure(
     if p.max_vias.is_some_and(|n| out.vias > n as usize) {
         issue(out, "Via budget exceeded")
     }
-    if p.parallel_um
-        .is_some_and(|n| out.parallel_mm * 1000. > n as f64 + 0.01)
-    {
-        issue(out, "Parallel run exceeds limit")
+    if let Some(max) = p.parallel_um {
+        out.parallel_excluded_nets = out
+            .nets
+            .iter()
+            .copied()
+            .filter(|n| paired.contains(n))
+            .collect();
+        out.parallel_status = if out.parallel_excluded_nets.len() == out.nets.len() {
+            ParallelStatus::PairExcluded
+        } else {
+            ParallelStatus::Measured
+        };
+        // Stable net ID order resolves ties, including floating point noise
+        // introduced by splitting a diagonal into multiple edges.
+        for ((measured, opposing), mm) in totals {
+            if mm > out.parallel_mm + 1e-10 {
+                out.parallel_mm = mm;
+                out.parallel_measured_net = Some(measured);
+                out.parallel_opposing_net = Some(opposing);
+            }
+        }
+        if out.parallel_mm * 1000. > max as f64 + 0.01 {
+            let name = |id| {
+                s.pcb
+                    .nets
+                    .iter()
+                    .find(|n| Some(n.id) == id)
+                    .map_or("?", |n| n.name.as_str())
+            };
+            issue(
+                out,
+                &format!(
+                    "Parallel exposure exceeds limit · {} vs {} · {:.6} mm > {max} µm",
+                    name(out.parallel_measured_net),
+                    name(out.parallel_opposing_net),
+                    out.parallel_mm
+                ),
+            )
+        }
     }
     if p.min_um.is_some_and(|n| mm * 1000. + 0.01 < n as f64)
         || p.max_um.is_some_and(|n| mm * 1000. > n as f64 + 0.01)
@@ -496,6 +551,10 @@ pub fn reports(s: &ProjectState) -> Vec<Measurement> {
     let lands = geometry::lands(s);
     let mut rows:Vec<_>=plan.paths.iter().map(|p|{
  let mut out=Measurement{name:p.name.clone(),group:p.group.clone(),notes:vec!["Planar track total excludes via travel. Signal length includes traversed foil distances. Missing pin lengths count as zero. Series device delay excluded. Impedance uses supplied geometry.".into()],..Default::default()};
+ if p.parallel_um.is_some() {
+     out.parallel_status = ParallelStatus::Unavailable;
+     out.notes.push("Parallel exposure sums distinct same-layer portions per measured and opposing net, excluding differential pair nets. Earlier longest-run results may change.".into());
+ }
  if let Err(err)=measure(s,&lands,p,&mut out){issue(&mut out,&err.to_string())}
  out
  }).collect();

@@ -833,3 +833,133 @@ fn route_shading_respects_scoped_region_and_open_notch() {
     assert!(boundaries(s.pcb.nets[2].id, Layer::TopCopper, false, 501).is_empty());
     assert!(boundaries(a, Layer::TopCopper, false, 501).is_empty());
 }
+
+#[test]
+fn daisy_via_transition_excludes_barrel_and_respects_ordered_ends() {
+    let mut s = fixture::build(4, false);
+    // Move two extra pads onto the test net to exercise ordered end exemptions.
+    let net = s.pcb.nets[0].id;
+    let extra = std::mem::take(&mut s.pcb.nets[1].member_pad_ids);
+    for p in &mut s.pcb.pads {
+        if extra.contains(&p.id) {
+            p.net_id = Some(net);
+        }
+    }
+    s.pcb.nets[0].member_pad_ids.extend(&extra);
+    let order = s.pcb.nets[0].member_pad_ids.clone();
+    let lands = eda_engine::geometry::lands(&s);
+    let pad = |i: usize| {
+        lands
+            .iter()
+            .find(|c| c.object_id == order[i])
+            .unwrap()
+            .shape
+            .center()
+    };
+    let end = pad(1);
+    let bend = Point::new(end.x + u(1000), end.y);
+    let joint = Point::new(bend.x, bend.y + u(1000));
+    let left = Point::new(joint.x - u(1000), joint.y);
+    let right = Point::new(joint.x + u(1000), joint.y);
+    s.pcb.tracks = vec![
+        test_track(net, vec![left, right]),
+        test_track(net, vec![joint, bend]),
+        test_track(net, vec![end, bend]),
+    ];
+    s.pcb.tracks[2].layer = Layer::BottomCopper;
+    let via = Id::new_v4();
+    s.pcb.vias.push(Via {
+        id: via,
+        micro: None,
+        locked: false,
+        testpoints: [false; 4],
+        tented: [false; 2],
+        net_id: net,
+        position: bend,
+        diameter: u(600),
+        drill: u(300),
+        layer_mask: 3,
+    });
+    let hits = |s: &ProjectState| tagged(s, "DRC_DAISY_STUB");
+    let set = |s: &mut ProjectState, topology, branches, max_stub_um, order: Vec<Id>| {
+        s.pcb.board.routing.planning.nets.insert(
+            net,
+            Intent {
+                topology,
+                branches,
+                max_stub_um,
+                order,
+                ..Default::default()
+            },
+        );
+    };
+    for topology in [Topology::Daisy, Topology::MidDriven, Topology::Balanced] {
+        set(&mut s, topology, 2, Some(2000), order.clone());
+        assert!(hits(&s).is_empty());
+        set(&mut s, topology, 2, Some(1999), order.clone());
+        let findings = hits(&s);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].position, Some(end));
+        assert_eq!(findings[0].measured, Some(2 * u(1000)));
+        assert!(
+            s.pcb.tracks[1..]
+                .iter()
+                .all(|t| findings[0].object_ids.contains(&t.id))
+        );
+        let dirty = [via].into_iter().collect();
+        assert_eq!(
+            checks::planning::inspect(&s, Some(&dirty))
+                .into_iter()
+                .filter(|f| f.rule_id == "DRC_DAISY_STUB")
+                .collect::<Vec<_>>(),
+            findings
+        );
+        for i in [0, 2, 3] {
+            let mut swapped = order.clone();
+            swapped.swap(1, i);
+            set(&mut s, topology, 2, Some(1999), swapped);
+            assert_eq!(
+                hits(&s).len(),
+                usize::from(i == 2 && topology == Topology::Daisy)
+            );
+        }
+        for t in &mut s.pcb.tracks {
+            t.vertices.reverse();
+        }
+    }
+    set(&mut s, Topology::Balanced, 3, Some(1999), order.clone());
+    assert!(hits(&s).is_empty());
+    set(&mut s, Topology::Daisy, 1, None, order.clone());
+    assert!(hits(&s).is_empty());
+    set(&mut s, Topology::Star, 1, Some(1999), order.clone());
+    assert!(hits(&s).is_empty());
+    // A free tail adds no length but cannot hide the stub from the load.
+    set(&mut s, Topology::Daisy, 1, Some(1999), order.clone());
+    let stub = hits(&s);
+    assert_eq!(stub.len(), 1);
+    s.pcb.tracks.push(Track {
+        layer: Layer::BottomCopper,
+        ..test_track(net, vec![end, Point::new(end.x - u(3000), end.y)])
+    });
+    assert_eq!(hits(&s), stub);
+    let dirty = |id| {
+        checks::planning::inspect(&s, Some(&[id].into_iter().collect()))
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_DAISY_STUB")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(dirty(via), stub);
+    assert_eq!(dirty(s.pcb.tracks[1].id), stub);
+    assert!(dirty(s.pcb.tracks[3].id).is_empty());
+    set(&mut s, Topology::Daisy, 1, Some(2000), order.clone());
+    assert!(hits(&s).is_empty());
+    // Continuing through the load to another pad makes this a chain.
+    set(&mut s, Topology::Daisy, 1, Some(1999), order.clone());
+    s.pcb.tracks[3].vertices = vec![
+        end,
+        Point::new(end.x, end.y - u(4000)),
+        Point::new(pad(0).x, end.y - u(4000)),
+        pad(0),
+    ];
+    assert!(hits(&s).is_empty());
+}

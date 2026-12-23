@@ -174,9 +174,9 @@ Project → Project Options → Error Reporting controls three additional checks
 
 ### R16 · Topology and coupled routes
 
-In Routing Topology select a daisy topology and enable Maximum stub length (µm) on the net. With no limit the check is inactive. DRC_DAISY_STUB follows a free end or intermediate pad to the first branch, stopping at intervening pads and exempting chain endpoints according to the connection order. The measured path follows track bends and via transitions without barrel length. The same constraint applies during route review and batch DRC. Off-center contacts, arcs, pours and ambiguous loops need separate review.
+In Routing Topology select a daisy topology and enable Maximum stub length (µm) on the net. With no limit the check is inactive. DRC_DAISY_STUB follows a free end or intermediate pad to the first branch, stopping at intervening pads and exempting chain endpoints according to the connection order. A free tail beyond the load neither hides the branch nor increases its measured length. The measured path follows track bends and via transitions without barrel length. The same constraint applies during route review and batch DRC. Off-center contacts, arcs, pours and ambiguous loops need separate review.
 
-Pair checks compare via layer spans even at equal via counts. Parallel portions outside the coupling window contribute to the configured uncoupled-length check. Short escapes need no blanket spacing failure. Parallel exposure on one measured segment merges contiguous or overlapping projections from the same other net at the same lateral distance. This is a geometric approximation without electrical signal analysis.
+Pair checks compare via layer spans even at equal via counts. Parallel portions outside the coupling window contribute to the configured uncoupled-length check. Short escapes need no blanket spacing failure. [X08](retro-x08-signals.md), 2026-12-23. Parallel exposure sums qualifying same-layer lengths per measured and opposing net along the path. Overlapping projections count once per opponent. The largest sum determines failure. Differential pair nets are excluded on either side. Recheck existing designs after upgrading. This is a geometric approximation without electrical signal analysis.
 
 ## PCB constraint workflow · R01e
 

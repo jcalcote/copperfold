@@ -345,9 +345,22 @@ pub(crate) fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
     reports(s)
         .into_iter()
         .flat_map(|r| {
-            r.problems
-                .into_iter()
-                .map(move |msg| (r.tracks.clone(), format!("{} · {msg}", r.name)))
+            r.problems.into_iter().map(move |msg| {
+                let mut ids = Vec::new();
+                if matches!(msg.as_str(), measure::VIA_SPAN | measure::VIA_COUNT) {
+                    // Locate opens the first object. Keep the lane tracks
+                    // available after the transitions being compared.
+                    ids.extend(
+                        s.pcb
+                            .vias
+                            .iter()
+                            .filter(|v| [r.positive, r.negative].contains(&v.net_id))
+                            .map(|v| v.id),
+                    );
+                }
+                ids.extend_from_slice(&r.tracks);
+                (ids, format!("{} · {msg}", r.name))
+            })
         })
         .collect()
 }

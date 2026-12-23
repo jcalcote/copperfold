@@ -1527,6 +1527,49 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn locate_pair_transition_keeps_via_focus_before_sorted_tracks() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.edaproj");
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        s.pcb.vias.truncate(1);
+        let via = &mut s.pcb.vias[0];
+        via.id = Id::from_u128(u128::MAX);
+        let track = s
+            .pcb
+            .tracks
+            .iter()
+            .find(|t| t.net_id != via.net_id && t.vertices[0] != via.position)
+            .unwrap();
+        s.pcb.board.signals.pairs.push(eda_model::signals::Pair {
+            name: "Probe".into(),
+            positive: via.net_id,
+            negative: track.net_id,
+            class: String::new(),
+            schematic: false,
+        });
+        let (via_id, via_position) = (via.id, via.position);
+        let finding = eda_engine::checks::drc(&s)
+            .into_iter()
+            .find(|f| f.rule_id == "DRC_DIFFERENTIAL_PAIR" && f.explanation.contains("via counts"))
+            .unwrap();
+        assert_eq!(finding.object_ids[0], via_id);
+        assert!(track.id < via_id);
+        eda_format::project_io::save_all(&path, &s)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+        app.locate_finding(Check::Drc, &finding, None);
+        assert!(app.focused == Some((Tab::Pcb, via_position)));
+        assert!(app.selection.ids.contains(&track.id));
+        assert!(app.selection.ids.contains(&via_id));
+        app.locate_finding(Check::Drc, &finding, Some(track.id));
+        assert!(app.focused == Some((Tab::Pcb, track.vertices[0])));
+        assert_eq!(app.selection.single(), Some(track.id));
+        Ok(())
+    }
+    #[test]
     fn locate_antenna_guards_longer_records_and_leaves_manual_pick_available() -> anyhow::Result<()>
     {
         assert_eq!(category("DRC_NET_ANTENNAE"), "Manufacturing");

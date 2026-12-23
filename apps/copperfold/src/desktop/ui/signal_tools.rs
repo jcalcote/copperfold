@@ -883,7 +883,7 @@ impl Edit {
                         )
                     })
                     .inner;
-                if let Some(r) = reports.iter().find(|r| r.name == d.name) {
+                if let Some(r) = reports.iter().find(|r| r.name == d.name && [r.positive,r.negative]==d.nets()) {
                     ui.horizontal(|ui| {
                         if ui.button("Highlight").clicked() {
                             *highlight = Some(d.nets())
@@ -894,7 +894,7 @@ impl Edit {
                         }
                     });
                     ui.small(format!(
-                        "{}   Coupled {:.3} / {:.3} mm   Uncoupled {:.3} / {:.3} mm",
+                        "{} · Applied P / N   Coupled {:.3} / {:.3} mm   Uncoupled {:.6} / {:.6} mm",
                         if d.schematic {
                             "Schematic directive"
                         } else {
@@ -1376,7 +1376,7 @@ impl DesktopApp {
         let mut highlight = None;
         let mut discard = false;
         let modal = surface::dialog(ctx, "signals").show(ctx, |ui| {
-            ui.set_width(715.);
+            ui.set_width((ctx.content_rect().width() - 48.).clamp(360., 715.));
             ui.heading(match edit.page {
                 Sheet => "Differential Pair Directives",
                 Pairs => "Differential Pairs Editor",
@@ -1385,7 +1385,7 @@ impl DesktopApp {
                 Swap => "Configure Pin Swapping",
             });
             ui.separator();
-            let spec = egui::ScrollArea::vertical()
+            let spec = egui::ScrollArea::both()
                 .max_height((ctx.content_rect().height() - 215.).max(180.))
                 .show(ui, |ui| {
                     if edit.groups.pending.is_some() {

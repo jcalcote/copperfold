@@ -499,3 +499,179 @@ fn paired_match_projects_each_layer_rate_before_accepting_delay_skew() {
     assert!((2.0..2.01).contains(&skew));
     assert!(checks::drc(&next).is_empty());
 }
+
+#[test]
+fn parallel_exposure_unions_offsets_and_separates_opponents_and_series_legs() {
+    use eda_engine::signals::timing::ParallelStatus;
+    let mut s = build(4, true);
+    let pairs = std::mem::take(&mut s.pcb.board.signals.pairs);
+    let [a, b] = pairs[0].nets();
+    let [c, d] = pairs[1].nets();
+    let lands = eda_engine::geometry::lands(&s);
+    let mut legs = Vec::new();
+    let mut starts = Vec::new();
+    for net in [a, b] {
+        let mut points: Vec<_> = lands
+            .iter()
+            .filter(|l| l.net_id == Some(net))
+            .map(|l| (l.shape.center(), l.object_id))
+            .collect();
+        points.sort_by_key(|(p, _)| p.x);
+        let start = points[0].0;
+        starts.push(start);
+        legs.push(Leg {
+            start: points[0].1,
+            end: points[1].1,
+        });
+        s.pcb.tracks.push(Track {
+            id: Id::new_v4(),
+            net_id: net,
+            layer: Layer::TopCopper,
+            locked: false,
+            width: u(250),
+            vertices: vec![start, Point::new(start.x + u(5000), start.y), points[1].0],
+        });
+    }
+    let offset = u(500) + u(250);
+    let run = |net_id, lane: usize, from, to, dy| {
+        let p = starts[lane];
+        Track {
+            id: Id::new_v4(),
+            net_id,
+            layer: Layer::TopCopper,
+            locked: false,
+            width: u(250),
+            vertices: [from, to]
+                .map(|x| Point::new(p.x + u(x), p.y + dy))
+                .to_vec(),
+        }
+    };
+    s.pcb.board.timing.paths.push(Path {
+        name: "series".into(),
+        legs: vec![legs[0].clone()],
+        ..Default::default()
+    });
+    let result = |s: &ProjectState| reports(s).remove(0);
+    assert_eq!(result(&s).parallel_status, ParallelStatus::Disabled);
+    let path = &mut s.pcb.board.timing.paths[0];
+    path.parallel_um = Some(10000);
+    path.proximity_um = Some(500);
+    let mut skew = run(d, 0, 0, 30000, offset);
+    skew.vertices[1].y += 1;
+    let mut lower = run(d, 0, 0, 30000, offset);
+    lower.layer = Layer::BottomCopper;
+    // Translate an identical interval for a true tie. Rounding endpoints
+    // separately at 10 and 16 mm would make this run one native unit longer.
+    let mut equal = run(d, 0, 2000, 8000, offset);
+    for p in &mut equal.vertices {
+        p.x += u(8000);
+    }
+    s.pcb.tracks.extend([
+        run(c, 0, 2000, 8000, offset),
+        run(c, 0, 8000, 4000, -offset),
+        equal,
+        run(d, 0, 18000, 30000, offset + 1),
+        skew,
+        lower,
+    ]);
+    let r = result(&s);
+    assert!(
+        (r.parallel_mm - 6.).abs() < 0.00001 && r.issues.is_empty(),
+        "{r:?}"
+    );
+    assert_eq!(r.parallel_opposing_net, Some(c.min(d)));
+    s.pcb.tracks[4].net_id = c;
+    let r = result(&s);
+    assert!(
+        (r.parallel_mm - 12.).abs() < 0.00001 && r.issues.len() == 1,
+        "{r:?}"
+    );
+    assert_eq!(
+        (r.parallel_measured_net, r.parallel_opposing_net),
+        (Some(a), Some(c))
+    );
+    for track in &mut s.pcb.tracks {
+        track.vertices.reverse();
+    }
+    s.pcb.tracks.reverse();
+    let leg = &mut s.pcb.board.timing.paths[0].legs[0];
+    std::mem::swap(&mut leg.start, &mut leg.end);
+    assert!((result(&s).parallel_mm - 12.).abs() < 0.00001);
+    s.pcb.board.timing.paths[0].parallel_um = Some(12000);
+    assert!(result(&s).issues.is_empty());
+    s.pcb.board.signals.pairs.push(pairs[1].clone());
+    assert_eq!(result(&s).parallel_status, ParallelStatus::Measured);
+    assert_eq!(result(&s).parallel_mm, 0.);
+    s.pcb.board.signals.pairs = vec![pairs[0].clone()];
+    assert_eq!(result(&s).parallel_status, ParallelStatus::PairExcluded);
+    s.pcb.board.signals.pairs.clear();
+    s.pcb.tracks.retain(|t| [a, b].contains(&t.net_id));
+    s.pcb
+        .tracks
+        .extend([run(c, 0, 1000, 7000, offset), run(c, 1, 1000, 7000, offset)]);
+    let p = &mut s.pcb.board.timing.paths[0];
+    p.parallel_um = Some(10000);
+    p.legs.push(legs[1].clone());
+    let r = result(&s);
+    assert!(
+        (r.parallel_mm - 6.).abs() < 0.00001 && r.issues.is_empty(),
+        "{r:?}"
+    );
+    assert_eq!(r.parallel_measured_net, Some(a.min(b)));
+    s.pcb.tracks.retain(|t| t.net_id != b);
+    let r = result(&s);
+    assert_eq!(r.parallel_status, ParallelStatus::Unavailable);
+    assert!(r.parallel_measured_net.is_none() && r.parallel_mm == 0.);
+}
+
+#[test]
+fn usb_exposure_recomputes_after_pair_eco_and_undo() {
+    let s = build(2, true);
+    let mut b = bundle(&s);
+    b.offset_um = 1500;
+    let mut plan = Plan::default();
+    for lane in &b.lanes {
+        plan.paths.push(Path {
+            name: format!("USB{}", plan.paths.len()),
+            legs: vec![Leg {
+                start: lane.start,
+                end: lane.end,
+            }],
+            parallel_um: Some(37000),
+            proximity_um: Some(500),
+            ..Default::default()
+        });
+    }
+    let sheet = s.schematic.sheets[0].id;
+    let mut e = Engine::new(s);
+    run(&mut e, Action::Route { bundle: b });
+    run(&mut e, Action::Timing { plan });
+    let count = |s: &ProjectState| {
+        checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_HIGH_SPEED")
+            .count()
+    };
+    assert_eq!(count(e.snapshot()), 0);
+    run(
+        &mut e,
+        Action::Directives {
+            sheet,
+            pairs: vec![],
+        },
+    );
+    assert_eq!(count(e.snapshot()), 0);
+    update(&mut e);
+    assert_eq!(count(e.snapshot()), 2);
+    for row in reports(e.snapshot()) {
+        assert!((row.parallel_mm - 37.749).abs() < 0.001, "{row:?}");
+    }
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(count(e.snapshot()), 0);
+}

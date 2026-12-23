@@ -298,9 +298,31 @@ fn via_bank_and_single_lane_review() {
         })
     };
     assert!(mismatch(&next));
+    let check_links = |s: &ProjectState, message: &str| {
+        let finding = checks::drc(s)
+            .into_iter()
+            .find(|f| f.rule_id == "DRC_DIFFERENTIAL_PAIR" && f.explanation.contains(message))
+            .unwrap();
+        let via_ids = s.pcb.vias.iter().map(|v| v.id).collect::<Vec<_>>();
+        assert!(!via_ids.is_empty());
+        assert!(finding.object_ids.starts_with(&via_ids), "{finding:?}");
+        assert!(
+            s.pcb
+                .tracks
+                .iter()
+                .all(|t| finding.object_ids.contains(&t.id))
+        );
+    };
+    check_links(&next, "different layer spans");
+    let mut isolated = next.clone();
+    isolated.pcb.tracks.clear();
+    check_links(&isolated, "different layer spans");
+    isolated.pcb.vias.pop();
+    check_links(&isolated, "via counts");
     next.pcb.vias[0].layer_mask = original;
     assert!(!mismatch(&next));
     next.pcb.vias.remove(0);
+    check_links(&next, "via counts");
     assert!(
         reports(&next)[0]
             .problems
@@ -734,5 +756,66 @@ fn pair_planning_follows_bindings_after_review_but_contact_vetoes_both_legs() {
         eco::propose(&next, ProjectRevision::new_session())
             .rows
             .is_empty()
+    );
+}
+
+#[test]
+fn pair_coupling_unions_near_runs_per_lane_and_checks_short_escapes() {
+    let mut s = build(2, true);
+    let [a, b] = s.pcb.board.signals.pairs[0].nets();
+    s.pcb.board.signals.rules[0] = Rule {
+        name: "window".into(),
+        min_gap_um: Some(200),
+        gap_um: Some(300),
+        max_gap_um: Some(400),
+        uncoupled_um: Some(2000),
+        ..Default::default()
+    };
+    let track = |net_id, start, end, y| Track {
+        id: Id::new_v4(),
+        net_id,
+        width: u(250),
+        layer: Layer::TopCopper,
+        locked: false,
+        vertices: [start, end].map(|x| Point::new(u(x), u(y))).to_vec(),
+    };
+    s.pcb.tracks = vec![
+        track(a, 0, 10000, 10000),
+        track(b, 8000, 0, 10600),
+        track(b, 8000, 10000, 11000),
+    ];
+    let check = |s: &ProjectState, expected: [f64; 2], bad| {
+        let r = &reports(s)[0];
+        for (actual, want) in r.uncoupled_mm.iter().zip(expected) {
+            assert!((actual - want).abs() < 0.00001, "{r:?}");
+        }
+        assert_eq!(
+            r.problems.iter().any(|p| p.contains("Uncoupled length")),
+            bad
+        );
+    };
+    check(&s, [2., 2.], false);
+    s.pcb.board.signals.rules[0].uncoupled_um = Some(1999);
+    check(&s, [2., 2.], true);
+    s.pcb.tracks.push(track(b, 10000, 7000, 9400));
+    check(&s, [0., 2.], true);
+    let pair = &mut s.pcb.board.signals.pairs[0];
+    std::mem::swap(&mut pair.positive, &mut pair.negative);
+    check(&s, [2., 0.], true);
+    s.pcb.tracks[3].layer = Layer::BottomCopper;
+    check(&s, [5., 2.], true);
+    s.pcb.tracks.push(track(b, 0, 50, 10400));
+    assert!(
+        reports(&s)[0]
+            .problems
+            .iter()
+            .any(|p| p.contains("Spacing below"))
+    );
+    s.pcb.tracks = vec![track(a, 0, 10000, 10000), track(b, 0, 10000, 11000)];
+    assert!(
+        reports(&s)[0]
+            .problems
+            .iter()
+            .any(|p| p.contains("No parallel run"))
     );
 }

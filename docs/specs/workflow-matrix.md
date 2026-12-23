@@ -2776,3 +2776,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | X07b | U1 four slivers to two to zero. R1 mask and paste restored. Standalone pad correction independently retested. | Select Object → pad → Properties → Mask Expansion, Apply, rerun and save. |
 | X07c | TP2 surviving arms matched plotted copper. | T,D,R, Messages and violations panel on narrow client located Bottom relief. |
 | X07d | Dual margins retained. Six shared direct and job layers matched after repair. | File → Fabrication Outputs → Gerber Files and Output Job F9. DC-296 plot precision remains. |
+
+### X08 · Signal checks · 2026-12-23
+
+[Public sources and limits](retro-x08-signals.md) · [Independent inventory and rehearsal](../verification/retro-x08-signals.md). RUL-004 and LAY-020 partial. KWin X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| X08a | Two +5V findings, zero after changing constraint, two after undo, zero after redo and reopen. | Constraint Manager → Routing Topology, Save to PCB, Messages, Ctrl+Z/Y. |
+| X08b | 4.074011 mm per lane failed at 4073 and passed at 4075 µm. | Design → Differential Pairs Editor, apply, rerun and inspect. |
+| X08c | ECO removal of pair exposed 37.748528 mm. Both directions failed 37 mm and cleared at 38. | Design → xSignals, Within correction, Reverse, preview, Apply. |
+| X08d | Canceled draft preserved clean results. KiCad via budget retained and uncoupled rule warned. | T,D,R, double-click trace result, PCB panel → xSignals, narrow reopen. DC-240, 297 and 298 remain. |

@@ -3,7 +3,7 @@ use super::*;
 use crate::desktop::surface;
 use eda_engine::signals::{
     self, Action, Tune,
-    timing::{self, Measurement},
+    timing::{self, Measurement, ParallelStatus},
 };
 use eda_model::{
     Layer,
@@ -44,6 +44,33 @@ fn readout(m: &Measurement) -> String {
         number(m.mismatch_mm),
         number(m.mismatch_ps)
     )
+}
+fn parallel_readout(s: &ProjectState, m: &Measurement) -> String {
+    let name = |id| {
+        s.pcb
+            .nets
+            .iter()
+            .find(|n| n.id == id)
+            .map_or("?", |n| n.name.as_str())
+    };
+    let mut value = match m.parallel_status {
+        ParallelStatus::Disabled => "disabled".into(),
+        ParallelStatus::Unavailable => "unavailable".into(),
+        ParallelStatus::PairExcluded => "excluded (differential pair)".into(),
+        ParallelStatus::Measured => {
+            if let Some((a, b)) = m.parallel_measured_net.zip(m.parallel_opposing_net) {
+                format!("{:.6} mm · {} vs {}", m.parallel_mm, name(a), name(b))
+            } else {
+                "0.000 mm".into()
+            }
+        }
+    };
+    if m.parallel_status == ParallelStatus::Measured {
+        for &id in &m.parallel_excluded_nets {
+            value.push_str(&format!(" · {} excluded (pair)", name(id)));
+        }
+    }
+    format!("Parallel · {value}")
 }
 fn gauge(s: &ProjectState, next: &ProjectState, t: &Tune, automatic: bool) -> String {
     let measured = |state: &ProjectState| {
@@ -349,6 +376,7 @@ impl Editor {
             dimension(ui, "Max parallel", &mut p.parallel_um, 10000);
             dimension(ui, "Within", &mut p.proximity_um, 500);
         });
+        ui.small("Parallel sums distinct same-layer runs per net pair and excludes differential pairs. Earlier longest-run results may change.");
     }
     fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> Action {
         if let Some(t) = &mut self.tune {
@@ -508,22 +536,26 @@ impl DesktopApp {
         let mut highlight = None;
         let allow_highlight = e.tune.is_none() && e.plan == s.pcb.board.timing;
         let modal=surface::dialog(ctx,"high-speed").show(ctx,|ui|{
- ui.set_width(745.);
+ ui.set_width((ctx.content_rect().width()-48.).clamp(360.,745.));
  let tuning=e.tune.is_some();
  ui.heading(if tuning{"Interactive Length Tuning"}else{"xSignals"});
  let spec=egui::ScrollArea::vertical().max_height((ctx.content_rect().height()*0.48).max(160.)).show(ui,|ui|e.controls(ui,s)).inner;
  ui.separator();
  let automatic=e.automatic;
+ let selected=e.selected;
  let valid=match e.test(s,&spec){
  Err(err)=>{ui.colored_label(Color32::YELLOW,err);false}
  Ok((next,rows))=>{
  if let Action::Tune{tune}=&spec{ui.label(gauge(s,next,tune,automatic));}
 
- ui.small("Centerline estimates in mm · missing package lengths count as zero · — indicates missing data");
- egui::ScrollArea::vertical().id_salt("measures").max_height(190.).show(ui,|ui|{
- for r in rows{
- ui.horizontal(|ui|{if ui.add_enabled(allow_highlight,egui::Button::new("Highlight")).on_disabled_hover_text("Apply the path settings before highlighting").clicked(){highlight=Some(r.objects.clone())}ui.strong(readout(r));});
- ui.small(format!("Planar tracks {:.3}   Path {:.3}   Via {:.3}   Package {:.3}   Parallel {:.3}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.parallel_mm,r.branches));
+ let state=if allow_highlight{"Applied"}else{"Preview"};
+ ui.small(format!("{state} · Centerline estimates in mm · missing package lengths count as zero · — indicates missing data"));
+ egui::ScrollArea::vertical().id_salt("measures").max_height((ctx.content_rect().height()*0.52-170.).clamp(70.,190.)).show(ui,|ui|{
+ for (index,r) in rows.iter().enumerate(){
+ if !tuning && index==selected {ui.colored_label(ui.visuals().selection.stroke.color,format!("Selected · {}",r.name));}
+ ui.horizontal_wrapped(|ui|{if ui.add_enabled(allow_highlight,egui::Button::new("Highlight")).on_disabled_hover_text("Apply the path settings before highlighting").clicked(){highlight=Some(r.objects.clone())}ui.strong(readout(r));});
+ ui.small(format!("Planar tracks {:.3}   Path {:.3}   Via {:.3}   Package {:.3}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.branches));
+ ui.label(parallel_readout(next,r));
  for msg in &r.issues{ui.colored_label(Color32::YELLOW,msg);}
  }
  });true}

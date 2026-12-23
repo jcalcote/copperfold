@@ -15,6 +15,8 @@ pub struct Report {
     pub tracks: Vec<Id>,
     pub problems: Vec<String>,
 }
+pub(super) const VIA_SPAN: &str = "Pair vias use different layer spans";
+pub(super) const VIA_COUNT: &str = "Unequal via counts";
 const MM: f64 = 0.00000254;
 fn vector(a: Point, b: Point) -> (f64, f64) {
     ((b.x - a.x) as f64, (b.y - a.y) as f64)
@@ -22,7 +24,7 @@ fn vector(a: Point, b: Point) -> (f64, f64) {
 fn capsule(v: &[Point], t: &Track) -> Shape {
     Shape::Capsule(v[0].into(), v[1].into(), t.width as f64 / 2.)
 }
-fn coverage(mut ranges: Vec<(f64, f64)>) -> f64 {
+pub(super) fn coverage(mut ranges: Vec<(f64, f64)>) -> f64 {
     ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut end, mut sum) = (0_f64, 0.);
     for (a, b) in ranges {
@@ -142,10 +144,10 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
         spans
     });
     if out.vias[0] == out.vias[1] && spans[0] != spans[1] {
-        problems.insert("Pair vias use different layer spans".into());
+        problems.insert(VIA_SPAN.into());
     }
     if out.vias[0] != out.vias[1] {
-        problems.insert("Unequal via counts".into());
+        problems.insert(VIA_COUNT.into());
     }
     out.skew_mm = (out.length_mm[0] - out.length_mm[1]).abs();
     if out.skew_mm * 1000. > skew as f64 + 0.01 {
