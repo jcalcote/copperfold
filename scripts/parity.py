@@ -3,6 +3,7 @@ import argparse
 import base64
 from collections import Counter
 from datetime import date
+from graphlib import CycleError, TopologicalSorter
 import json
 from pathlib import Path
 import re
@@ -19,12 +20,12 @@ def check(ok, message):
         raise ValueError(message)
 
 
-def links(text):
+def links(text, directory=DOCS):
     result = []
     for label, href in LINK.findall(text):
         if not href.startswith('https://'):
             path, _, anchor = href.partition('#')
-            target = (DOCS / path).resolve()
+            target = (directory / path).resolve()
             check(target.is_relative_to(ROOT) and target.is_file(), f'Broken link: {href}')
             if anchor:
                 headings = (s.lstrip('# ').lower() for s in target.read_text(encoding="utf-8").splitlines()
@@ -34,6 +35,102 @@ def links(text):
             href = '../' + target.relative_to(ROOT).as_posix() + ('#' + anchor if anchor else '')
         result.append([label, href])
     return result
+
+
+REGISTER = 'ID | State | Capability and evidence | User impact | Owner | Closure check'
+OUTCOMES = 'Milestone | Acceptance scenario'
+ROADMAP = 'ID | Task | Area | Class | Need | Size | Milestone | Prerequisites'
+PLANS = ROOT / 'docs/plans'
+
+
+def finding_rows(path, header):
+    rows = {}
+    active = found = False
+    columns = header.split(' | ')
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            active = False
+            continue
+        cells = [cell.strip() for cell in line[1:-1].split('|')]
+        if cells == columns:
+            active = found = True
+        elif not active:
+            check(header == OUTCOMES or not re.match(r'^\|?\s*DC-\d+\s*\|', line), f'{path}:{number}: stray ID')
+            continue
+        where = f'{path.name}:{number}'
+        check(line.startswith('|') and line.endswith('|') and len(cells) == len(columns)
+              and all(cells), f'{where}: malformed row')
+        if cells == columns or all(re.fullmatch(':?-{3,}:?', c) for c in cells):
+            continue
+        key = cells[0]
+        if header != OUTCOMES:
+            check(re.fullmatch(r'DC-[0-9]{3}', key), f'{where}: invalid ID {key}')
+        check(key not in rows, f'{where}: duplicate {key}')
+        rows[key] = cells[1:]
+    check(found, f'{path}: missing table headed {header}')
+    return rows
+
+
+def findings(directory=PLANS):
+    register = finding_rows(directory / 'deferred-capabilities.md', REGISTER)
+    plan = directory / 'finding-roadmap.md'
+    roadmap = finding_rows(plan, ROADMAP)
+    outcomes = finding_rows(plan, OUTCOMES)
+    for key, (state, *_) in register.items():
+        check(state in ('Open', 'Verified'), f'{key}: invalid state {state}')
+        check(state != 'Open' or key in roadmap, f'{key}: missing roadmap assignment')
+
+    codes, sequence = set(), {}
+    for milestone in outcomes:
+        match = re.fullmatch(r'M(0[1-9]|[1-9][0-9]+) · \S.*', milestone)
+        check(match, f'Invalid milestone {milestone}')
+        check(match[1] not in codes, f'Duplicate milestone code M{match[1]}')
+        codes.add(match[1])
+        sequence[milestone] = int(match[1])
+
+    result, order = {}, {}
+    for key, (task, area, kind, need, size, milestone, requires) in roadmap.items():
+        check(key in register and register[key][0] == 'Open', f'{key}: no open finding')
+        check(area in ('PCB', 'Schematic', 'Drawings', 'Library', 'Rules', 'Desktop', 'Project',
+                       'Manufacturing', 'Simulation'),
+              f'{key}: invalid area {area}')
+        check(kind in ('Fundamental', 'Usability', 'Advanced', 'Specialized', 'Verification'),
+              f'{key}: invalid class {kind}')
+        check(need in ('Required', 'Desirable', 'Post-1.0', 'Undecided'), f'{key}: invalid need {need}')
+        check(size in ('Small', 'Medium', 'Large', 'Architectural'), f'{key}: invalid size {size}')
+        check(milestone in outcomes, f'{key}: unknown milestone {milestone}')
+        order[key] = sequence[milestone]
+        deps = [] if requires == '-' else [d.strip() for d in requires.split(',')]
+        check(len(set(deps)) == len(deps), f'{key}: duplicate prerequisite')
+        _, evidence, impact, owner, closure = register[key]
+        refs = links(evidence, directory)
+        check(refs, f'{key}: missing evidence')
+        title = LINK.sub(r'\1', evidence)
+        if len(refs) == 1:
+            refs[0][0] = title  # Keep trailing specification and review section IDs.
+        refs += links(impact, directory) + links(owner, directory) + links(closure, directory)
+        check(all(href.startswith('../') for _, href in refs), f'{key}: expected local evidence')
+        result[key] = dict(id=key, task=task, title=title, area=area, kind=kind, need=need, size=size,
+                           milestone=milestone, prerequisites=deps, evidence=refs,
+                           impact=LINK.sub(r'\1', impact), owner=LINK.sub(r'\1', owner),
+                           closure=LINK.sub(r'\1', closure))
+
+    graph = TopologicalSorter()
+    for key, row in result.items():
+        for dep in row['prerequisites']:
+            check(dep in register, f'{key}: unknown prerequisite {dep}')
+            check(dep != key, f'{key}: self prerequisite')
+            if dep in result:
+                check(order[dep] <= order[key], f'{key}: later milestone prerequisite {dep}')
+                check(row['need'] != 'Required' or result[dep]['need'] == 'Required',
+                      f'{key}: Required gated by {dep}')
+                graph.add(key, dep)
+    try:
+        graph.prepare()
+    except CycleError as error:
+        raise ValueError('Prerequisite cycle: ' + ' → '.join(error.args[1])) from error
+    return [result[key] for key in sorted(result, key=lambda k: (order[k], k))]
 
 
 def inventory():
@@ -107,7 +204,7 @@ def sync_readme(rows, history, update):
         check(after == before, 'Stale README. Run python3 scripts/parity.py --update-readme')
 
 
-def render(rows, history, commit=None):
+def render(rows, history, open_findings, commit=None):
     # Keep the offline report and the public dashboard independent. Source and test links point to the audited revision.
     public = commit is not None
     if public:
@@ -123,9 +220,9 @@ def render(rows, history, commit=None):
     rules = re.findall(r'^\| ((?:PCB|SCH)\d+) \| ([^|]+) \| (Covered|Partial|Deferred|Gap) \| ([^|]+) \|$', coverage, re.M)
     check(len(rules) == 139, 'Review changed rule inventory before publishing')
     template = template.replace('/*RULES*/', json.dumps(rules).replace('<', r'\u003c'))
-    data = json.dumps([rows, history, STATUSES, base, commit]).replace('<', r'\u003c')
+    data = json.dumps([rows, history, STATUSES, base, commit, open_findings]).replace('<', r'\u003c')
     report.write_text(template.replace('/*DATA*/', data), encoding='utf-8')
-    print(f'{len(rows)} workflows · {len(history)} snapshots · {report}')
+    print(f'{len(rows)} workflows · {len(history)} snapshots · {len(open_findings)} open findings · {report}')
 
 
 def main():
@@ -137,6 +234,7 @@ def main():
     mode.add_argument('--check-readme', action='store_true')
     args = parser.parse_args()
     rows = inventory()
+    open_findings = findings()
     current = {key: [r['scope'], r['status']] for key, r in rows.items()}
     history = []
     for path in sorted(HISTORY.glob('*.json')):
@@ -157,9 +255,9 @@ def main():
         history.append([label, current])
     if args.check_readme or args.update_readme or args.pages:
         sync_readme(rows, history, args.update_readme)
-    render(rows, history)
+    render(rows, history, open_findings)
     if args.pages:
-        render(rows, history, args.pages)
+        render(rows, history, open_findings, args.pages)
 
 
 if __name__ == '__main__':

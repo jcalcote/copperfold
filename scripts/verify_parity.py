@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from parity import ROOT, inventory
+from parity import ROOT, findings, inventory
 
 # Exercise render and the click handlers in a disposable profile. No link is followed.
 CHECKS = """
@@ -37,6 +37,48 @@ const input=(id,value)=>{
  $(id).dispatchEvent(new Event('input',{bubbles:true}));
 };
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+const list=$('finding-list');
+expect(findings.length===EXPECTED_FINDINGS && list.children.length===findings.length);
+for(const file of ['finding-roadmap','deferred-capabilities']){
+ expect($('findings').querySelector('a[href="'+base+'docs/plans/'+file+'.md"]'));
+}
+for(const [i,row] of findings.entries()){
+ const item=list.children[i];
+ for(const value of [row.id,row.task,row.area,row.kind,row.need,row.size,row.milestone,
+                     row.impact,row.owner,row.closure,...row.prerequisites]){
+  expect(item.textContent.includes(value));
+ }
+ const refs=item.querySelectorAll('a');
+ expect(refs.length===row.evidence.length && refs.length>0);
+ row.evidence.forEach(([label,path],j)=>{
+  expect(refs[j].textContent===label && refs[j].getAttribute('href')===base+path.slice(3));
+ });
+}
+if(findings.length){
+ const sample=findings[Math.floor(findings.length/2)];
+ let matches=findings;
+ for(const field of ['area','kind','need','size','milestone']){
+  const value=sample[field], id='finding-'+field;
+  input(id,value);
+  if(['area','milestone'].includes(field)){
+   const count=findings.filter(r=>r[field]===value).length;
+   expect($(id).selectedOptions[0].textContent===value+' ('+count+')');
+  }
+  matches=matches.filter(r=>r[field]===value);
+  expect(list.children.length===matches.length);
+ }
+ for(const term of [sample.task,sample.title,sample.impact,sample.id.toLowerCase()]){
+  input('finding-query',term);
+  const count=matches.filter(r=>[r.task,r.title,r.id,r.impact].some(t=>t.toLowerCase().includes(term.toLowerCase()))).length;
+  expect(list.textContent.includes(sample.id) && list.children.length===count);
+  expect($('finding-count').textContent===count+' of '+findings.length+' open findings');
+ }
+ expect(list.children.length===1);
+ list.querySelector('summary').click();
+ expect(list.querySelector('details').open);
+}
+input('finding-query','impossible DC-9999999999');
+expect(!list.children.length && $('finding-count').textContent==='0 of '+findings.length+' open findings. No matches.');
 $('topics').querySelector('button').click();
 await tick();
 expect(shown()===entries.filter(([,r])=>r.topic===areas[0]).length);
@@ -104,8 +146,9 @@ def verify_dashboard(chrome, tmp, page, checks, total):
             send('Page.enable')
             send('Page.navigate', url=page.as_uri(), wait_load=True)
             filtered = evaluate(checks)
-            for selector in ('#rule-filter', '#detail'):
-                if selector == '#rule-filter':
+            send('Emulation.setDeviceMetricsOverride', width=360, height=760, mobile=False, deviceScaleFactor=1)
+            for selector in ('#finding-filter', '#rule-filter', '#detail'):
+                if selector != '#detail':
                     expected = [139, filtered, '', 'RUL-004']
                 else:
                     # Workflow reset must leave an active check filter intact.
@@ -120,6 +163,16 @@ def verify_dashboard(chrome, tmp, page, checks, total):
                 }})()''')
                 for event in ('mousePressed', 'mouseReleased'):
                     send('Input.dispatchMouseEvent', type=event, button='left', clickCount=1, **point)
+                if selector == '#finding-filter':
+                    assert evaluate('''new Promise(resolve=>setTimeout(()=>resolve(
+                        $('finding-list').children.length===findings.length &&
+                        $('finding-list').scrollWidth<=$('finding-list').clientWidth &&
+                        $('findings').scrollWidth<=$('findings').clientWidth &&
+                        [...$('finding-filter').elements].every(el=>!el.value) &&
+                        $('query').value==='RUL-004' && $('rule-status').value==='Deferred'
+                    ),0))'''), (page, selector)
+                    send('Emulation.clearDeviceMetricsOverride')
+                    continue
                 actual = evaluate('''new Promise(resolve=>setTimeout(()=>resolve([
                     $('rule-rows').children.length,$('rows').children.length,
                     $('rule-area').value,$('query').value,$('rule-query').value,$('rule-status').value,
@@ -160,13 +213,14 @@ def main():
     assert "(https://www.altium.com/documentation/altium-designer)" in guide
     total = len(inventory())
     checks = CHECKS.replace("EXPECTED_COUNT", str(total))
+    checks = checks.replace("EXPECTED_FINDINGS", str(len(findings())))
     with tempfile.TemporaryDirectory() as tmp:
         for name, public in [("parity.html", False), ("pages/progress/index.html", True)]:
             page = ROOT / "target" / name
             assert "altium.com/" not in page.read_text(encoding="utf-8")
             verify_dashboard(chrome, tmp, page,
                              checks.replace('EXPECTED_PUBLIC', str(public).lower()), total)
-            print(f"{name}: scope, history, filters, issue drafts and links passed")
+            print(f"{name}: scope, history, findings, filters, issue drafts and links passed")
 
 
 if __name__ == "__main__":

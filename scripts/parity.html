@@ -32,6 +32,17 @@ td:first-child{min-width:180px;font-weight:600}td:last-child{min-width:185px}
 td a{display:inline-block;margin-right:7px}td small{display:block}
 .badge{font-weight:600;border-left:5px solid var(--tone);padding-left:6px}
 #rules summary{cursor:pointer;color:#165c82;font-weight:600}#rules details{margin-top:12px}#rules details form{margin-top:14px}#rules td:first-child{min-width:80px}#rules td:nth-child(2){min-width:155px}#rules td:last-child{min-width:265px}#rule-list{max-height:460px;overflow:auto}#rules th{position:sticky;top:0}
+#finding-filter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+#finding-filter label{font-size:14px;color:#405469}
+#finding-filter input,#finding-filter select{display:block;width:100%;margin-top:4px;color:#192c41}
+#finding-list{max-height:min(58vh,570px);overflow:auto;overflow-wrap:anywhere}
+#finding-list article{border-top:1px solid #dce3e7;padding:14px 8px;display:grid;grid-template-columns:2fr 1fr;gap:6px 24px}
+#finding-list h3{font-size:16px;margin:0 0 4px}
+#finding-list p{margin-bottom:4px}
+#finding-list details{grid-column:1/-1;font-size:14px}
+#finding-list summary{color:#165c82;cursor:pointer}
+#finding-list details p{margin-top:5px}
+@media(max-width:720px){#finding-list article{grid-template-columns:1fr}}
 #activity{font-size:14px;margin-top:12px}
 @media(max-width:600px){section{padding:12px}body{font-size:14px}}
 header img{float:left;margin-right:18px}
@@ -56,6 +67,21 @@ header img{float:left;margin-right:18px}
 <p class="muted">Each bar shows the status mix for all recorded tasks in that area. Choose an area or status to inspect the evidence.</p>
 <div id="legend"></div><div id="topics"></div>
 <p class="muted">Verified covers the recorded scenario and platform. Qualified adds representative real-world use. Task counts do not measure the percentage of Altium implemented.</p>
+</section>
+<section id="findings"><h2>Open findings from release audits</h2>
+<p>These findings describe work uncovered during earlier release reviews. Several may affect one workflow. Counts here are separate from workflow totals and do not measure release readiness.</p>
+<p class="muted"><a href="../docs/plans/finding-roadmap.md">Milestones and classification guide</a> · <a href="../docs/plans/deferred-capabilities.md">Original findings and evidence</a> · Milestone order is proposed. Counts in filters include all open findings.</p>
+<form id="finding-filter">
+<label>Find by ID, task or impact<input type="search" id="finding-query" placeholder="Try DC-003 or shortcuts"></label>
+<label>Area<select id="finding-area"><option value="">All areas</option></select></label>
+<label>Class<select id="finding-kind"><option value="">All classes</option></select></label>
+<label>Need for 1.0<select id="finding-need"><option value="">All needs</option></select></label>
+<label>Size<select id="finding-size"><option value="">All sizes</option></select></label>
+<label>Milestone<select id="finding-milestone"><option value="">All milestones</option></select></label>
+<button type="reset">Reset findings</button>
+</form>
+<p id="finding-count" aria-live="polite"></p>
+<div id="finding-list" role="region" aria-label="Matching findings" tabindex="0"></div>
 </section>
 <section id="rules"><h2>Electrical and board checks</h2>
 <p>One diagnostic can cover several reference entries. Partial means some cases or controls are still missing. Deferred checks require additional design or analysis features.</p>
@@ -82,7 +108,7 @@ header img{float:left;margin-right:18px}
 <div class="scroll"><table><thead><tr><th>Task</th><th>Status</th><th>Required</th><th>Evidence</th><th>Scope and remaining work</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section></main>
 <script>
-const [tasks, audits, states, base, commit] = /*DATA*/;
+const [tasks, audits, states, base, commit, findings] = /*DATA*/;
 const $ = id=>document.getElementById(id);
 const build=commit?'Development branch · '+commit.slice(0,8):'Local working tree';
 $('build').textContent=build+' · The latest release may differ.';
@@ -91,6 +117,50 @@ const colors=['#125440','#278570','#527aa9','#db8a40','#ab4050','#8d759e','#a9b6
 function add(parent,tag,text=''){
  const e=document.createElement(tag); e.textContent=text; parent.append(e);return e;
 }
+const openIds=new Set(findings.map(row=>row.id));
+const findingFields=['area','kind','need','size','milestone'];
+for(const field of findingFields){
+ const counts=new Map();
+ for(const row of findings)counts.set(row[field],(counts.get(row[field])||0)+1);
+ const values=[...counts.keys()];
+ if(field!=='milestone')values.sort();
+ for(const value of values){
+  const label=['milestone','area'].includes(field)?value+' ('+counts.get(value)+')':value;
+  add($('finding-'+field),'option',label).value=value;
+ }
+}
+function showFindings(){
+ const term=$('finding-query').value.trim().toLowerCase();
+ const filters=findingFields.map(field=>[field,$('finding-'+field).value]);
+ const list=$('finding-list');
+ list.replaceChildren();
+ for(const row of findings){
+  if(filters.some(([field,value])=>value&&row[field]!==value))continue;
+  if(![row.id,row.task,row.title,row.impact].join(' ').toLowerCase().includes(term))continue;
+  const item=add(list,'article'), task=add(item,'div'), plan=add(item,'div');
+  add(task,'h3',row.id+' · '+row.task);
+  add(task,'p',row.impact);
+  add(task,'small',row.area+' · '+row.kind+' · Need for 1.0: '+row.need+' · Size: '+row.size);
+  add(plan,'b',row.milestone);
+  const deps=row.prerequisites.map(id=>openIds.has(id)?id:id+' (verified)');
+  add(plan,'div','Prerequisites: '+(deps.join(', ')||'None')).className='muted';
+  const more=add(item,'details');
+  add(more,'summary','Evidence and closure check');
+  add(more,'p','Review owner: '+row.owner);
+  add(more,'p',row.closure);
+  for(const [label,href] of row.evidence){
+   more.append(' ');
+   add(more,'a',label).href=href.replace(/^\.\.\//,base);
+  }
+ }
+ const count=list.children.length;
+ $('finding-count').textContent=count+' of '+findings.length+' open findings'+(count?'':'. No matches.');
+ list.scrollTop=0;
+}
+$('finding-filter').oninput=showFindings;
+$('finding-filter').onreset=()=>setTimeout(showFindings,0);
+$('finding-filter').onsubmit=e=>e.preventDefault();
+showFindings();
 const ruleEntries=/*RULES*/;
 function ruleRow(target,fields){
  const row=add($(target),'tr');
@@ -207,6 +277,7 @@ form.oninput=render;form.onreset=()=>setTimeout(render,0);form.onsubmit=e=>e.pre
 // Back can restore control values after pageshow without dispatching input.
 window.addEventListener('pageshow',()=>setTimeout(()=>{
  if([...form.elements].some(control=>control.value))render();
+ if([...$('finding-filter').elements].some(control=>control.value))showFindings();
  if([...$('rule-filter').elements].some(control=>control.value))showRules();
 },0));
 </script>

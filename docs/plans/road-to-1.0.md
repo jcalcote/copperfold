@@ -2,6 +2,8 @@
 
 Copperfold is a developer preview. See the [release history](https://jcalcote.github.io/copperfold/releases/) for shipped features. The [progress dashboard](https://jcalcote.github.io/copperfold/progress/) tracks work on the development branch, including workflows that still need verification.
 
+The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. Start with its [proposed 0.11.0 scope](finding-roadmap.md#proposed-0110-scope) for changes to an already routed board.
+
 ## Permanent release criterion for 1.0
 
 Accepted in [ADR 0068](../adr/0068-permanent-release-criterion.md).

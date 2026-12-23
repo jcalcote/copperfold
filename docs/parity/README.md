@@ -6,6 +6,8 @@ The inventory answers which Altium tasks Copperfold must support and what remain
 
 See [Deferred capabilities](../plans/deferred-capabilities.md) for work found during release audits, its user impact and the check required to close each item.
 
+The [finding roadmap](../plans/finding-roadmap.md) assigns open items to milestones. These planning estimates earn no verification credit.
+
 ## Topic register
 
 The [M11 audit](../verification/0.10.0-audit.md) revisits all 13 topics on 2026-12-20. The table preserves the earlier review windows. See the audit for current owners and dates.

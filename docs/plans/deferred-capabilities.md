@@ -2,6 +2,8 @@
 
 [Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-23
 
+Use the [finding roadmap](finding-roadmap.md) for milestone assignments, dependencies and 1.0 triage. Update both tables together when findings open or close.
+
 This is the running list of separate user goals found while auditing older releases. **Open** means the work remains to be reviewed or implemented. A release number assigns the first review of that capability. It makes no promise to ship new functionality in that version. Named milestones without versions are unscheduled.
 
 Keep IDs stable. Add a row when design or implementation review uncovers a separate task. Link the evidence, describe the impact, name the owner and specify a check. On handoff, link the receiving plan. Keep completed rows with the reviewed revision and test evidence. At release reconciliation check every entry for that release and update this document. If the original workflow needs the fix, move it back into scope immediately and link its blocking requirement.
