@@ -4,6 +4,7 @@ use board::Board;
 enum Source {
     Bounds(bool),
     Vertex,
+    EdgeEnd,
     Edge([XY; 2]),
     Component {
         bottom: bool,
@@ -56,31 +57,47 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         });
     }
     let outline = &s.pcb.board.outline;
+    let mut points = Vec::new();
     for (&a, &c) in outline.iter().zip(outline.iter().cycle().skip(1)) {
         if a == c {
             continue;
         }
         let start = b.point(a.into());
         let end = b.point(c.into());
-        if !out.iter().take(4).any(|f| f.point == start) {
-            out.push(Feature {
+        // A picked vertex is tied to a real coordinate, even when it
+        // currently coincides with a generated overall-bounds reference.
+        points.push(Feature {
+            board: b,
+            source: Source::Vertex,
+            key: format!("vertex:{},{}", a.x, a.y),
+            name: "Board vertex".into(),
+            point: start,
+            diameter: None,
+        });
+        let key = format!("edge:{},{}:{},{}", a.x, a.y, c.x, c.y);
+        // A single-edge measurement also requires the edge itself to survive.
+        // Retain both endpoint coordinates in each key, so inserting a notch
+        // between surviving vertices cannot publish an obsolete length.
+        for (i, point) in [start, end].into_iter().enumerate() {
+            points.push(Feature {
                 board: b,
-                source: Source::Vertex,
-                key: format!("vertex:{},{}", a.x, a.y),
-                name: "Board vertex".into(),
-                point: start,
+                source: Source::EdgeEnd,
+                key: format!("end:{i}:{key}"),
+                name: "Board edge endpoint".into(),
+                point,
                 diameter: None,
             });
         }
         out.push(Feature {
             board: b,
             source: Source::Edge([start, end]),
-            key: format!("edge:{},{}:{},{}", a.x, a.y, c.x, c.y),
+            key,
             name: "Board edge".into(),
             point: std::array::from_fn(|i| (start[i] + end[i]) / 2.),
             diameter: None,
         });
     }
+    out.extend(points);
     let mut push = |key: String, name: String, pos: Point, diameter, source| {
         out.push(Feature {
             board: b,
@@ -224,7 +241,7 @@ impl Feature {
     // Generated overall dimensions may deliberately reference the board
     // envelope. Never present an empty envelope corner as picked geometry.
     pub fn pickable(&self) -> bool {
-        !matches!(self.source, Source::Bounds(false))
+        !matches!(self.source, Source::Bounds(false) | Source::EdgeEnd)
     }
     fn diameter_on(&self, view: &Object) -> Option<f64> {
         if let Source::Rim(_, overrides) = &self.source
@@ -242,16 +259,16 @@ impl Feature {
         matches!(self.source, Source::Rim(..))
     }
     pub fn ends(&self, features: &[Self]) -> Option<[String; 2]> {
-        let Source::Edge([a, b]) = self.source else {
+        let Source::Edge(_) = self.source else {
             return None;
         };
-        let find = |p| {
-            features
-                .iter()
-                .find(|f| f.point == p && matches!(f.source, Source::Vertex | Source::Bounds(true)))
-                .map(|f| f.key.clone())
-        };
-        Some([find(a)?, find(b)?])
+        let keys = [0, 1].map(|i| format!("end:{i}:{}", self.key));
+        keys.iter()
+            .all(|key| features.iter().any(|f| &f.key == key))
+            .then_some(keys)
+    }
+    pub fn reference_choice(&self, kind: Kind) -> bool {
+        self.pickable() && !(kind.measurement() && matches!(self.source, Source::Bounds(_)))
     }
     pub fn target(&self, view: &Object, kind: Kind) -> Option<XY> {
         if self.copper_rim() && !matches!(kind, Kind::Diameter | Kind::Radius) {
@@ -301,7 +318,7 @@ impl Feature {
             view.kind
         };
         let visible = match self.source {
-            Source::Bounds(_) | Source::Vertex | Source::Edge(_) => kind.planar(),
+            Source::Bounds(_) | Source::Vertex | Source::EdgeEnd | Source::Edge(_) => kind.planar(),
             Source::Component { bottom, .. } => kind == Kind::Assembly && bottom == view.bottom,
             Source::Rim(layers, _) => {
                 matches!(kind, Kind::Fabrication | Kind::Detail) && layers & view.foil() != 0
@@ -357,6 +374,7 @@ impl Feature {
 pub struct Linear {
     anchors: [XY; 2],
     normal: XY,
+    edges: [Option<[XY; 2]>; 2],
     gap: f64,
     overrun: f64,
     arrows: bool,
@@ -373,6 +391,7 @@ impl Linear {
         Self {
             anchors: [a, d],
             normal,
+            edges: [None; 2],
             gap: 0.,
             overrun: 0.,
             arrows: false,
@@ -412,10 +431,25 @@ impl Linear {
         }
         output
     }
+    pub fn handles(self, at: XY) -> [XY; 2] {
+        [0, 1].map(|i| {
+            let Some([a, b]) = self.edges[i] else {
+                return self.anchors[i];
+            };
+            let distance =
+                |p: XY| (at[0] - p[0]) * self.normal[0] + (at[1] - p[1]) * self.normal[1];
+            let (u, v) = (distance(a), distance(b));
+            // When the line lies on the face, don't draw an extension over it.
+            if u * v <= 0. && u != v {
+                return std::array::from_fn(|j| a[j] + (b[j] - a[j]) * u / (u - v));
+            }
+            if u.abs() < v.abs() { a } else { b }
+        })
+    }
     pub fn strokes(self, at: XY) -> [[XY; 2]; 5] {
-        let [a, d] = self.anchors;
+        let [a, d] = self.handles(at);
         let [nx, ny] = self.normal;
-        let [q, r] = self.anchors.map(|[x, y]| {
+        let [q, r] = [a, d].map(|[x, y]| {
             let offset = nx * (at[0] - x) + ny * (at[1] - y);
             [x + nx * offset, y + ny * offset]
         });
@@ -459,6 +493,217 @@ pub fn angle_sector([a, b]: [XY; 2], [c, d]: [XY; 2], at: XY) -> Option<(XY, f64
     let start = phi + rays[0].max(rays[1]) - std::f64::consts::PI;
     Some((center, start, phi + rays[0].min(rays[1]) - start))
 }
+fn resolve<'a>(
+    o: &Object,
+    view: &Object,
+    features: &'a [Feature],
+    i: usize,
+) -> Result<(&'a Feature, XY)> {
+    let key = o.anchors.get(i).context("Select a feature")?;
+    let f = features
+        .iter()
+        .find(|f| &f.key == key)
+        .context("Feature removed — reattach or delete dimension")?;
+    let q = f
+        .target(view, o.kind)
+        .context("Feature hidden or incompatible with this view or annotation")?;
+    Ok((f, q))
+}
+
+fn parallel(edges: [Option<[XY; 2]>; 2]) -> Option<XY> {
+    let [Some([a, b]), Some([c, d])] = edges else {
+        return None;
+    };
+    let normal = |a: XY, b: XY| {
+        let len = (a[0] - b[0]).hypot(a[1] - b[1]);
+        [(a[1] - b[1]) / len, (b[0] - a[0]) / len]
+    };
+    let [x, y] = normal(a, b);
+    let [u, v] = normal(c, d);
+    ((x * v - y * u).abs() < 1e-9).then_some([x, y])
+}
+
+/// Linear placement chooses the dominant axis except for oblique parallel faces.
+pub fn linear_kind(view: &Object, f: &Feature, g: &Feature) -> Kind {
+    if let Some([x, y]) = parallel([f.edge(view), g.edge(view)]) {
+        if x.abs() < 1e-9 {
+            Kind::Vertical
+        } else if y.abs() < 1e-9 {
+            Kind::Horizontal
+        } else {
+            Kind::Aligned
+        }
+    } else if (f.point[1] - g.point[1]).abs() > (f.point[0] - g.point[0]).abs() {
+        Kind::Vertical
+    } else {
+        Kind::Horizontal
+    }
+}
+
+/// Unrasterized geometry shared by the pointer preview, editor and publication.
+pub fn measure(sh: &DrawingSheet, o: &Object, features: &[Feature]) -> Result<Annotation> {
+    use Kind::*;
+    let view = sh
+        .items
+        .iter()
+        .find(|v| Some(v.id) == o.view && v.kind.planar())
+        .context("Select a planar view")?;
+    let get = |i| resolve(o, view, features, i);
+    let (f, a) = get(0)?;
+    let [x, y] = o.at;
+    let mut style = o.dimension.clone();
+    style.show_units |= sh.hide_heading;
+    let mut result = Annotation {
+        measurement: true,
+        right_align: x < a[0],
+        clearance: 0.6 + style.width / 2. + style.height * 0.2,
+        ..Default::default()
+    };
+    let mut value = match o.kind {
+        Diameter | Radius => {
+            let diameter = f.diameter_on(view).context("Choose a round feature")?;
+            let radius = f.rim(view).context("Choose a round feature")?;
+            let distance = (x - a[0]).hypot(y - a[1]);
+            ensure!(distance > 1e-6, "Move label away from center");
+            let rim = |side: f64| {
+                std::array::from_fn(|i| a[i] + side * radius * (o.at[i] - a[i]) / distance)
+            };
+            let end = rim(1.);
+            let start = if o.kind == Diameter { rim(-1.) } else { a };
+            result.lines.push([start, end]);
+            result.lines.push([end, o.at]);
+            for (tip, side) in [(end, 1.), (start, -1.)] {
+                if side < 0. && o.kind == Radius {
+                    continue;
+                }
+                let [u, v] = [0, 1].map(|i| (a[i] - tip[i]) / radius);
+                let length = radius.min(1.6);
+                for sign in [-0.25, 0.25] {
+                    result.lines.push([
+                        tip,
+                        [
+                            tip[0] + length * (u + sign * v),
+                            tip[1] + length * (v - sign * u),
+                        ],
+                    ]);
+                }
+            }
+            if o.kind == Diameter {
+                format!("Ø{}", style.label(diameter, false))
+            } else {
+                format!("R{}", style.label(diameter / 2., false))
+            }
+        }
+        _ => {
+            let (g, d) = get(1)?;
+            let dx = g.point[0] - f.point[0];
+            let dy = f.point[1] - g.point[1];
+            let len = dx.hypot(dy);
+            let z = views::placement(f.board, view).1;
+            ensure!(len > 0.000001, "Coincident features");
+            match o.kind {
+                Angular if o.anchors.len() == 2 => {
+                    let (center, start, sweep) = angle_sector(
+                        f.edge(view).context("Choose first edge")?,
+                        g.edge(view).context("Choose second edge")?,
+                        o.at,
+                    )
+                    .context("Choose nonparallel edges")?;
+                    let radius = (x - center[0]).hypot(y - center[1]);
+                    ensure!(radius > 0.01, "Move angle text away from vertex");
+                    // Keep the label in the quadrant extending outwards
+                    // from the arc, including for a lower external sector.
+                    result.right_align = x < center[0];
+                    if y > center[1] {
+                        result.clearance = -(result.clearance + style.height);
+                    }
+                    let pt = |angle: f64| {
+                        [
+                            center[0] + radius * angle.cos(),
+                            center[1] + radius * angle.sin(),
+                        ]
+                    };
+                    for angle in [start, start + sweep] {
+                        result.lines.push([center, pt(angle)]);
+                    }
+                    let arc = (0..=48)
+                        .map(|i| pt(start + sweep * f64::from(i) / 48.))
+                        .collect::<Vec<_>>();
+                    result.lines.extend(arc.windows(2).map(|w| [w[0], w[1]]));
+                    style.label(sweep.to_degrees(), true)
+                }
+                Angular => {
+                    let (_, e) = get(2)?;
+                    ensure!(a != e, "Coincident angle features");
+                    let dot = (d[0] - a[0]) * (e[0] - a[0]) + (d[1] - a[1]) * (e[1] - a[1]);
+                    let angle = (dot / (len * z * (e[0] - a[0]).hypot(e[1] - a[1])))
+                        .clamp(-1., 1.)
+                        .acos()
+                        .to_degrees();
+                    result.lines.push([a, d]);
+                    result.lines.push([a, e]);
+                    result.lines.push([a, o.at]);
+                    style.label(angle, true)
+                }
+                Ordinate => {
+                    result.right_align = x < d[0];
+                    result.lines.push([d, o.at]);
+                    format!(
+                        "X {}   Y {}",
+                        style.label(dx, false),
+                        style.label(dy, false)
+                    )
+                }
+                _ => {
+                    let mut geometry = Linear::new(o.kind, a, d).styled(&style);
+                    let edges = [f.edge(view), g.edge(view)];
+                    let v = if let Some([nx, ny]) = parallel(edges) {
+                        if o.kind == Aligned
+                            || (o.kind == Horizontal && ny.abs() < 1e-9)
+                            || (o.kind == Vertical && nx.abs() < 1e-9)
+                        {
+                            geometry.normal = [-ny, nx];
+
+                            ((d[0] - a[0]) * nx + (d[1] - a[1]) * ny).abs() / z
+                        } else {
+                            anyhow::bail!("Choose a dimension perpendicular to the edges")
+                        }
+                    } else {
+                        match o.kind {
+                            Horizontal => dx.abs(),
+                            Vertical => dy.abs(),
+                            _ => len,
+                        }
+                    };
+                    ensure!(v > 0.000001, "Dimension has zero length");
+                    let [nx, ny] = geometry.normal;
+                    // A point paired with a face keeps its own attachment.
+                    // Slide only face references parallel to the extensions.
+                    geometry.edges = edges.map(|edge| {
+                        edge.filter(|[a, b]| ((b[0] - a[0]) * ny - (b[1] - a[1]) * nx).abs() < 1e-8)
+                    });
+                    result.rotation = (-nx).atan2(ny).rem_euclid(std::f64::consts::PI);
+                    if result.rotation >= std::f64::consts::FRAC_PI_2 {
+                        result.rotation -= std::f64::consts::PI;
+                    }
+                    for [start, end] in geometry.segments(o.at) {
+                        result.lines.push([start, end]);
+                    }
+                    result.linear = Some(geometry);
+                    style.label(v, false)
+                }
+            }
+        }
+    };
+    value.insert_str(0, &style.prefix);
+    if !o.text.is_empty() && o.kind != Leader {
+        value.push(' ');
+        value.push_str(&o.text);
+    }
+
+    result.value = value;
+    Ok(result)
+}
 pub(super) fn draw(
     p: &mut Page,
     s: &ProjectState,
@@ -473,18 +718,7 @@ pub(super) fn draw(
         .find(|v| Some(v.id) == o.view && v.kind.planar())
         .context("Select a planar view")?;
 
-    let (_, z) = views::placement(Board::new(s, view.bottom)?, view);
-    let get = |i: usize| -> Result<(&Feature, XY)> {
-        let key = o.anchors.get(i).context("Select a feature")?;
-        let f = features
-            .iter()
-            .find(|f| &f.key == key)
-            .context("Feature removed — reattach or delete dimension")?;
-        let q = f
-            .target(view, o.kind)
-            .context("Feature hidden or incompatible with this view or annotation")?;
-        Ok((f, q))
-    };
+    let get = |i| resolve(o, view, features, i);
     let (f, a) = get(0)?;
     let [x, y] = o.at;
     ensure!(
@@ -515,24 +749,10 @@ pub(super) fn draw(
             p.end();
             return Ok(());
         }
-        Leader | Balloon | Diameter | Radius => {
+        Leader | Balloon => {
             line(p, a, o.at);
             p.circle(a, 0.38, color, color);
             match o.kind {
-                Diameter => format!(
-                    "Ø{}",
-                    style.label(
-                        f.diameter_on(view).context("Choose a round feature")?,
-                        false
-                    )
-                ),
-                Radius => format!(
-                    "R{}",
-                    style.label(
-                        f.diameter_on(view).context("Choose a round feature")? / 2.,
-                        false
-                    )
-                ),
                 Balloon => {
                     let rows = crate::assembly::bom_for(s, crate::assembly::job_variant(s), true);
                     let label = rows
@@ -573,112 +793,36 @@ pub(super) fn draw(
             }
         }
         _ => {
-            let (g, d) = get(1)?;
-            let dx = g.point[0] - f.point[0];
-            let dy = f.point[1] - g.point[1];
-            let len = dx.hypot(dy);
-            ensure!(len > 0.000001, "Coincident features");
-            match o.kind {
-                Angular if o.anchors.len() == 2 => {
-                    let (center, start, sweep) = angle_sector(
-                        f.edge(view).context("Choose first edge")?,
-                        g.edge(view).context("Choose second edge")?,
-                        o.at,
-                    )
-                    .context("Choose nonparallel edges")?;
-                    let radius = (x - center[0]).hypot(y - center[1]);
-                    ensure!(radius > 0.01, "Move angle text away from vertex");
-                    let pt = |angle: f64| {
-                        [
-                            center[0] + radius * angle.cos(),
-                            center[1] + radius * angle.sin(),
-                        ]
-                    };
-                    for angle in [start, start + sweep] {
-                        line(p, center, pt(angle));
-                    }
-                    let [sx, sy] = pt(start);
-                    let [ex, ey] = pt(start + sweep);
-                    let _ = write!(
-                        p.svg,
-                        r#"<path d="M{sx} {sy} A{radius} {radius} 0 0 1 {ex} {ey}" fill="none" stroke="{color}" stroke-width="{width}"/>"#
-                    );
-                    let arc = (0..=48)
-                        .map(|i| pt(start + sweep * f64::from(i) / 48.))
-                        .collect::<Vec<_>>();
-                    p.annotations
-                        .entry(o.id)
-                        .or_default()
-                        .lines
-                        .extend(arc.windows(2).map(|w| [w[0], w[1]]));
-                    style.label(sweep.to_degrees(), true)
-                }
-                Angular => {
-                    let (_, e) = get(2)?;
-                    ensure!(a != e, "Coincident angle features");
-                    let dot = (d[0] - a[0]) * (e[0] - a[0]) + (d[1] - a[1]) * (e[1] - a[1]);
-                    let angle = (dot / (len * z * (e[0] - a[0]).hypot(e[1] - a[1])))
-                        .clamp(-1., 1.)
-                        .acos()
-                        .to_degrees();
-                    line(p, a, d);
-                    line(p, a, e);
-                    line(p, a, o.at);
-                    style.label(angle, true)
-                }
-                Ordinate => {
-                    line(p, d, o.at);
-                    format!(
-                        "X {}   Y {}",
-                        style.label(dx, false),
-                        style.label(dy, false)
-                    )
-                }
-                _ => {
-                    let v = match o.kind {
-                        Horizontal => dx.abs(),
-                        Vertical => dy.abs(),
-                        _ => len,
-                    };
-                    ensure!(v > 0.000001, "Dimension has zero length");
-                    let geometry = Linear::new(o.kind, a, d).styled(style);
-                    for [start, end] in geometry.segments(o.at) {
-                        line(p, start, end);
-                    }
-                    p.annotations.entry(o.id).or_default().linear = Some(geometry);
-                    style.label(v, false)
-                }
+            let m = measure(sh, o, features)?;
+            for [a, b] in &m.lines {
+                p.line(*a, *b, color, width);
             }
+            let _ = write!(
+                p.svg,
+                r#"<g transform="translate({x} {y}) rotate({})">"#,
+                m.rotation.to_degrees()
+            );
+            let alignment = if m.linear.is_some() {
+                "middle"
+            } else if m.right_align {
+                "end"
+            } else {
+                "start"
+            };
+            let _ = write!(
+                p.svg,
+                r#"<text text-anchor="{alignment}" y="{}" font-size="{}" fill="{}">{}</text>"#,
+                -m.clearance,
+                style.height,
+                p.tint(color),
+                escape(&m.value)
+            );
+            p.end();
+            p.annotations.insert(o.id, m);
+            return Ok(());
         }
     };
     value.insert_str(0, &style.prefix);
-    if !o.text.is_empty() && o.kind != Leader {
-        value.push(' ');
-        value.push_str(&o.text);
-    }
-    if o.kind == Vertical {
-        let _ = write!(p.svg, r#"<g transform="translate({x} {y}) rotate(-90)">"#);
-        p.text(
-            [-0.26 * style.height * value.chars().count() as f64, -0.8],
-            &value,
-            style.height,
-            color,
-        );
-        p.end();
-    } else {
-        p.text(
-            [
-                if matches!(o.kind, Aligned | Horizontal) {
-                    x - 0.26 * style.height * value.chars().count() as f64
-                } else {
-                    x
-                },
-                y - 0.8,
-            ],
-            &value,
-            style.height,
-            color,
-        );
-    }
+    p.text([x, y - 0.8], &value, style.height, color);
     Ok(())
 }

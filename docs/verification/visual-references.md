@@ -75,3 +75,5 @@ REF-33 · 2026-12-23 · [Z03 inventory](retro-z03-files.md#independent-discovery
 REF-34 · 2026-12-23 · [Z04 inventory](retro-z04-views.md#independent-discovery). Views, titles and source updates.
 
 REF-35 · 2026-12-23 · [Z05 inventory](retro-z05-edit.md#independent-discovery). Navigation, selection and editing.
+
+REF-36 · 2026-12-23 · [Z06 inventory](retro-z06-dimensions.md#independent-discovery). Dimensions, tolerance controls and PCB references.

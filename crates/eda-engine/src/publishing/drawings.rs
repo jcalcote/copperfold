@@ -545,6 +545,15 @@ impl Drawing {
         }
         if !sh.hide_heading {
             page.text([11., 15.], &sh.name, 4.6, INK);
+            if sh.items.iter().any(|o| {
+                o.kind.measurement()
+                    && o.kind != Kind::Angular
+                    && !o.dimension.inches
+                    && !o.dimension.show_units
+                    && !o.dimension.dual
+            }) {
+                page.text([11., 19.], "Dimensions in mm unless noted", 2.4, INK);
+            }
         }
         let variant = crate::assembly::job_variant(s).map_or("Base design", |v| &v.name);
         if !sh.hide_heading {
@@ -665,16 +674,20 @@ impl Drawing {
         for o in sh.items.iter().filter(|o| o.kind.targets() > 0) {
             let start = page.svg.len();
             if let Err(e) = dimensions::draw(&mut page, s, sh, o, &targets) {
-                page.text(o.at, "?  Broken reference", 3., RED);
+                if o.kind.measurement() {
+                    page.text(
+                        o.at,
+                        &format!("?  {:?} · Broken reference", o.kind),
+                        3.,
+                        "#777777",
+                    );
+                } else {
+                    page.text(o.at, "?  Broken reference", 3., RED);
+                }
                 page.warnings.push(format!("{:?} — {e}", o.kind));
             }
             frames.annotation(o, &page.svg[start..], sh.size);
-            if labels.is_some()
-                && page
-                    .annotations
-                    .get(&o.id)
-                    .is_some_and(|a| a.linear.is_some())
-            {
+            if labels.is_some() && page.annotations.get(&o.id).is_some_and(|a| a.measurement) {
                 page.svg.truncate(start);
             }
         }

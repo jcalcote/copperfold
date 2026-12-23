@@ -112,3 +112,38 @@ impl DimensionStyle {
         s
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limits_convert_before_rounding_and_keep_angle_units() {
+        let mut style = DimensionStyle {
+            precision: Some(3),
+            tolerance: Tolerance::Bilateral,
+            plus: 0.254,
+            minus: 0.127,
+            inches: true,
+            ..Default::default()
+        };
+        assert_eq!(style.label(25.4, false), "1.000 +0.010/−0.005 in");
+        style.tolerance = Tolerance::Limits;
+        assert_eq!(style.label(25.4, false), "0.995 … 1.010 in");
+        style.dual = true;
+        style.precision = Some(0);
+        style.secondary_precision = Some(1);
+        style.secondary_tolerance_precision = Some(2);
+        assert_eq!(
+            style.label(25.49, false),
+            "0.999 … 1.014 in [25.36 … 25.74 mm]"
+        );
+        assert_eq!(style.label(25.49, true), "25.363 … 25.744°");
+        style.tolerance = Tolerance::Symmetric;
+        assert_eq!(style.label(-25.4, false), "-1 ±0.010 in [-25.4 ±0.25 mm]");
+        style.plus = -0.1;
+        assert!(!style.valid());
+        style.plus = 0.1;
+        style.secondary_precision = Some(6);
+        assert!(!style.valid());
+    }
+}

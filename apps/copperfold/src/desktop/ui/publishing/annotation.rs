@@ -32,7 +32,7 @@ pub(super) fn nearest<'a, 'v>(
         .rev()
         .filter(|v| v.kind.planar() && picks.view.is_none_or(|id| id == v.id))
     {
-        for f in features.iter().filter(|f| f.pickable()) {
+        for f in features.iter().filter(|f| f.reference_choice(k)) {
             let Some(at) = f.target(v, k) else {
                 continue;
             };
@@ -47,8 +47,12 @@ pub(super) fn nearest<'a, 'v>(
                     best = Some((v, f, None, center));
                 }
             }
-            if !f.copper_rim() && pos.distance(center) < distance {
-                distance = pos.distance(center);
+            let mut point_distance = pos.distance(center);
+            if k.measurement() && f.key.starts_with("vertex:") && point_distance <= 4. {
+                point_distance -= 4.1;
+            }
+            if !f.copper_rim() && f.edge(v).is_none() && point_distance < distance {
+                distance = point_distance;
                 best = Some((v, f, None, center));
             }
             for edge in f.edge(v).into_iter().chain(f.projection_edges(v)) {
@@ -76,14 +80,18 @@ pub(super) fn nearest<'a, 'v>(
         } else {
             pt
         };
-        painter.circle_stroke(pt, 5., stroke);
-        painter.text(
-            pt + egui::vec2(8., -8.),
-            egui::Align2::LEFT_BOTTOM,
-            &f.name,
-            egui::FontId::proportional(14.),
-            Color32::DARK_RED,
-        );
+        if edge.is_none() && !matches!(k, Kind::Radius | Kind::Diameter) {
+            painter.circle_stroke(pt, 5., stroke);
+        }
+        if !k.measurement() || f.edge(v).is_none() {
+            painter.text(
+                pt + egui::vec2(8., -8.),
+                egui::Align2::LEFT_BOTTOM,
+                &f.name,
+                egui::FontId::proportional(14.),
+                Color32::DARK_RED,
+            );
+        }
         (v, f)
     })
 }
@@ -123,18 +131,215 @@ pub(super) fn paint_grid(ui: &Ui, paper: egui::Rect, z: f32, grid: pubdoc::Drawi
     }
 }
 
-fn orientation(k: Kind, points: &[[f64; 2]]) -> Kind {
-    if k == Kind::Horizontal
-        && points.len() == 2
-        && (points[0][1] - points[1][1]).abs() > (points[0][0] - points[1][0]).abs()
-    {
-        Kind::Vertical
-    } else {
-        k
+pub(super) fn paint_measurement(
+    painter: &egui::Painter,
+    origin: Pos2,
+    z: f32,
+    o: &Object,
+    m: &pubdoc::Annotation,
+) {
+    let screen = |[x, y]: [f64; 2]| origin + egui::vec2(x as f32, y as f32) * z;
+    let color = Color32::from_rgb(28, 85, 113);
+    let stroke = Stroke::new((o.dimension.width as f32 * z).max(1.), color);
+    for line in &m.lines {
+        painter.line_segment(line.map(screen), stroke);
     }
+    let height = (o.dimension.height as f32 * z).clamp(11., 512.);
+    let galley = painter.layout_no_wrap(m.value.clone(), egui::FontId::proportional(height), color);
+    let anchor = if m.clearance < 0. {
+        if m.right_align {
+            egui::Align2::RIGHT_TOP
+        } else {
+            egui::Align2::LEFT_TOP
+        }
+    } else if m.linear.is_some() {
+        egui::Align2::CENTER_BOTTOM
+    } else if m.right_align {
+        egui::Align2::RIGHT_BOTTOM
+    } else {
+        egui::Align2::LEFT_BOTTOM
+    };
+    let angle = m.rotation as f32;
+    let gap = if m.clearance < 0. {
+        (m.clearance + o.dimension.height) as f32 * z
+    } else {
+        m.clearance as f32 * z
+    };
+    let base =
+        screen(o.at) + egui::vec2(angle.sin(), -angle.cos()) * gap.abs().max(2.).copysign(gap);
+    let rect = anchor.anchor_size(base, galley.size());
+    painter.add(
+        egui::epaint::TextShape::new(rect.min, galley, color).with_angle_and_anchor(angle, anchor),
+    );
+}
+
+// Show the pending span outside the picked faces while the pointer is
+// still on the second target. The next pointer move positions the label.
+fn hover_span(
+    a: [f64; 2],
+    b: [f64; 2],
+    edges: [Option<[[f64; 2]; 2]>; 2],
+    kind: Kind,
+    at: [f64; 2],
+) -> [f64; 2] {
+    let mut middle = [0, 1].map(|i| (a[i] + b[i]) / 2.);
+    let mut along = match kind {
+        Kind::Horizontal => [0., 1.],
+        Kind::Vertical => [1., 0.],
+        _ => {
+            if let [Some([a, b]), Some(_)] = edges {
+                [b[0] - a[0], b[1] - a[1]]
+            } else {
+                [a[1] - b[1], b[0] - a[0]]
+            }
+        }
+    };
+    let length = along[0].hypot(along[1]).max(1e-9);
+    along = along.map(|u| u / length);
+    let dot = |p: [f64; 2]| (p[0] - middle[0]) * along[0] + (p[1] - middle[1]) * along[1];
+    let sign = if dot(at) < 0. { -1. } else { 1. };
+    let offset = [a, b]
+        .into_iter()
+        .chain(edges.into_iter().flatten().flatten())
+        .map(|p| sign * dot(p))
+        .fold(0., f64::max)
+        + 9.;
+    for i in 0..2 {
+        middle[i] += along[i] * offset * sign;
+    }
+    middle
 }
 
 impl Editor {
+    pub(super) fn adjust_reference(
+        &mut self,
+        ui: &Ui,
+        r: &egui::Response,
+        z: f32,
+        annotations: &std::collections::HashMap<Id, pubdoc::Annotation>,
+    ) -> bool {
+        let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
+        let idle = !self.gesture();
+        let sh = &mut self.book.documents[self.doc].sheets[self.index];
+        if self.pick.is_none()
+            && self.group.ids.len() <= 1
+            && idle
+            && let Some(o) = self.selected.and_then(|i| sh.items.get(i))
+            && let Some(a) = annotations.get(&o.id)
+            && let Some(linear) = a.linear
+        {
+            let [lo, hi] = a.bounds.map(screen);
+            let handles = linear.handles(o.at).map(screen);
+            for pt in handles {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(pt, Vec2::splat(7.)),
+                    1.,
+                    Color32::from_rgb(16, 133, 210),
+                );
+            }
+            if r.drag_started_by(egui::PointerButton::Primary)
+                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+                && !Rect::from_min_max(lo, hi).expand(2.).contains(pos)
+                && let Some(n) =
+                    (0..2)
+                        .filter(|&n| handles[n].distance(pos) <= 6.)
+                        .min_by(|&a, &b| {
+                            handles[a]
+                                .distance(pos)
+                                .total_cmp(&handles[b].distance(pos))
+                        })
+            {
+                self.pick = Some((o.id, n));
+                self.dragging_reference = true;
+            }
+        }
+        if let Some((id, n)) = self.pick {
+            let held = self.dragging_reference;
+            if let Some(i) = self.selected.filter(|i| {
+                sh.items
+                    .get(*i)
+                    .is_some_and(|o| o.id == id && o.anchors.len() > n)
+            }) && let Some(view) = sh.items.iter().find(|v| Some(v.id) == sh.items[i].view)
+            {
+                // Response button helpers read the egui context too. Never
+                // query them from inside Ui::input, including on release.
+                let done = if held {
+                    r.drag_stopped_by(egui::PointerButton::Primary)
+                } else {
+                    r.clicked()
+                };
+                let cancel = r.secondary_clicked()
+                    || held
+                        && ui.input(|i| {
+                            !i.focused
+                                || i.pointer.secondary_down()
+                                || !i.pointer.primary_down() && !done
+                        });
+                let features = self.features.as_deref().unwrap_or_default();
+                let mut next = sh.items[i].clone();
+                let pos = if held {
+                    r.interact_pointer_pos()
+                        .filter(|p| r.rect.contains(*p) && ui.clip_rect().contains(*p))
+                } else {
+                    r.hover_pos()
+                };
+                let mut valid = false;
+                if !cancel
+                    && let Some(pos) = pos
+                    && let Some((_, f)) = nearest(
+                        features,
+                        std::slice::from_ref(view),
+                        &Default::default(),
+                        next.kind,
+                        pos,
+                        screen,
+                        ui.painter(),
+                    )
+                {
+                    next.anchors[n].clone_from(&f.key);
+                    if matches!(
+                        next.kind,
+                        Kind::FeatureControl | Kind::Datum | Kind::SurfaceFinish
+                    ) {
+                        let q = (pos - r.rect.min) / z;
+                        next.control.edge_fraction = f.fraction(view, [q.x as f64, q.y as f64]);
+                    }
+                    valid = true;
+                    if held {
+                        match pubdoc::measure(sh, &next, features) {
+                            Ok(m) => {
+                                paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &next, &m)
+                            }
+                            Err(e) => {
+                                valid = false;
+                                if done {
+                                    self.error = e.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                if held
+                    && !valid
+                    && let Some(a) = annotations.get(&id)
+                {
+                    paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &sh.items[i], a);
+                }
+                if done && valid {
+                    sh.items[i] = next;
+                }
+                if !(cancel || done && (valid || held)) {
+                    return true;
+                }
+            }
+            self.pick = None;
+            self.dragging_reference = false;
+            return true;
+        }
+
+        false
+    }
+
     pub(super) fn prompt(&self) -> String {
         let Some(k) = self.placing else {
             return String::new();
@@ -178,30 +383,9 @@ impl Editor {
         };
         format!("{tool} · {step} · Esc to cancel")
     }
-    fn finish_annotation(&mut self, mut k: Kind, at: [f64; 2]) {
-        let d = &self.book.documents[self.doc];
-        let defaults = if k == Kind::Angular {
-            &d.angle_defaults
-        } else {
-            &d.dimension_defaults
-        }
-        .clone();
+    fn finish_annotation(&mut self, k: Kind, at: [f64; 2]) {
         let p = std::mem::take(&mut self.pending);
         let items = &mut self.book.documents[self.doc].sheets[self.index].items;
-        let Some(view) = items.iter().find(|v| Some(v.id) == p.view) else {
-            return;
-        };
-        let point = |key: &String| {
-            self.features
-                .as_ref()?
-                .iter()
-                .find(|f| &f.key == key)?
-                .target(view, k)
-        };
-        let Some(points) = p.keys.iter().map(point).collect::<Option<Vec<_>>>() else {
-            return;
-        };
-        k = orientation(k, &points);
         let mut o = Object::new(k, at);
         if k == Kind::Datum {
             o.text = ('A'..='Z')
@@ -212,9 +396,6 @@ impl Editor {
                 })
                 .map(|c| c.to_string())
                 .unwrap_or_default();
-        }
-        if k.measurement() {
-            o.dimension = defaults;
         }
 
         o.control.edge_fraction = p.fraction;
@@ -255,33 +436,90 @@ impl Editor {
         } else {
             nearest(features, items, p, k, pos, screen, ui.painter())
         };
-        if !positioning
-            && hit.is_none()
-            && p.keys.len() == 1
-            && matches!(k, Kind::Horizontal | Kind::Aligned)
+        if k.measurement()
             && let Some(view) = items.iter().find(|v| Some(v.id) == p.view)
-            && let Some(edge) = find(&p.keys[0])
-            && let Some([a, b]) = edge.edge(view)
-            && let Some(keys) = edge.ends(features)
         {
-            let at = motion::effective(ui, d.grid).position(at);
-            let kind = if (a[0] - b[0]).abs() > 1e-6 && (a[1] - b[1]).abs() > 1e-6 {
-                Kind::Aligned
+            let mut o = Object::new(k, motion::effective(ui, d.grid).position(at));
+            o.view = p.view;
+            o.dimension = if k == Kind::Angular {
+                d.angle_defaults.clone()
             } else {
-                orientation(k, &[a, b])
+                d.dimension_defaults.clone()
             };
-            for line in pubdoc::Linear::new(kind, a, b)
-                .styled(&d.dimension_defaults)
-                .segments(at)
+            o.anchors = p.keys.clone();
+            let linear = matches!(k, Kind::Horizontal | Kind::Vertical | Kind::Aligned);
+            let mut complete = positioning;
+            if linear
+                && p.keys.len() == 1
+                && let Some(first) = find(&p.keys[0])
             {
-                ui.painter()
-                    .line_segment(line.map(screen), Stroke::new(1., Color32::DARK_BLUE));
+                if let Some((_, f)) = hit {
+                    o.anchors.push(f.key.clone());
+                } else if matches!(k, Kind::Horizontal | Kind::Aligned)
+                    && let Some([a, b]) = first.edge(view)
+                    && let Some(keys) = first.ends(features)
+                {
+                    // The view lock must not turn a target on another
+                    // view into empty paper for single-edge completion.
+                    if nearest(
+                        features,
+                        items,
+                        &Picks::default(),
+                        k,
+                        pos,
+                        screen,
+                        ui.painter(),
+                    )
+                    .is_some()
+                    {
+                        if clicked {
+                            p.message = "Choose geometry in the same view or empty paper".into();
+                        }
+                        return;
+                    }
+                    complete = true;
+                    o.anchors = keys.into();
+                    if (a[0] - b[0]).abs() > 1e-6 && (a[1] - b[1]).abs() > 1e-6 {
+                        o.kind = Kind::Aligned;
+                    }
+                }
             }
-            if clicked {
-                p.keys = keys.into();
-                self.finish_annotation(kind, at);
+            if linear
+                && let [a, b] = o.anchors.as_slice()
+                && let (Some(f), Some(g)) = (find(a), find(b))
+            {
+                if o.kind == Kind::Horizontal {
+                    o.kind = pubdoc::linear_kind(view, f, g);
+                }
+                if !complete && let (Some(a), Some(b)) = (f.target(view, k), g.target(view, k)) {
+                    o.at = hover_span(a, b, [f.edge(view), g.edge(view)], o.kind, at);
+                }
             }
-            return;
+            if complete || linear && o.anchors.len() == 2 {
+                match pubdoc::measure(&d.sheets[self.index], &o, features) {
+                    Ok(m) => {
+                        paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &o, &m);
+                        p.message.clear();
+                        if complete && clicked {
+                            self.selected = Some(items.len());
+                            self.book.documents[self.doc].sheets[self.index]
+                                .items
+                                .push(o);
+                            self.pending = Default::default();
+                            return;
+                        }
+                        if complete {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        if clicked {
+                            p.message = e.to_string();
+                        }
+                        return;
+                    }
+                }
+            }
         }
         let at = if positioning {
             motion::effective(ui, d.grid).position(at)
@@ -299,16 +537,7 @@ impl Editor {
                 })
                 .collect();
             let stroke = Stroke::new(1., Color32::DARK_BLUE);
-            if positioning
-                && matches!(k, Kind::Horizontal | Kind::Vertical | Kind::Aligned)
-                && let [a, b] = points.as_slice()
-                && a != b
-            {
-                let linear = pubdoc::Linear::new(orientation(k, &points), *a, *b);
-                for line in linear.styled(&d.dimension_defaults).segments(at) {
-                    ui.painter().line_segment(line.map(screen), stroke);
-                }
-            } else {
+            if !k.measurement() {
                 for q in points {
                     ui.painter()
                         .line_segment([screen(q), screen(p.label.unwrap_or(at))], stroke);

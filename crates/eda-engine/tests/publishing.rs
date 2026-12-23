@@ -1514,3 +1514,207 @@ fn automatic_assembly_title_clears_both_ends_of_the_section_cut() {
     let p = drawing.render(&s, 0).unwrap();
     assert!((p.titles[&id].origin[1] - a[1] + 1.8).abs() < 1e-8);
 }
+
+#[test]
+fn staggered_dimension_projects_faces_and_starts_extensions_at_near_ends() {
+    let mut s = routed();
+    // 18 mm and 50 mm edges separated by 36 mm. The midpoints are
+    // 16 mm apart along the edge, so the midpoint chord would give 39.395.
+    s.pcb.board.outline = [(0, 0), (18, 0), (50, -36), (0, -36)]
+        .into_iter()
+        .map(|(x, y)| {
+            Point::new(
+                (x as f64 / 0.00000254).round() as i64,
+                (y as f64 / 0.00000254).round() as i64,
+            )
+        })
+        .collect();
+    let fs = features(&s);
+    let mut sh = DrawingSheet::blank("Staggered");
+    let mut v = Object::new(Kind::Profile, [30., 30.]);
+    v.scale = Some(2.);
+    v.size = [120., 92.];
+    let edges: Vec<_> = fs.iter().filter(|f| f.edge(&v).is_some()).collect();
+    assert_eq!(linear_kind(&v, edges[0], edges[2]), Kind::Vertical);
+    let mut dim = Object::new(Kind::Aligned, [160., 75.]);
+    dim.view = Some(v.id);
+    dim.anchors = vec![edges[0].key.clone(), edges[2].key.clone()];
+    dim.dimension.gap = 1.;
+    dim.dimension.overrun = 2.;
+    sh.items.push(v);
+    let check = |line: [[f64; 2]; 2], expected: [[f64; 2]; 2]| {
+        for (a, b) in line
+            .into_iter()
+            .flatten()
+            .zip(expected.into_iter().flatten())
+        {
+            assert!((a - b).abs() < 0.00001, "{line:?}");
+        }
+    };
+    for kind in [Kind::Vertical, Kind::Aligned] {
+        dim.kind = kind;
+        let m = measure(&sh, &dim, &fs).unwrap();
+        assert_eq!(m.value, "36.000");
+        check(m.lines[0], [[77., 40.], [162., 40.]]);
+        check(m.lines[1], [[141., 112.], [162., 112.]]);
+        check(m.lines[2], [[160., 40.], [160., 112.]]);
+        assert_eq!(m.rotation, -std::f64::consts::FRAC_PI_2);
+        let other = m.linear.unwrap().segments([20., 75.]);
+        check(other[0], [[39., 40.], [18., 40.]]);
+        check(other[1], [[39., 112.], [18., 112.]]);
+    }
+    let mut mixed = dim.clone();
+    mixed.kind = Kind::Vertical;
+    mixed.anchors[0] = edges[0].ends(&fs).unwrap()[1].clone();
+    let m = measure(&sh, &mixed, &fs).unwrap();
+    check(m.lines[0], [[77., 40.], [162., 40.]]);
+    check(m.lines[1], [[141., 112.], [162., 112.]]);
+    mixed.at[0] = 20.;
+    let m = measure(&sh, &mixed, &fs).unwrap();
+    check(m.lines[0], [[75., 40.], [18., 40.]]);
+    check(m.lines[1], [[39., 112.], [18., 112.]]);
+    sh.items[0].bottom = true;
+    check(
+        measure(&sh, &dim, &fs).unwrap().lines[0],
+        [[141., 40.], [162., 40.]],
+    );
+    dim.kind = Kind::Horizontal;
+    assert!(measure(&sh, &dim, &fs).is_err());
+    dim.anchors[1] = dim.anchors[0].clone();
+    assert!(measure(&sh, &dim, &fs).is_err());
+}
+
+#[test]
+fn diameter_spans_the_rim_radius_starts_at_the_center() {
+    let mut s = routed();
+    let id = Id::new_v4();
+    let p = s.pcb.board.outline[0];
+    s.pcb.board.mounting_holes.push(MountingHole {
+        id,
+        position: Point::new(p.x + 1_000_000, p.y + 1_000_000),
+        diameter: 1_000_000,
+        mask_open: [false; 2],
+    });
+    let fs = features(&s);
+    let mut sh = DrawingSheet::blank("Hole");
+    let mut v = Object::new(Kind::Drill, [50., 50.]);
+    v.scale = Some(2.);
+    v.size = [120., 90.];
+    let center = fs
+        .iter()
+        .find(|f| f.key == id.to_string())
+        .unwrap()
+        .on_view(&v)
+        .unwrap();
+    let mut dim = Object::new(Kind::Diameter, [center[0] + 27., center[1]]);
+    dim.view = Some(v.id);
+    dim.anchors = vec![id.to_string()];
+    sh.items.push(v);
+    let m = measure(&sh, &dim, &fs).unwrap();
+    assert_eq!(m.value, "Ø2.540");
+    assert!((m.lines[0][1][0] - m.lines[0][0][0] - 5.08).abs() < 1e-8);
+    dim.kind = Kind::Radius;
+    let r = measure(&sh, &dim, &fs).unwrap();
+    assert_eq!(r.value, "R1.270");
+    assert_eq!(r.lines[0], [center, m.lines[0][1]]);
+    dim.anchors = vec!["TL".into(), "BR".into()];
+    dim.kind = Kind::Ordinate;
+    assert_eq!(
+        measure(&sh, &dim, &fs).unwrap().value,
+        "X 50.000   Y -30.000"
+    );
+    dim.anchors.reverse();
+    sh.items[0].bottom = true;
+    assert_eq!(
+        measure(&sh, &dim, &fs).unwrap().value,
+        "X -50.000   Y 30.000"
+    );
+}
+
+#[test]
+fn picked_edge_and_corner_do_not_follow_an_empty_envelope_corner() {
+    let mut s = fixture::power_io();
+    let fs = features(&s);
+    let mut d = Drawing::new(&s, "Outline");
+    let v = Object::new(Kind::Profile, [35., 35.]);
+    let top = fs
+        .iter()
+        .find(|f| f.edge(&v).is_some() && f.point[1].abs() < 1e-6)
+        .unwrap();
+    let mut dim = Object::new(Kind::Horizontal, [95., 22.]);
+    dim.view = Some(v.id);
+    dim.anchors = top.ends(&fs).unwrap().into();
+    let mut corner = dim.clone();
+    corner.anchors = ["TL", "TR"]
+        .map(|key| {
+            let p = fs.iter().find(|f| f.key == key).unwrap().point;
+            fs.iter()
+                .find(|f| f.reference_choice(Kind::Horizontal) && f.point == p)
+                .unwrap()
+                .key
+                .clone()
+        })
+        .into();
+    let mut overall = dim.clone();
+    overall.anchors = vec!["TL".into(), "TR".into()];
+    d.sheets[0].items = vec![v, dim.clone()];
+    let saved = serde_json::to_vec(&d).unwrap();
+    assert_eq!(measure(&d.sheets[0], &dim, &fs).unwrap().value, "50.000");
+    let [_, _, tr, tl] = s.pcb.board.outline[..] else {
+        unreachable!()
+    };
+    let x = tr.x / 2;
+    s.pcb.board.outline.insert(3, Point::new(x, tr.y - 200000));
+    assert!(measure(&d.sheets[0], &dim, &features(&s)).is_err());
+    s.pcb.board.outline = vec![
+        s.pcb.board.outline[0],
+        s.pcb.board.outline[1],
+        Point::new(tr.x, tr.y - 200000),
+        Point::new(x, tr.y - 200000),
+        Point::new(x, tr.y),
+        tl,
+    ];
+    let fs = features(&s);
+    assert!(measure(&d.sheets[0], &corner, &fs).is_err());
+    assert_eq!(
+        measure(&d.sheets[0], &overall, &fs).unwrap().value,
+        "50.000"
+    );
+    let mut d: Drawing = serde_json::from_slice(&saved).unwrap();
+    d.refresh(&s);
+    let page = d.render(&s, 0).unwrap();
+    assert!(page.svg.contains("Broken reference"));
+    assert!(pdf(&[page]).is_err());
+}
+
+#[test]
+fn angular_label_bounds_stay_outside_the_arc_in_all_four_sectors() {
+    let s = fixture::power_io();
+    let fs = features(&s);
+    let mut d = Drawing::new(&s, "Angle clearance");
+    let v = Object::new(Kind::Profile, [35., 35.]);
+    let edges: Vec<_> = fs.iter().filter(|f| f.edge(&v).is_some()).collect();
+    let (center, _, _) = angle_sector(
+        edges[0].edge(&v).unwrap(),
+        edges[1].edge(&v).unwrap(),
+        [180., 150.],
+    )
+    .unwrap();
+    let mut dim = Object::new(Kind::Angular, [180., 150.]);
+    dim.view = Some(v.id);
+    dim.anchors = edges[..2].iter().map(|f| f.key.clone()).collect();
+    let id = dim.id;
+    d.sheets[0].items = vec![v, dim];
+    for at in [[180., 150.], [135., 150.], [135., 105.], [180., 105.]] {
+        d.sheets[0].items[1].at = at;
+        let p = d.render(&s, 0).unwrap();
+        let a = &p.annotations[&id];
+        let [lo, hi] = a.bounds;
+        let nearest = [0, 1].map(|i| center[i].clamp(lo[i], hi[i]));
+        let radius = |pt: [f64; 2]| (pt[0] - center[0]).hypot(pt[1] - center[1]);
+        assert!(
+            radius(nearest) > radius(at),
+            "{at:?} {center:?} {lo:?} {hi:?}"
+        );
+    }
+}

@@ -236,7 +236,7 @@ impl Frames {
                 } else {
                     let annotation = page.annotations.entry(id).or_default();
                     annotation.bounds = bounds;
-                    annotation.linear.is_some()
+                    annotation.measurement
                 };
                 if movable && let Some(images) = labels.as_deref_mut() {
                     // Rasterize just the shaped label once, including any rotation.

@@ -25,7 +25,7 @@ pub use drawings::*;
 mod dimensions;
 mod drills;
 mod tables;
-pub use dimensions::{Feature, Linear, angle_sector, features};
+pub use dimensions::{Feature, Linear, angle_sector, features, linear_kind, measure};
 mod captions;
 pub use captions::*;
 mod titles;
@@ -122,6 +122,11 @@ impl Print {
 /// Page-space interaction geometry derived from this exact render, never serialized.
 #[derive(Default, Clone)]
 pub struct Annotation {
+    pub measurement: bool,
+    pub value: String,
+    pub rotation: f64,
+    pub right_align: bool,
+    pub clearance: f64,
     pub linear: Option<Linear>,
     pub bounds: [XY; 2],
     pub lines: Vec<[XY; 2]>,

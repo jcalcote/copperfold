@@ -890,6 +890,151 @@ mod tests {
         assert_eq!(app.drawing_title(0), "Native");
     }
     #[test]
+    fn dimension_hover_switches_between_edge_and_projected_span_before_enter() {
+        use egui::{Event, Key, Modifiers, RawInput};
+        let (_dir, mut app) = project();
+        let ctx = egui::Context::default();
+        let e = app.active_drawing().unwrap();
+        let mut v = Object::new(Kind::Profile, [25., 25.]);
+        v.scale = Some(2.);
+        let fs = pubdoc::features(&e.source);
+        let mut edges = fs.iter().filter_map(|f| f.edge(&v));
+        let screen = |[x, y]: [f64; 2]| egui::pos2(4. * x as f32, 4. * y as f32);
+        let [a, b] = edges.next().unwrap().map(screen);
+        let [c, d] = edges.nth(1).unwrap().map(screen);
+        let first = a.lerp(b, 0.25);
+        let second = c.lerp(d, 0.4);
+        let empty = egui::pos2(85., 280.);
+        let length = format!("{:.3}", a.distance(b) / 8.);
+        let span = format!("{:.3}", a.distance(d) / 8.);
+        assert_ne!(length, span);
+        e.features = Some(fs);
+        e.place(v);
+        let mut other = Object::new(Kind::Profile, [165., 25.]);
+        other.scale = Some(2.);
+        e.place(other);
+        e.book.documents[e.doc].dimension_defaults.prefix = "REF ".into();
+        e.placing = Some(Kind::Horizontal);
+        let mut frame = |pos, enter| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if enter {
+                for pressed in [true, false] {
+                    events.push(Event::Key {
+                        key: Key::Enter,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.allocate_rect(
+                        Rect::from_min_size(Pos2::ZERO, Vec2::splat(1200.)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    e.annotation(ui, &r, 4., Kind::Horizontal);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes.into_iter().find_map(|s| {
+                if let egui::Shape::Text(t) = s.shape
+                    && t.galley.text().starts_with("REF ")
+                {
+                    Some(t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+        };
+        frame(first, false);
+        frame(first, true);
+        // The second view is 140 mm to the right. Enter on its edge
+        // must leave the first pick pending, not finish an edge length.
+        assert_eq!(frame(second + egui::vec2(560., 0.), true), None);
+        assert_eq!(frame(empty, false), Some(format!("REF {length}")));
+        assert_eq!(frame(second, false), Some(format!("REF {span}")));
+        assert_eq!(frame(empty, false), Some(format!("REF {length}")));
+        frame(second, true);
+        assert_eq!(frame(empty, true), Some(format!("REF {span}")));
+        let sh = &e.book.documents[e.doc].sheets[0];
+        assert_eq!(sh.items.len(), 3);
+        assert_eq!(
+            pubdoc::measure(sh, &sh.items[2], e.features.as_ref().unwrap())
+                .unwrap()
+                .value,
+            format!("REF {span}")
+        );
+    }
+    #[test]
+    fn reference_drag_releases_once_and_invalid_drop_keeps_the_attachment() {
+        use egui::{Event, Modifiers, RawInput};
+        let (_dir, mut app) = project();
+        let ctx = egui::Context::default();
+        let e = app.active_drawing().unwrap();
+        let mut view = Object::new(Kind::Profile, [25., 25.]);
+        view.scale = Some(2.);
+        let mut dim = Object::new(Kind::Horizontal, [90., 22.]);
+        dim.view = Some(view.id);
+        dim.anchors = vec!["TL".into(), "TR".into()];
+        e.place(view);
+        e.features = Some(pubdoc::features(&e.source));
+        let sh = &mut e.book.documents[e.doc].sheets[0];
+        sh.items.push(dim.clone());
+        e.selected = Some(1);
+        let page = e.book.documents[e.doc].render(&e.source, 0).unwrap();
+        let [a, b] = page.annotations[&dim.id]
+            .linear
+            .unwrap()
+            .handles(dim.at)
+            .map(|[x, y]| egui::pos2(x as f32 * 4., y as f32 * 4.));
+        let frame = |e: &mut Editor, events| {
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.allocate_rect(
+                        Rect::from_min_size(Pos2::ZERO, Vec2::splat(1200.)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    e.adjust_reference(ui, &r, 4., &page.annotations);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let mouse = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        for target in [a, egui::pos2(900., 800.), a.lerp(b, 0.5)] {
+            frame(e, vec![Event::PointerMoved(b)]);
+            frame(e, vec![mouse(b, true)]);
+            frame(e, vec![Event::PointerMoved(target)]);
+            assert!(e.dragging_reference);
+            assert_eq!(e.book.documents[e.doc].sheets[0].items[1], dim);
+            frame(e, vec![mouse(target, false)]);
+            assert!(!e.dragging_reference && e.pick.is_none());
+            let updated = &e.book.documents[e.doc].sheets[0].items[1];
+            if target == a.lerp(b, 0.5) {
+                assert_eq!(updated.anchors[0], "TL");
+                assert!(updated.anchors[1].starts_with("edge:"));
+                assert_eq!(updated.at, dim.at);
+            } else {
+                assert_eq!(updated, &dim);
+            }
+        }
+    }
+    #[test]
     fn ctrl_escape_discards_rotated_caption_before_drop() {
         use egui::{Event, Key, Modifiers, PointerButton, RawInput};
         let (_dir, mut app) = project();

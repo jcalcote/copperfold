@@ -2929,3 +2929,13 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Z05b | Assembly side applied to both views and undo restored the original pair. Other properties unchanged. | Shift-click reverse order, F11, directional selection, S popup, Ctrl+A sheet highlights and count. Full multi-edit remains open. |
 | Z05c | Six alignment results verified by MCP. Parent and explicitly selected dimensions moved once. Line rotation/reflection survived reopen. | Nudge, Shift, G, Ctrl+Shift+G, Shift+E, drag with Ctrl+Shift, M,S and signed XY including invalid input, Space/X and cancel. |
 | Z05d | Three new IDs, two remapped links. Restored cut via Undo. Unrelated destination rejected lone child. | Ctrl+C/X/V between tabs, Edit → Paste at Cursor, Escape, page context inspection, Save All and reopen. |
+
+### Z06 · Associative dimensions
+
+DOC-004/004a · 2026-12-23 · [Sources and tasks](retro-z06-dimensions.md) · [Evidence and limitations](../verification/retro-z06-dimensions.md). Disposable Power IO, Linux X11 and native Wayland unless specified.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z06a | Offset parallel edges separated by 36 mm gave 36.000 for Linear and Aligned in both reopened PDFs. | Main Place menu, live length to projected span on hover, both edge picks and text position, repeat, Enter, right-click and Esc. |
+| Z06b–c | New J1 anchor gave 18.000 to top, unchanged on invalid release. Repaired a displaced edge and undid. | Select, drag handle, cancel and drag text. Tools refresh, missing feature, F11 and graphical repick. Minimum width selected handles and reference panel checked. |
+| Z06d–e | Signed ordinates and converted inch limits checked independently. 25.4 mm example in bilateral, symmetric and limits output. | X11 reviewer and MCP/PDF checks. Repeated datum groups, scale and style gaps DC-363–366. Full style dialog permutation unverified. |

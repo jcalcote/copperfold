@@ -644,6 +644,16 @@ fn properties(
     let mut at = sh.items[i].at;
     pair(ui, "Position", &mut at, -3000.);
     sh.move_item(i, at);
+    if sh.items[i].kind.measurement() {
+        match pubdoc::measure(sh, &sh.items[i], features) {
+            Ok(m) => {
+                ui.strong(m.value);
+            }
+            Err(e) => {
+                ui.colored_label(Color32::LIGHT_RED, e.to_string());
+            }
+        }
+    }
     let o = &mut sh.items[i];
     if o.kind.measurement() {
         dimension_style(ui, o);
@@ -712,7 +722,7 @@ fn properties(
                         .map_or_else(|| "Missing feature".into(), name),
                 )
                 .show_ui(ui, |ui| {
-                    for f in &features {
+                    for f in features.iter().filter(|f| f.reference_choice(o.kind)) {
                         ui.selectable_value(key, f.key.clone(), name(f));
                     }
                 });
@@ -940,11 +950,25 @@ pub(super) fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn precision(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|v| *v <= 5)
+        .map(f64::from)
+}
+fn magnitude(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| (0.0..=10000.).contains(v))
+}
 fn dimension_style(ui: &mut Ui, o: &mut Object) {
     use pubdoc::Tolerance;
     let angular = o.kind == Kind::Angular;
     let s = &mut o.dimension;
     ui.collapsing("Dimension style", |ui| {
+        ui.small("Precision 0–5 · Tolerances 0–10000 · Invalid entries keep the previous value");
         ui.horizontal(|ui| {
             ui.label("Prefix");
             ui.text_edit_singleline(&mut s.prefix);
@@ -975,7 +999,12 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
                             *n = custom.then_some(base);
                         }
                         if let Some(v) = n {
-                            ui.add(DragValue::new(v).range(0..=5));
+                            ui.add(
+                                DragValue::new(v)
+                                    .range(0..=5)
+                                    .update_while_editing(false)
+                                    .custom_parser(precision),
+                            );
                         }
                     });
                 }
@@ -994,7 +1023,15 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
         ui.horizontal(|ui| {
             ui.label("Value precision");
             let mut value = s.precision.unwrap_or(if angular { 2 } else { 3 });
-            if ui.add(DragValue::new(&mut value).range(0..=5)).changed() {
+            if ui
+                .add(
+                    DragValue::new(&mut value)
+                        .range(0..=5)
+                        .update_while_editing(false)
+                        .custom_parser(precision),
+                )
+                .changed()
+            {
                 s.precision = Some(value);
             }
         });
@@ -1013,7 +1050,12 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
         if s.tolerance != Tolerance::None {
             ui.horizontal(|ui| {
                 ui.label("Tolerance precision");
-                ui.add(DragValue::new(&mut s.tolerance_precision).range(0..=5));
+                ui.add(
+                    DragValue::new(&mut s.tolerance_precision)
+                        .range(0..=5)
+                        .update_while_editing(false)
+                        .custom_parser(precision),
+                );
             });
             let unit = if angular { "°" } else { " mm" };
             ui.horizontal(|ui| {
@@ -1022,6 +1064,8 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
                     DragValue::new(&mut s.plus)
                         .speed(0.01)
                         .range(0.0..=10000.)
+                        .update_while_editing(false)
+                        .custom_parser(magnitude)
                         .suffix(unit),
                 );
                 if s.tolerance != Tolerance::Symmetric {
@@ -1030,6 +1074,8 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
                         DragValue::new(&mut s.minus)
                             .speed(0.01)
                             .range(0.0..=10000.)
+                            .update_while_editing(false)
+                            .custom_parser(magnitude)
                             .suffix(unit),
                     );
                 }
@@ -1270,4 +1316,16 @@ impl Editor {
             p.paper = None;
         }
     }
+}
+
+#[test]
+fn dimension_style_rejects_out_of_range_input_instead_of_clamping() {
+    for text in ["-1", "6", "1.5", "nan"] {
+        assert!(precision(text).is_none());
+    }
+    for text in ["-0.01", "10000.01", "inf", "nan"] {
+        assert!(magnitude(text).is_none());
+    }
+    assert_eq!(precision("5"), Some(5.));
+    assert_eq!(magnitude("0.127"), Some(0.127));
 }

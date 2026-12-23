@@ -134,6 +134,7 @@ pub(super) struct Editor {
     print_view: Option<PrintView>,
     print: Option<printer::Printer>,
     pick: Option<(eda_model::Id, usize)>,
+    dragging_reference: bool,
     job: bool,
     editable: bool,
     pending: annotation::Picks,
@@ -201,6 +202,7 @@ impl DesktopApp {
             print_view: None,
             print: None,
             pick: None,
+            dragging_reference: false,
             job: false,
             editable: false,
             pending: Default::default(),
@@ -704,6 +706,7 @@ impl Editor {
         self.title_drag = None;
         self.title_selection = None;
         self.pick = None;
+        self.dragging_reference = false;
         self.selected = None;
         self.drag = None;
         self.pending = Default::default();
@@ -943,9 +946,12 @@ impl Editor {
                                 continue;
                             }
                             let a = &c.annotations[&o.id];
-                            let Some(linear) = a.linear else {
+                            if !a.measurement {
                                 continue;
-                            };
+                            }
+                            if self.dragging_reference && self.pick.is_some_and(|p| p.0 == o.id) {
+                                continue;
+                            }
                             let selected =
                                 Some(i) == self.selected || self.group.ids.contains(&o.id);
                             let linked = translation(o.view);
@@ -966,7 +972,22 @@ impl Editor {
                                     Color32::from_rgb(28, 85, 113),
                                 )
                             };
-                            for segment in linear.segments(at) {
+                            if a.linear.is_none() && shift != Vec2::ZERO {
+                                let mut next = o.clone();
+                                next.at = at;
+                                if let Ok(m) = pubdoc::measure(
+                                    sh,
+                                    &next,
+                                    self.features.as_deref().unwrap_or_default(),
+                                ) {
+                                    annotation::paint_measurement(
+                                        &painter, r.rect.min, z, &next, &m,
+                                    );
+                                    continue;
+                                }
+                            }
+                            let lines = a.linear.map(|linear| linear.segments(at));
+                            for segment in lines.as_deref().unwrap_or(&a.lines) {
                                 painter.line_segment(
                                     segment.map(|pt| screen(pt) + translation(o.view)),
                                     stroke,
@@ -1096,48 +1117,10 @@ impl Editor {
                     {
                         return;
                     }
-                    let sh = &mut self.book.documents[self.doc].sheets[self.index];
-                    if let Some((id, n)) = self.pick {
-                        if let Some(i) = self.selected.filter(|i| {
-                            sh.items
-                                .get(*i)
-                                .is_some_and(|o| o.id == id && o.anchors.len() > n)
-                        }) && let Some(view) =
-                            sh.items.iter().find(|v| Some(v.id) == sh.items[i].view)
-                        {
-                            if r.secondary_clicked() {
-                                self.pick = None;
-                                return;
-                            }
-                            if let Some(pos) = r.hover_pos()
-                                && let Some((_, f)) = annotation::nearest(
-                                    self.features.as_deref().unwrap_or_default(),
-                                    std::slice::from_ref(view),
-                                    &Default::default(),
-                                    sh.items[i].kind,
-                                    pos,
-                                    |[x, y]| r.rect.min + egui::vec2(x as f32, y as f32) * z,
-                                    ui.painter(),
-                                )
-                                && r.clicked()
-                            {
-                                let fraction = if matches!(
-                                    sh.items[i].kind,
-                                    Kind::FeatureControl | Kind::Datum | Kind::SurfaceFinish
-                                ) {
-                                    let q = (pos - r.rect.min) / z;
-                                    f.fraction(view, [q.x as f64, q.y as f64])
-                                } else {
-                                    None
-                                };
-                                sh.items[i].control.edge_fraction = fraction;
-                                sh.items[i].anchors[n].clone_from(&f.key);
-                                self.pick = None;
-                            }
-                            return;
-                        }
-                        self.pick = None;
+                    if self.adjust_reference(ui, &r, z, &c.annotations) {
+                        return;
                     }
+                    let sh = &mut self.book.documents[self.doc].sheets[self.index];
                     if self.group.ids.len() <= 1
                         && let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i))
                         && o.kind.graphical()
@@ -1352,7 +1335,11 @@ impl Editor {
             },
         );
         if self.pick.is_some() {
-            ui.label("Click a highlighted feature in the linked view. Right-click to cancel.");
+            ui.label(if self.dragging_reference {
+                "Release on a highlighted feature to reattach · Esc cancels"
+            } else {
+                "Click a highlighted feature in the linked view. Right-click to cancel."
+            });
         } else if refreshing {
             if self.mode == Mode::Schematic {
                 rendering::loading(ui, "Updating preview…");
