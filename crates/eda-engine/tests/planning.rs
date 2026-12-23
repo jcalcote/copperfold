@@ -464,6 +464,14 @@ fn scoped_pair_floor_is_symmetric_and_agrees_with_preview() {
         )
     };
     assert_eq!(preview(&s), Some("Copper clearance"));
+    let shaded = |net, via| {
+        checks::physical::route_boundaries(&s, net, Layer::TopCopper, via)
+            .iter()
+            .any(|(_, gap)| *gap == u(501))
+    };
+    assert!(shaded(b, false));
+    assert!(!shaded(b, true));
+    assert!(!shaded(s.pcb.nets[2].id, false));
     s.pcb.tracks.push(second);
     let hits = |s: &ProjectState| {
         tagged(s, "DRC_CLEARANCE")
@@ -679,4 +687,149 @@ fn split_and_unsplit_crossings_share_a_single_violation_and_waiver() {
     s.pcb.tracks[1].layer = Layer::TopCopper;
     s.pcb.tracks[1].net_id = s.pcb.nets[1].id;
     assert!(tagged(&s, "DRC_ACUTE_ANGLE").is_empty());
+}
+
+#[test]
+fn matrix_region_clearance_matches_commit_in_both_directions() {
+    use eda_model::pcb::{CopperKind, FixedCopper};
+    let mut s = fixture::build(4, false);
+    let a = s.pcb.nets[0].id;
+    let b = s.pcb.nets[1].id;
+    let region = Id::new_v4();
+    let x = u(15000);
+    s.pcb.board.fixed_copper.push(FixedCopper {
+        id: region,
+        kind: CopperKind::Region,
+        layer: Layer::TopCopper,
+        net_id: Some(a),
+        vertices: FixedCopper::rectangle(Point::new(x, u(13000)), Point::new(u(16000), u(16000))),
+        locked: false,
+    });
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Edges".into(),
+        net: Some(a),
+        opposing_net: Some(b),
+        layer: Some(Layer::TopCopper),
+        pair_um: [("track_region".into(), 500)].into(),
+        ..Default::default()
+    });
+    let width = u(250);
+    for (gap, blocked) in [(500, false), (499, true), (0, true), (501, false)] {
+        let at = if gap == 0 {
+            x + u(500)
+        } else {
+            x - u(gap) - width / 2
+        };
+        for (from, to) in [(13500, 15500), (15500, 13500)] {
+            let vertices = [Point::new(at, u(from)), Point::new(at, u(to))];
+            let mut engine = Engine::new(s.clone());
+            let rev = engine.revision();
+            assert_eq!(
+                checks::route_preview_warning(
+                    &s,
+                    b,
+                    Layer::TopCopper,
+                    width,
+                    vertices[0],
+                    &vertices[1..]
+                ),
+                blocked.then_some("Copper clearance")
+            );
+            let command = Command::CommitRoute {
+                radius_um: None,
+                auto_neck: false,
+                remove_antennas: false,
+                loop_removal: Default::default(),
+                walkaround: false,
+                push_vias: false,
+                push_obstacles: false,
+                net_id: b,
+                layer: Layer::TopCopper,
+                width: width.to_string(),
+                width_unit: Unit::Native,
+                vertices: vertices
+                    .iter()
+                    .map(|p| Coordinate {
+                        x: p.x.to_string(),
+                        y: p.y.to_string(),
+                        unit: Unit::Native,
+                    })
+                    .collect(),
+            };
+            let result = engine.execute(rev, command);
+            assert_eq!(result.is_err(), blocked, "{gap} {result:?}");
+            if blocked {
+                assert_eq!(engine.revision(), rev);
+                assert_eq!(engine.snapshot().pcb, s.pcb);
+            } else {
+                let state = engine.snapshot();
+                let track = state.pcb.tracks.last().unwrap().id;
+                let p = &checks::physical::pair_limits(state, track, region)[0];
+                assert_eq!(p.matrix, Some((0, "track_region")));
+                assert_eq!(p.gap, u(gap));
+            }
+        }
+    }
+}
+
+#[test]
+fn route_shading_respects_scoped_region_and_open_notch() {
+    use eda_engine::geometry::{Shape, separation};
+    use eda_model::pcb::{CopperKind, FixedCopper};
+    let mut s = fixture::build(4, false);
+    let a = s.pcb.nets[0].id;
+    let b = s.pcb.nets[1].id;
+    let pos = |x, y| Point::new(u(x), u(y));
+    let vertices = [
+        (15000, 13000),
+        (19000, 13000),
+        (19000, 17000),
+        (18000, 17000),
+        (18000, 14000),
+        (16000, 14000),
+        (16000, 17000),
+        (15000, 17000),
+    ]
+    .map(|(x, y)| pos(x, y));
+    s.pcb.board.fixed_copper.push(FixedCopper {
+        id: Id::new_v4(),
+        kind: CopperKind::Region,
+        layer: Layer::TopCopper,
+        net_id: Some(a),
+        vertices: vertices.to_vec(),
+        locked: false,
+    });
+    s.pcb.board.routing.rules.push(eda_model::routing::Rule {
+        name: "Notch".into(),
+        net: Some(a),
+        opposing_net: Some(b),
+        layer: Some(Layer::TopCopper),
+        pair_um: [("track_region".into(), 501), ("via_region".into(), 701)].into(),
+        ..Default::default()
+    });
+    let boundaries = |net, side, via, gap| {
+        checks::physical::route_boundaries(&s, net, side, via)
+            .into_iter()
+            .filter(|(_, d)| *d == u(gap))
+            .collect::<Vec<_>>()
+    };
+    let route = Shape::Capsule(
+        pos(17000, 18000).into(),
+        pos(17000, 15000).into(),
+        u(250) as f64 / 2.,
+    );
+    let edges = boundaries(b, Layer::TopCopper, false, 501);
+    assert_eq!(edges.len(), vertices.len());
+    assert!(
+        edges
+            .iter()
+            .all(|(edge, d)| separation(*edge, route) >= *d as f64)
+    );
+    assert_eq!(
+        boundaries(b, Layer::TopCopper, true, 701).len(),
+        vertices.len()
+    );
+    assert!(boundaries(b, Layer::BottomCopper, false, 501).is_empty());
+    assert!(boundaries(s.pcb.nets[2].id, Layer::TopCopper, false, 501).is_empty());
+    assert!(boundaries(a, Layer::TopCopper, false, 501).is_empty());
 }

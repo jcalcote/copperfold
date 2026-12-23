@@ -2754,3 +2754,14 @@ Private KWin X11 and native Wayland, Power IO Preview. RUL-003 remains partial. 
 | X05b | Legacy IO_IN remained selected between preferred and max. Board unchanged until ECO. | Source Rules table replaces placing directives. Set Net Width and Save Source Rules. |
 | X05c | Two original .25 tracks unchanged. New .40 saved. No ECO on reopen. | Update and Import Changes, Check, Done, partial, refresh. Menu, Ctrl+W and Active Bar, 3, Shift+W, Escape and right-click. |
 | X05d | Distinct IDs, stale execution refused, limits and Dual control. | Real stdio and CLI import. No fabricated source class. |
+
+### X06 · 2026-12-23 · [Pair clearance and public references](retro-x06-spacing.md) · [Evidence](../verification/retro-x06-spacing.md)
+
+KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-221 exercised, DC-222 and DC-293–295 remain.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| X06a | Reopened only Pad/Pad 220 on managed and 250 scoped in legacy. | Clearance rule, +, Escape, invalid decimal, replacement, Save to PCB, Apply, pending removal and close. |
+| X06b | Same winner in either direction, third-net control clean. | Context Applicable Binary Rules, track ↔ region, first and second owner. |
+| X06c | Gap 500 failed at 501, passed at 500. Two pad findings repaired, four mask findings retained. Twelve independent Gerber controls. | Ctrl+W shading, Messages → Edit Rule, correct cell, rerun, undo/redo. |
+| X06d | Dual Pad/Via 420 and front 380 preserved. Unsupported pair, mixed and fractional notices. | Disposable CLI import, native reopen, MCP policy and DRC. |

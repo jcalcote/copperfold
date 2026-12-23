@@ -695,7 +695,19 @@ impl DesktopApp {
                     .next()
                     .and_then(|n| n.parse::<usize>().ok())
             {
-                self.edit_report_owner(0, index.saturating_sub(1));
+                let row = index.saturating_sub(1);
+                if id == "DRC_CLEARANCE"
+                    && let Some(s) = &self.state
+                    && let [a, b] = f.object_ids.as_slice()
+                    && let Some(key) = eda_engine::checks::physical::pair_limits(s, *a, *b)
+                        .iter()
+                        .filter(|p| Some(p.required) == f.required)
+                        .find_map(|p| p.matrix.filter(|(i, _)| *i == row).map(|(_, key)| key))
+                {
+                    self.open_report_rule(0, row, Some(key));
+                } else {
+                    self.edit_report_owner(0, row);
+                }
                 return;
             }
         }
@@ -775,13 +787,13 @@ impl DesktopApp {
                 self.open_electrical_rules();
                 return;
             }
-            self.physical_ui.tab = match id {
+            let tab = match id {
                 "DRC_CLEARANCE" => 9,
                 "DRC_TRACK_WIDTH" | "DRC_TRACK_WIDTH_MAX" | "DRC_ROUTING_VIA_STYLE" => 8,
                 "DRC_PROCESS_OPENING" | "DRC_PASTE_BRIDGE" => 6,
                 _ => 0,
             };
-            self.open_requirement(1);
+            self.open_physical_tab(tab);
         }
     }
     pub(in crate::desktop::ui) fn violations_panel(&mut self, ui: &mut egui::Ui) {

@@ -1754,3 +1754,118 @@ fn clearing_an_unreachable_middle_rank_restores_a_higher_connection() {
         );
     }
 }
+
+#[test]
+fn scoped_region_matrix_uses_current_polygon_copper_and_holes() {
+    use eda_engine::checks::physical::pair_limits;
+    use eda_model::{
+        pcb::{CopperKind, FixedCopper},
+        routing::Rule,
+        stack::native_um,
+    };
+    let mut s = board();
+    let poly = s.pcb.board.pours.polygons[0].id;
+    let id = Id::new_v4();
+    let a = s.pcb.nets[0].id;
+    let b = s.pcb.nets[1].id;
+    s.pcb.board.fixed_copper.push(FixedCopper {
+        id,
+        kind: CopperKind::Region,
+        layer: Layer::BottomCopper,
+        net_id: Some(b),
+        vertices: rect(6, 4, 8, 6),
+        locked: false,
+    });
+    s.pcb.board.routing.rules.push(Rule {
+        name: "Region moat".into(),
+        net: Some(b),
+        opposing_net: Some(a),
+        pair_um: [("region_polygon".into(), 750)].into(),
+        ..Default::default()
+    });
+    for (x, y) in [(poly, id), (id, poly)] {
+        let p = &pair_limits(&s, x, y)[0];
+        assert_eq!(p.matrix, Some((0, "region_polygon")));
+        assert_eq!(p.required, native_um(750));
+        assert!(p.gap.abs_diff(p.required) <= 1, "{}", p.gap);
+    }
+    assert!(connected(&s));
+    assert!(!contains(&s, at(7, 5)));
+    let mut third = s.pcb.nets[1].clone();
+    third.id = Id::new_v4();
+    third.name = "Other".into();
+    s.pcb.board.routing.rules[0].opposing_net = Some(third.id);
+    s.pcb.nets.push(third);
+    let p = &pair_limits(&s, poly, id)[0];
+    assert!(p.matrix.is_none() && p.gap < native_um(750) && p.gap.abs_diff(p.required) <= 1);
+    s.pcb.board.pours.polygons[0].voids.push(rect(4, 2, 10, 8));
+    assert!(pair_limits(&s, id, poly)[0].gap >= 799999);
+    s.pcb.board.pours.polygons[0].shelved = true;
+    assert!(pair_limits(&s, id, poly).is_empty());
+}
+
+#[test]
+fn oblique_region_matrix_keeps_clearance_on_micron_plot_grid() {
+    use eda_model::{
+        pcb::{CopperKind, FixedCopper},
+        routing::Rule,
+        stack::native_um,
+    };
+    use geometry::{P, Shape};
+    let mut s = board();
+    let region = s.pcb.nets[1].id;
+    let polygon = s.pcb.nets[0].id;
+    s.pcb.board.routing.rules.push(Rule {
+        name: "Oblique".into(),
+        net: Some(polygon),
+        opposing_net: Some(region),
+        pair_um: [("region_polygon".into(), 500)].into(),
+        ..Default::default()
+    });
+    for rise in [0, 110, 150, 190, -150] {
+        let corners = [
+            (4000, 4650),
+            (8000, 4650 + rise),
+            (8000, 5500 + rise),
+            (4000, 5500),
+        ];
+        let vertices = corners.map(|(x, y)| {
+            let axis = if rise == 0 {
+                // The plotted right side rounds up at 26.9375001 mm.
+                if x == 4000 { 9055315 } else { 10605315 }
+            } else {
+                native_um(x)
+            };
+            Point::new(axis, native_um(y as u32) - 1)
+        });
+        s.pcb.board.fixed_copper = vec![FixedCopper {
+            id: Id::new_v4(),
+            kind: CopperKind::Region,
+            layer: Layer::BottomCopper,
+            net_id: Some(region),
+            vertices: vertices.to_vec(),
+            locked: false,
+        }];
+        let plotted = |[x, y]: [f64; 2]| P {
+            x: (x * 0.00254).round(),
+            y: (y * 0.00254).round(),
+        };
+        let mut min = f64::INFINITY;
+        for island in pours::fill(&s).iter() {
+            for ring in &island.contours {
+                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                    let edge = Shape::Capsule(plotted(a), plotted(b), 0.);
+                    for (&p, &q) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+                        let point = |v: Point| plotted([v.x as f64, v.y as f64]);
+                        min = min.min(geometry::separation(
+                            edge,
+                            Shape::Capsule(point(p), point(q), 0.),
+                        ));
+                    }
+                }
+            }
+        }
+        // The vertical sides retain exact 500 µm tangency.
+        assert!((min - 500.).abs() < 1e-6, "rise {rise} µm: {min}");
+    }
+}

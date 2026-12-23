@@ -31,6 +31,11 @@ pub struct Island {
     pub triangles: Vec<usize>,
 }
 impl Island {
+    /// Test the generated copper, including its voids, rather than the authored boundary.
+    pub fn contains(&self, point: Point) -> bool {
+        touches(Shape::Circle(point.into(), 0.), &self.outline())
+    }
+
     pub(crate) fn outline(&self) -> Vec<Vec<P>> {
         self.contours
             .iter()
@@ -163,6 +168,49 @@ fn offset(a: &Areas, d: f64) -> Areas {
         return a.clone();
     }
     a.outline(&OutlineStyle::new(d).line_join(LineJoin::Round(0.16)))
+}
+// Native units are 2.54 nm. A nominal whole-µm clearance can round
+// down by half a native unit. The two plotted axial coordinates can then
+// straddle a rounding threshold and lose a full µm. Round that final
+// fraction outward, leaving exactly representable tangencies unchanged.
+fn plot_floor(distance: f64) -> f64 {
+    let microns = distance * 127. / 50000.;
+    distance.max((microns.round() * 50000. / 127.).ceil())
+}
+// Round offset joins use inscribed chords. Cover their shortfall with
+// circumscribed discs. Allow for independent 1 µm Gerber coordinate
+// rounding on oblique chords, preserving the exact axial tangents.
+fn protect_clearance(cuts: &mut Areas, distance: f64, contour: &Area) {
+    if distance <= 0. {
+        return;
+    }
+    let margin = 1.5 / 0.00254;
+    for ring in contour {
+        for (&[x, y], &[u, v]) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            // The two sides of a gap each move by at most sqrt(2)/2 µm on
+            // the plot grid. Guard the whole slope, including shallow spans
+            // where both ends of the offset round toward the obstacle.
+            if x != u && y != v {
+                let dx = u - x;
+                let dy = v - y;
+                cuts.push(vec![spoke(
+                    (x + u) / 2.,
+                    (y + v) / 2.,
+                    dx.hypot(dy) / 2.,
+                    distance + margin,
+                    dy.atan2(dx).to_degrees(),
+                )]);
+            }
+            // Intersect instead of clamping vertices. Shortening an
+            // oblique chord would remove the rounding allowance.
+            let disc = envelope(Shape::Circle(P { x, y }, distance), margin);
+            cuts.extend(disc.overlay(
+                &rect(x, y, distance, distance),
+                Intersect,
+                FillRule::NonZero,
+            ));
+        }
+    }
 }
 fn spoke(x: f64, y: f64, span: f64, half_width: f64, angle: f64) -> Ring {
     let (sin, cos) = angle.to_radians().sin_cos();
@@ -530,6 +578,17 @@ fn build_pass(
         use eda_model::pcb::SameNet;
         let avoid = matches!(z.same_net, Some(SameNet::None | SameNet::PolygonsOnly));
         use crate::checks::physical as phys;
+        let raises_floor = |other, distance: f64, base: i64| {
+            distance
+                > phys::gap(
+                    pcb,
+                    Some(net),
+                    other,
+                    bit,
+                    base.max(z.clearance).max(rules.copper_clearance),
+                )
+                .0 as f64
+        };
         let spacing = |other, kind| {
             phys::object_gap(
                 pcb,
@@ -565,6 +624,7 @@ fn build_pass(
             .iter()
             .filter(|i| i.bit == bit && !removed(rejected, i))
         {
+            let mut other_clearance = 0;
             let distance = if net == island.net {
                 match z.same_net {
                     Some(SameNet::All | SameNet::PolygonsOnly) => continue,
@@ -572,14 +632,21 @@ fn build_pass(
                     None => 0.,
                 }
             } else {
-                spacing(Some(island.net), phys::POLYGON).max(
-                    zones
-                        .iter()
-                        .find(|p| p.id == island.polygon)
-                        .unwrap()
-                        .clearance as f64,
-                )
+                other_clearance = zones
+                    .iter()
+                    .find(|p| p.id == island.polygon)
+                    .unwrap()
+                    .clearance;
+                spacing(Some(island.net), phys::POLYGON).max(other_clearance as f64)
             };
+            let distance =
+                if net != island.net && raises_floor(Some(island.net), distance, other_clearance) {
+                    let d = plot_floor(distance);
+                    protect_clearance(&mut cuts, d, &island.contours);
+                    d
+                } else {
+                    distance
+                };
             cuts.extend(offset(&vec![island.contours.clone()], distance));
         }
         for cut in pcb.board.primitives.iter().filter(|o| o.cut()) {
@@ -608,10 +675,20 @@ fn build_pass(
                 && (r.net != Some(net)
                     || avoid && pcb.board.fixed_copper.iter().any(|f| f.id == r.id))
         }) {
-            cuts.extend(offset(
-                &vec![vec![ring(&r.points)]],
-                spacing(r.net, phys::REGION) + r.width as f64 / 2.,
-            ));
+            let contour = vec![ring(&r.points)];
+            let distance = spacing(r.net, phys::REGION);
+            let width = r.width as f64 / 2.;
+            let d = if r.net != Some(net)
+                && (pcb.board.fixed_copper.iter().any(|f| f.id == r.id)
+                    || raises_floor(r.net, distance, 0))
+            {
+                let d = plot_floor(distance) + width;
+                protect_clearance(&mut cuts, d, &contour);
+                d
+            } else {
+                distance + width
+            };
+            cuts.extend(offset(&vec![contour], d));
         }
         for h in &geometry::bore_obstacles(s, rules.drill_copper_clearance) {
             cuts.push(vec![envelope(h.shape, h.required as f64)]);

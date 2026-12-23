@@ -1045,6 +1045,10 @@ impl DesktopApp {
     }
     pub(super) fn end_requirement(&mut self, i: usize, close: bool) {
         if close {
+            if i == 1 {
+                self.physical_ui.cancel_cell();
+                self.flow.cell_pending = false;
+            }
             self.flow.open[i] = false;
             self.closed_view(EditorView::Constraint(i));
         } else {

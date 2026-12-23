@@ -214,3 +214,7 @@ Both project modes share one library definition for repeated physical components
 Imported back-side model placement compensates for KiCad's opposite local flip axis before board rotation. Check the orientation in 3D and compare assembly STEP against the intended board datum. Existing native projects retain saved placements. On a repeated interface error double-click the port in Messages to inspect the compiled occurrence. Change a single entry on its parent, or use the shared editor for a change to all instances.
 
 For mixed drills the two-layer comparator reads the source via process and layer pair independently. Match L1–L2 laser coordinates and diameters, then match remaining mechanical plated hits and slots separately. Run `python scripts/test_verify_kicad_import.py` in the same environment to exercise exchanged processes and endpoint errors.
+
+## Copper pair minimums · 2026-12-23
+
+[X06](retro-x06-spacing.md) requires an exact whole-micrometre value for an object pair. A 0.42 mm Pad/Via floor translates to 420 µm. A 0.2002 mm minimum cannot be represented in that field. Review and resolve flagged rules before relying on spacing. An unsupported scope or precision must never produce an approximate or broader rule. See [control imports](../verification/retro-x06-spacing.md).

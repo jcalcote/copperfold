@@ -26,7 +26,7 @@ pub(super) struct Cells {
     drag: Option<(Address, f32)>,
 }
 
-fn units(mm: Option<bool>) -> &'static str {
+pub(super) fn units(mm: Option<bool>) -> &'static str {
     match mm {
         Some(true) => "mm",
         Some(false) => "mil",
@@ -198,14 +198,18 @@ impl Row {
 }
 impl Editor {
     pub(in crate::desktop::ui) fn cancel_cell(&mut self) {
+        self.pair = None;
+        self.report_pair = None;
         self.cells.edit = None;
         self.cells.drag = None;
     }
     pub(in crate::desktop::ui) fn pending_cell(&self) -> bool {
-        self.cells
-            .edit
-            .as_ref()
-            .is_some_and(|e| e.initial != e.text)
+        self.pair.is_some()
+            || self
+                .cells
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.initial != e.text)
     }
     pub(in crate::desktop::ui) fn view_options(&mut self, ui: &mut egui::Ui) {
         let mut show = !self.hide_defaults;

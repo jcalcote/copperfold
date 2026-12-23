@@ -289,11 +289,21 @@ fn custom(
             ensure!(
                 kind == "clearance"
                     && row.pair_um.is_empty()
+                    && n.children("condition").count() == 1
+                    && n.children("layer").count() <= 1
+                    && c.children("min").count() == 1
                     && c.children("max").next().is_none()
                     && c.children("opt").next().is_none(),
                 "unsupported object pair constraint"
             );
-            row.pair_um.insert(key.into(), dimension(c.value("min")?)?);
+            let raw = c.value("min")?;
+            ensure!(
+                raw.ends_with("mm") || raw.ends_with("mil"),
+                "unsupported dimension {raw}"
+            );
+            let floor = eda_model::routing::pair_microns(raw, "")
+                .with_context(|| format!("pair minimum {raw} requires whole µm in 1–100000"))?;
+            row.pair_um.insert(key.into(), floor);
             continue;
         }
         match kind {

@@ -45,3 +45,5 @@ REF-18 · 2026-12-22 · [X03 inventory](retro-x03-integrity.md#independent-disco
 REF-19 · 2026-12-22 · [X04 inventory](retro-x04-waivers.md#independent-discovery). Setup, panel, Messages, violation details, waiver and report views.
 
 REF-20 · 2026-12-23 · [X05 inventory](retro-x05-widths.md#independent-discovery). Source physical settings, power class, ECO status.
+
+REF-21 · 2026-12-23 · [X06 inventory](retro-x06-spacing.md#independent-discovery). Binary scope, matrix, routing feedback, checks and repair.

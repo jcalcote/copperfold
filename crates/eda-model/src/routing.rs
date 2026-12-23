@@ -26,6 +26,34 @@ pub fn pair_name(a: usize, b: usize) -> &'static str {
     PAIRS[high * (high + 1) / 2 + a.min(b)]
 }
 
+/// Pair floors must be exactly representable. Parse decimal digits before
+/// converting units so a fractional minimum can never round down silently.
+pub fn pair_microns(text: &str, default_unit: &str) -> Option<u32> {
+    let t = text.trim().to_ascii_lowercase();
+    let (number, unit) = ["mm", "mil", "µm", "um", "μm"]
+        .into_iter()
+        .find_map(|unit| t.strip_suffix(unit).map(|n| (n.trim(), unit)))
+        .unwrap_or((&t, default_unit));
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let fraction = fraction.trim_end_matches('0');
+    let digits = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .try_fold(0u64, |n, c| {
+            n.checked_mul(10)?
+                .checked_add(u64::from(c.is_ascii_digit().then_some(c)? - b'0'))
+        })?;
+    let tenths = digits.checked_mul(match unit {
+        "mm" => 10000,
+        "mil" => 254,
+        "µm" | "um" | "μm" => 10,
+        _ => return None,
+    })?;
+    let divisor = 10u64.checked_pow(u32::try_from(fraction.len()).ok()?.checked_add(1)?)?;
+    let um = tenths / divisor;
+    (tenths.is_multiple_of(divisor) && (1..=100000).contains(&um)).then_some(um as u32)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetClass {

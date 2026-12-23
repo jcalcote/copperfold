@@ -29,8 +29,9 @@ impl DesktopApp {
         let Some((net, side, _)) = self.route_context(s) else {
             return;
         };
-        let rules = eda_engine::checks::constraints(s);
-        let layer = side.bit();
+        let via = self
+            .route_drag
+            .is_some_and(|(h, _)| s.pcb.vias.iter().any(|v| v.id == h.id()));
         let color = Color32::from_white_alpha(80);
         let screen = |a: P| view.screen(Point::new(a.x.round() as i64, a.y.round() as i64));
         let px = view.camera.scale / NATIVE_PER_MM;
@@ -59,53 +60,9 @@ impl DesktopApp {
                 }
             }
         };
-        for c in eda_engine::geometry::copper(s)
-            .into_iter()
-            .filter(|c| c.layers & layer != 0 && c.net_id != Some(net))
+        for (shape, clearance) in eda_engine::checks::physical::route_boundaries(s, net, side, via)
         {
-            expanded(
-                c.shape,
-                eda_engine::checks::physical::gap(
-                    &s.pcb,
-                    Some(net),
-                    c.net_id,
-                    layer,
-                    rules.copper_clearance.max(c.clearance),
-                )
-                .0,
-            );
-            if let Some((at, r)) = c.drill
-                && rules.drill_copper_clearance > rules.copper_clearance
-            {
-                expanded(Shape::Circle(at, r), rules.drill_copper_clearance);
-            }
-        }
-        for f in s
-            .pcb
-            .board
-            .fixed_copper
-            .iter()
-            .filter(|f| f.bit() == layer && f.net_id != Some(net))
-        {
-            for (&a, &b) in f.vertices.iter().zip(f.vertices.iter().cycle().skip(1)) {
-                expanded(
-                    Shape::Capsule(a.into(), b.into(), 0.),
-                    eda_engine::checks::physical::gap(
-                        &s.pcb,
-                        Some(net),
-                        f.net_id,
-                        layer,
-                        rules.copper_clearance,
-                    )
-                    .0,
-                );
-            }
-        }
-        for h in &s.pcb.board.mounting_holes {
-            expanded(
-                Shape::Circle(h.position.into(), h.diameter as f64 / 2.),
-                rules.drill_copper_clearance,
-            );
+            expanded(shape, clearance);
         }
     }
     pub(super) fn blocked_feedback(

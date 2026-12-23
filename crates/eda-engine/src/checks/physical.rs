@@ -104,6 +104,24 @@ pub(crate) fn max_gap(p: &Pcb) -> i64 {
         .max()
         .map_or(0, native_um)
 }
+fn matrix_floor(
+    p: &Pcb,
+    net: Option<Id>,
+    opposite: Option<Id>,
+    bit: u64,
+    key: &str,
+) -> Option<(i64, usize)> {
+    p.board
+        .routing
+        .rules
+        .iter()
+        .enumerate()
+        .find_map(|(i, row)| {
+            let value = row.pair_um.get(key)?;
+            (row.opposing_net.is_none_or(|n| Some(n) == opposite) && matches(p, row, net, bit))
+                .then(|| (native_um(*value), i))
+        })
+}
 pub(crate) fn object_gap(
     p: &Pcb,
     a: Option<Id>,
@@ -124,16 +142,10 @@ pub(crate) fn object_gap(
         let bit = 1 << bits.trailing_zeros();
         bits &= bits - 1;
         for (net, opposite) in [(a, b), (b, a)] {
-            for (i, row) in rows.iter().enumerate() {
-                if let Some(&value) = row.pair_um.get(key)
-                    && row.opposing_net.is_none_or(|n| Some(n) == opposite)
-                    && matches(p, row, net, bit)
-                {
-                    if native_um(value) > best.0 {
-                        best = (native_um(value), Some(i));
-                    }
-                    break;
-                }
+            if let Some((value, i)) = matrix_floor(p, net, opposite, bit, key)
+                && value > best.0
+            {
+                best = (value, Some(i));
             }
         }
     }
@@ -482,6 +494,65 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
     Ok(())
 }
 
+/// Ctrl+W draws the same different-net clearances as route preview.
+/// Use actual stroke edges (without closing open paths) and fixed regions.
+/// Repourable polygons are not fixed routing obstacles.
+pub fn route_boundaries(
+    s: &ProjectState,
+    net: Id,
+    layer: eda_model::Layer,
+    via: bool,
+) -> Vec<(Shape, i64)> {
+    let bit = layer.bit();
+    let active = if via { VIA } else { TRACK };
+    let rules = constraints(s);
+    let art = crate::artwork::placed(s);
+    let mut bounds = Vec::new();
+    for c in copper(s)
+        .into_iter()
+        .filter(|c| c.layers & bit != 0 && c.net_id != Some(net))
+    {
+        let floor = object_gap(
+            &s.pcb,
+            Some(net),
+            c.net_id,
+            bit,
+            rules.copper_clearance.max(c.clearance),
+            || [active, kind(&s.pcb, &c)],
+        )
+        .0;
+        bounds.push((c.shape, floor));
+        if let Some((at, r)) = c.drill
+            && rules.drill_copper_clearance > floor
+        {
+            bounds.push((art.bore(c.object_id, at, r), rules.drill_copper_clearance));
+        }
+    }
+    for r in art
+        .regions
+        .iter()
+        .filter(|r| !r.legend && r.bit == bit && r.net != Some(net))
+    {
+        let floor = object_gap(
+            &s.pcb,
+            Some(net),
+            r.net,
+            bit,
+            rules.copper_clearance,
+            || [active, REGION],
+        )
+        .0;
+        let points: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+        bounds.extend(r.edges(&points).map(|edge| (edge, floor)));
+    }
+    bounds.extend(
+        crate::geometry::bore_obstacles(s, rules.drill_copper_clearance)
+            .into_iter()
+            .map(|b| (b.shape, b.required)),
+    );
+    bounds
+}
+
 pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, base: i64) -> bool {
     art.regions
         .iter()
@@ -636,123 +707,8 @@ pub(crate) fn guard_sizes(
     Ok(())
 }
 
-/// Inspect the closest separation on each shared foil using the same
-/// scoped and package-specific floors as batch DRC.
-pub struct PairLimit {
-    pub layer: eda_model::Layer,
-    pub gap: i64,
-    pub required: i64,
-    pub owner: String,
-}
-pub fn pair_limits(s: &ProjectState, first: Id, second: Id) -> Vec<PairLimit> {
-    let p = &s.pcb;
-    let joined = super::line_joints(s).contains(&(first, second));
-    let copper = crate::geometry::copper(s);
-    let base = constraints(s).copper_clearance;
-    let component = |id| {
-        p.pads
-            .iter()
-            .find(|pad| pad.id == id)
-            .map(|pad| pad.component_id)
-    };
-    let internal = component(first)
-        .filter(|&c| Some(c) == component(second))
-        .and_then(|id| {
-            p.board
-                .pours
-                .imported_rules
-                .as_ref()?
-                .internal
-                .get(&id)
-                .copied()
-        });
-    let profile = p.board.routing.profile();
-    p.board
-        .layers()
-        .into_iter()
-        .filter_map(|layer| {
-            let bit = layer.bit();
-            let a = copper
-                .iter()
-                .filter(|a| a.object_id == first && a.layers & bit != 0);
-            let b = copper
-                .iter()
-                .filter(|b| b.object_id == second && b.layers & bit != 0);
-            let (gap, a, b) = a
-                .flat_map(|a| {
-                    b.clone().map(move |b| {
-                        (
-                            crate::geometry::separation(a.shape, b.shape).round() as i64,
-                            a,
-                            b,
-                        )
-                    })
-                })
-                .min_by_key(|t| t.0)?;
-            if joined || (a.net_id.is_some() && a.net_id == b.net_id) {
-                return Some(PairLimit {
-                    layer,
-                    gap,
-                    required: 0,
-                    owner: if joined {
-                        "Joined No Net lines · clearance inapplicable"
-                    } else {
-                        "Same net · different-net clearance inapplicable"
-                    }
-                    .into(),
-                });
-            }
-            let mut required = internal.unwrap_or(base).max(a.clearance).max(b.clearance);
-            let mut owner = if internal.is_some() {
-                "Internal package"
-            } else if required > base {
-                "Object clearance"
-            } else {
-                "Project"
-            }
-            .to_string();
-            if let Some(f) = profile
-                && native_um(f.clearance) >= required
-            {
-                required = native_um(f.clearance);
-                owner = format!("Profile · {}", f.name);
-            }
-            if internal.is_none() {
-                let (limit, row) = object_gap(p, a.net_id, b.net_id, bit, required, || {
-                    [kind(p, a), kind(p, b)]
-                });
-                if let Some(i) = row {
-                    let rule = &p.board.routing.rules[i];
-                    let mut sides = vec![];
-                    for (side, id, other) in [
-                        ("First", a.net_id, b.net_id),
-                        ("Second", b.net_id, a.net_id),
-                    ] {
-                        if floor(p, id, bit) == (limit, Some(i))
-                            || (matches(p, rule, id, bit)
-                                && rule.opposing_net.is_none_or(|n| Some(n) == other)
-                                && rule
-                                    .pair_um
-                                    .get(eda_model::routing::pair_name(kind(p, a), kind(p, b)))
-                                    .is_some_and(|&v| native_um(v) == limit))
-                        {
-                            sides.push(side);
-                        }
-                    }
-                    owner = format!("{} · Rule #{} · {}", sides.join(" + "), i + 1, rule.name);
-                    required = limit;
-                }
-            }
-            Some(PairLimit {
-                layer,
-                gap,
-                required,
-                owner,
-            })
-        })
-        .collect()
-}
-
+mod inspection;
+pub use inspection::{PairLimit, pair_limits};
 pub fn object_rules(s: &ProjectState, id: Id, net: Id, mask: u64) -> Effective {
     let laser = s
         .pcb

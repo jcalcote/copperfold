@@ -1,4 +1,5 @@
 use super::*;
+mod matrix;
 mod sheet;
 use crate::desktop::surface;
 use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
@@ -14,19 +15,27 @@ pub(super) struct Editor {
     class: usize,
     filter: String,
     cells: sheet::Cells,
+    pair: Option<matrix::Entry>,
+    report_pair: Option<&'static str>,
+    reveal_matrix: bool,
     net: Option<Id>,
     layer: Option<Layer>,
     selected_nets: Vec<Id>,
     pub(super) picking: Option<(ProjectRevision, Id)>,
+    choices: Vec<(Id, String)>,
     result: Option<(ProjectRevision, Id, Option<Id>)>,
 }
 impl DesktopApp {
     /// Report row numbers belong to the committed policy, never a reordered draft.
     pub(super) fn edit_report_owner(&mut self, tab: usize, row: usize) {
+        self.open_report_rule(tab, row, None);
+    }
+    pub(super) fn open_report_rule(&mut self, tab: usize, row: usize, pair: Option<&'static str>) {
         let Some(s) = self.state.as_ref() else {
             return;
         };
         if self.flow.dirty(1)
+            || self.physical_ui.pending_cell()
             || self
                 .physical_ui
                 .draft
@@ -39,6 +48,16 @@ impl DesktopApp {
         }
         self.physical_ui.tab = tab;
         self.physical_ui.row = row;
+        self.open_requirement(1);
+        self.physical_ui.report_pair = pair;
+        self.physical_ui.reveal_matrix = pair.is_some();
+    }
+    pub(super) fn open_physical_tab(&mut self, tab: usize) {
+        if self.physical_ui.pending_cell() {
+            self.status = "Finish or cancel the cell edit before switching rules.".into();
+            return;
+        }
+        self.physical_ui.tab = tab;
         self.open_requirement(1);
     }
     pub(super) fn physical_manager(&mut self, ctx: &egui::Context, mut state: ProjectState) {
@@ -99,10 +118,11 @@ impl DesktopApp {
                     }
                 });
             ui.separator();
-            if self
-                .state
-                .as_ref()
-                .is_some_and(|s| s.pcb.board.routing == p)
+            if !ed.pending_cell()
+                && self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.pcb.board.routing == p)
             {
                 ed.revision = self.revision;
             }
@@ -293,17 +313,27 @@ impl Editor {
             }
         }
     }
-    fn rules(&mut self, ui: &mut egui::Ui, p: &mut Policy, s: &ProjectState) {
+    fn rule_scope(&mut self, ui: &mut egui::Ui, p: &mut Policy, s: &ProjectState) {
         ui.horizontal(|ui| {
-            if ui.button("Add Rule").clicked() {
+            let add = ui.button("Add Rule").clicked();
+            let clearance = ui.button("Add Clearance Rule").clicked();
+            if add || clearance {
+                self.reveal_matrix = clearance;
+                self.report_pair = None;
                 self.row = 0;
-                p.rules.insert(0,Rule {
-                    name: unique("Rule", p.rules.iter().map(|r| r.name.clone())),
-                    width: Some([150, 250, 500].map(Some)),
-                    ..Default::default()
-                });
+                p.rules.insert(
+                    0,
+                    Rule {
+                        name: unique(
+                            if clearance { "Clearance" } else { "Rule" },
+                            p.rules.iter().map(|r| r.name.clone()),
+                        ),
+                        width: add.then_some([150, 250, 500].map(Some)),
+                        ..Default::default()
+                    },
+                );
             }
-            ui.label("Highest priority first. Each size cell uses its first enabled match. A dash means inherit.");
+            ui.label("Highest priority first · First enabled match per cell · A dash inherits");
         });
         self.row = self.row.min(p.rules.len().saturating_sub(1));
         egui::Grid::new("priority").striped(true).show(ui, |ui| {
@@ -375,6 +405,7 @@ impl Editor {
                 p.rules.insert(self.row, copy);
             }
             if ui.button("Remove Rule").clicked() {
+                self.report_pair = None;
                 p.rules.remove(self.row);
             }
         });
@@ -438,32 +469,17 @@ impl Editor {
                 }
             });
         });
-        let title = format!("Minimum Clearance Matrix ({} overrides)", r.pair_um.len());
-        egui::CollapsingHeader::new(title).id_salt("physical_clearances").show(ui,|ui|{
-            use eda_model::routing::{OBJECTS,pair_name};
-            ui.small("Additional spacing. Click + to set a pair. Right-click to inherit. The larger floor applies.");
-            pick(ui,"Opposing net (matrix only)", &mut r.opposing_net,s.pcb.nets.iter().map(|n|(n.id,n.name.clone())));
-            egui::Grid::new("pair_clearances").striped(true).show(ui,|ui|{
-                ui.label("");
-                for name in OBJECTS {ui.label(name);}
-                ui.end_row();
-                for (i,name) in OBJECTS.iter().enumerate(){
-                    ui.label(*name);
-                    for j in 0..=i {
-                        let key=pair_name(i,j);
-                        if let Some(value)=r.pair_um.get_mut(key){
-                            if field(ui,value,self.mm,None).on_hover_text("Right-click to inherit").secondary_clicked(){
-                                r.pair_um.remove(key);
-                                if r.pair_um.is_empty(){r.opposing_net=None;}
-                            }
-                        }else if ui.small_button("+").clicked(){
-                            r.pair_um.insert(key.into(),r.clearance.unwrap_or(250));
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-        });
+    }
+    fn rules(&mut self, ui: &mut egui::Ui, p: &mut Policy, s: &ProjectState) {
+        let row = self.row;
+        ui.add_enabled_ui(self.pair.is_none(), |ui| self.rule_scope(ui, p, s));
+        if self.row != row {
+            self.report_pair = None;
+        }
+        let Some(r) = p.rules.get_mut(self.row) else {
+            return;
+        };
+        self.matrix(ui, r, s);
         egui::Grid::new("limits").striped(true).show(ui, |ui| {
             for h in ["Constraint", "Minimum", "Preferred", "Maximum"] {
                 ui.strong(h);
@@ -856,6 +872,34 @@ impl Editor {
         action
     }
 }
+fn probe_name(s: &ProjectState, id: Id) -> String {
+    let name = diagnostics::object_name(s, id);
+    if let Some(item) = s.pcb.board.fixed_copper.iter().find(|f| f.id == id) {
+        return format!(
+            "{:?} · {} · {}",
+            item.kind,
+            s.pcb.board.title(item.layer),
+            fixed::label(s, item.net_id)
+        );
+    }
+    let net = if let Some(z) = s.pcb.board.pours.polygons.iter().find(|z| z.id == id)
+        && let eda_model::pcb::Zone::Pour(net) = z.zone
+    {
+        Some(net)
+    } else {
+        eda_engine::geometry::copper(s)
+            .iter()
+            .find(|c| c.object_id == id)
+            .and_then(|c| c.net_id)
+    };
+    let label = fixed::label(s, net);
+    if name.ends_with(&format!(" · {label}")) {
+        name
+    } else {
+        format!("{name} · {label}")
+    }
+}
+
 impl DesktopApp {
     fn rule_targets(&self, s: &ProjectState, v: &View, pos: Pos2) -> Vec<(Id, String)> {
         let shapes = eda_engine::geometry::copper(s);
@@ -873,15 +917,38 @@ impl DesktopApp {
         }
         hits
     }
+    fn area_targets(&self, s: &ProjectState, v: &View, pos: Pos2) -> Vec<(Id, String)> {
+        let mut hits = vec![];
+        for f in &s.pcb.board.fixed_copper {
+            if self.hits_fixed(f, v, pos) {
+                hits.push((f.id, probe_name(s, f.id)));
+            }
+        }
+        let point = v.native(pos, 0.);
+        for i in eda_engine::pours::fill(s).iter() {
+            if i.bit & self.pick_mask() != 0
+                && self.allows(i.polygon)
+                && s.pcb.board.pours.polygons.iter().any(|z| z.id == i.polygon)
+                && !hits.iter().any(|(id, _)| *id == i.polygon)
+                && i.contains(point)
+            {
+                hits.push((i.polygon, probe_name(s, i.polygon)));
+            }
+        }
+        hits
+    }
     pub(super) fn rule_context(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
         let (Some(pos), Some(rev)) = (self.selection.wire_context, self.revision) else {
             return;
         };
-        let hits = self.rule_targets(s, v, pos);
-        if hits.is_empty() {
-            return;
-        }
+        let mut hits = self.rule_targets(s, v, pos);
         for binary in [false, true] {
+            if binary {
+                hits.extend(self.area_targets(s, v, pos));
+            }
+            if hits.is_empty() {
+                continue;
+            }
             let label = if binary {
                 "Applicable Binary Rules"
             } else {
@@ -889,11 +956,12 @@ impl DesktopApp {
             };
             let mut choose = |ui: &mut egui::Ui, id| {
                 if binary {
+                    self.physical_ui.choices.clear();
                     self.physical_ui.result = None;
                     self.physical_ui.picking = Some((rev, id));
                     self.status = format!(
                         "First · {} · Pick second copper object · Esc or right-click cancels",
-                        diagnostics::object_name(s, id)
+                        probe_name(s, id)
                     );
                 } else {
                     self.physical_ui.result = Some((rev, id, None));
@@ -930,19 +998,40 @@ impl DesktopApp {
             {
                 self.physical_ui.picking = None;
                 self.status = "Rule inspection canceled".into();
-            } else if r.clicked()
-                && let Some(pos) = r.interact_pointer_pos()
-            {
-                if let Some((other, _)) = self
-                    .rule_targets(s, v, pos)
-                    .into_iter()
-                    .find(|(other, _)| *other != id)
-                {
+            } else if !self.physical_ui.choices.is_empty() {
+                let mut open = true;
+                let mut chosen = None;
+                surface::tool("Choose second copper object")
+                    .open(&mut open)
+                    .show(ui.ctx(), |ui| {
+                        for (other, label) in &self.physical_ui.choices {
+                            if ui.button(label).on_hover_text(other.to_string()).clicked() {
+                                chosen = Some(*other);
+                            }
+                        }
+                    });
+                if let Some(other) = chosen {
                     self.physical_ui.result = Some((rev, id, Some(other)));
                     self.physical_ui.picking = None;
                     self.status = "Applicable Binary Rules".into();
-                } else {
-                    self.status = "Pick another copper object or press Esc".into();
+                } else if !open {
+                    self.physical_ui.picking = None;
+                    self.status = "Rule inspection canceled".into();
+                }
+            } else if r.clicked()
+                && let Some(pos) = r.interact_pointer_pos()
+            {
+                let mut hits = self.rule_targets(s, v, pos);
+                hits.extend(self.area_targets(s, v, pos));
+                hits.retain(|(other, _)| *other != id);
+                match hits.as_slice() {
+                    [] => self.status = "Pick another copper object or press Esc".into(),
+                    [(other, _)] => {
+                        self.physical_ui.result = Some((rev, id, Some(*other)));
+                        self.physical_ui.picking = None;
+                        self.status = "Applicable Binary Rules".into();
+                    }
+                    _ => self.physical_ui.choices = hits,
                 }
             } else {
                 r.clone().on_hover_cursor(egui::CursorIcon::Crosshair);
@@ -965,9 +1054,9 @@ impl DesktopApp {
                     ui.colored_label(Color32::ORANGE, msg);
                     return;
                 }
-                ui.strong(diagnostics::object_name(s, id));
+                ui.strong(probe_name(s, id));
                 if let Some(other) = other {
-                    ui.strong(diagnostics::object_name(s, other));
+                    ui.strong(probe_name(s, other));
                     let pairs = eda_engine::checks::physical::pair_limits(s, id, other);
                     if pairs.is_empty() {
                         ui.label("No shared copper layers · clearance inapplicable");

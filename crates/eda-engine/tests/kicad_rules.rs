@@ -404,15 +404,68 @@ fn exact_pair_clearance_import_preserves_scope_and_reports_unsupported_pairs() {
     let file = copy(dir.path());
     fs::write(file.with_extension("kicad_dru"),r#"(version 1)
  (rule "PV" (condition "A.Type == 'Via' && B.Type == 'Pad'") (constraint clearance (min 0.42mm)))
+ (rule "VP" (layer "F.Cu") (condition "A.Type == 'Pad' && B.Type == 'Via'") (constraint clearance (min 0.38mm)))
+ (rule "Fraction" (condition "A.Type == 'Via' && B.Type == 'Via'") (constraint clearance (min 0.2002mm)))
+ (rule "Mixed" (condition "A.Type == 'Pad' && B.Type == 'Via' && A.NetName == 'GND'") (constraint clearance (min 1mm)))
  (rule "Unmapped" (condition "A.Type == 'Via' && B.Type == 'Text'") (constraint clearance (min 2mm)))"#).unwrap();
     let (s, report) = convert_project(&file).unwrap();
     let path = dir.path().join("pairs.edaproj");
     save_all(&path, &s).unwrap();
-    let policy = load_project(&path).unwrap().pcb.board.routing;
+    let mut reopened = load_project(&path).unwrap();
+    let policy = &reopened.pcb.board.routing;
     let rule = policy.rules.iter().find(|r| r.name == "PV").unwrap();
     assert_eq!(rule.pair_um["pad_via"], 420);
     assert!(rule.clearance.is_none());
-    assert!(report.notices.iter().any(|n| n.contains("Unmapped")));
+    assert_eq!(rule.layer, None);
+    let pairs = policy
+        .rules
+        .iter()
+        .filter(|r| !r.pair_um.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[0].layer, Some(Layer::TopCopper));
+    assert_eq!(pairs[0].pair_um["pad_via"], 380);
+    assert_eq!(pairs[1], rule);
+    for name in ["Mixed", "Fraction", "Unmapped"] {
+        assert!(!policy.rules.iter().any(|r| r.name == name));
+        assert!(report.notices.iter().any(|n| n.contains(name)));
+    }
+    assert!(report.notices.iter().any(|n| n.contains("0.2002mm")));
+    let pad = eda_model::Id::new_v4();
+    let via = reopened.pcb.vias[0].id;
+    reopened.pcb.vias[0].layer_mask = 3;
+    reopened
+        .pcb
+        .board
+        .primitives
+        .push(eda_model::primitive::Primitive {
+            id: pad,
+            kind: Kind::Pad,
+            face: Face::Multi,
+            points: vec![eda_model::Point::new(0, 0)],
+            width: native_um(600),
+            height: native_um(600),
+            drill: native_um(300),
+            ..Default::default()
+        });
+    for scalar in [200, 450] {
+        reopened.pcb.board.routing.rules.insert(
+            0,
+            eda_model::routing::Rule {
+                name: format!("Floor {scalar}"),
+                clearance: Some(scalar),
+                ..Default::default()
+            },
+        );
+        for (a, b) in [(pad, via), (via, pad)] {
+            let limits = checks::physical::pair_limits(&reopened, a, b);
+            for (layer, pair) in [(Layer::TopCopper, 380), (Layer::BottomCopper, 420)] {
+                let p = limits.iter().find(|p| p.layer == layer).unwrap();
+                assert_eq!(p.required, native_um(pair.max(scalar)));
+                assert_eq!(p.matrix.is_some(), pair > scalar);
+            }
+        }
+    }
 }
 
 #[test]
