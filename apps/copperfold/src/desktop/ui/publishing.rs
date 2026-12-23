@@ -18,6 +18,7 @@ pub(super) use new_document::NewDocument;
 mod edit;
 mod exchange;
 mod graphics;
+mod motion;
 mod printer;
 mod properties;
 pub(super) use properties::{paper, scale};
@@ -107,7 +108,8 @@ pub(super) struct Editor {
 
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
-    grid_dialog: Option<f64>,
+    grid_dialog: Option<String>,
+    motion: motion::State,
     captions: captions::Selection,
     title_selection: Option<eda_model::Id>,
     title_drag: Option<pubdoc::ViewTitle>,
@@ -185,6 +187,7 @@ impl DesktopApp {
             item_properties: false,
             renderer: Renderer::default(),
             grid_dialog: None,
+            motion: Default::default(),
             captions: Default::default(),
             title_selection: None,
             title_drag: None,
@@ -648,15 +651,35 @@ impl Editor {
         let count = self.book.documents[self.doc].sheets.len();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.index > 0, egui::Button::new("◀"))
+                .add_enabled(self.index > 0, egui::Button::new("Previous"))
                 .clicked()
             {
                 self.index -= 1;
                 self.clear_selection();
             }
-            ui.label(format!("Page {} of {count}", self.index + 1));
+            egui::ComboBox::from_id_salt("drawing page")
+                .width(110.)
+                .selected_text(format!("Page {} of {count}", self.index + 1))
+                .show_ui(ui, |ui| {
+                    for i in 0..count {
+                        if ui
+                            .selectable_label(
+                                i == self.index,
+                                sheet_label(
+                                    &self.book.documents[self.doc].sheets[i],
+                                    i,
+                                    &self.source,
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.index = i;
+                            self.clear_selection();
+                        }
+                    }
+                });
             if ui
-                .add_enabled(self.index + 1 < count, egui::Button::new("▶"))
+                .add_enabled(self.index + 1 < count, egui::Button::new("Next"))
                 .clicked()
             {
                 self.index += 1;
@@ -671,6 +694,7 @@ impl Editor {
         });
     }
     fn clear_selection(&mut self) {
+        self.motion.cancel();
         self.painting = false;
         self.group.clear();
         self.sketch = Default::default();
@@ -735,6 +759,15 @@ impl Editor {
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
         let offset = if self.mode == Mode::Drawing {
+            if let Some(i) = self.motion.focus.take()
+                && let Some(o) = self.book.documents[self.doc].sheets[index].items.get(i)
+            {
+                let origin = o.center();
+                self.zoom_offset = Some(
+                    (egui::vec2(origin[0] as f32, origin[1] as f32) * z - size * 0.5)
+                        .max(Vec2::ZERO),
+                );
+            }
             if self.zoom == 1. {
                 self.zoom_offset = None;
                 Some(Vec2::ZERO)
@@ -830,8 +863,8 @@ impl Editor {
                 }
                 if self.editable {
                     let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
-                    let grid = self.book.documents[self.doc].grid;
-                    annotation::paint_grid(ui, r.rect, z, grid);
+                    let grid = motion::effective(ui, self.book.documents[self.doc].grid);
+                    annotation::paint_grid(ui, r.rect, z, self.book.documents[self.doc].grid);
                     if let (Some([x, y]), Some(index)) = (self.drag, self.selected)
                         && let Some(delta) = ui.input(|i| {
                             i.pointer
@@ -842,18 +875,9 @@ impl Editor {
                     {
                         let sheet = &mut self.book.documents[self.doc].sheets[self.index];
                         let at = grid.position([x + delta.x as f64, y + delta.y as f64]);
-                        let at = if self.title_drag.is_none() {
-                            edit::snap(sheet, index, &self.group, at, z)
-                        } else {
-                            at
-                        };
                         let o = &mut sheet.items[index];
-                        if self.title_drag.is_some() {
-                            o.title.location = pubdoc::TitleLocation::Manual;
-                            o.title.offset = [at[0] - o.at[0], at[1] - o.at[1]];
-                        } else {
-                            o.at = at;
-                        }
+                        o.title.location = pubdoc::TitleLocation::Manual;
+                        o.title.offset = [at[0] - o.at[0], at[1] - o.at[1]];
                     }
                     self.captions.paint(
                         ui,
@@ -866,22 +890,18 @@ impl Editor {
                     // Preview linked strokes against the moving view outline.
                     // Keep original positions intact until drop so Esc and
                     // intermediate pointer samples cannot accumulate drift.
-                    let moving = self
-                        .drag
-                        .zip(self.selected)
-                        .filter(|_| self.title_drag.is_none())
-                        .and_then(|(start, i)| {
-                            let view = self.book.documents[self.doc].sheets[self.index]
-                                .items
-                                .get(i)?;
-                            view.kind
-                                .planar()
-                                .then(|| (view.id, screen(view.at) - screen(start)))
-                        });
-                    let translation = |owner| {
+                    let moving = if previous.is_none() && !(refreshing && self.features.is_none()) {
+                        self.move_preview(ui, &r, z, &c)
+                    } else {
+                        None
+                    };
+                    let translation = |owner: Option<Id>| {
                         moving
-                            .filter(|(id, _)| Some(*id) == owner)
-                            .map_or(Vec2::ZERO, |(_, delta)| delta)
+                            .as_ref()
+                            .filter(|(ids, _)| owner.is_some_and(|id| ids.contains(&id)))
+                            .map_or(Vec2::ZERO, |(_, v)| {
+                                egui::vec2(v[0] as f32, v[1] as f32) * z
+                            })
                     };
                     let new_cut = self.derived.pending_section().filter(|&parent| {
                         !self.book.documents[self.doc].sheets[self.index].has_section(parent)
@@ -892,6 +912,7 @@ impl Editor {
                         let shift = if o.title.location == pubdoc::TitleLocation::Manual {
                             screen([o.at[0] + o.title.offset[0], o.at[1] + o.title.offset[1]])
                                 - screen(title.origin)
+                                + translation(Some(o.id))
                         } else {
                             let dy = if new_cut == Some(o.id) {
                                 o.title.location.section_offset() as f32 * z
@@ -925,12 +946,18 @@ impl Editor {
                             let Some(linear) = a.linear else {
                                 continue;
                             };
-                            let selected = Some(i) == self.selected;
-                            let shift = if selected && let Some(start) = self.drag {
-                                screen(o.at) - screen(start)
+                            let selected =
+                                Some(i) == self.selected || self.group.ids.contains(&o.id);
+                            let linked = translation(o.view);
+                            let shift = if linked == Vec2::ZERO {
+                                translation(Some(o.id))
                             } else {
                                 Vec2::ZERO
                             };
+                            let at = [
+                                o.at[0] + (shift.x / z) as f64,
+                                o.at[1] + (shift.y / z) as f64,
+                            ];
                             let stroke = if selected {
                                 egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210))
                             } else {
@@ -939,7 +966,7 @@ impl Editor {
                                     Color32::from_rgb(28, 85, 113),
                                 )
                             };
-                            for segment in linear.segments(o.at) {
+                            for segment in linear.segments(at) {
                                 painter.line_segment(
                                     segment.map(|pt| screen(pt) + translation(o.view)),
                                     stroke,
@@ -961,10 +988,18 @@ impl Editor {
                         self.zoom_anchor = None;
                     }
                     if right && !zoom_drag {
-                        ui.scroll_with_delta(r.drag_delta());
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        self.zoom_offset =
+                            Some((viewport.min.to_vec2() - r.drag_delta()).max(Vec2::ZERO));
+                        ui.ctx().request_repaint();
                         return;
                     }
-                    let gesture = if zoom_drag {
+                    let gesture = if let Some(factor) = self.motion.zoom.take() {
+                        Some((
+                            r.hover_pos().unwrap_or_else(|| ui.clip_rect().center()),
+                            factor,
+                        ))
+                    } else if zoom_drag {
                         ui.input(|i| i.pointer.press_origin())
                             .map(|anchor| (anchor, drag_zoom_factor(r.drag_delta().y)))
                     } else {
@@ -993,36 +1028,66 @@ impl Editor {
                     if zoom_drag {
                         return;
                     }
-                    if self.placing.is_none()
-                        && self.pick.is_none()
+                    if (ui.ctx().text_edit_focused()
+                        && !r.clicked()
+                        && !r.drag_started()
+                        && !r.drag_stopped()
+                        && !r.secondary_clicked())
+                        || moving.is_some()
+                        || previous.is_some()
+                        || refreshing && self.features.is_none()
+                    {
+                        return;
+                    }
+                    if !self.gesture()
                         && r.secondary_clicked()
                         && let Some(pos) = r.interact_pointer_pos()
                     {
                         let sheet = &self.book.documents[self.doc].sheets[self.index];
-                        if let Some(i) =
-                            derived::context_target(sheet, &self.source, screen, pos, |o| {
-                                let bounds = c
+                        self.motion.overlaps = sheet
+                            .items
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .filter(|(_, o)| {
+                                if let Some(a) = c.annotations.get(&o.id) {
+                                    let [lo, hi] = a.bounds.map(screen);
+                                    return Rect::from_min_max(lo, hi).expand(2.).contains(pos)
+                                        || a.lines.iter().any(|l| {
+                                            annotation::closest(pos, l.map(screen)).distance(pos)
+                                                <= 3.
+                                        });
+                                }
+                                if o.kind.graphical() {
+                                    return graphics::hit(o, pos, screen);
+                                }
+                                let [a, b] = c
                                     .board_extents
                                     .get(&o.id)
                                     .copied()
-                                    .unwrap_or([[0.; 2], o.size]);
-                                let [a, b] =
-                                    bounds.map(|p| screen([o.at[0] + p[0], o.at[1] + p[1]]));
+                                    .unwrap_or([[0.; 2], o.size])
+                                    .map(|v| screen([o.at[0] + v[0], o.at[1] + v[1]]));
                                 title_rect(o).is_some_and(|r| r.contains(pos))
-                                    || Rect::from_two_pos(a, b).contains(pos)
+                                    || o.kind.targets() == 0
+                                        && Rect::from_two_pos(a, b).expand(2.).contains(pos)
                             })
+                            .map(|(i, _)| i)
+                            .collect();
+                        if let Some(i) =
+                            derived::context_target(sheet, &self.source, screen, pos, |_| false)
+                                .or_else(|| self.motion.overlaps.first().copied())
                             && self.selected != Some(i)
+                            && !self.group.ids.contains(&sheet.items[i].id)
                         {
+                            let hits = std::mem::take(&mut self.motion.overlaps);
                             self.clear_selection();
+                            self.motion.overlaps = hits;
                             self.selected = Some(i);
                         }
                     }
                     // A changed static layer is display-only until the worker
                     // returns matching geometry. Dimension-only moves stay live.
-                    if previous.is_some()
-                        || (refreshing && self.features.is_none())
-                        || self.interactive(ui, &r, z)
-                    {
+                    if self.interactive(ui, &r, z) {
                         return;
                     }
                     if self.pick.is_none()
@@ -1116,7 +1181,11 @@ impl Editor {
                             return;
                         }
                         self.title_selection = None;
-                        if (title.is_none() && label.is_none()
+                        if (title.is_none()
+                            && label.is_none()
+                            && !(ui.input(|i| i.modifiers.shift)
+                                && self.captions.view.is_none()
+                                && self.selected.is_some())
                             || (r.drag_started() && ui.input(|i| i.modifiers.ctrl)))
                             && let Some(view) = self.captions.pick(
                                 &c,
@@ -1128,6 +1197,10 @@ impl Editor {
                         {
                             self.group.clear();
                             self.selected = sh.items.iter().position(|o| o.id == view);
+                            if self.captions.ids.is_empty() {
+                                self.captions = Default::default();
+                                self.selected = None;
+                            }
                             return;
                         }
                         self.captions = Default::default();
@@ -1155,7 +1228,7 @@ impl Editor {
                                         }
                                 })
                             });
-                        let additive = ui.input(|i| i.modifiers.shift);
+                        let additive = ui.input(|i| i.modifiers.shift && !i.modifiers.ctrl);
                         if title.is_some() {
                             self.group.clear();
                         } else if let Some(i) = self.selected {
@@ -1169,6 +1242,7 @@ impl Editor {
                         } else {
                             if additive {
                                 self.group.ids = self.group.collect(sh, last);
+                                self.selected = last;
                             } else {
                                 self.group.clear();
                             }
@@ -1176,7 +1250,7 @@ impl Editor {
                                 self.group.marquee = Some(pos);
                             }
                         }
-                        if r.drag_started() {
+                        if r.drag_started() && self.group.marquee.is_none() {
                             self.drag = self
                                 .selected
                                 .filter(|&i| {
@@ -1189,9 +1263,12 @@ impl Editor {
                                         self.title_drag = Some(o.title.clone());
                                         c.titles[&o.id].origin
                                     } else {
+                                        let pickup = (pos - r.rect.min) / z;
+                                        self.motion.start([pickup.x as f64, pickup.y as f64], true);
                                         o.at
                                     }
-                                });
+                                })
+                                .filter(|_| self.title_drag.is_some());
                         }
                     }
                     let blue = egui::Stroke::new(1.4, Color32::from_rgb(16, 133, 210));
@@ -1218,66 +1295,56 @@ impl Editor {
                             self.group.marquee = None;
                         }
                     }
-                    let shift = self
-                        .drag
-                        .zip(self.selected)
-                        .map_or(Vec2::ZERO, |(start, i)| {
-                            screen(sh.items[i].at) - screen(start)
-                        });
                     for (i, o) in sh.items.iter().enumerate() {
-                        if self.group.ids.contains(&o.id) && Some(i) != self.selected {
-                            ui.painter().rect_stroke(
-                                rect(o).translate(shift),
-                                1.,
-                                blue,
-                                egui::StrokeKind::Outside,
-                            );
+                        if self.captions.active(o)
+                            || !(self.group.ids.contains(&o.id) || Some(i) == self.selected)
+                        {
+                            continue;
                         }
-                    }
-                    if let Some(o) = self.selected.and_then(|i| sh.items.get_mut(i))
-                        && !self.captions.active(o)
-                    {
-                        let stroke = egui::Stroke::new(1.6, Color32::from_rgb(16, 133, 210));
                         if let Some(a) = c.annotations.get(&o.id)
                             && !c.labels.contains_key(&o.id)
                             && self.drag.is_none()
                         {
                             for line in &a.lines {
-                                ui.painter().line_segment(line.map(screen), stroke);
+                                ui.painter().line_segment(line.map(screen), blue);
                             }
                         }
-                        ui.painter().rect_stroke(
-                            if self.title_selection == Some(o.id)
-                                && let Some(bounds) = title_rect(o)
-                            {
-                                bounds.expand(2.)
-                            } else if c.annotations.contains_key(&o.id)
-                                && let Some(start) = self.drag
-                            {
-                                rect(o).translate(screen(o.at) - screen(start))
-                            } else {
-                                rect(o)
-                            },
-                            1.,
-                            stroke,
-                            egui::StrokeKind::Outside,
-                        );
-                    }
-                    if r.drag_stopped() {
-                        if self.title_drag.is_none()
-                            && let (Some(start), Some(i)) = (self.drag, self.selected)
+                        let bounds = if self.title_selection == Some(o.id)
+                            && let Some(bounds) = title_rect(o)
                         {
-                            let at = std::mem::replace(&mut sh.items[i].at, start);
-                            if self.group.ids.is_empty() {
-                                sh.move_item(i, at);
-                            } else {
-                                edit::shift(
-                                    sh,
-                                    self.group.collect(sh, Some(i)),
-                                    [at[0] - start[0], at[1] - start[1]],
+                            bounds.expand(2.)
+                        } else {
+                            rect(o)
+                        };
+                        if o.kind.has_title()
+                            && self.title_selection != Some(o.id)
+                            && bounds.is_positive()
+                        {
+                            ui.painter().extend(egui::Shape::dashed_line(
+                                &[
+                                    bounds.min,
+                                    bounds.right_top(),
+                                    bounds.max,
+                                    bounds.left_bottom(),
+                                    bounds.min,
+                                ],
+                                blue,
+                                6.,
+                                3.,
+                            ));
+                            if self.group.ids.len() > 1 {
+                                ui.painter().rect_filled(
+                                    Rect::from_center_size(bounds.right_top(), Vec2::splat(6.)),
+                                    0.,
+                                    blue.color,
                                 );
                             }
+                        } else {
+                            ui.painter()
+                                .rect_stroke(bounds, 1., blue, egui::StrokeKind::Outside);
                         }
+                    }
+                    if r.drag_stopped() {
                         self.title_drag = None;
                         self.drag = None;
                     }

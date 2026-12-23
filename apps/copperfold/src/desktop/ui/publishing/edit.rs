@@ -27,7 +27,9 @@ fn linked(sh: &DrawingSheet, mut ids: HashSet<Id>) -> HashSet<Id> {
     loop {
         let n = ids.len();
         for o in &sh.items {
-            if o.view.is_some_and(|v| ids.contains(&v)) {
+            if o.view.is_some_and(|v| ids.contains(&v))
+                || o.control.datums.iter().any(|v| ids.contains(v))
+            {
                 ids.insert(o.id);
             }
         }
@@ -36,22 +38,163 @@ fn linked(sh: &DrawingSheet, mut ids: HashSet<Id>) -> HashSet<Id> {
         }
     }
 }
-pub(super) fn shift(sh: &mut DrawingSheet, ids: HashSet<Id>, delta: [f64; 2]) {
+fn moves(o: &Object, ids: &HashSet<Id>) -> bool {
+    ids.contains(&o.id) || o.kind.targets() > 0 && o.view.is_some_and(|v| ids.contains(&v))
+}
+pub(super) fn can_shift(sh: &DrawingSheet, ids: &HashSet<Id>, delta: [f64; 2]) -> bool {
+    sh.items
+        .iter()
+        .filter(|o| moves(o, ids))
+        .all(|o| (0..2).all(|i| (o.at[i] + delta[i]).abs() <= 10000.))
+}
+pub(super) fn shift(sh: &mut DrawingSheet, ids: HashSet<Id>, delta: [f64; 2]) -> bool {
+    if !can_shift(sh, &ids, delta) {
+        return false;
+    }
     // Section and detail expansions keep independent positions on paper.
     for o in &mut sh.items {
-        if ids.contains(&o.id) || o.kind.targets() > 0 && o.view.is_some_and(|v| ids.contains(&v)) {
+        if moves(o, &ids) {
             o.at = [o.at[0] + delta[0], o.at[1] + delta[1]];
         }
     }
+    true
 }
-fn paste(sh: &mut DrawingSheet, clip: &[Object], step: f64) -> Result<HashSet<Id>> {
+// A sheet-local selection cannot detach one range of a multi-sheet schedule.
+fn complete_selection(d: &Drawing, index: usize, ids: &HashSet<Id>) -> bool {
+    let ranged = |o: &Object| {
+        o.kind.table() && !o.subset && (o.table_id != 0 || o.rows != 0 || o.start != 0)
+    };
+    d.sheets[index]
+        .items
+        .iter()
+        .filter(|o| ids.contains(&o.id) && ranged(o))
+        .all(|o| {
+            d.sheets
+                .iter()
+                .flat_map(|s| &s.items)
+                .filter(|t| {
+                    ranged(t)
+                        && t.kind == o.kind
+                        && t.table_id == o.table_id
+                        && (!matches!(o.kind, Kind::Custom | Kind::Revisions) || t.text == o.text)
+                })
+                .all(|t| ids.contains(&t.id))
+        })
+}
+fn validate_targets(sh: &DrawingSheet, clip: &[Object], s: &ProjectState) -> Result<()> {
+    let mut features = None;
+    for o in clip {
+        let find = |id: Id| clip.iter().chain(&sh.items).find(|v| v.id == id);
+        let Some(owner) = o.view else {
+            anyhow::ensure!(
+                o.kind.targets() == 0,
+                "Repair missing view references before copying"
+            );
+            continue;
+        };
+        let view = find(owner).ok_or_else(|| {
+            anyhow::anyhow!("Copy the parent view with its annotations to paste on another sheet")
+        })?;
+        if o.kind.targets() == 0 {
+            anyhow::ensure!(
+                o.accepts_parent(view.kind),
+                "Repair incompatible parent view before copying"
+            );
+            continue;
+        }
+        let targets = features.get_or_insert_with(|| pubdoc::features(s));
+        anyhow::ensure!(
+            view.kind.planar()
+                && (o.anchors.len() == o.kind.targets()
+                    || o.kind == Kind::Angular && o.anchors.len() == 2)
+                && o.anchors.iter().all(|key| targets
+                    .iter()
+                    .any(|f| f.key == *key && f.target(view, o.kind).is_some())),
+            "Repair missing or incompatible feature references before copying"
+        );
+        if o.kind == Kind::FeatureControl {
+            anyhow::ensure!(
+                o.control.datums.len() == o.control.references.split_whitespace().count()
+                    && o.control
+                        .datums
+                        .iter()
+                        .zip(o.control.references.split_whitespace())
+                        .all(|(&id, name)| find(id)
+                            .is_some_and(|t| t.kind == Kind::Datum && t.text == name)),
+                "Copy the referenced datum and its parent view too"
+            );
+        }
+    }
+    Ok(())
+}
+fn paste(d: &mut Drawing, index: usize, clip: &[Object], delta: [f64; 2]) -> Result<HashSet<Id>> {
+    let mut used: HashSet<_> = d
+        .sheets
+        .iter()
+        .flat_map(|s| &s.items)
+        .map(|o| o.table_id)
+        .collect();
+    let mut series = HashMap::new();
+    let sh = &mut d.sheets[index];
     anyhow::ensure!(
         clip.len() + sh.items.len() <= 2048,
         "Sheet object limit exceeded"
     );
     let ids: HashMap<_, _> = clip.iter().map(|o| (o.id, Id::new_v4())).collect();
+    let mut letters: HashSet<_> = sh
+        .items
+        .iter()
+        .filter(|o| o.kind == Kind::Datum)
+        .map(|o| o.text.clone())
+        .collect();
+    let mut names = HashMap::new();
+    for o in clip.iter().filter(|o| o.kind == Kind::Datum) {
+        let mut name = o.text.clone();
+        if !letters.insert(name.clone()) {
+            name = ('A'..='Z')
+                .map(|c| c.to_string())
+                .chain(('A'..='Z').flat_map(|a| ('A'..='Z').map(move |b| format!("{a}{b}"))))
+                .find(|v| letters.insert(v.clone()))
+                .ok_or_else(|| anyhow::anyhow!("No free datum letter"))?;
+        }
+        names.insert(o.id, name);
+    }
     let mut copies = Vec::new();
     for mut o in clip.iter().cloned() {
+        if o.kind.table() && (o.table_id != 0 || o.start != 0 || o.rows != 0) {
+            o.table_id = *series
+                .entry(o.table_id)
+                .or_insert_with(|| (1..).find(|id| used.insert(*id)).unwrap());
+        }
+        if let Some(name) = names.get(&o.id) {
+            o.text.clone_from(name);
+        }
+        if o.kind == Kind::FeatureControl {
+            anyhow::ensure!(
+                o.control.datums.len() == o.control.references.split_whitespace().count(),
+                "Repair datum links before copying"
+            );
+            o.control.references = o
+                .control
+                .datums
+                .iter()
+                .map(|id| {
+                    names
+                        .get(id)
+                        .cloned()
+                        .or_else(|| {
+                            sh.items
+                                .iter()
+                                .find(|t| t.id == *id && t.kind == Kind::Datum)
+                                .map(|t| t.text.clone())
+                        })
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("Copy the referenced datum and its parent view too")
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?
+                .join(" ");
+        }
         o.id = ids[&o.id];
         for datum in &mut o.control.datums {
             if let Some(new) = ids.get(datum) {
@@ -68,7 +211,15 @@ fn paste(sh: &mut DrawingSheet, clip: &[Object], step: f64) -> Result<HashSet<Id
                 );
             }
         }
-        o.at = o.at.map(|v| v + step);
+        anyhow::ensure!(
+            o.kind.targets() == 0 || o.view.is_some(),
+            "Repair missing view references before copying"
+        );
+        o.at = [0, 1].map(|a| o.at[a] + delta[a]);
+        anyhow::ensure!(
+            o.at.iter().all(|v| v.abs() <= 10000.),
+            "Paste exceeds sheet coordinate limits"
+        );
         copies.push(o);
     }
     for mut o in copies {
@@ -131,11 +282,28 @@ impl Editor {
     }
     fn edit(&mut self, action: Action, ui: &Ui) {
         use Action::*;
-        if self.drag.is_some() || self.captions.dragging || self.placing.is_some() {
+        if self.gesture() {
             return;
         }
         if self.selected.is_none() && !matches!(action, All | Paste | AtCursor) {
             return;
+        }
+        if self.title_selection.is_some() || self.captions.view.is_some() {
+            let Some(i) = self.selected else { return };
+            let o = &mut self.book.documents[self.doc].sheets[self.index].items[i];
+            if matches!(action, Delete) {
+                if self.captions.active(o) {
+                    self.captions.hide(o)
+                } else {
+                    o.title.hidden = true;
+                }
+                self.clear_selection();
+                return;
+            }
+            if matches!(action, Copy | Cut | Duplicate) {
+                self.error = "Select the parent view to copy its title or components".into();
+                return;
+            }
         }
         if matches!(action, AtCursor) {
             self.clear_selection();
@@ -146,8 +314,14 @@ impl Editor {
         let mut clip = self.clipboard(ui);
         let d = &mut self.book.documents[self.doc];
         let step = d.grid.spacing();
+        let ids = self.group.collect(&d.sheets[self.index], self.selected);
+        if matches!(action, Copy | Cut | Duplicate | Delete)
+            && !complete_selection(d, self.index, &ids)
+        {
+            self.error="Select the complete table series. Reflow onto one sheet or use an intentional subset first.".into();
+            return;
+        }
         let sh = &mut d.sheets[self.index];
-        let ids = self.group.collect(sh, self.selected);
         if matches!(action, Copy | Cut | Duplicate) && !ids.is_empty() {
             let set = linked(sh, ids.clone());
             let items: Vec<_> = sh
@@ -156,6 +330,10 @@ impl Editor {
                 .filter(|o| set.contains(&o.id))
                 .cloned()
                 .collect();
+            if let Err(e) = validate_targets(sh, &items, &self.source) {
+                self.error = e.to_string();
+                return;
+            }
             let count = items.len();
             let shared = Arc::new(items);
             clip = Some(shared.clone());
@@ -176,7 +354,9 @@ impl Editor {
             }
             Paste | Duplicate => {
                 let Some(clip) = clip else { return };
-                match paste(sh, &clip, step * 2.) {
+                match validate_targets(sh, &clip, &self.source)
+                    .and_then(|()| paste(d, self.index, &clip, [step * 2.; 2]))
+                {
                     Ok(set) => self.group.ids = set,
                     Err(e) => {
                         self.error = e.to_string();
@@ -196,21 +376,36 @@ impl Editor {
                 if indices.len() < 2 {
                     return;
                 }
+                let mut aligned = sh.clone();
                 let anchor = |o: &Object| o.at[axis] + o.size[axis] * fraction;
                 let target = anchor(&sh.items[indices[0]]);
                 for i in indices {
                     let mut at = sh.items[i].at;
                     at[axis] += target - anchor(&sh.items[i]);
-                    sh.move_item(i, at);
+                    aligned.move_item(i, at);
+                }
+                if aligned
+                    .items
+                    .iter()
+                    .all(|o| o.at.iter().all(|x| x.abs() <= 10000.))
+                {
+                    *sh = aligned;
+                } else {
+                    self.error = "Alignment exceeds sheet coordinate limits".into();
                 }
                 return;
             }
             Nudge(delta) => {
-                shift(sh, ids, delta.map(|v| v * step));
+                if !shift(sh, ids, delta.map(|v| v * step)) {
+                    self.error = "Move exceeds sheet coordinate limits".into();
+                }
                 return;
             }
         }
-        self.selected = sh.items.iter().position(|o| self.group.ids.contains(&o.id));
+        self.selected = d.sheets[self.index]
+            .items
+            .iter()
+            .rposition(|o| self.group.ids.contains(&o.id));
         self.captions = Default::default();
         self.title_selection = None;
     }
@@ -272,10 +467,12 @@ impl Editor {
     pub(super) fn delete_selected(&mut self, ui: &Ui) {
         self.edit(Action::Delete, ui);
     }
-    pub(in crate::desktop::ui) fn edit_menu(&mut self, ui: &mut Ui) {
+    pub(super) fn select_all(&mut self, ui: &Ui) {
+        self.edit(Action::All, ui);
+    }
+    pub(super) fn clip_commands(&mut self, ui: &mut Ui) {
         use Action::*;
         for (name, k, a) in [
-            ("Select All", "Ctrl+A", All),
             ("Copy", "Ctrl+C", Copy),
             ("Cut", "Ctrl+X", Cut),
             ("Paste", "Ctrl+V", Paste),
@@ -284,52 +481,93 @@ impl Editor {
             ("Delete", "Del", Delete),
         ] {
             let enabled = match a {
-                All => true,
+                Delete => self.selected.is_some(),
                 Paste | AtCursor => self.clipboard(ui).is_some(),
-                _ => self.selected.is_some(),
+                _ => {
+                    self.selected.is_some()
+                        && self.title_selection.is_none()
+                        && self.captions.view.is_none()
+                }
             };
             if ui
-                .add_enabled(enabled, egui::Button::new(name).shortcut_text(k))
+                .add_enabled(
+                    enabled && !self.gesture(),
+                    egui::Button::new(name).shortcut_text(k),
+                )
                 .clicked()
             {
                 self.edit(a, ui);
                 ui.close();
             }
         }
-        if ui.button("Format Painter").clicked() {
+    }
+    pub(in crate::desktop::ui) fn edit_menu(&mut self, ui: &mut Ui) {
+        use Action::*;
+        if ui
+            .add_enabled(
+                !self.gesture(),
+                egui::Button::new("Select All on Sheet").shortcut_text("Ctrl+A"),
+            )
+            .clicked()
+        {
+            self.select_all(ui);
+            ui.close();
+        }
+        self.clip_commands(ui);
+        ui.menu_button("Move", |ui| {
+            if self.move_commands(ui) {
+                ui.close()
+            }
+        });
+        if ui
+            .add_enabled(!self.gesture(), egui::Button::new("Format Painter"))
+            .clicked()
+        {
             self.format_brush = None;
             self.text_format(false);
             self.painting = self.format_brush.is_some();
             ui.close();
         }
-        ui.menu_button("Formatting", |ui| {
-            for (label, key, paste) in [
-                ("Copy Formatting", "Ctrl+Shift+C", false),
-                ("Paste Formatting", "Ctrl+Shift+V", true),
-            ] {
-                if ui
-                    .add(egui::Button::new(label).shortcut_text(key))
-                    .clicked()
-                {
-                    self.text_format(paste);
-                    ui.close();
+        ui.add_enabled_ui(!self.gesture(), |ui| {
+            ui.menu_button("Formatting", |ui| {
+                for (label, key, paste) in [
+                    ("Copy Formatting", "Ctrl+Shift+C", false),
+                    ("Paste Formatting", "Ctrl+Shift+V", true),
+                ] {
+                    if ui
+                        .add(egui::Button::new(label).shortcut_text(key))
+                        .clicked()
+                    {
+                        self.text_format(paste);
+                        ui.close();
+                    }
                 }
-            }
+            })
         });
-        ui.menu_button("Align", |ui| {
-            for (name, a, v) in [
-                ("Left", 0, 0.),
-                ("Horizontal Centers", 0, 0.5),
-                ("Right", 0, 1.),
-                ("Top", 1, 0.),
-                ("Vertical Centers", 1, 0.5),
-                ("Bottom", 1, 1.),
-            ] {
-                if ui.button(name).clicked() {
-                    self.edit(Align(a, v), ui);
-                    ui.close();
+        let sh = &self.book.documents[self.doc].sheets[self.index];
+        let can_align = !self.gesture()
+            && sh
+                .items
+                .iter()
+                .filter(|o| self.group.ids.contains(&o.id) && o.kind.targets() == 0)
+                .count()
+                > 1;
+        ui.add_enabled_ui(can_align, |ui| {
+            ui.menu_button("Align", |ui| {
+                for (name, a, v) in [
+                    ("Left", 0, 0.),
+                    ("Horizontal Centers", 0, 0.5),
+                    ("Right", 0, 1.),
+                    ("Top", 1, 0.),
+                    ("Vertical Centers", 1, 0.5),
+                    ("Bottom", 1, 1.),
+                ] {
+                    if ui.button(name).clicked() {
+                        self.edit(Align(a, v), ui);
+                        ui.close();
+                    }
                 }
-            }
+            })
         });
         ui.checkbox(&mut self.group.snapping, "Snap to Object Frames");
     }
@@ -340,12 +578,13 @@ fn duplicate_owns_its_dimensions() {
     let view = Object::new(Kind::Profile, [5., 5.]);
     let mut dim = Object::new(Kind::Horizontal, [35., 65.]);
     dim.view = Some(view.id);
-    let mut other = DrawingSheet::blank("Two");
-    assert!(paste(&mut other, &[dim.clone()], 1.).is_err());
+    let mut drawing = Drawing::new(&eda_engine::fixture::power_io(), "Two");
+    assert!(paste(&mut drawing, 0, &[dim.clone()], [1.; 2]).is_err());
     sh.items.extend([view, dim]);
-    let set = paste(&mut other, &sh.items, 2.).unwrap();
+    let set = paste(&mut drawing, 0, &sh.items, [2.; 2]).unwrap();
+    let other = &mut drawing.sheets[0];
     assert_eq!(other.items[1].view, Some(other.items[0].id));
-    shift(&mut other, set, [1., 2.]);
+    shift(other, set, [1., 2.]);
     assert_eq!(other.items[1].at, [38., 69.]);
     assert_eq!(sh.items[1].at, [35., 65.]);
 }
@@ -446,11 +685,14 @@ impl Editor {
                                 o.title.template.as_deref().unwrap_or(""),
                                 o.text
                             );
-                            if (q.is_empty() && o.kind.has_title()
+                            if (q.is_empty()
+                                && (o.kind.has_title() || o.kind.table() || o.kind == Kind::Note)
                                 || !q.is_empty() && label.to_lowercase().contains(&q))
                                 && ui
                                     .selectable_label(
-                                        p == self.index && self.selected == Some(i),
+                                        p == self.index
+                                            && (self.selected == Some(i)
+                                                || self.group.ids.contains(&o.id)),
                                         format!(
                                             "  {}.{} {}",
                                             p + 1,
@@ -472,6 +714,14 @@ impl Editor {
             self.index = page;
             self.selected = item;
             self.zoom = 1.;
+            if let Some(i) = item {
+                let sh = &self.book.documents[self.doc].sheets[page];
+                self.zoom = (0..2)
+                    .map(|a| sh.size[a] / sh.items[i].size[a] * 0.82)
+                    .fold(4., f64::min)
+                    .clamp(1., 4.) as f32;
+                self.motion.focus = Some(i);
+            }
         }
     }
 }
@@ -487,9 +737,8 @@ impl Editor {
             return;
         };
         let d = &mut self.book.documents[self.doc];
-        let sh = &mut d.sheets[self.index];
         let target = (pos - r.rect.min) / z;
-        let at = d.grid.position([target.x as f64, target.y as f64]);
+        let at = motion::effective(ui, d.grid).position([target.x as f64, target.y as f64]);
         let delta: [f64; 2] = std::array::from_fn(|a| {
             at[a] - clip.iter().map(|o| o.at[a]).fold(f64::INFINITY, f64::min)
         });
@@ -506,11 +755,11 @@ impl Editor {
         }
         if r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
             self.group.floating = None;
-            match paste(sh, &clip, 0.) {
+            match validate_targets(&d.sheets[self.index], &clip, &self.source)
+                .and_then(|()| paste(d, self.index, &clip, delta))
+            {
                 Ok(ids) => {
-                    for o in sh.items.iter_mut().filter(|o| ids.contains(&o.id)) {
-                        o.at = std::array::from_fn(|a| o.at[a] + delta[a]);
-                    }
+                    let sh = &d.sheets[self.index];
                     self.selected = sh.items.iter().position(|o| ids.contains(&o.id));
                     self.group.ids = ids;
                 }
@@ -518,4 +767,74 @@ impl Editor {
             }
         }
     }
+}
+#[test]
+fn copied_controls_resolve_new_datum_names_and_ids() {
+    let mut drawing = Drawing::new(&eda_engine::fixture::power_io(), "Test");
+    let v = Object::new(Kind::Profile, [2., 3.]);
+    let mut datum = Object::new(Kind::Datum, [55., 0.]);
+    datum.text = "A".into();
+    datum.view = Some(v.id);
+    let mut control = Object::new(Kind::FeatureControl, [20., 50.]);
+    control.view = Some(v.id);
+    control.control.references = "A".into();
+    control.control.datums.push(datum.id);
+    let clip = vec![v, datum, control];
+    drawing.sheets[0].items = clip.clone();
+    let set = linked(&drawing.sheets[0], [clip[1].id].into());
+    assert!(set.contains(&clip[2].id));
+    paste(&mut drawing, 0, &clip, [2., 2.]).unwrap();
+    let copies = &drawing.sheets[0].items[3..];
+    assert_eq!(copies[1].text, "B");
+    assert_eq!(copies[2].control.references, "B");
+    assert_eq!(copies[2].control.datums, [copies[1].id]);
+    drawing.sheets.push(DrawingSheet::blank("Two"));
+    assert!(
+        paste(
+            &mut drawing,
+            1,
+            &[clip[0].clone(), clip[2].clone()],
+            [2., 2.]
+        )
+        .is_err()
+    );
+    assert!(drawing.sheets[1].items.is_empty());
+}
+
+#[test]
+fn ranged_schedules_cannot_be_split_and_receive_independent_ids() {
+    let mut drawing = Drawing::new(&eda_engine::fixture::power_io(), "Schedule");
+    let mut a = Object::new(Kind::Bom, [3., 4.]);
+    a.table_id = 1;
+    a.rows = 10;
+    let mut b = Object::new(Kind::Bom, [3., 60.]);
+    b.table_id = 1;
+    b.start = 10;
+    let clip = [a, b];
+    drawing.sheets[0].items = clip.to_vec();
+    assert!(!complete_selection(&drawing, 0, &[clip[0].id].into()));
+    assert!(complete_selection(
+        &drawing,
+        0,
+        &[clip[0].id, clip[1].id].into()
+    ));
+    paste(&mut drawing, 0, &clip, [1., 1.]).unwrap();
+    let items = &drawing.sheets[0].items;
+    assert_eq!(items[2].table_id, items[3].table_id);
+    assert_ne!(items[2].table_id, 1);
+}
+
+#[test]
+fn missing_feature_prevents_cut_or_paste() {
+    let s = eda_engine::fixture::power_io();
+    let mut d = Drawing::standard(&s);
+    let sh = &mut d.sheets[0];
+    validate_targets(sh, &sh.items, &s).unwrap();
+    let dim = sh
+        .items
+        .iter_mut()
+        .find(|o| o.kind == Kind::Horizontal)
+        .unwrap();
+    dim.anchors[0] = "missing".into();
+    assert!(validate_targets(sh, &sh.items, &s).is_err());
 }

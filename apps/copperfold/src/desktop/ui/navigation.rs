@@ -33,7 +33,7 @@ pub(super) struct Navigation {
     chooser: Option<Chooser>,
     progress: Option<Progress>,
     pub cameras: HashMap<Tab, (Option<Camera>, zoom::ZoomHistory)>,
-    pub drawing_views: HashMap<Id, (Id, f32, Option<usize>)>,
+    pub drawing_views: HashMap<Id, (Id, f32, Option<Id>)>,
 }
 /// Global tab order and activation history in the originating owner's frame.
 /// A membership preview can temporarily switch owners, even to an empty one.

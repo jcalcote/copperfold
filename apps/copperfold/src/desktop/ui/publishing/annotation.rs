@@ -264,7 +264,7 @@ impl Editor {
             && let Some([a, b]) = edge.edge(view)
             && let Some(keys) = edge.ends(features)
         {
-            let at = d.grid.position(at);
+            let at = motion::effective(ui, d.grid).position(at);
             let kind = if (a[0] - b[0]).abs() > 1e-6 && (a[1] - b[1]).abs() > 1e-6 {
                 Kind::Aligned
             } else {
@@ -283,7 +283,11 @@ impl Editor {
             }
             return;
         }
-        let at = if positioning { d.grid.position(at) } else { at };
+        let at = if positioning {
+            motion::effective(ui, d.grid).position(at)
+        } else {
+            at
+        };
         if let Some(view) = items.iter().find(|v| Some(v.id) == p.view) {
             let points: Vec<_> = p
                 .keys

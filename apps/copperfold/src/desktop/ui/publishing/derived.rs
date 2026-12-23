@@ -143,7 +143,7 @@ impl Editor {
             }
         }
         if state.floating {
-            let center = d.grid.position(at);
+            let center = motion::effective(ui, d.grid).position(at);
             o.at = std::array::from_fn(|i| center[i] - o.size[i] / 2.);
             let rect = Rect::from_min_size(
                 screen(o.at),
@@ -372,7 +372,7 @@ impl Editor {
             return true;
         };
         let raw = (pos - r.rect.min) / z;
-        let at = d.grid.position([raw.x as f64, raw.y as f64]);
+        let at = motion::effective(ui, d.grid).position([raw.x as f64, raw.y as f64]);
         let mut trial = o.clone();
         let stroke = egui::Stroke::new(1.6, blue);
         if matches!(h, Handle::Scale) {
@@ -439,7 +439,7 @@ impl Editor {
                     && let Some(center) = o.marker(s, parent)
                 {
                     let delta = (pos - origin) / z;
-                    target = d.grid.position([
+                    target = motion::effective(ui, d.grid).position([
                         center[0] + f64::from(delta.x),
                         center[1] + f64::from(delta.y),
                     ]);

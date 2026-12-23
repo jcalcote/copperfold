@@ -10,7 +10,7 @@
 | Z02 | 90f9cb6d, ce65dc00. PCB prints, layer composition, scale, holes and reflection. | 0d118387 · design approved 5f7a9458 · 054204a1 · I1–2 retested · next Z03 · [contract](../specs/retro-z02-board.md) · [review](../verification/retro-z02-board.md) |
 | Z03 | 106936c8, b3654948, ce65dc00. Create, rename, copy, undo and reopen drawing documents preserving project links, history and Git. | 25c40a6e · design approved 89084991 · 61c059c1 · I1 retested · next Z04 · [contract](../specs/retro-z03-files.md) · [review](../verification/retro-z03-files.md) |
 | Z04 | 90f9cb6d, eb9204ff, 1eced194, cbd20c5b. Place, title, refresh and revise source views, sections, details and captions. | cc808e5d · design approved 71967c9d · 425061e7 · I1–3 retested · next Z05 · [contract](../specs/retro-z04-views.md) · [review](../verification/retro-z04-views.md) |
-| Z05 | c848f5ea, 73bf314b, 2dc80851, c4a283da, 9fee1f0c. Navigate, select, align, transform, copy and restore dependent objects. | Queued |
+| Z05 | c848f5ea, 73bf314b, 2dc80851, c4a283da, 9fee1f0c. Navigate, select, align, transform, copy and restore dependent objects. | 5159a2e1 · design approved 0334489b · e5410c58 · I1 retested · next Z06 · [contract](../specs/retro-z05-edit.md) · [review](../verification/retro-z05-edit.md) |
 | Z06 | 54258023, adbd1449, f847e640, b812379c, d0a3ed83, cef35008, 718c1d85. Place and repair linked measurements and tolerances, including projected dimensions and publication. | Queued |
 | Z07 | 5c0b49b3, e8cf9c8b. Draw and inspect, attach annotations, exchange graphics, embed pictures and verify outputs. | Queued |
 | Z08 | 90f9cb6d, 9ac90921. Table content, pagination, templates, output profiles and automation. | Queued |

@@ -244,6 +244,7 @@ impl Renderer {
             return;
         }
         self.displayed = Some(index);
+        self.displayed_sheet = old.displayed_sheet;
         self.retained = old
             .retained
             .take()
@@ -259,6 +260,14 @@ impl Renderer {
         self.retained = None;
         self.displayed = None;
         self.displayed_sheet = None;
+    }
+    fn forget_display_on_error(&mut self, ui: &mut Ui, index: usize, message: String) {
+        self.forget_display();
+        ui.colored_label(Color32::LIGHT_RED, message);
+        if ui.button("Retry rendering").clicked() {
+            self.pages.retain(|p| p.0 != index);
+            ui.ctx().request_repaint();
+        }
     }
     pub(super) fn refreshing(&self) -> bool {
         self.retained.is_some()
@@ -279,11 +288,10 @@ impl Renderer {
                 sheets.get(index).map(|sh| sh.id)
             }
             Content::Schematic(p) => p.sheets.get(index).copied(),
+            Content::Editor(d) => Some(d.sheets[index].id),
             _ => None,
         };
-        if !(sheet.is_some() && sheet == self.displayed_sheet
-            || self.displayed == Some(index) && matches!(content, Content::Editor(_)))
-        {
+        if sheet.is_none() || sheet != self.displayed_sheet {
             self.forget_display();
         }
         if dragging {
@@ -344,6 +352,10 @@ impl Renderer {
             });
             ui.ctx().request_repaint();
         }
+        if let Some((_, Err(e))) = self.pages.iter().find(|p| p.0 == index) {
+            self.forget_display_on_error(ui, index, e.to_string());
+            return None;
+        }
         match self.pages.iter().find(|p| p.0 == index).map(|p| &p.1) {
             Some(Ok(v)) => {
                 self.retained = None;
@@ -351,13 +363,7 @@ impl Renderer {
                 self.displayed = (sheet.is_some() || v.sheet.is_some()).then_some(index);
                 Some(v)
             }
-            Some(Err(e)) => {
-                self.retained = None;
-                self.displayed = None;
-                self.displayed_sheet = None;
-                ui.colored_label(Color32::LIGHT_RED, e.to_string());
-                None
-            }
+            Some(Err(_)) => unreachable!(),
             None => {
                 if let Some(v) = &self.retained {
                     return Some(v);
@@ -576,6 +582,14 @@ mod tests {
                 .show(ui, &s, Content::Editor(&d), 0, false, &mut features)
                 .unwrap();
             assert_ne!(previous.sheet.as_deref(), Some(&d.sheets[0]));
+            // The same ordinal can now contain an entirely different page.
+            d.sheets.swap(0, 1);
+            assert!(
+                renderer
+                    .show(ui, &s, Content::Editor(&d), 0, false, &mut features)
+                    .is_none()
+            );
+            assert!(!renderer.refreshing());
             assert!(
                 renderer
                     .show(ui, &s, Content::Editor(&d), 1, false, &mut features)
@@ -634,6 +648,69 @@ mod tests {
         })
         .textures_delta
         .clear();
+    }
+    #[test]
+    fn failed_page_stays_visible_until_retry_and_then_renders_again() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let s = Arc::new(eda_engine::fixture::power_io());
+        let drawing = Drawing::new(&s, "Retry");
+        let mut renderer = Renderer {
+            key: Content::Editor(&drawing).key(),
+            pages: vec![(0, Err(anyhow::anyhow!("Render interrupted")))],
+            ..Default::default()
+        };
+        let mut features = None;
+        let mut frame = |events| {
+            let mut ready = false;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ready = renderer
+                        .show(ui, &s, Content::Editor(&drawing), 0, false, &mut features)
+                        .is_some();
+                },
+            );
+            output.textures_delta.clear();
+            let text = |label| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+            };
+            (ready, text("Render interrupted"), text("Retry rendering"))
+        };
+        for _ in 0..2 {
+            let (ready, error, retry) = frame(vec![]);
+            assert!(!ready && error.is_some() && retry.is_some());
+        }
+        let pos = frame(vec![]).2.unwrap();
+        for pressed in [true, false] {
+            frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let start = std::time::Instant::now();
+        loop {
+            let (ready, error, retry) = frame(vec![]);
+            assert!(error.is_none() && retry.is_none());
+            if ready {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 15);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
     #[test]
     fn stale_completion_cannot_replace_current_preview() {

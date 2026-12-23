@@ -2918,3 +2918,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Z04c | TP2 rotation and movement persisted only on release. Cancel saved byte-identical drawing. | Ctrl-drag plus Space, Escape with Ctrl still held. Multi-override, overlapping captions and full BOM variation not repeated. |
 | Z04d | Circle crop, nominal section, dependent removal and undo. PDF title clearance independently checked on X11. | Pick, resize, drag marker, Space during cut drag, recover from outside marker, context properties on detail and cut. Rectangle and every intermediate cancellation unverified here. |
 | Z04e | Two drawings changed independently from stale to current. Discarded PCB change blocked PDF. Save All preserved 53 mm and four-page publication. | Tools and page context Import Changes From named PCB, Ctrl+S versus File → Save All. Missing component repair and job membership retest incomplete. |
+
+### Z05 · Drawing navigation and editing
+
+2026-12-23 · DOC-008 · [Contract and public references](retro-z05-edit.md) · [Linux comparison](../verification/retro-z05-edit.md). X11 and native Wayland/KWin, private Power IO copies. Partial. DC-358–362.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z05a | Same profile coordinates after zoom release, zero pixel drift in sampled interior. Saved BOM page order confirmed independently in PDF. | Middle zoom, Ctrl+right zoom, V,D and V,F, Previous/Next states at minimum, Page Options, filtered Bookmarks and reorder/undo. Properties overlays paper and can be closed. |
+| Z05b | Assembly side applied to both views and undo restored the original pair. Other properties unchanged. | Shift-click reverse order, F11, directional selection, S popup, Ctrl+A sheet highlights and count. Full multi-edit remains open. |
+| Z05c | Six alignment results verified by MCP. Parent and explicitly selected dimensions moved once. Line rotation/reflection survived reopen. | Nudge, Shift, G, Ctrl+Shift+G, Shift+E, drag with Ctrl+Shift, M,S and signed XY including invalid input, Space/X and cancel. |
+| Z05d | Three new IDs, two remapped links. Restored cut via Undo. Unrelated destination rejected lone child. | Ctrl+C/X/V between tabs, Edit → Paste at Cursor, Escape, page context inspection, Save All and reopen. |

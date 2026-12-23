@@ -126,6 +126,16 @@ DOC-007, 2026-12-19. [Reference workflow](https://www.altium.com/documentation/a
 ### Drawing selections
 DOC-008, 2026-12-19. [Shortcut reference](https://www.altium.com/documentation/altium-designer/shortcut-keys/draftsman-editor). Drag from blank paper for enclosure going right or intersection going left. Shift-click adds objects. Arrows nudge one grid interval, Shift ten. Edit includes alignment to the first selected frame in drawing order and optional frame snapping. Clipboard objects are private to Draftsman within this project session. Paste creates an offset copy with new IDs. The system clipboard receives a text description. Cut, copy, duplication and deletion include dependent annotations. See D19 below for interactive placement. Native OS object exchange remains outside the internal clipboard workflow.
 
+#### Sheet scope, selection and movement
+
+DOC-008 · 2026-12-23 · [Z05 shortcuts and differences](retro-z05-edit.md) · [Linux checks](../verification/retro-z05-edit.md).
+
+* Previous, the page selector and Next navigate the drawing. Use Properties → Bookmarks to filter for an object on another sheet and move its sheet in the sequence. Copperfold shows one sheet at a time. V then F fits the selected sheet. Fit Document (Ctrl+PgDn or V then D) also fits this sheet. Z opens the zoom menu. Collapse the Properties overlay with F11 to see the full width.
+* S opens selection commands. Ctrl+A covers the current sheet. Check the count and highlighted list entries before editing. Select two assembly views to change their side or scale together. The last pick supplies the displayed value. Changing one field preserves the others. A mixed selection can move together without exposing one member's fields as group settings.
+* Press M then S, pick a reference and click the destination. For a precise displacement choose Move Selection by X,Y and enter signed offsets in mm. Escape backs out. During supported graphic moves Space rotates counterclockwise, Shift+Space clockwise, X reflects across the horizontal and Y across the vertical through the pickup point. Caption rotation is separate.
+* G sets the grid spacing in mm. Ctrl+Shift+G toggles visibility and hiding the grid disables grid attraction. Shift+E changes snapping. Hold Ctrl+Shift during a move to bypass the grid temporarily. This leaves required feature picks in effect.
+* Pasting across sheets requires the parent for attached annotations. An explicitly selected dependent travels once with its owner. The copy gets its own identities. Canceling a pending paste after Cut leaves Cut in project history. Undo the cut to restore the source. A split schedule must stay together.
+
 ### Feature dimensions
 DOC-004, 2026-12-19. After a board edge pick, Linear Dimension measures the edge if the next click is empty paper. A second highlighted target instead measures between features. Angular Dimension accepts two nonparallel board edges and selects the sector containing the text. Legacy three-point dimensions remain readable. Radius and diameter recognize round drilled holes and distinguish exposed round copper rims in fabrication and detail views.
 

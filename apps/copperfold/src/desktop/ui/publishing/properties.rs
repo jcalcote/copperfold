@@ -242,16 +242,14 @@ impl Editor {
         });
         ui.collapsing("Grid and snapping", |ui| {
             ui.checkbox(&mut d.grid.visible, "Show Grid");
-            ui.checkbox(&mut d.grid.snap, "Snap to Grid");
-            ui.horizontal(|ui| {
-                ui.label("Grid Size");
-                ui.add(
-                    DragValue::new(&mut d.grid.mm)
-                        .speed(0.05)
-                        .range(0.01..=1000.)
-                        .suffix(" mm"),
-                );
-            });
+            ui.checkbox(&mut d.grid.snap, "Snapping");
+            ui.checkbox(&mut self.group.snapping, "Snap to Object Frames");
+            if ui
+                .button(format!("Grid Size  {} mm…", d.grid.spacing()))
+                .clicked()
+            {
+                self.grid_dialog = Some(d.grid.spacing().to_string());
+            }
         });
         ui.collapsing("Document and title block", |ui| {
             for (label, v) in [
@@ -309,12 +307,9 @@ impl Editor {
                 .selectable_label(self.index == i, sheet_label(sh, i, &self.source))
                 .clicked()
             {
-                self.group.clear();
+                self.clear_selection();
                 self.index = i;
-                self.selected = None;
-                self.pick = None;
-                self.placing = None;
-                self.pending = Default::default();
+                return;
             }
         }
         ui.collapsing("Sheet properties", |ui| {
@@ -330,17 +325,79 @@ impl Editor {
         let sh = &mut d.sheets[self.index];
         for (i, o) in sh.items.iter().enumerate() {
             if ui
-                .selectable_value(
-                    &mut self.selected,
-                    Some(i),
+                .selectable_label(
+                    self.selected == Some(i) || self.group.ids.contains(&o.id),
                     format!("{}   {:?}", i + 1, o.kind),
                 )
                 .clicked()
             {
-                self.group.clear();
-                self.captions = Default::default();
-                self.title_selection = None;
+                let mut ids = Default::default();
+                if ui.input(|i| i.modifiers.shift) {
+                    ids = self.group.collect(sh, self.selected);
+                    ids.insert(o.id);
+                }
+                self.clear_selection();
+                self.selected = Some(i);
+                self.group.ids = ids;
+                return;
             }
+        }
+        if self.group.ids.len() > 1 {
+            ui.separator();
+            ui.strong(format!("{} selected on sheet", self.group.ids.len()));
+            let Some(last) = self.selected else { return };
+            let mut primary = sh.items[last].clone();
+            if primary.kind.planar()
+                && sh
+                    .items
+                    .iter()
+                    .filter(|o| self.group.ids.contains(&o.id))
+                    .all(|o| o.kind == primary.kind)
+            {
+                ui.label(format!("{:?} views · last selected", primary.kind));
+                let scale = view_scale(ui, &mut primary, &self.source);
+                let mut side = None;
+                if primary.kind != Kind::Detail
+                    || primary.view.is_none()
+                        && sh
+                            .items
+                            .iter()
+                            .filter(|o| self.group.ids.contains(&o.id))
+                            .all(|o| o.view.is_none())
+                {
+                    ui.horizontal(|ui| {
+                        ui.label("View Side");
+                        for (bottom, label) in [(false, "Top"), (true, "Bottom")] {
+                            if ui
+                                .selectable_label(primary.bottom == bottom, label)
+                                .clicked()
+                            {
+                                side = Some(bottom);
+                            }
+                        }
+                    });
+                } else {
+                    ui.label("Side follows the source view");
+                }
+                for o in sh
+                    .items
+                    .iter_mut()
+                    .filter(|o| self.group.ids.contains(&o.id))
+                {
+                    if scale {
+                        let before = o.scale;
+                        o.scale = primary.scale;
+                        o.custom_scale = primary.custom_scale;
+                        resize_scale(o, before, &self.source);
+                    }
+                    if let Some(bottom) = side {
+                        o.bottom = bottom;
+                    }
+                }
+            } else {
+                ui.label("Select one object to edit its properties.");
+            }
+            return;
         }
         if let Some(i) = self.selected {
             ui.separator();
@@ -428,7 +485,8 @@ fn title_font(ui: &mut Ui, f: &mut pubdoc::TitleFont) {
             .on_hover_text("Strikeout");
     });
 }
-fn view_scale(ui: &mut Ui, o: &mut Object, s: &ProjectState) {
+fn view_scale(ui: &mut Ui, o: &mut Object, s: &ProjectState) -> bool {
+    let mut edited = false;
     let before = o.scale;
     let presets = [
         (None, "Fit"),
@@ -448,6 +506,7 @@ fn view_scale(ui: &mut Ui, o: &mut Object, s: &ProjectState) {
         .show_ui(ui, |ui| {
             for (v, name) in presets {
                 if ui.selectable_label(!custom && o.scale == v, name).clicked() {
+                    edited = true;
                     o.scale = v;
                     custom = false;
                     o.custom_scale = false;
@@ -455,6 +514,7 @@ fn view_scale(ui: &mut Ui, o: &mut Object, s: &ProjectState) {
             }
         });
     if ui.checkbox(&mut custom, "Use Custom Scale").changed() {
+        edited = true;
         o.custom_scale = custom;
         if !custom && preset.is_none() {
             o.scale = Some(1.);
@@ -462,14 +522,20 @@ fn view_scale(ui: &mut Ui, o: &mut Object, s: &ProjectState) {
     }
     if custom {
         let v = o.scale.get_or_insert(1.);
-        ui.add(
-            DragValue::new(v)
-                .range(0.001..=100.)
-                .speed(0.01)
-                .suffix(" ×")
-                .max_decimals(5),
-        );
+        edited |= ui
+            .add(
+                DragValue::new(v)
+                    .range(0.001..=100.)
+                    .speed(0.01)
+                    .suffix(" ×")
+                    .max_decimals(5),
+            )
+            .changed();
     }
+    resize_scale(o, before, s);
+    edited
+}
+fn resize_scale(o: &mut Object, before: Option<f64>, s: &ProjectState) {
     if before != o.scale
         && let Some(z) = o.scale
     {

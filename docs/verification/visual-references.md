@@ -73,3 +73,5 @@ REF-32 · 2026-12-23 · [Z02 inventory](retro-z02-board.md#independent-discovery
 REF-33 · 2026-12-23 · [Z03 inventory](retro-z03-files.md#independent-discovery). Drawing file lifecycle and renaming.
 
 REF-34 · 2026-12-23 · [Z04 inventory](retro-z04-views.md#independent-discovery). Views, titles and source updates.
+
+REF-35 · 2026-12-23 · [Z05 inventory](retro-z05-edit.md#independent-discovery). Navigation, selection and editing.

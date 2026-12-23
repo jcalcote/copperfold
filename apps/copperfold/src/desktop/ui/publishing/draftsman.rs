@@ -76,13 +76,26 @@ impl DesktopApp {
             {
                 e.index = index;
                 e.zoom = *zoom;
-                e.selected = selected.filter(|n| *n < d.sheets[index].items.len());
+                e.selected = d.sheets[index]
+                    .items
+                    .iter()
+                    .position(|o| Some(o.id) == *selected);
             }
             if let Some(old) = &mut self.draftsman
                 && old.doc == i
                 && old.book.documents.get(i).is_some_and(|d| d.id == id)
             {
-                e.index = old.index.min(d.sheets.len() - 1);
+                let page = old.book.documents[i].sheets[old.index].id;
+                e.index = d
+                    .sheets
+                    .iter()
+                    .position(|s| s.id == page)
+                    .unwrap_or_else(|| old.index.min(d.sheets.len() - 1));
+                e.group.snapping = old.group.snapping;
+                e.selected = old
+                    .selected
+                    .and_then(|n| old.book.documents[i].sheets[old.index].items.get(n))
+                    .and_then(|v| d.sheets[e.index].items.iter().position(|o| v.id == o.id));
                 e.zoom = old.zoom;
                 // Book v1 uses document and sheet ordinals. Never carry a
                 // different page into a slot vacated by removal or insertion.
@@ -90,6 +103,7 @@ impl DesktopApp {
                     && old.book.documents[i].id == d.id
                     && old.book.documents[i].sheets.len() == d.sheets.len()
                     && old.index == e.index
+                    && d.sheets[e.index].id == page
                 {
                     e.renderer.carry_display(&mut old.renderer, e.index);
                 }
@@ -133,10 +147,14 @@ impl DesktopApp {
             && let Some(d) = e.book.documents.get(e.doc)
             && let Some(page) = d.sheets.get(e.index)
         {
-            self.documents
-                .nav
-                .drawing_views
-                .insert(d.id, (page.id, e.zoom, e.selected));
+            self.documents.nav.drawing_views.insert(
+                d.id,
+                (
+                    page.id,
+                    e.zoom,
+                    e.selected.and_then(|n| page.items.get(n)).map(|o| o.id),
+                ),
+            );
         }
         if !ok {
             e.error = self.status.clone();
@@ -173,8 +191,12 @@ impl DesktopApp {
             return;
         }
         use egui::{Key, Modifiers};
+        let interactive = self.active_drawing().is_some_and(|e| e.gesture());
         for (key, redo) in [(Key::Z, false), (Key::Y, true)] {
-            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) && self.flush_drawing() {
+            if !interactive
+                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key))
+                && self.flush_drawing()
+            {
                 self.change_history(redo);
                 return;
             }
@@ -182,27 +204,33 @@ impl DesktopApp {
         let Some(e) = self.active_drawing() else {
             return;
         };
-        if e.grid_dialog.is_some() || e.dxf.is_some() {
+        if e.grid_dialog.is_some()
+            || e.dxf.is_some()
+            || e.motion.offsets.is_some()
+            || e.popup_keys(ui)
+        {
             return;
         }
-        e.edit_keys(ui);
+        if !e.gesture() {
+            e.edit_keys(ui);
+        }
         if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             e.captions.cycle = true;
         }
         let grid = &mut e.book.documents[e.doc].grid;
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)) {
+            grid.visible = !grid.visible;
+        }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
-            e.grid_dialog = Some(grid.spacing());
+            e.grid_dialog = Some(grid.spacing().to_string());
             return;
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)) {
             grid.snap = !grid.snap;
         }
         // Ctrl is part of caption pickup and can remain held through drop.
-        if ui.input_mut(|i| {
-            i.consume_key(Modifiers::NONE, Key::Escape)
-                || (e.captions.dragging && i.consume_key(Modifiers::CTRL, Key::Escape))
-        }) {
+        if ui.input_mut(|i| i.consume_key(i.modifiers, Key::Escape)) {
             if let (Some(at), Some(i)) = (e.drag, e.selected) {
                 let item = &mut e.book.documents[e.doc].sheets[e.index].items[i];
                 if let Some(title) = e.title_drag.take() {
@@ -213,25 +241,15 @@ impl DesktopApp {
             }
             e.clear_selection();
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
-            && let Some(i) = e.selected
-        {
-            let items = &mut e.book.documents[e.doc].sheets[e.index].items;
-            if e.captions.active(&items[i]) {
-                e.captions.hide(&mut items[i]);
-            } else if e.title_selection == Some(items[i].id) {
-                items[i].title.hidden = true;
-            } else {
-                e.delete_selected(ui);
-            }
-            e.clear_selection();
+        if !e.gesture() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+            e.delete_selected(ui);
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::PageDown)) {
             e.zoom = 1.;
         }
         for (k, m) in [(Key::PageUp, 1.25), (Key::PageDown, 0.8)] {
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
-                e.zoom = (e.zoom * m).clamp(1., 4.);
+                e.motion.zoom = Some(m);
             }
         }
     }
@@ -246,6 +264,10 @@ impl DesktopApp {
             let mut revert = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label(&e.error);
+                if e.original == e.book && e.revision == rev && ui.small_button("Dismiss").clicked()
+                {
+                    e.error.clear();
+                }
                 if e.original != e.book {
                     revert = ui.button("Discard pending edit").clicked();
                 }
@@ -261,45 +283,47 @@ impl DesktopApp {
         if e.output.is_some() {
             rendering::loading(ui, "Exporting drawing…");
         }
-        if let Some(mut size) = e.grid_dialog {
-            let mut done = false;
-            let dialog = surface::dialog(ui.ctx(), "drawing_grid").show(ui.ctx(), |ui| {
-                ui.heading("Snap Grid");
-                ui.add(
-                    DragValue::new(&mut size)
-                        .speed(0.05)
-                        .range(0.01..=1000.)
-                        .suffix(" mm"),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        e.book.documents[e.doc].grid.mm = size;
-                        done = true;
-                    }
-                    done |= ui.button("Cancel").clicked();
-                });
-            });
-            e.grid_dialog = (!done && !dialog.should_close()).then_some(size);
-        }
+        e.motion_dialog(ui);
+        e.popup(ui);
         e.dxf_dialog(ui.ctx());
         let mut properties = false;
         ui.horizontal_wrapped(|ui| {
+            e.pager(ui);
+            if ui.small_button("Fit Sheet").clicked() {
+                e.zoom = 1.;
+            }
+            ui.label(format!("{:.2}×", e.zoom));
             ui.menu_button("Place", |ui| e.place_menu(ui));
             properties = ui.button("Properties").clicked();
-            e.zoom_bar(ui);
-            e.pager(ui);
+            if ui.available_width() > 160. {
+                ui.add(
+                    egui::Slider::new(&mut e.zoom, 1.0..=4.)
+                        .show_value(false)
+                        .text("Zoom"),
+                );
+            }
         });
         let grid = e.book.documents[e.doc].grid;
-        let status = if grid.visible && grid.snap {
-            "On"
-        } else {
-            "Off"
-        };
+        let status = if grid.snap { "On" } else { "Off" };
         ui.add(
             egui::Label::new(format!(
-                "Grid {} mm · Snap {status}   {}",
+                "Grid {} mm{} · Snap {status}{}   {}",
                 grid.spacing(),
-                if e.group.floating.is_some() {
+                if !grid.visible {
+                    " hidden"
+                } else if ui.input(|i| i.modifiers.ctrl && i.modifiers.shift) {
+                    " bypassed"
+                } else {
+                    ""
+                },
+                if grid.snap && e.group.snapping {
+                    " + frames"
+                } else {
+                    ""
+                },
+                if let Some(hint) = e.motion.hint() {
+                    hint.into()
+                } else if e.group.floating.is_some() {
                     "Paste · Click to place · Esc to cancel".into()
                 } else if e.painting {
                     "Format Painter · Click titles or notes · Esc to finish".into()
@@ -338,6 +362,9 @@ impl Editor {
     }
     pub(in crate::desktop::ui) fn gesture(&self) -> bool {
         self.placing.is_some()
+            || self.motion.active()
+            || self.group.floating.is_some()
+            || self.captions.dragging
             || self.title_drag.is_some()
             || self.drag.is_some()
             || self.painting
@@ -367,7 +394,13 @@ impl Editor {
             ));
             ui.close();
         }
-        if ui.button("Add New Sheet").clicked() {
+        if ui
+            .add_enabled(
+                self.book.documents[self.doc].sheets.len() < 256,
+                egui::Button::new("Add New Sheet"),
+            )
+            .clicked()
+        {
             self.insert_sheet();
             ui.close();
         }
@@ -413,7 +446,7 @@ impl Editor {
             .add(egui::Button::new("Set Grid Size…").shortcut_text("G"))
             .clicked()
         {
-            self.grid_dialog = Some(grid.spacing());
+            self.grid_dialog = Some(grid.spacing().to_string());
             ui.close();
         }
         ui.checkbox(&mut grid.visible, "Show Grid");
@@ -432,7 +465,7 @@ impl Editor {
         for (label, key, multiplier) in [
             ("Zoom In", "PgUp", 1.25),
             ("Zoom Out", "PgDn", 0.8),
-            ("Fit Document", "Ctrl+PgDn", 0.),
+            ("Fit Document (active sheet)", "Ctrl+PgDn", 0.),
         ] {
             if ui
                 .add(egui::Button::new(label).shortcut_text(key))
@@ -572,7 +605,7 @@ impl Editor {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                 let d = &self.book.documents[self.doc];
                 let raw = (pos - r.rect.min) / z;
-                let at = d.grid.position([raw.x as f64, raw.y as f64]);
+                let at = motion::effective(ui, d.grid).position([raw.x as f64, raw.y as f64]);
                 let view = floating::ordinary(k, &self.source, at, d.sheets[self.index].size);
                 let rect = Rect::from_min_size(
                     r.rect.min + egui::vec2(view.at[0] as f32, view.at[1] as f32) * z,
@@ -608,6 +641,25 @@ impl Editor {
         if self.pick.is_none() {
             r.context_menu(|ui| {
                 ui.menu_button("Place", |ui| self.place_menu(ui));
+                if self.motion.overlaps.len() > 1 {
+                    ui.menu_button("Select Overlapped", |ui| {
+                        for i in self.motion.overlaps.clone() {
+                            let Some(o) = self.book.documents[self.doc].sheets[self.index]
+                                .items
+                                .get(i)
+                            else {
+                                continue;
+                            };
+                            if ui.button(format!("{}  {:?}", i + 1, o.kind)).clicked() {
+                                self.clear_selection();
+                                self.selected = Some(i);
+                                ui.close();
+                                break;
+                            }
+                        }
+                    });
+                }
+                self.clip_commands(ui);
                 self.tools(ui);
                 if ui
                     .add_enabled(
@@ -649,6 +701,135 @@ mod tests {
         }));
         app.select_tab(Tab::Drawing(book.documents[1].id));
         (dir, app)
+    }
+    #[test]
+    fn sheet_identity_survives_reorder_history_and_selection_never_follows_a_reused_slot() {
+        let (_dir, mut app) = project();
+        let editor = app.active_drawing().unwrap();
+        editor.insert_sheet();
+        let item = Object::new(Kind::Note, [10., 20.]);
+        editor.place(item.clone());
+        let id = editor.book.documents[1].sheets[1].id;
+        assert!(app.flush_drawing());
+        let editor = app.active_drawing().unwrap();
+        editor.book.documents[1].sheets.swap(0, 1);
+        editor.index = 0;
+        editor.book.documents[1].sheets[0].items[0] = Object::new(Kind::Note, [20., 40.]);
+        assert!(app.flush_drawing());
+        app.change_history(false);
+        app.ensure_drawing();
+        let editor = app.active_drawing().unwrap();
+        assert_eq!(editor.book.documents[1].sheets[editor.index].id, id);
+        assert_eq!(editor.index, 1);
+        assert_eq!(editor.selected, None);
+        assert_eq!(editor.book.documents[1].sheets[1].items[0], item);
+    }
+
+    #[test]
+    fn offset_dialog_checks_linked_destination_before_enter_and_after_idle() {
+        use egui::{Event, Key, Modifiers, RawInput};
+        let (_dir, mut app) = project();
+        let ctx = egui::Context::default();
+        let e = app.active_drawing().unwrap();
+        let mut view = Object::new(Kind::Profile, [10., 25.]);
+        let mut dim = Object::new(Kind::Horizontal, [9999., 40.]);
+        dim.view = Some(view.id);
+        view.size = [80., 40.];
+        e.place(view);
+        e.book.documents[e.doc].sheets[0].items.push(dim);
+        let before = e.book.clone();
+        let frame = |e: &mut Editor, enter: bool| {
+            let events = if enter {
+                [true, false]
+                    .map(|pressed| Event::Key {
+                        key: Key::Enter,
+                        pressed,
+                        physical_key: None,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .to_vec()
+            } else {
+                vec![]
+            };
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| e.motion_dialog(ui),
+            );
+            output.textures_delta.clear();
+            output.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("±10000 mm")))
+        };
+        for x in ["10001", "2"] {
+            e.motion.offsets = Some([x.into(), "0".into()]);
+            frame(e, false);
+            assert!(frame(e, false));
+            frame(e, true);
+            assert!(frame(e, false));
+            assert!(e.motion.offsets.is_some());
+            assert_eq!(e.book, before);
+        }
+        e.motion.offsets = Some(["1 mm".into(), "0".into()]);
+        assert!(!frame(e, false));
+        frame(e, true);
+        assert!(e.motion.offsets.is_none());
+        let sh = &e.book.documents[e.doc].sheets[0];
+        assert_eq!(sh.items[0].at, [11., 25.]);
+        assert_eq!(sh.items[1].at, [10000., 40.]);
+    }
+    #[test]
+    fn commands_preserve_placement_and_select_only_active_sheet() {
+        use egui::{Event, Key, Modifiers, RawInput};
+        let (_dir, mut app) = project();
+        let ctx = egui::Context::default();
+        let editor = app.active_drawing().unwrap();
+        editor.place(Object::new(Kind::Profile, [1., 1.]));
+        editor.insert_sheet();
+        editor.place(Object::new(Kind::Assembly, [5., 10.]));
+        editor.zoom = 3.;
+        editor.placing = Some(Kind::Line);
+        let original = editor.book.clone();
+        let mut frame = |key, modifiers| {
+            let events = [true, false].map(|pressed| Event::Key {
+                key,
+                pressed,
+                physical_key: None,
+                repeat: false,
+                modifiers,
+            });
+            ctx.run_ui(
+                RawInput {
+                    events: std::iter::once(Event::ModifiersChanged(modifiers))
+                        .chain(events)
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| app.drawing_keys(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        frame(Key::V, Modifiers::NONE);
+        frame(Key::F, Modifiers::NONE);
+        frame(Key::D, Modifiers::COMMAND);
+        frame(Key::Delete, Modifiers::NONE);
+        frame(Key::Z, Modifiers::COMMAND);
+        frame(Key::Escape, Modifiers::NONE);
+        frame(Key::A, Modifiers::COMMAND);
+        frame(Key::M, Modifiers::NONE);
+        frame(Key::S, Modifiers::NONE);
+        let e = app.active_drawing().unwrap();
+        assert_eq!(e.zoom, 1.);
+        assert_eq!(e.book, original);
+        assert_eq!(e.group.ids.len(), 1);
+        assert!(
+            e.group
+                .ids
+                .contains(&original.documents[1].sheets[1].items[0].id)
+        );
+        assert!(e.motion.active());
     }
     #[test]
     fn replacement_at_same_index_does_not_reuse_open_document() {

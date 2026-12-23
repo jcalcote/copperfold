@@ -75,7 +75,7 @@ impl Editor {
         let Some(pos) = r.hover_pos() else { return };
         let d = &mut self.book.documents[self.doc];
         let p = (pos - r.rect.min) / z;
-        let at = d.grid.position([p.x as f64, p.y as f64]);
+        let at = motion::effective(ui, d.grid).position([p.x as f64, p.y as f64]);
         let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
         let painter = ui.painter_at(r.rect);
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
