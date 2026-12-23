@@ -86,7 +86,12 @@ fn generate_lands(recipe: &Recipe) -> Result<Footprint> {
         .upper()
         .context("Specify nominal or maximum lead diameter")?;
     ensure!(
-        pitch > lead && pitch + lead <= diameter,
+        c.pitch.min_um.unwrap_or(pitch) > lead
+            && c.pitch.upper().unwrap_or(pitch) + lead
+                <= c.diameter
+                    .min_um
+                    .or(c.diameter.nominal_um)
+                    .unwrap_or(diameter),
         "Check lead spacing against case diameter"
     );
     let (hole, land) = through_lands(recipe, lead)?;

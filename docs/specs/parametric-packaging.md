@@ -120,3 +120,9 @@ For MCP set `spec.physical.body` to `{"below_face_um":3000}` for through-hole or
 5. **Generate** adds the new definitions as one undoable change. Cancel or Escape discards the draft. Save All persists the library. Reuse a compatible recipe from **Configure Generic → Package from dimensions → Project variants**. No schematic instance, board change, ECO or purchase is implied by generating a library.
 
 MCP exposes `eda.footprint_batch_preview` with no arguments for templates. Pass `tables` as an array of CSV strings for a read-only report. `created` counts prospective new footprints. Submit the same tables with `expected_revision` to `eda.footprint_batch_generate`. All-existing batches have nothing to commit. See [ADR 0066](../adr/0066-footprint-batches.md).
+
+## Reviewed physical variants · 2026-12-22
+
+[W01 contract and dated public references](retro-w01-physical.md). Read the generated package name when placing and in Project Components. A stock preset can have a different pitch. Changed value or dimensions require another review. Compare again after editing. If recalculation would change a stored definition, opening the editor preserves the saved part and withholds approval for the new preview. Reversing a reviewed radial in MCP requires clearing review on the original orientation, then confirming the revised mapping at the new revision. Check the ECO separately.
+
+Check stated limits for terminal collisions. Check exposed lands against perimeter contacts and perimeter lands against exposed contacts as well as checking copper spacing. A valid nominal preview cannot justify an overlapping specified extreme. If an orientation indicator cannot clear copper, correct the dimensions before applying. Existing approved artwork is retained on disk.

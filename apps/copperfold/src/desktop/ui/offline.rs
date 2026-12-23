@@ -41,11 +41,44 @@ pub(super) fn mode_choice(
     });
     before != *choice
 }
+fn placement_title(spec: &Spec, footprint: eda_model::Footprint) -> String {
+    if spec.physical.is_some() || !spec.arrays.is_empty() {
+        footprint.name
+    } else {
+        spec.package.clone()
+    }
+}
+
+pub(super) fn placement_value(spec: &mut Spec, value: &str) {
+    if spec.value != value {
+        spec.ratings.invalidate();
+        value.clone_into(&mut spec.value);
+    }
+}
+
+#[test]
+fn physical_placement_keeps_title_and_rechecks_changed_value() {
+    let mut s = generic::family("electro").unwrap().draft();
+    s.ratings.reviewed = true;
+    s.value = "470uF".into();
+    assert_eq!(placement_title(&s, s.footprint().unwrap()), s.package);
+    s.physical = Some(Box::new(eda_model::physical::Recipe::radial(10000, 12500)));
+    let title = placement_title(&s, s.footprint().unwrap());
+    assert!(title.contains("D10.000 H12.500 P5.000"), "{title}");
+    placement_value(&mut s, "470uF");
+    assert!(s.ratings.reviewed);
+    placement_value(&mut s, "220uF");
+    assert!(!s.ratings.reviewed);
+    assert_eq!(s.value, "220uF");
+    assert_eq!(placement_title(&s, s.footprint().unwrap()), title);
+}
+
 pub(super) type Owner = (Option<ProjectRevision>, Tab);
 
 #[derive(Default)]
 pub(super) struct Browser {
     draft_owner: Option<Owner>,
+    raise_draft: bool,
     pub(super) pending_owner: Option<Owner>,
     pub(super) pending: Option<(Spec, eda_model::Symbol)>,
     pub(super) reselected_order: bool,
@@ -56,6 +89,7 @@ pub(super) struct Browser {
     entry: Option<Entry>,
     evidence: evidence::Import,
     pending_entry: Option<Entry>,
+    pub(super) pending_title: String,
     summary: Vec<String>,
     draft: Option<Spec>,
     array_index: usize,
@@ -75,6 +109,7 @@ impl Browser {
     }
     pub(super) fn edit(&mut self, spec: Spec, id: Option<Id>, owner: Owner) {
         self.draft_owner = Some(owner);
+        self.raise_draft = true;
         self.entry = None;
         self.evidence = Default::default();
         self.summary.clear();
@@ -189,12 +224,22 @@ impl DesktopApp {
         let (mut place, mut custom, mut resolve, mut cancel) = (false, false, false, false);
         surface::tool(format!("Generic Component · {}", family.name))
             .id(egui::Id::unique("configure generic"))
+            // Auto-hidden Components flies out in the foreground.
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .default_width(520.)
             .default_height(613.)
             .default_pos(egui::pos2(300., 80.))
             .vscroll(true)
             .show(ctx, |ui| {
+                // A click also raises the originating flyout. egui preserves
+                // the old stacking order for layers raised in the same pass.
+                // Raise the draft alone after release, then let menus take focus.
+                if self.offline.raise_draft {
+                    ctx.move_to_top(ui.layer_id());
+                    self.offline.raise_draft = ctx.input(|i| i.pointer.any_released());
+                    ctx.request_repaint();
+                }
                 ui.horizontal(|ui|{
                     load=ui.button("Open revision…").clicked();
                     if ui.button("Save new revision…").on_hover_text("Export a portable generic design and reusable Part Choices. Use a new file.").clicked(){
@@ -293,6 +338,7 @@ impl DesktopApp {
                     || spec.arrays != before.arrays
                     || spec.value != before.value
                 {
+                    self.offline.review = None;
                     self.offline.pin = None;
                     self.offline.reselected_order = false;
                     self.offline.error.clear();
@@ -349,7 +395,7 @@ impl DesktopApp {
                     mm(pad.width),
                     mm(pad.height),
                     if pad.drill > 0 {
-                        format!("Ø {:.2} mm", mm(pad.drill))
+                        format!("Ø {:.3} mm", mm(pad.drill))
                     } else {
                         "SMD".into()
                     }
@@ -589,7 +635,9 @@ impl DesktopApp {
         self.value = spec.value.clone();
         self.placement_catalog = None;
         self.placement_package = None;
-        self.placement_footprint = Some(spec.footprint().unwrap().id);
+        let footprint = spec.footprint().unwrap();
+        self.placement_footprint = Some(footprint.id);
+        self.offline.pending_title = placement_title(&spec, footprint);
         self.preview_rotation = 0;
         self.preview_mirrored = false;
         self.symbol = Some(symbol.id);

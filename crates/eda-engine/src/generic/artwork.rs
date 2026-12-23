@@ -125,9 +125,13 @@ pub(super) fn generate(
         let side = if px - l <= r - px { -1 } else { 1 };
         let vertical = if t - py <= py - b { 1 } else { -1 };
         let d = mm(0.30);
-        // Physical recipes have their own fixed artwork contract, including
-        // fine-pitch QFN banks. Only the array wizard offers manual corrections.
+        // A physical triangle points along its centerline. Its base is
+        // outside the entire package and may be wider than a QFN pitch.
         let (dx, dy) = if physical {
+            ensure!(
+                !arrays::blocked(p, boxes, side, 0, mm(0.075)),
+                "Another pad obscures the package mark. Check pitch and land dimensions."
+            );
             (side, 0)
         } else {
             [(side, 0), (-side, 0), (0, vertical), (0, -vertical)]

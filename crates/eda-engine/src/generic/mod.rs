@@ -271,13 +271,26 @@ impl Spec {
         spec.ratings = c.part_options.generic.clone()?;
         // Old development patterns are retained on disk. Editing to the
         // corrected top view requires a fresh review and supplier selection.
-        if spec.physical.is_none()
-            && (if spec.arrays.is_empty() {
-                packages::pattern_id(&spec.package) != footprint
-            } else {
-                !spec.footprint().is_ok_and(|fp| fp.id == footprint)
+        let unchanged = if spec.physical.is_some() {
+            // A stored recipe can outlive its original generator. Keep the
+            // saved definition intact, but never attest to a different preview.
+            spec.footprint().is_ok_and(|mut generated| {
+                state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|fp| fp.id == footprint)
+                    .is_some_and(|saved| {
+                        reuse_step(&mut generated, saved);
+                        generated == *saved
+                    })
             })
-        {
+        } else if spec.arrays.is_empty() {
+            packages::pattern_id(&spec.package) == footprint
+        } else {
+            spec.footprint().is_ok_and(|fp| fp.id == footprint)
+        };
+        if !unchanged {
             spec.ratings.invalidate();
         }
         Some(spec)

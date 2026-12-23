@@ -1,0 +1,16 @@
+# Requalifying 0.6.0
+
+[Policy](retrospective.md) · [prior exit](../verification/retro-v19-exit.md) · [release](../releases/0.6.0.md) · [deferred capabilities](deferred-capabilities.md).
+2026-12-22. Current baseline 9040eda7. 20 commits, 121 paths from 5176e61 to 08f9b40. Serial workflow reviews on current main. Preserve later features and tags. Local only.
+
+| ID | Tagged start, task, result and follow-on | Stage |
+| --- | --- | --- |
+| W01 | 778bac42, 0401d859, 20914c1e. Open schematic, configure electrical and physical package dimensions and calculated lands, inspect, place, revise one and transfer by ECO. DC-200. | 9040eda7 · reviewed 1b182f03 · 5b1cccee · I1–4 fixed · next W02 · [Design](../specs/retro-w01-physical.md) · [review](../verification/retro-w01-physical.md) |
+| W02 | 184b08c8. Add generated bodies, inspect orientation and fit, change alignment and export STEP. | Queued |
+| W03 | 458ea817. Map dimension tables, preview project batches, resolve errors and regenerate selected footprints. | Queued |
+| W04 | 153689d8, 822f254f. Placed component to ActiveBOM choices, approval, supplier alternatives and procurement CSV. Recheck changes, fitted BOM and revoked approval. | Queued |
+| W05 | 26389607. Publish immutable generic revision, browse and reuse in second project, compare successor and update. | Queued |
+| W06 | 98e2a50c, 25515ff9. Review drawing evidence in UI and MCP, correct fields and follow through generation and BOM. | Queued |
+| W07 | 7957f28e. Update From Libraries across sheets and review before applying. Verify rollback and board consequences. | Queued |
+| W08 | 7957f28e. Replace a placed single-part symbol, revise terminal mapping, check connections and ECO. | Queued |
+| W09 | 001090e2, 538ee250, 81f7ab5b, 27569709, 578af15c, 80b6f184, eb3dc704, b1699400, 08f9b409. Reconcile tracked capabilities, site/guide and Atlas, exercise packaged drawing-to-order example, parity and UTF-8 tooling. | Queued |

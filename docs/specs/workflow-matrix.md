@@ -2607,3 +2607,14 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | [V7a, D2–3](visual-v7.md) | Offline R2 through R5 retained 20 kΩ after Save All and explicit reopen | KWin X11 and Wayland Components negative search and Clear, single row drag and double-click repeat. Synthetic public result identity and Enter |
 | V7b–d, D1 | Two offline rows, one surface mount, removal restored two. Supplier choice distinguished from independent search | Both hosts View → Panels, pin, source, filter, Details and minimum-width layout. Xvfb owner change and close. Live provider, floating and managed alternatives unverified |
 | [V8a–c](visual-v8.md) | Disposable hierarchical Power IO and original design bytes unchanged after undo. Startup failure and interruption checked separately | Opt-in Xvfb checks for distinct panels, two-axis grid, tab feedback, recovery, creation and settings. [Replay instructions](../verification/linux-desktop.md#opt-in-desktop-appearance-replay) and [Wayland counterpart](../verification/visual.md#v8-manual-counterpart) |
+
+### 2026-12-22 · W01 physical variants
+
+[Contract, public sources](retro-w01-physical.md) · [review, builds, exercises and differences](../verification/retro-w01-physical.md). Linux X11 and native Wayland.
+
+| Task | Result check | Interaction check |
+| --- | --- | --- |
+| W01a | Two 470uF 25 V parts placed. True physical name in Tab and Project Components. | Components via P,P, Place, sheet menu, Active Bar and Panels. Tile, edit, Tab, resume, rotate, mirror, repeat and escape. Flyout and menu stacking retested at 950 × 700 on X11. |
+| W01b | Generic tests cover family roundtrip, mapped marks, contact limits, QFN EP paste and old artwork. Connected radial CAM independently parsed. | Radial nominal pitch, polarity and drill preview exercised. Other family artwork checked by geometry tests, individual desktop variants unverified. |
+| W01c | Six density examples, rejection, frozen override, reset and reviewed CAM transfer tested. | Local dimension table and calculation dropdown exercised. Each density combination unverified on desktop. |
+| W01d | Reviewed reversal, stale refusal, pitch correction, connected sibling, BOM, board and restart checks. | Properties and Part Actions → Configure Generic, cancel and recheck, ECO validation, execution, undo, redo and save. Local recipe differs from PCB library wizard. |

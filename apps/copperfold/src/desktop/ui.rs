@@ -3240,10 +3240,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 return;
             }
-            if let Some((spec, pending)) = &self.offline.pending
+            if let Some((_, pending)) = &self.offline.pending
                 && pending.id == symbol.id
             {
-                ui.label(format!("{} · {}", self.value, spec.package));
+                ui.label(format!("{} · {}", self.value, self.offline.pending_title));
                 return;
             }
             self.package_picker(ui, &state, symbol);
@@ -3346,6 +3346,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.commit_schematic_grid();
         }
     }
+    fn configure_placed_generic(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: Id,
+        spec: eda_engine::generic::Spec,
+    ) -> bool {
+        if !ui.button("Configure Generic…").clicked() {
+            return false;
+        }
+        self.offline.edit(spec, Some(id), (self.revision, self.tab));
+        true
+    }
+
     fn properties(&mut self, ui: &mut egui::Ui) {
         self.refresh_selection();
         if self.tab == Tab::Stackup {
@@ -3658,10 +3671,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 }
                             ));
                         }
-                        if ui.button("Configure Generic…").clicked() {
-                            self.offline
-                                .edit(spec, Some(component.id), (self.revision, self.tab));
-                        }
+                        self.configure_placed_generic(ui, component.id, spec);
                     }
                     self.placed_part_picker(ui, &state, component);
                     if component.package_id.is_none() && ui.button("Replace Component…").clicked()
@@ -3926,7 +3936,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         } else if let Some((spec, symbol)) = &mut self.offline.pending
                             && self.symbol == Some(symbol.id)
                         {
-                            ui.label(format!("{} · {}", symbol.name, spec.package));
+                            ui.label(format!("{} · {}", symbol.name, self.offline.pending_title));
                             offline::mode(ui, spec, self.preferences.iec_symbols);
                         } else if let Some(s) = state
                             .symbols
@@ -4001,8 +4011,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .changed()
                         && let Some((spec, _)) = &mut self.offline.pending
                     {
-                        spec.ratings.invalidate();
-                        spec.value.clone_from(&self.value);
+                        offline::placement_value(spec, &self.value);
                     }
                     caption_options(ui, &mut self.placement_options);
                 }
@@ -4686,10 +4695,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && s.id == symbol_id
             {
                 let mut spec = draft.clone();
-                if spec.value != self.value {
-                    spec.value = self.value.clone();
-                    spec.ratings.invalidate();
-                }
+                offline::placement_value(&mut spec, &self.value);
                 self.offline.command(
                     spec,
                     eda_engine::generic::Target::Place {
@@ -5132,13 +5138,22 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.close();
                         }
                     });
-                    if state
+                    if let Some(component) = state
                         .schematic
                         .components
                         .iter()
-                        .any(|c| Some(c.id) == self.selection.single())
+                        .find(|c| Some(c.id) == self.selection.single())
                     {
-                        ui.menu_button("Part Actions", |ui| self.increment_part_menu(ui));
+                        ui.menu_button("Part Actions", |ui| {
+                            if let Some(spec) =
+                                eda_engine::generic::Spec::from_component(&state, component)
+                                && self.configure_placed_generic(ui, component.id, spec)
+                            {
+                                ui.close();
+                                return;
+                            }
+                            self.increment_part_menu(ui);
+                        });
                     }
                 });
             }

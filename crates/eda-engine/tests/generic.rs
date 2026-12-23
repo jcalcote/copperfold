@@ -1753,6 +1753,7 @@ fn radial_variants_compare_against_board_and_preserve_copper() {
     let [base, high, wide] = Recipe::examples().map(radial_spec);
     let id = add(&mut e, base.clone(), "C1");
     add(&mut e, base.clone(), "C2");
+    wire_terminals(&mut e, id);
     let apply = |e: &mut Engine| {
         let proposal = eco::propose(e.snapshot(), e.revision());
         let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
@@ -1884,6 +1885,56 @@ fn radial_variants_compare_against_board_and_preserve_copper() {
         .is_err()
     );
     assert_eq!(e.snapshot(), &reopened);
+    let mut retry = Spec::from_component(&reopened, &reopened.schematic.components[0]).unwrap();
+    assert!(!retry.ratings.reviewed);
+    let recipe = retry.physical.as_mut().unwrap();
+    recipe.revision = "B".into();
+    let eda_model::physical::Housing::RadialCan(can) = &mut recipe.housing else {
+        unreachable!()
+    };
+    can.pitch = eda_model::physical::Dimension::nominal(7500);
+    retry.ratings.reviewed = true;
+    edit(&mut e, retry.clone(), id);
+    assert_eq!(e.snapshot().pcb, reopened.pcb);
+    apply(&mut e);
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    save_all(&file, e.snapshot()).unwrap();
+    let revised = load_project(&file).unwrap();
+    let board = revised
+        .pcb
+        .components
+        .iter()
+        .find(|b| b.source_component_id == id)
+        .unwrap();
+    let fp = revised
+        .footprints
+        .footprints
+        .iter()
+        .find(|fp| fp.id == board.footprint_id)
+        .unwrap();
+    assert_eq!(fp.id, retry.footprint().unwrap().id);
+    assert_eq!(fp.pads[1].position.x - fp.pads[0].position.x, u(7500));
+    for p in &fp.pads {
+        let pad = revised
+            .pcb
+            .pads
+            .iter()
+            .find(|a| a.component_id == board.id && a.number == p.number)
+            .unwrap();
+        assert_eq!(pad.footprint_pad_id, p.id);
+        assert!(pad.net_id.is_some());
+        assert!(
+            saved
+                .pcb
+                .pads
+                .iter()
+                .any(|a| a.id == pad.id && a.net_id == pad.net_id)
+        );
+    }
+    assert_eq!(
+        revised.schematic.components[1],
+        saved.schematic.components[1]
+    );
 }
 
 #[test]
@@ -3539,6 +3590,189 @@ fn guided_package_mark_needs_clear_corridor() {
     );
     a.body.as_mut().unwrap().mark = PackageMark::None;
     array_pattern(&[a]).unwrap();
+}
+
+#[test]
+fn physical_mark_follows_mapped_terminal() {
+    use eda_model::physical::{Dimension, Housing, Measure};
+    for (key, index) in [
+        ("r", 0),
+        ("r", 1),
+        ("film", 0),
+        ("d", 0),
+        ("terminal", 0),
+        ("555", 0),
+        ("555", 1),
+        ("qfn", 0),
+        ("qfn", 1),
+    ] {
+        let mut spec = physical_spec(key, index);
+        if key == "terminal" {
+            let Housing::Pattern(p) = &mut spec.physical.as_mut().unwrap().housing else {
+                unreachable!()
+            };
+            p.pins = 64;
+            p.dimensions
+                .insert(Measure::Width, Dimension::nominal(147200));
+            p.dimensions
+                .insert(Measure::Pitch, Dimension::nominal(2300));
+        }
+        let part = spec.part().unwrap();
+        let fp = &part.footprint;
+        // Silk trimmed from the body consists solely of two-point segments.
+        let marks: Vec<_> = fp.legend.iter().filter(|l| l.vertices.len() > 2).collect();
+        if matches!(key, "r" | "film") {
+            assert!(marks.is_empty());
+            continue;
+        }
+        assert_eq!(marks.len(), 1);
+        let pin = part.symbol.pins.iter().find(|p| p.number == "1").unwrap();
+        if key == "d" {
+            assert_eq!(pin.name, "K");
+        }
+        let pad = fp
+            .pads
+            .iter()
+            .find(|p| pin.pad_numbers().any(|n| *n == p.number))
+            .unwrap();
+        let terminal = fp
+            .details
+            .physical
+            .as_ref()
+            .unwrap()
+            .terminals
+            .iter()
+            .find(|t| t.pad_number == pad.number)
+            .unwrap();
+        let tip = marks[0].vertices[1];
+        assert_eq!(tip.y, terminal.center.y);
+        assert!(tip.x < terminal.center.x);
+        assert!(
+            fp.pads
+                .iter()
+                .all(|p| tip.x + marks[0].width / 2 < p.position.x - p.width / 2)
+        );
+    }
+    for mut recipe in eda_model::physical::Recipe::examples() {
+        for side in [-1, 1] {
+            let Housing::RadialCan(can) = &mut recipe.housing else {
+                unreachable!()
+            };
+            can.positive_right = side > 0;
+            let part = radial_spec(recipe.clone()).part().unwrap();
+            let pos = part.symbol.pins.iter().find(|p| p.name == "+").unwrap();
+            let fp = &part.footprint;
+            let pad = fp
+                .pads
+                .iter()
+                .find(|p| pos.pad_numbers().any(|n| *n == p.number))
+                .unwrap();
+            assert_eq!(pad.position.x.signum(), side);
+            let plus = &fp.legend[fp.legend.len() - 2..];
+            assert_eq!(plus[0].vertices[0].y, pad.position.y);
+            assert_eq!(plus[1].vertices[0].x, plus[1].vertices[1].x);
+            assert!(plus.iter().all(|l| {
+                l.vertices
+                    .iter()
+                    .all(|v| side * v.x - l.width / 2 > side * pad.position.x + pad.width / 2)
+            }));
+        }
+    }
+}
+
+#[test]
+fn physical_extremes_reject_contact_collisions_and_missed_lands() {
+    use eda_model::physical::{Housing, Lands, Measure::*};
+    for (family, index, key, minimum, maximum) in [
+        ("qfn", 0, Width, Some(2900), None),
+        ("qfn", 0, Depth, Some(2900), None),
+        ("qfn", 0, Pitch, Some(240), None),
+        ("qfn", 0, Pitch, None, Some(680)),
+        ("qfn", 0, ContactLength, None, Some(550)),
+        ("555", 1, Pitch, Some(400), None),
+        ("555", 1, Span, Some(3800), None),
+        ("555", 1, Span, None, Some(7800)),
+        ("555", 0, Pitch, Some(490), None),
+        ("terminal", 0, Pitch, Some(780), None),
+        ("c", 0, Width, Some(600), None),
+        ("c", 0, Width, None, Some(3200)),
+        ("r", 0, Pitch, Some(7400), None),
+    ] {
+        let mut s = physical_spec(family, index);
+        let r = s.physical.as_mut().unwrap();
+        let Housing::Pattern(p) = &mut r.housing else {
+            unreachable!()
+        };
+        let d = p.dimensions.get_mut(&key).unwrap();
+        d.min_um = minimum;
+        d.max_um = maximum;
+        if family == "qfn"
+            && let Lands::Surface { exposed_um, .. } = &mut r.lands
+        {
+            *exposed_um = if key == ContactLength {
+                1950
+            } else if matches!(key, Width | Depth) {
+                2150
+            } else {
+                1500
+            };
+        }
+        assert!(
+            s.footprint().is_err(),
+            "{family} {key:?} {minimum:?} {maximum:?}"
+        );
+    }
+    let mut r = eda_model::physical::Recipe::radial(10000, 12500);
+    let Housing::RadialCan(can) = &mut r.housing else {
+        unreachable!()
+    };
+    can.pitch.min_um = Some(550);
+    assert!(generic::physical::generate(&r).is_err());
+}
+
+#[test]
+fn physical_qfn_rejects_ep_contact_shorts_before_placement() {
+    use eda_model::physical::Lands;
+    let mut e = Engine::new(fixture::empty_project("QFN"));
+    let before = e.snapshot().clone();
+    for (span_um, exposed_um) in [(3200, 0), (3200, 2300), (2600, 1200)] {
+        let mut spec = physical_spec("qfn", 0);
+        spec.physical.as_mut().unwrap().lands = Lands::Surface {
+            span_um,
+            exposed_um,
+            length_um: 800,
+            width_um: 250,
+        };
+        // Last case: a larger EP contact on the part reaches inward lands.
+        if span_um == 2600 {
+            use eda_model::physical::{Dimension, Housing, Measure};
+            let Housing::Pattern(p) = &mut spec.physical.as_mut().unwrap().housing else {
+                unreachable!()
+            };
+            p.dimensions
+                .insert(Measure::Exposed, Dimension::nominal(1900));
+        }
+        assert!(generic::physical::review(e.snapshot(), None, &spec).is_err());
+        let target = Target::Place {
+            sheet_id: before.schematic.sheets[0].id,
+            designator: "U1".into(),
+            position: at(0, 0),
+            rotation: 0,
+            mirrored: false,
+            cut_wire: None,
+        };
+        assert!(
+            e.execute(
+                e.revision(),
+                Command::PutGeneric {
+                    target,
+                    spec: Box::new(spec)
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(e.snapshot(), &before);
+    }
 }
 
 #[test]

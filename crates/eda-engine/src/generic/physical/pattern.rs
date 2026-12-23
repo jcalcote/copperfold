@@ -229,6 +229,15 @@ pub(super) fn generate_pattern(
             .upper()
             .with_context(|| format!("Specify {}", k.label()))
     };
+    // Check the stated limits independently. Keep nominal centers for
+    // the generated geometry and the upper envelope for body clearance.
+    let lower = |k: Measure| -> Result<u32> {
+        let dim = &d[&k];
+        dim.min_um
+            .or(dim.nominal_um)
+            .or(dim.max_um)
+            .with_context(|| format!("Specify {}", k.label()))
+    };
     let axial = matches!(kind, Axial | AxialDiode);
     let w = upper(Width)?;
     let (depth, h) = if axial {
@@ -247,6 +256,18 @@ pub(super) fn generate_pattern(
     let shape;
     let rows = u32::from(n) / if *kind == Qfn { 4 } else { 2 };
     let run = (rows - 1) * pitch;
+    let (min_pitch, max_pitch) = if *kind == Chip {
+        (0, 0)
+    } else {
+        (lower(Pitch)?, upper(Pitch)?)
+    };
+    let max_run = (rows - 1) * max_pitch;
+    if matches!(kind, Dip | Soic | Qfn | Film | Terminal) {
+        ensure!(
+            min_pitch > lead,
+            "Adjacent terminals touch at minimum pitch. Check pitch and lead width limits."
+        );
+    }
     if matches!(kind, Chip | Soic | Qfn) {
         let lands = if let Some(s) = sizing {
             Lands::Surface {
@@ -272,25 +293,47 @@ pub(super) fn generate_pattern(
             "Check surface land dimensions"
         );
         let l = nominal(ContactLength)?;
+        let short = lower(ContactLength)?;
+        let long = upper(ContactLength)?;
+        // Twice the nearest outer and farthest inner contact edges. Every
+        // allowed contact must still reach its land at both span extremes.
+        let (outer_min, inner_max) = match kind {
+            Chip => (lower(Width)?, i64::from(w) - 2 * i64::from(short)),
+            Soic if d.contains_key(&OuterSpan) => (
+                lower(OuterSpan)?,
+                i64::from(upper(OuterSpan)?) - 2 * i64::from(short),
+            ),
+            Soic => (
+                lower(Span)? + short,
+                i64::from(upper(Span)?) - i64::from(short),
+            ),
+            Qfn => (
+                lower(Width)?.min(lower(Depth)?),
+                i64::from(w.max(depth)) - 2 * i64::from(short),
+            ),
+            _ => unreachable!(),
+        };
+        ensure!(
+            outer_min + len > span && inner_max < i64::from(span + len),
+            "Contact limits miss the land. Check terminal span, length and land dimensions."
+        );
         contact_span = match kind {
             Chip => {
                 let width = nominal(Width)?;
-                ensure!(
-                    2 * upper(ContactLength)? < width,
-                    "Terminations meet under chip"
-                );
+                ensure!(2 * long < lower(Width)?, "Terminations meet under chip");
                 width - l
             }
             Soic => {
-                let s = if d.contains_key(&OuterSpan) {
-                    nominal(OuterSpan)?
-                        .checked_sub(l)
-                        .context("Check tip-to-tip span")?
+                let (s, min_span) = if d.contains_key(&OuterSpan) {
+                    let min_span = lower(OuterSpan)?
+                        .checked_sub(long)
+                        .context("Check tip-to-tip span")?;
+                    (nominal(OuterSpan)? - l, min_span)
                 } else {
-                    nominal(Span)?
+                    (nominal(Span)?, lower(Span)?)
                 };
                 ensure!(
-                    s > w && run + lead <= depth,
+                    min_span > w && min_span > long && max_run + lead <= lower(Depth)?,
                     "Check SOIC lead span and body"
                 );
                 s
@@ -298,12 +341,22 @@ pub(super) fn generate_pattern(
             Qfn => {
                 let size = nominal(Width)?;
                 ensure!(
-                    size == nominal(Depth)? && run + lead + 2 * upper(ContactLength)? < size,
+                    size == nominal(Depth)? && max_run + lead + 2 * long < outer_min,
                     "Check square QFN and corner clearance"
                 );
                 ensure!(
-                    ep > 0 && upper(Exposed)? + 2 * upper(ContactLength)? < size,
+                    ep > 0 && upper(Exposed)? + 2 * long < outer_min,
                     "Check exposed pad and perimeter contacts"
+                );
+                // Contact-to-contact and copper-to-copper checks alone miss
+                // a short between a contact and a different net's land.
+                ensure!(
+                    span > len + upper(Exposed)? && outer_min > ep + 2 * long,
+                    "Exposed pad reaches a perimeter terminal or land. Check EP side, land length and span."
+                );
+                ensure!(
+                    span > len + run + pad,
+                    "QFN lands cross at a corner. Check land span, width and length."
                 );
                 windows = Some(ep);
                 size - l
@@ -315,7 +368,19 @@ pub(super) fn generate_pattern(
             contact_span.abs_diff(span) < l + len && contact_span > l,
             "Land must overlap its own terminal"
         );
-        ensure!(*kind == Chip || lead < pitch, "Adjacent terminals touch");
+        if *kind != Chip {
+            // At the ends of the bank the offset accumulates over half
+            // the pitch intervals. Check against the fixed nominal lands.
+            let inward = (rows - 1) * (pitch - min_pitch);
+            let outward = (rows - 1) * (max_pitch - pitch);
+            // End contacts have no outward neighbor.
+            let toward_neighbor = inward.max(rows.saturating_sub(3) * (max_pitch - pitch));
+            ensure!(
+                inward.max(outward) < pad + lower(Lead)?
+                    && toward_neighbor + lead + pad < 2 * pitch,
+                "Pitch limits allow a contact to miss its land or reach a neighbor."
+            );
+        }
         let bank = PadArray {
             mount: ArrayMount::Smd,
             shape: PadShape::Rectangle,
@@ -358,33 +423,33 @@ pub(super) fn generate_pattern(
             Dip => {
                 let span = nominal(Span)?;
                 ensure!(
-                    span > w && run + lead <= depth,
+                    lower(Span)? > w && max_run + lead <= lower(Depth)?,
                     "Check DIP row span and body"
                 );
                 (2, n / 2, span)
             }
             Axial | AxialDiode => {
                 ensure!(
-                    pitch >= w + 2 * lead,
+                    min_pitch >= w + 2 * lead,
                     "Allow at least one lead diameter per axial bend"
                 );
                 (2, 1, pitch)
             }
             Terminal | Film => {
                 ensure!(
-                    (u32::from(n) - 1) * pitch + lead <= w,
+                    (u32::from(n) - 1) * max_pitch + lead <= lower(Width)?,
                     "Pins extend beyond the body"
                 );
                 if *kind == Terminal {
                     let front = nominal(Front)?;
                     let t = upper(Thickness)?;
                     ensure!(
-                        2 * front >= t && 2 * front + t <= 2 * depth,
+                        2 * lower(Front)? >= t && 2 * upper(Front)? + t <= 2 * lower(Depth)?,
                         "Pin row outside body"
                     );
                     body_y = depth as i32 / 2 - front as i32;
                 } else {
-                    ensure!(depth >= lead, "Body too shallow for leads");
+                    ensure!(lower(Depth)? >= lead, "Body too shallow for leads");
                 }
                 (n, 1, pitch)
             }

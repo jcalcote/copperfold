@@ -181,7 +181,8 @@ pub(super) fn editor(
         }
     };
     egui::Grid::new("case").striped(true).show(ui, |ui| {
-        for t in ["Dimension", "Minimum", "Nominal", "Maximum", "Source"] {
+        let heading = if *mil { "Size (mil)" } else { "Size (mm)" };
+        for t in [heading, "Minimum", "Nominal", "Maximum", "Source"] {
             ui.strong(t);
         }
         ui.end_row();

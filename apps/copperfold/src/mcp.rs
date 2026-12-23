@@ -963,7 +963,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.set_active_bom","Replace the ActiveBOM document settings returned by eda.active_bom.",vec!["expected_revision","settings"]),("eda.edit_solutions","Edit an ActiveBOM design_id. Save with edit={action:save,index:null,choice:{part:{manufacturer,mpn,document,value,package,ratings,pin_map_checked,fit_checked},project_only:false,offers:[{supplier,order_code}]}}. Set index to replace. Approve separately after human review. Prefer moves an approved choice first.",vec!["expected_revision","design_id","edit"]),
         ("eda.generic_preview","Preview a generic spec without placing. Use spec.physical from physical_presets or calculation_example (chip/SOIC). Set spec.physical.body to {below_face_um:3000} for through-hole or {below_face_um:0} for SMD. include_step=true requests STEP text. review.sizing reports calculated and applied dimensions in µm. Use optional component_id for substitution checks. Optional spec.arrays overrides the package geometry. Supply rows, columns, pitch_x_um, pitch_y_um and other fields from array_preset in generic_search. For guided layouts use a single guided_presets entry as the first and only array. Returns symbol and footprint in native units.",vec!["spec"]),
         ("eda.generic_search","Search offline families by query (empty for all). Returns editable spec, ordered pin names and package choices. Supported families include physical_presets and a calculation_example in micrometres. Set calculation.density to most, nominal or least.",vec!["query"]),
- ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. After requirements change clear ordering fields or explicitly set target.reselected_order. Confirm ratings.reviewed in a subsequent edit.",vec!["expected_revision","spec","target"]),
+ ("eda.schematic_put_generic","Place or edit a generic spec from eda.generic_search. target action place requires sheet_id, position, designator, optional rotation, mirrored and cut_wire. Action edit requires component_id. spec.mode is inherit, ansi or iec. After requirements change clear ordering fields or explicitly set target.reselected_order. Confirm ratings.reviewed in a subsequent edit. Before reversing an already reviewed radial, first clear ratings.reviewed on the original orientation, then confirm the reversed mapping.",vec!["expected_revision","spec","target"]),
  ("eda.schematic_add_component", "Add a component; provide expected_revision, sheet_id, symbol_id, position, rotation, designator, and value.", vec!["expected_revision", "sheet_id", "symbol_id", "position", "rotation", "designator", "value"]),
         ("eda.schematic_set_component", "Change a component designator, value, or footprint binding with expected_revision.", vec!["expected_revision", "component_id"]),
         ("eda.schematic_transform_component","Orient and reposition a placed component. Wiring selects plain move, orthogonal drag, alternate bend or free drag.",vec!["expected_revision","component_id","position","rotation","mirrored","wiring","snap_grid_native"]),
@@ -2000,6 +2000,75 @@ mod save_tests {
         spec["ratings"]["power_mw"] = json!(200);
         put(target, &spec);
         assert!(!reviewed());
+        Ok(())
+    }
+
+    #[test]
+    fn radial_reversal_needs_fresh_review_at_current_revision() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Radial.edaproj");
+        let state = eda_engine::fixture::empty_project("Radial");
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+        };
+        let family = &invoke(&mcp, "eda.generic_search", json!({"query":"electro"}))["parts"][0];
+        let mut spec = family["spec"].clone();
+        spec["physical"] = family["physical_presets"][0].clone();
+        spec["ratings"]["reviewed"] = json!(true);
+        let revision = || {
+            mcp.client
+                .request(Operation::DocumentStatus)
+                .unwrap()
+                .project_revision
+        };
+        let put = |rev: ProjectRevision, target: &Value, s: &Value| {
+            invoke(
+                &mcp,
+                "eda.schematic_put_generic",
+                json!({"expected_revision":rev,"target":target,"spec":s}),
+            )
+        };
+        let placed = put(
+            revision(),
+            &json!({"action":"place","designator":"C1","sheet_id":state.schematic.sheets[0].id,"position":{"x":"25","y":"25","unit":"millimeter"}}),
+            &spec,
+        );
+        assert!(placed["error_code"].is_null(), "{placed}");
+        let id = &placed["result"]["changed_object_ids"][0];
+        let target = json!({"action":"edit","component_id":id});
+        let before = mcp.client.snapshot()?;
+        let rev = revision();
+        let mut reversed = spec.clone();
+        reversed["physical"]["housing"]["positive_right"] = json!(true);
+        let preview = invoke(
+            &mcp,
+            "eda.generic_preview",
+            json!({"spec":reversed,"component_id":id}),
+        );
+        assert!(
+            preview["review"]["electrical"]
+                .to_string()
+                .contains("Polarity")
+        );
+        let rejected = put(rev, &target, &reversed);
+        assert!(
+            rejected.to_string().contains("reversed polarity"),
+            "{rejected}"
+        );
+        assert_eq!(before, mcp.client.snapshot()?);
+        assert_eq!(revision(), rev);
+        spec["ratings"]["reviewed"] = json!(false);
+        assert!(put(rev, &target, &spec)["error_code"].is_null());
+        assert!(!put(rev, &target, &reversed)["error_code"].is_null());
+        assert!(put(revision(), &target, &reversed)["error_code"].is_null());
+        let after = mcp.client.snapshot()?;
+        let c = &after.schematic.components[0];
+        assert!(c.part_options.generic.as_ref().unwrap().reviewed);
+        assert_eq!(json!(c.footprint_id), preview["footprint"]["id"]);
+        assert_ne!(c.footprint_id, before.schematic.components[0].footprint_id);
         Ok(())
     }
 
