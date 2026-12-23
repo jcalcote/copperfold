@@ -45,7 +45,7 @@ pub(super) fn draw(
             .insert(o.id, [inset, [w - inset[0], h - inset[1]]]);
     }
     if o.kind == Kind::Isometric {
-        return iso(p, s, o);
+        return isometric::draw(p, s, o, frames);
     }
     if o.kind == Kind::Section {
         if !crate::artwork::placed(s).slots.is_empty() {
@@ -68,6 +68,11 @@ pub(super) fn draw(
     let mut bodies = Default::default();
     let layers = match o.kind {
         Kind::Assembly => {
+            for id in o.captions.overrides.keys() {
+                if !s.pcb.components.iter().any(|c| c.id == *id) {
+                    p.warnings.push(format!("Missing PCB component {id}. Remove its caption override in Assembly Properties or restore the component."));
+                }
+            }
             p.group(b.origin.map(|v| -v), 1.);
             p.svg
                 .push_str(&crate::assembly_drawing::fragment(s, o.bottom, &mut bodies));
@@ -129,61 +134,6 @@ pub(super) fn draw(
     }
     Ok(())
 }
-fn iso(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
-    use crate::mechanical::{Layer, Scene};
-    let scene = Scene::build(s, s.output_job.variant_id)?;
-    let mut triangles = vec![];
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    let sign = if o.bottom { -1. } else { 1. };
-    for surf in &scene.surfaces {
-        let paint = match surf.layer {
-            Layer::Body => "#788ba0",
-            Layer::Silk => "#e7edde",
-            Layer::Board => "#746442",
-            Layer::Copper => "#db9d45",
-            Layer::Mask => "#227053",
-        };
-        for tri in &surf.triangles {
-            let mut depth = 0.;
-            let pts = tri.map(|[x, y, z]| {
-                let y = y * sign;
-                let z = z * sign;
-                depth += -x - y + z;
-                let pt = [
-                    (x - y) * std::f64::consts::FRAC_1_SQRT_2,
-                    (-x - y - 2. * z) / 6f64.sqrt(),
-                ];
-                for k in 0..2 {
-                    lo[k] = lo[k].min(pt[k]);
-                    hi[k] = hi[k].max(pt[k]);
-                }
-                pt
-            });
-            triangles.push((depth, pts, paint));
-        }
-    }
-    ensure!(!triangles.is_empty(), "No visible board geometry");
-    triangles.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let z = (o.size[0] / (hi[0] - lo[0])).min(o.size[1] / (hi[1] - lo[1] + 6.));
-    for (_, points, color) in triangles {
-        p.path(
-            &points.map(|[x, y]| [o.at[0] + (x - lo[0]) * z, o.at[1] + (y - lo[1]) * z]),
-            color,
-            0.035,
-            color,
-        );
-    }
-    if scene.missing() > 0 {
-        p.text(
-            [o.at[0], o.at[1] + o.size[1]],
-            &format!("{} missing models", scene.missing()),
-            2.5,
-            RED,
-        );
-    }
-    Ok(())
-}
 fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     // Horizontal section of the actual outline and through bores. Vertical exaggeration is deliberate.
     let b = Board::new(s, false)?;
@@ -203,7 +153,21 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     };
     let [x, y] = o.at;
     let [w, h] = o.size;
-    let z = w / span;
+    let z = o.scale.unwrap_or(w / span);
+    let w = span * z;
+    let x = x + (o.size[0] - w) / 2.;
+    p.view_scales.insert(
+        o.id,
+        ViewScale {
+            factor: z,
+            warning_height: 0.,
+        },
+    );
+    p.board_extents
+        .insert(o.id, [[x - o.at[0], 0.], [x - o.at[0] + w, h]]);
+    if x < 0. || x + w > p.size[0] + 0.001 {
+        p.warnings.push("Section outside paper".into());
+    }
     let stack = s.pcb.board.stackup();
     let thickness = stack
         .iter()
@@ -265,7 +229,7 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     p.text(
         [x, y + h],
         &format!(
-            "{} = {cut:.2} · stack {:.3} mm · through holes only",
+            "{} = {cut:.2} · stack {:.3} mm · nominal · through holes only",
             if vertical { "X" } else { "Y" },
             thickness / 1000.
         ),
@@ -273,4 +237,35 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         INK,
     );
     Ok(())
+}
+
+impl Object {
+    /// Resolve a floating view once. The sheet editor translates this texture
+    /// until drop, without mutating the document or re-projecting the source.
+    pub fn floating_view(
+        &self,
+        s: &ProjectState,
+        variant: Option<Id>,
+        sheet: &DrawingSheet,
+    ) -> Result<Page> {
+        let mut source;
+        let s = if s.output_job.variant_id == variant && s.output_job.layout.is_none() {
+            s
+        } else {
+            source = s.clone();
+            source.output_job.variant_id = variant;
+            source.output_job.layout = None;
+            &source
+        };
+        let mut view = self.clone();
+        view.at = [0.; 2];
+
+        let mut local = Page::new(String::new(), view.size, Color::Color);
+        if view.view.is_some() {
+            derived::draw(&mut local, s, &view, sheet, true)?;
+        } else {
+            draw(&mut local, s, &view, &mut Default::default(), false)?;
+        }
+        Ok(local.finish())
+    }
 }

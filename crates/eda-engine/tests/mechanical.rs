@@ -628,3 +628,97 @@ fn replacing_or_removing_an_authored_model_resets_its_override_history() {
         assert_eq!(linked(e.snapshot(), fp), replacement.as_ref());
     }
 }
+
+#[test]
+fn isometric_uses_drawing_variant_face_and_linear_paper_scale() {
+    use eda_engine::publishing::{Drawing, Kind, Object, pdf};
+    let mut s = board();
+    let part = s
+        .pcb
+        .components
+        .iter()
+        .find(|p| p.designator == "J1")
+        .unwrap()
+        .clone();
+    let variant = Id::new_v4();
+    s.manifest.variants.insert(
+        variant,
+        AssemblyVariant {
+            name: "Skip J1".into(),
+            description: String::new(),
+            vary_paste: false,
+            parts: [(
+                part.source_component_id,
+                PartVariation {
+                    alternate: None,
+                    not_fitted: true,
+                    comment: None,
+                },
+            )]
+            .into(),
+        },
+    );
+    let mut engine = Engine::new(s);
+    let mut model = sample();
+    model.placement = "(offset (xyz 0 0 6.4))(scale (xyz 1 1 3))(rotate (xyz 0 0 0))".into();
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetStepModel {
+                footprint: part.footprint_id,
+                model: Some(model),
+            },
+        )
+        .unwrap();
+    let mut s = engine.snapshot().clone();
+    s.output_job.variant_id = Some(variant);
+    let mut d = Drawing::new(&s, "Assembly");
+    d.variant = None;
+    d.refresh(&s);
+    let mut o = Object::new(Kind::Isometric, [50., 40.]);
+    let id = o.id;
+    o.title.template = Some("=ViewSide · =ViewVariantName · =ViewScale".into());
+    o.scale = Some(1.);
+    d.sheets[0].items.push(o);
+    let page = d.render(&s, 0).unwrap();
+    let extent = |p: &eda_engine::publishing::Page| {
+        let [lo, hi] = p.board_extents[&id];
+        [hi[0] - lo[0], hi[1] - lo[1] - 5.]
+    };
+    let front = extent(&page);
+    assert!(page.svg.contains("Front · Base design · 1.000 : 1"));
+    assert!(page.svg.contains("missing models"));
+    let image = |p: &eda_engine::publishing::Page| {
+        p.svg
+            .split("base64,")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let first = image(&page);
+    let (editor, _) = d.editor_layers(&s, 0).unwrap();
+    assert_eq!(first, image(&editor));
+    assert_eq!(front, extent(&editor));
+    let data = pdf(&[page]).unwrap();
+    assert_eq!(data, pdf(&[d.render(&s, 0).unwrap()]).unwrap());
+    d.sheets[0].items[0].scale = Some(2.);
+    let p = d.render(&s, 0).unwrap();
+    for (u, v) in front.into_iter().zip(extent(&p)) {
+        assert!((2. * u - v).abs() < 1e-6);
+    }
+    d.sheets[0].items[0].scale = Some(1.);
+    d.sheets[0].items[0].iso_variant = Some(variant);
+    let p = d.render(&s, 0).unwrap();
+    assert!(p.svg.contains("Front · Skip J1 · 1.000 : 1"));
+    assert_ne!(image(&p), first);
+    d.sheets[0].items[0].upright = true;
+    let top = d.render(&s, 0).unwrap();
+    assert!(top.svg.contains("Top · Skip J1"));
+    assert!(extent(&top)[1] > extent(&p)[1]);
+    assert!(extent(&top)[0] < extent(&p)[0]);
+    d.sheets[0].items[0].iso_variant = Some(Id::new_v4());
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+}

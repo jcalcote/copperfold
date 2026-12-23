@@ -372,6 +372,10 @@ impl Editor {
                     sh.items[i].dimension = defaults.clone();
                 }
             }
+            if sh.items[i].kind.has_title() {
+                ui.strong(format!("Board {:?} View", sh.items[i].kind));
+                view_scale(ui, &mut sh.items[i], &self.source);
+            }
             if sh.items[i].kind == Kind::Assembly {
                 self.captions.controls(ui, &mut sh.items[i], &self.source);
             }
@@ -424,6 +428,71 @@ fn title_font(ui: &mut Ui, f: &mut pubdoc::TitleFont) {
             .on_hover_text("Strikeout");
     });
 }
+fn view_scale(ui: &mut Ui, o: &mut Object, s: &ProjectState) {
+    let before = o.scale;
+    let presets = [
+        (None, "Fit"),
+        (Some(0.2), "1:5"),
+        (Some(0.5), "1:2"),
+        (Some(1.), "1:1"),
+        (Some(2.), "2:1"),
+        (Some(3.), "3:1"),
+        (Some(4.), "4:1"),
+        (Some(5.), "5:1"),
+        (Some(10.), "10:1"),
+    ];
+    let preset = presets.iter().find(|(v, _)| *v == o.scale);
+    let mut custom = o.custom_scale || preset.is_none();
+    egui::ComboBox::from_label("Scale")
+        .selected_text(if custom { "Custom" } else { preset.unwrap().1 })
+        .show_ui(ui, |ui| {
+            for (v, name) in presets {
+                if ui.selectable_label(!custom && o.scale == v, name).clicked() {
+                    o.scale = v;
+                    custom = false;
+                    o.custom_scale = false;
+                }
+            }
+        });
+    if ui.checkbox(&mut custom, "Use Custom Scale").changed() {
+        o.custom_scale = custom;
+        if !custom && preset.is_none() {
+            o.scale = Some(1.);
+        }
+    }
+    if custom {
+        let v = o.scale.get_or_insert(1.);
+        ui.add(
+            DragValue::new(v)
+                .range(0.001..=100.)
+                .speed(0.01)
+                .suffix(" ×")
+                .max_decimals(5),
+        );
+    }
+    if before != o.scale
+        && let Some(z) = o.scale
+    {
+        let center = o.center();
+        let mut previous = o.clone();
+        previous.scale = before;
+        if let Some(old) = previous.source_scale(s) {
+            if o.kind == Kind::Detail {
+                o.size = o.size.map(|v| (v * z / old).clamp(1., 3000.));
+            } else if o.kind.planar()
+                && let Some([a, b]) = o.source_extent(s)
+            {
+                o.size = [0, 1].map(|i| (b[i] - a[i] + padding(o.kind)).clamp(1., 3000.));
+            }
+            o.at = [0, 1].map(|i| center[i] - o.size[i] / 2.);
+        }
+    }
+}
+
+pub(super) fn padding(k: Kind) -> f64 {
+    if k == Kind::Drill { 14. } else { 6. }
+}
+
 fn view_title(ui: &mut Ui, o: &mut Object, font: pubdoc::TitleFont) {
     use pubdoc::TitleLocation;
     egui::CollapsingHeader::new("Title")
@@ -442,7 +511,20 @@ fn view_title(ui: &mut Ui, o: &mut Object, font: pubdoc::TitleFont) {
                 if ui.small_button("Default").clicked() {
                     *t = Default::default();
                 }
-                for token in ["=ViewSide", "=ViewScale", "=ViewType", "=ViewLayerName"] {
+                for token in [
+                    "=ViewSide",
+                    "=ViewScale",
+                    "=ViewType",
+                    "=ViewLayerName",
+                    "=ViewLabel",
+                    "=ViewVariantName",
+                ] {
+                    if token == "=ViewLabel" && o.projection.label == 0
+                        || token == "=ViewVariantName"
+                            && !matches!(o.kind, Kind::Assembly | Kind::Isometric)
+                    {
+                        continue;
+                    }
                     if token == "=ViewLayerName" && o.kind != Kind::Fabrication {
                         continue;
                     }
@@ -570,9 +652,6 @@ fn properties(
                 });
         }
     } else {
-        if o.kind.has_title() {
-            view_title(ui, o, document_font);
-        }
         if o.kind.graphical() {
             graphics::controls(ui, o);
             return;
@@ -584,9 +663,7 @@ fn properties(
         } else {
             pair(ui, "Size", &mut o.size, 1.);
         }
-        if o.kind.planar() {
-            scale(ui, &mut o.scale);
-        }
+
         if o.kind == Kind::Fabrication {
             use pubdoc::Film;
             egui::ComboBox::from_label("Layer")
@@ -605,7 +682,47 @@ fn properties(
                 ui.selectable_value(&mut o.bottom, false, "Top");
                 ui.selectable_value(&mut o.bottom, true, "Bottom");
             });
-        } else if (o.kind.planar() || o.kind == Kind::Isometric) && o.view.is_none() {
+        } else if o.kind == Kind::Isometric {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Face side");
+                for (upright, bottom, label) in [
+                    (true, false, "Top"),
+                    (false, false, "Front"),
+                    (false, true, "Bottom"),
+                ] {
+                    if ui
+                        .selectable_label(o.upright == upright && o.bottom == bottom, label)
+                        .clicked()
+                    {
+                        o.upright = upright;
+                        o.bottom = bottom;
+                    }
+                }
+            });
+            let variant = o.iso_variant.map_or("Document", |id| {
+                if id.is_nil() {
+                    "Base design"
+                } else {
+                    s.manifest
+                        .variants
+                        .get(&id)
+                        .map_or("Missing variant", |v| v.name.as_str())
+                }
+            });
+            egui::ComboBox::from_label("Variation")
+                .selected_text(variant)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut o.iso_variant, None, "Document");
+                    ui.selectable_value(
+                        &mut o.iso_variant,
+                        Some(eda_model::Id::nil()),
+                        "Base design",
+                    );
+                    for (id, v) in &s.manifest.variants {
+                        ui.selectable_value(&mut o.iso_variant, Some(*id), &v.name);
+                    }
+                });
+        } else if o.kind.planar() && o.view.is_none() {
             ui.checkbox(&mut o.bottom, "Bottom view");
         }
         if matches!(o.kind, Kind::Detail | Kind::Section) {
@@ -625,9 +742,12 @@ fn properties(
                 });
             if o.kind == Kind::Section {
                 ui.checkbox(&mut o.projection.vertical, "Vertical cut");
-                ui.checkbox(&mut o.projection.reverse, "Reverse direction");
+                ui.checkbox(&mut o.projection.reverse, "Flip View Direction");
             }
             pair(ui, "Focus", &mut o.focus, -3000.);
+        }
+        if o.kind.has_title() {
+            view_title(ui, o, document_font);
         }
         if o.kind.table() {
             ui.horizontal(|ui| {

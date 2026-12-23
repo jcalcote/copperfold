@@ -5,9 +5,15 @@ pub(super) struct Placement {
     horizontal: bool,
     draft: Option<Object>,
     floating: bool,
-    adjusting: Option<(eda_model::Id, bool)>,
+    adjusting: Option<(eda_model::Id, Handle)>,
 }
 impl Placement {
+    pub fn pending_section(&self) -> Option<Id> {
+        self.draft
+            .as_ref()
+            .filter(|o| o.kind == Kind::Section)?
+            .view
+    }
     pub fn prompt(&self, k: Kind) -> String {
         if self.floating {
             "Click to place expansion · Esc cancels"
@@ -69,6 +75,7 @@ impl Editor {
             if o.locate(&self.source, view, at).is_err() {
                 return;
             }
+            o.projection.label = sh.next_label();
             o.projection.circle = state.circle;
             o.projection.vertical = k == Kind::Section && !state.horizontal;
         }
@@ -78,18 +85,29 @@ impl Editor {
         if k == Kind::Section {
             let i = usize::from(!o.projection.vertical);
             let mut ends = [a, b];
-            for p in &mut ends {
+            for (n, p) in ends.iter_mut().enumerate() {
                 p[i] = c[i];
+                if state.draft.is_some() {
+                    p[1 - i] += if n == 0 {
+                        -pubdoc::Projection::CUT_REACH
+                    } else {
+                        pubdoc::Projection::CUT_REACH
+                    };
+                }
             }
             paint.line_segment(ends.map(screen), t);
-            if state.draft.is_some() && !state.floating {
-                o.projection.reverse = at[i] < c[i];
+            if state.draft.is_some() {
+                if !state.floating {
+                    o.projection.reverse = at[i] < c[i];
+                }
                 for p in ends {
                     let mut tail = screen(p);
-                    tail[i] += if o.projection.reverse { -18. } else { 18. };
+                    tail[i] += pubdoc::Projection::CUT_REACH as f32
+                        * z
+                        * if o.projection.reverse { -1. } else { 1. };
                     paint.arrow(tail, screen(p) - tail, t);
                 }
-                o.size = [115., 27.];
+                o.size = [115_f64.min(sh.size[0] - 24.), 27.];
             }
         } else {
             paint.circle_stroke(screen(c), 4., t);
@@ -127,20 +145,16 @@ impl Editor {
         if state.floating {
             let center = d.grid.position(at);
             o.at = std::array::from_fn(|i| center[i] - o.size[i] / 2.);
-            if state.circle {
-                paint.circle_stroke(screen(center), o.size[0] as f32 * z / 2., t);
-            } else {
-                paint.rect_stroke(
-                    Rect::from_min_size(
-                        screen(o.at),
-                        egui::vec2(o.size[0] as f32, o.size[1] as f32) * z,
-                    ),
-                    0.,
-                    t,
-                    egui::StrokeKind::Inside,
-                );
-            }
-            if clicked {
+            let rect = Rect::from_min_size(
+                screen(o.at),
+                egui::vec2(o.size[0] as f32, o.size[1] as f32) * z,
+            );
+            if self
+                .floating
+                .show(ui, &self.source, &o, sh, d.variant, rect)
+                && clicked
+            {
+                self.floating = Default::default();
                 self.selected = Some(sh.items.len());
                 sh.items.push(o);
                 self.placing = None;
@@ -152,120 +166,358 @@ impl Editor {
         }
     }
 }
-impl Placement {
-    /// Drag a selected child's target on the parent, or resize the expansion.
-    /// Nothing enters the book before release.
-    pub fn adjust(
-        &mut self,
-        ui: &Ui,
-        r: &egui::Response,
-        z: f32,
+
+#[derive(Clone, Copy)]
+enum Handle {
+    Scale,
+    Move { turn: bool },
+    Crop,
+}
+
+struct Marker {
+    center: Pos2,
+    grip: Pos2,
+    line: Option<[Pos2; 2]>,
+    bounds: Rect,
+    circle: bool,
+    labels: Vec<Pos2>,
+}
+impl Marker {
+    fn get(
+        o: &Object,
+        sh: &DrawingSheet,
         s: &ProjectState,
-        sh: &mut DrawingSheet,
-        i: usize,
-    ) -> bool {
-        let o = &sh.items[i];
+        screen: impl Fn([f64; 2]) -> Pos2,
+    ) -> Option<Self> {
         if !matches!(o.kind, Kind::Section | Kind::Detail) {
-            return false;
+            return None;
         }
-        let Some(parent) = sh
+        let parent = sh
             .items
             .iter()
-            .find(|v| Some(v.id) == o.view && o.accepts_parent(v.kind))
-        else {
-            return false;
+            .find(|v| Some(v.id) == o.view && o.accepts_parent(v.kind))?;
+        let center = o.marker(s, parent)?;
+        let line = if o.kind == Kind::Section {
+            let i = usize::from(!o.projection.vertical);
+            let mut ends = parent.source_extent(s)?;
+            for (n, p) in ends.iter_mut().enumerate() {
+                p[i] = center[i];
+                p[1 - i] += if n == 0 {
+                    -pubdoc::Projection::CUT_REACH
+                } else {
+                    pubdoc::Projection::CUT_REACH
+                };
+            }
+            Some(ends.map(&screen))
+        } else {
+            None
         };
-        let Some(mut center) = o.marker(s, parent) else {
-            return false;
+        let ratio = parent.source_scale(s)? / o.source_scale(s)?;
+        let corner = screen([
+            center[0] + ratio * o.size[0] / 2.,
+            center[1] - ratio * o.size[1] / 2.,
+        ]);
+        let center = screen(center);
+        let bounds = Rect::from_center_size(center, (corner - center).abs() * 2.);
+        let grip = if o.projection.circle {
+            bounds.right_center()
+        } else {
+            corner
         };
-        let Some([a, b]) = parent.source_extent(s) else {
-            return false;
+        let labels = if o.projection.label == 0 {
+            vec![]
+        } else if let Some(line) = line {
+            let sign = if o.projection.reverse { -1. } else { 1. };
+            let axis = usize::from(!o.projection.vertical);
+            let mut offset = Vec2::ZERO;
+            offset[axis] = pubdoc::Projection::CUT_REACH as f32 * sign;
+            offset.x += if axis == 0 { sign * 2. } else { 2. };
+            let pixel = screen([f64::from(offset.x), f64::from(offset.y)]) - screen([0., 0.]);
+            line.map(|pt| pt + pixel).to_vec()
+        } else {
+            vec![bounds.right_center() + (screen([2., 0.]) - screen([0., 0.]))]
         };
-        let axis = usize::from(!o.projection.vertical);
-        if o.kind == Kind::Section {
-            center[1 - axis] = a[1 - axis] - 4.;
+        Some(Self {
+            labels,
+            center,
+            grip,
+            line,
+            bounds,
+            circle: o.projection.circle,
+        })
+    }
+    fn hit(&self, pos: Pos2) -> Option<Handle> {
+        if self.labels.iter().any(|pt| pt.distance(pos) < 5.) && pos.distance(self.grip) > 5. {
+            return Some(Handle::Move { turn: false });
         }
+        let near = if let Some(line) = self.line {
+            annotation::closest(pos, line).distance(pos) < 4.
+                || line.iter().any(|end| pos.distance(*end) < 7.)
+        } else if pos.distance(self.grip) < 6. {
+            return Some(Handle::Crop);
+        } else if self.circle {
+            (pos.distance(self.center) - self.bounds.width() / 2.).abs() < 4.
+        } else {
+            self.bounds.expand(4.).contains(pos) && !self.bounds.shrink(4.).contains(pos)
+        };
+        (near || pos.distance(self.center) < 5.).then_some(Handle::Move { turn: false })
+    }
+}
+
+fn marker_at(
+    sh: &DrawingSheet,
+    s: &ProjectState,
+    screen: impl Fn([f64; 2]) -> Pos2,
+    pos: Pos2,
+) -> Option<(usize, Handle)> {
+    sh.items
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, o)| Marker::get(o, sh, s, &screen)?.hit(pos).map(|h| (i, h)))
+}
+
+/// Resolve the child marker before its parent for both pointer buttons.
+pub(super) fn context_target(
+    sh: &DrawingSheet,
+    s: &ProjectState,
+    screen: impl Fn([f64; 2]) -> Pos2,
+    pos: Pos2,
+    hit: impl Fn(&Object) -> bool,
+) -> Option<usize> {
+    marker_at(sh, s, screen, pos)
+        .map(|(i, _)| i)
+        .or_else(|| sh.items.iter().rposition(hit))
+}
+
+impl Editor {
+    pub(super) fn adjust_view(&mut self, ui: &Ui, r: &egui::Response, z: f32, c: &Preview) -> bool {
+        let d = &mut self.book.documents[self.doc];
+        let sh = &mut d.sheets[self.index];
+        let s = &self.source;
         let screen = |[x, y]: [f64; 2]| r.rect.min + egui::vec2(x as f32, y as f32) * z;
         let paint = ui.painter_at(r.rect);
-        let top_right = [o.at[0] + o.size[0], o.at[1]];
-        for (pt, resize) in [(center, false), (top_right, true)] {
-            let rect = Rect::from_center_size(screen(pt), Vec2::splat(9.));
-            paint.rect_filled(rect, 1., Color32::BLUE);
-            if r.drag_started_by(egui::PointerButton::Primary)
-                && ui
-                    .input(|s| s.pointer.press_origin())
-                    .is_some_and(|v| rect.expand(2.).contains(v))
-            {
-                self.adjusting = Some((o.id, resize));
+        let blue = Color32::from_rgb(16, 112, 213);
+        let start = r.drag_started_by(egui::PointerButton::Primary);
+        let pickup = if start {
+            ui.input(|i| i.pointer.press_origin())
+        } else if r.clicked() {
+            r.interact_pointer_pos()
+        } else {
+            None
+        };
+        let mut handle = None;
+        if let Some(i) = self.selected
+            && let Some(o) = sh.items.get(i)
+            && o.kind.has_title()
+            && !self.captions.active(o)
+            && self.title_selection.is_none()
+        {
+            let [[_, t], [right, _]] = c
+                .board_extents
+                .get(&o.id)
+                .copied()
+                .unwrap_or([[0., 0.], o.size]);
+            let corner = screen([o.at[0] + right, o.at[1] + t]);
+            let square =
+                |p| paint.rect_filled(Rect::from_center_size(p, Vec2::splat(9.)), 1., blue);
+            square(corner);
+            if pickup.is_some_and(|p| p.distance(corner) <= 7.) {
+                handle = Some((i, Handle::Scale));
+            }
+            if let Some(m) = Marker::get(o, sh, s, screen) {
+                if let Some(line) = m.line {
+                    square(line[0]);
+                } else {
+                    square(m.center);
+                    square(m.grip);
+                }
             }
         }
-        let Some((id, resize)) = self.adjusting else {
+        if handle.is_none()
+            && let Some(pos) = pickup
+            && !ui.input(|i| i.modifiers.ctrl || i.modifiers.shift)
+        {
+            handle = marker_at(sh, s, screen, pos);
+        }
+        if let Some((i, h)) = handle {
+            self.selected = Some(i);
+            self.captions = Default::default();
+            self.title_selection = None;
+            self.group.clear();
+            if !start {
+                return true;
+            }
+            self.derived.adjusting = Some((sh.items[i].id, h));
+        }
+        let Some((id, mut h)) = self.derived.adjusting else {
             return false;
         };
-        if r.drag_stopped() || id != o.id {
-            self.adjusting = None;
-        }
-        if id != o.id {
+        let Some(i) = self.selected.filter(|i| sh.items[*i].id == id) else {
+            self.derived.adjusting = None;
             return false;
+        };
+        let o = &sh.items[i];
+        if o.kind == Kind::Section
+            && let Handle::Move { turn } = &mut h
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        {
+            *turn = !*turn;
+            self.derived.adjusting = Some((id, h));
+        }
+        if r.drag_stopped() {
+            self.derived.adjusting = None;
         }
         let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
             return true;
         };
-        let p = (pos - r.rect.min) / z;
+        let raw = (pos - r.rect.min) / z;
+        let at = d.grid.position([raw.x as f64, raw.y as f64]);
         let mut trial = o.clone();
-        let stroke = egui::Stroke::new(1.5, Color32::BLUE);
-        if resize {
-            let ratio = ((p.x as f64 - o.at[0]) / o.size[0]).clamp(
-                1. / o.size[0].min(o.size[1]),
-                3000. / o.size[0].max(o.size[1]),
-            );
-            trial.size = o.size.map(|x| x * ratio);
-            trial.at[1] += o.size[1] - trial.size[1];
-            if o.kind == Kind::Detail {
-                trial.scale = o.source_scale(s).map(|v| (v * ratio).clamp(0.001, 100.));
+        let stroke = egui::Stroke::new(1.6, blue);
+        if matches!(h, Handle::Scale) {
+            let [a, b] = c
+                .board_extents
+                .get(&id)
+                .copied()
+                .unwrap_or([[0.; 2], o.size]);
+            let warning = c.view_scales.get(&id).map_or(0., |v| v.warning_height);
+            let base = c
+                .view_scales
+                .get(&id)
+                .map(|v| v.factor)
+                .or_else(|| o.source_scale(s))
+                .unwrap_or(1.);
+            let [w, height] = [b[0] - a[0], b[1] - a[1] - warning];
+            let fixed = [o.at[0] + a[0], o.at[1] + b[1]];
+            let ratio = ((at[0] - fixed[0]) * w + (fixed[1] - at[1] - warning) * height)
+                / (w * w + height * height);
+            let scale = (base * ratio).clamp(0.001, 100.);
+            let ratio = scale / base;
+            trial.custom_scale = true;
+            trial.scale = Some(scale);
+            let span = [w * ratio, height * ratio + warning];
+            let pad = if o.kind.planar() && o.kind != Kind::Detail {
+                properties::padding(o.kind)
+            } else {
+                0.
+            };
+            trial.size = span.map(|v| v + pad);
+            trial.at = [fixed[0] - pad / 2., fixed[1] - span[1] - pad / 2.];
+            if o.projection.circle {
+                trial.size[1] = trial.size[0];
             }
             paint.rect_stroke(
-                Rect::from_min_size(
-                    screen(trial.at),
-                    egui::vec2(trial.size[0] as f32, trial.size[1] as f32) * z,
+                Rect::from_two_pos(
+                    screen(fixed),
+                    screen([fixed[0] + span[0], fixed[1] - span[1]]),
                 ),
                 0.,
                 stroke,
-                egui::StrokeKind::Inside,
+                egui::StrokeKind::Outside,
             );
-        } else {
-            let target = [
-                (p.x as f64).clamp(a[0], b[0]),
-                (p.y as f64).clamp(a[1], b[1]),
-            ];
-            if trial.locate(s, parent, target).is_err() {
+            paint.text(
+                pos,
+                egui::Align2::RIGHT_BOTTOM,
+                format!("{scale:.3} ×"),
+                egui::FontId::proportional(14.),
+                blue,
+            );
+        } else if let Some(parent) = sh
+            .items
+            .iter()
+            .find(|v| Some(v.id) == o.view && o.accepts_parent(v.kind))
+        {
+            let Some([a, b]) = parent.source_extent(s) else {
                 return true;
-            }
-            if o.kind == Kind::Section {
-                let mut ends = [a, b];
-                for p in &mut ends {
-                    p[axis] = target[axis];
+            };
+            if let Handle::Move { turn } = h {
+                trial.projection.vertical ^= turn;
+                let mut target = at;
+                if !turn
+                    && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                    && let Some(center) = o.marker(s, parent)
+                {
+                    let delta = (pos - origin) / z;
+                    target = d.grid.position([
+                        center[0] + f64::from(delta.x),
+                        center[1] + f64::from(delta.y),
+                    ]);
                 }
-                paint.line_segment(ends.map(screen), stroke);
+                let target = [0, 1].map(|j| target[j].clamp(a[j], b[j]));
+                if trial.locate(s, parent, target).is_err() {
+                    return true;
+                }
             } else {
-                let ratio =
-                    (parent.source_scale(s).unwrap() / o.source_scale(s).unwrap()) as f32 * z;
-                let size = egui::vec2(o.size[0] as f32, o.size[1] as f32) * ratio;
-                if o.projection.circle {
-                    paint.circle_stroke(screen(target), size.x / 2., stroke);
+                let m = o.marker(s, parent).unwrap();
+                let ratio = o.source_scale(s).unwrap() / parent.source_scale(s).unwrap();
+                let delta = [0, 1].map(|j| 2. * (at[j] - m[j]).abs() * ratio);
+                trial.size = if o.projection.circle {
+                    [delta[0].hypot(delta[1]); 2]
                 } else {
-                    paint.rect_stroke(
-                        Rect::from_center_size(screen(target), size),
-                        0.,
-                        stroke,
-                        egui::StrokeKind::Inside,
-                    );
+                    delta
+                };
+                trial.at = [0, 1].map(|j| o.center()[j] - trial.size[j] / 2.);
+                trial.scale = o.source_scale(s);
+            }
+            if let Some(marker) = Marker::get(&trial, sh, s, screen) {
+                if let Some(line) = marker.line {
+                    paint.line_segment(line, stroke);
+                    for pt in line {
+                        let mut offset = Vec2::ZERO;
+                        offset[usize::from(!trial.projection.vertical)] =
+                            pubdoc::Projection::CUT_REACH as f32
+                                * z
+                                * if o.projection.reverse { -1. } else { 1. };
+                        paint.arrow(pt + offset, -offset, stroke);
+                    }
+                } else if marker.circle {
+                    paint.circle_stroke(marker.center, marker.bounds.width() / 2., stroke);
+                } else {
+                    paint.rect_stroke(marker.bounds, 0., stroke, egui::StrokeKind::Inside);
                 }
             }
         }
         if r.drag_stopped() {
-            sh.items[i] = trial;
+            if trial.size.iter().all(|v| (1.0..=3000.).contains(v)) {
+                sh.items[i] = trial;
+            } else {
+                self.error = "View size must be between 1 and 3000 mm.".into();
+            }
         }
         true
+    }
+}
+
+#[test]
+fn item_properties_and_primary_pick_agree_on_detail_and_section_inside_parent() {
+    let s = eda_engine::fixture::power_io();
+    let mut sh = DrawingSheet::blank("Picked");
+    let mut parent = Object::new(Kind::Assembly, [20., 25.]);
+    parent.scale = Some(1.);
+    let [x, y] = parent.center();
+    let mut detail = Object::new(Kind::Detail, [180., 45.]);
+    detail.size = [24.; 2];
+    detail.scale = Some(2.);
+    detail.projection.circle = true;
+    detail.locate(&s, &parent, [x - 12., y]).unwrap();
+    let mut cut = Object::new(Kind::Section, [15., 144.]);
+    cut.projection.vertical = true;
+    cut.locate(&s, &parent, [x + 12., y]).unwrap();
+    sh.items = vec![parent, detail, cut];
+    let screen = |[a, b]: [f64; 2]| egui::pos2(a as f32 * 3., b as f32 * 3.);
+    for (at, index) in [
+        ([x - 12., y], 1),
+        ([x - 6., y], 1),
+        ([x + 12., y + 6.], 2),
+        ([x, y + 10.], 0),
+    ] {
+        let pos = screen(at);
+        let target = context_target(&sh, &s, screen, pos, |o| o.kind == Kind::Assembly);
+        assert_eq!(target, Some(index));
+        assert_eq!(
+            target,
+            marker_at(&sh, &s, screen, pos).map(|(i, _)| i).or(Some(0))
+        );
     }
 }

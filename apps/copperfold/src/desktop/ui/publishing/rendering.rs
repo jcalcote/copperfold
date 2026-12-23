@@ -144,6 +144,7 @@ impl Content<'_> {
                 captions: Arc::new(page.captions),
                 titles: Arc::new(page.titles),
                 labels: Arc::new(labels),
+                view_scales: Arc::new(page.view_scales),
                 board_extents: Arc::new(page.board_extents),
                 annotations: Arc::new(page.annotations),
                 texture,

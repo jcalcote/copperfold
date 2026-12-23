@@ -71,7 +71,12 @@ fn paste(sh: &mut DrawingSheet, clip: &[Object], step: f64) -> Result<HashSet<Id
         o.at = o.at.map(|v| v + step);
         copies.push(o);
     }
-    sh.items.extend(copies);
+    for mut o in copies {
+        if matches!(o.kind, Kind::Section | Kind::Detail) && o.view.is_some() {
+            o.projection.label = sh.next_label();
+        }
+        sh.items.push(o);
+    }
     Ok(ids.into_values().collect())
 }
 pub(super) fn snap(

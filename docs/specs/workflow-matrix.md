@@ -2906,3 +2906,15 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Z03b | First naming canceled without phantom files. Established A-only save preserved B disk bytes. | Native Save As confirmation, Ctrl+S, Save All, prior [R02](../verification/retro-02-save.md) targeting and copy controls. |
 | Z03c | Case then stem change preserved IDs and unstaged Git state. Prior format recovered under new name. | History submenu and direct Rename, Enter, undo, redo, Local History → Restore to Editor and explicit save. |
 | Z03d | Both embedded IDs retained on migration. B-only job unaffected by A and B direct output. Exclusion retained bytes, explicit deletion removed selected disposable file. | Coupled save review and cancel, direct print to fake queues, File PDF export, dependency refusal and recovery. |
+
+### Z04 · Drawing views
+
+2026-12-23 · DOC-005/009/010 · [Public references and expected paths](retro-z04-views.md) · [Review, fixtures and limitations](../verification/retro-z04-views.md) · private X11 and native Wayland/KWin unless noted. Partial. DC-350–357 remain open.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z04a | ANSI B assembly plus two opposite foils from above and Front. Measured 100 × 60 mm for all planar outlines in 2:1 PDF. | Place, Additional Views, attached projection, click, Enter, double-click, preset, Silkscreen, foil and side. Outside click and Enter refused, Escape cleared. |
+| Z04b | Four foil and drill control, opposite span probes, repeatable variant masks and linear scaling (MCP and PDF). Profile and drill reopened. | Upper right handle changed 2 to 1.8. Independent X11 Front/Top and cancel. Full layer removal and all numeric paths unverified on desktop. |
+| Z04c | TP2 rotation and movement persisted only on release. Cancel saved byte-identical drawing. | Ctrl-drag plus Space, Escape with Ctrl still held. Multi-override, overlapping captions and full BOM variation not repeated. |
+| Z04d | Circle crop, nominal section, dependent removal and undo. PDF title clearance independently checked on X11. | Pick, resize, drag marker, Space during cut drag, recover from outside marker, context properties on detail and cut. Rectangle and every intermediate cancellation unverified here. |
+| Z04e | Two drawings changed independently from stale to current. Discarded PCB change blocked PDF. Save All preserved 53 mm and four-page publication. | Tools and page context Import Changes From named PCB, Ctrl+S versus File → Save All. Missing component repair and job membership retest incomplete. |

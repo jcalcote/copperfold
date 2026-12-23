@@ -1395,3 +1395,122 @@ fn schematic_frame_and_sheet_symbols_retain_source_context_on_single_page() {
     assert!(alternate.svg.contains(">NUMBER<") && alternate.svg.contains(">Board 73<"));
     assert!(!alternate.svg.contains(">DOCUMENT<"));
 }
+
+#[test]
+fn linked_labels_survive_sibling_removal_and_follow_source_revisions() {
+    let mut s = routed();
+    let mut d = Drawing::new(&s, "Revisions");
+    let mut v = Object::new(Kind::Assembly, [17., 20.]);
+    let component = s.pcb.components[0].id;
+    v.captions.overrides.insert(
+        component,
+        CaptionStyle {
+            position: CaptionPosition::Manual,
+            offset: [2., 3.],
+            ..Default::default()
+        },
+    );
+    let sh = &mut d.sheets[0];
+    sh.size = [431.8, 279.4];
+    sh.items.push(v);
+    for (i, kind) in [Kind::Detail, Kind::Detail, Kind::Section, Kind::Section]
+        .into_iter()
+        .enumerate()
+    {
+        let mut child = Object::new(
+            kind,
+            [177. + (i % 2) as f64 * 115., 30. + (i / 2) as f64 * 100.],
+        );
+        child.size = if kind == Kind::Detail {
+            [32.; 2]
+        } else {
+            [104., 25.]
+        };
+        child.projection.circle = i == 0;
+        child.projection.vertical = i == 2;
+        child.projection.label = sh.next_label();
+        child
+            .locate(&s, &sh.items[0], [74. + 5. * i as f64, 62. + 4. * i as f64])
+            .unwrap();
+        let preview = child.floating_view(&s, d.variant, sh).unwrap();
+        assert_eq!(preview.size, child.size);
+        assert!(preview.svg.contains(if kind == Kind::Detail {
+            "clipPath"
+        } else {
+            "nominal"
+        }));
+        sh.items.push(child);
+    }
+    let p = d.render(&s, 0).unwrap();
+    for title in ["Detail A", "Detail B", "Section C-C", "Section D-D"] {
+        assert!(p.svg.contains(title));
+    }
+    pdf(&[p]).unwrap();
+    d.sheets[0].items.remove(1);
+    let mut d: Drawing = serde_json::from_slice(&serde_json::to_vec(&d).unwrap()).unwrap();
+    let sibling = d.clone();
+    s.pcb.components[0].designator = "REN2".into();
+    s.pcb.components[0].position.x += 500000;
+    s.pcb.tracks[0].width += 500;
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.refresh(&s);
+    let p = d.render(&s, 0).unwrap();
+    assert!(p.svg.contains("Detail B") && p.svg.contains("Section C-C") && p.svg.contains("REN2"));
+    assert_eq!(d.sheets, sibling.sheets);
+    pdf(&[p]).unwrap();
+    assert!(pdf(&[sibling.render(&s, 0).unwrap()]).is_err());
+    // Replacing an instance under an identical designator must not transfer its override.
+    s.pcb.components[0].id = Id::new_v4();
+    d.refresh(&s);
+    let p = d.render(&s, 0).unwrap();
+    assert!(
+        p.warnings
+            .iter()
+            .any(|msg| msg.contains(&component.to_string()))
+    );
+    assert!(pdf(&[p]).is_err());
+    d.sheets[0].items[0].captions.overrides.remove(&component);
+    pdf(&[d.render(&s, 0).unwrap()]).unwrap();
+}
+
+#[test]
+fn automatic_assembly_title_clears_both_ends_of_the_section_cut() {
+    let s = routed();
+    let mut drawing = Drawing::new(&s, "Section title");
+    let mut view = Object::new(Kind::Assembly, [55., 50.]);
+    view.scale = Some(1.);
+    view.size = [56., 36.];
+    let id = view.id;
+    let [a, b] = view.source_extent(&s).unwrap();
+    let mut cut = Object::new(Kind::Section, [28., 120.]);
+    cut.size = [115., 27.];
+    cut.locate(&s, &view, view.center()).unwrap();
+    cut.projection.label = 1;
+    cut.projection.vertical = true;
+    cut.projection.reverse = true;
+    drawing.sheets[0].items = vec![view, cut];
+    for (location, _) in TitleLocation::OPTIONS {
+        let title = &mut drawing.sheets[0].items[0].title;
+        title.location = location;
+        title.offset = [-10., -15.];
+        let page = drawing.render(&s, 0).unwrap();
+        let (editor, _) = drawing.editor_layers(&s, 0).unwrap();
+        let text = &page.titles[&id];
+        assert_eq!(text.bounds, editor.titles[&id].bounds);
+        match location {
+            TitleLocation::LeftAbove | TitleLocation::CenterAbove | TitleLocation::RightAbove => {
+                assert!(text.bounds[1][1] < a[1] - 6.)
+            }
+            TitleLocation::LeftBelow | TitleLocation::CenterBelow | TitleLocation::RightBelow => {
+                assert!(text.bounds[0][1] > b[1] + 6.)
+            }
+            TitleLocation::Manual => assert_eq!(text.origin, [45., 35.]),
+        }
+        assert_eq!(page.svg.matches(">A</text>").count(), 2);
+        pdf(&[page]).unwrap();
+    }
+    drawing.sheets[0].items.pop();
+    drawing.sheets[0].items[0].title.location = TitleLocation::LeftAbove;
+    let p = drawing.render(&s, 0).unwrap();
+    assert!((p.titles[&id].origin[1] - a[1] + 1.8).abs() < 1e-8);
+}

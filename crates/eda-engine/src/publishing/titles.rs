@@ -13,6 +13,18 @@ pub enum TitleLocation {
     Manual,
 }
 impl TitleLocation {
+    /// Leave room for both arrowheads and the 2.6 mm cut identifier, even
+    /// when the cut is close to the top or bottom edge of the assembly.
+    pub fn section_offset(self) -> f64 {
+        use TitleLocation::*;
+        let gap = Projection::CUT_REACH + 2.6;
+        match self {
+            LeftAbove | CenterAbove | RightAbove => -gap,
+            LeftBelow | CenterBelow | RightBelow => gap,
+            Manual => 0.,
+        }
+    }
+
     pub const OPTIONS: [(Self, &'static str); 7] = [
         (Self::LeftAbove, "Left-Above"),
         (Self::CenterAbove, "Center-Above"),
@@ -64,6 +76,9 @@ impl ViewTitle {
     pub fn pattern(&self, k: Kind) -> String {
         self.template.clone().unwrap_or_else(|| match k {
             Kind::Fabrication => "=ViewLayerName · =ViewSide view · =ViewScale".into(),
+            Kind::Isometric => "Isometric · =ViewSide · =ViewScale".into(),
+            Kind::Section => "Section =ViewLabel-=ViewLabel · =ViewScale".into(),
+            Kind::Detail => "Detail =ViewLabel · =ViewScale".into(),
             Kind::Drill => "Drill · all spans · =ViewScale".into(),
             _ if k.planar() => format!("=ViewSide {k:?} · =ViewScale"),
             _ => format!("{k:?} · schematic view"),
@@ -90,15 +105,31 @@ pub(super) fn draw(
         return Ok(());
     }
     let font = title.font.unwrap_or(drawing.title_font);
-    let side = if o.bottom { "Bottom" } else { "Top" };
+    let side = if o.bottom {
+        "Bottom"
+    } else if o.kind == Kind::Isometric && !o.upright {
+        "Front"
+    } else {
+        "Top"
+    };
     let scale = if o.kind.planar() {
         let (_, z) = views::placement(board::Board::new(s, o.bottom)?, o);
         format!("{z:.3} : 1")
+    } else if let Some(scale) = page.view_scales.get(&o.id) {
+        format!("{:.3} : 1", scale.factor)
     } else {
         "NTS".into()
     };
-    let pattern = title
-        .pattern(o.kind)
+    let template = if o.projection.label == 0
+        && title.template.is_none()
+        && matches!(o.kind, Kind::Section | Kind::Detail)
+    {
+        format!("{:?} · =ViewScale", o.kind)
+    } else {
+        title.pattern(o.kind)
+    };
+    let pattern = template
+        .replace("=ViewLabel", &o.projection.identifier())
         .replace("=ViewSide", side)
         .replace("=ViewScale", &scale)
         .replace("=ViewType", &format!("{:?}", o.kind));
@@ -109,6 +140,18 @@ pub(super) fn draw(
             .map(|part| drawing.expand(s, part, index))
             .collect::<Vec<_>>()
             .join(&o.film_name(s))
+    } else if matches!(o.kind, Kind::Assembly | Kind::Isometric) {
+        let variant = o.variant(drawing.variant).map_or("Base design", |id| {
+            s.manifest
+                .variants
+                .get(&id)
+                .map_or("Missing variant", |v| v.name.as_str())
+        });
+        pattern
+            .split("=ViewVariantName")
+            .map(|part| drawing.expand(s, part, index))
+            .collect::<Vec<_>>()
+            .join(variant)
     } else {
         drawing.expand(s, &pattern, index)
     };
@@ -136,7 +179,12 @@ pub(super) fn draw(
         LeftBelow | CenterBelow | RightBelow => bottom + font.mm + 1.8,
         Manual => title.offset[1],
     };
-    let [x, y] = [o.at[0] + dx, o.at[1] + dy];
+    let clearance = if o.kind == Kind::Assembly && drawing.sheets[index].has_section(o.id) {
+        title.location.section_offset()
+    } else {
+        0.
+    };
+    let [x, y] = [o.at[0] + dx, o.at[1] + dy + clearance];
     formatted(page, font, [x, y], anchor, &text);
     page.titles.insert(
         o.id,

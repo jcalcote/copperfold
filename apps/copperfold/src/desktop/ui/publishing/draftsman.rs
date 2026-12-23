@@ -147,6 +147,12 @@ impl DesktopApp {
     pub(in crate::desktop::ui) fn drawing_frame(&mut self, ctx: &egui::Context) {
         self.new_document(ctx);
         if let Some(e) = &mut self.draftsman {
+            if e.refreshing.is_some() && e.revision != self.revision {
+                e.refreshing = None;
+                self.status =
+                    "Project changed during refresh. Retry Import Changes on the current revision."
+                        .into();
+            }
             e.poll_jobs(ctx);
             if !e.busy()
                 && e.drag.is_none()
@@ -192,7 +198,11 @@ impl DesktopApp {
         if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::E)) {
             grid.snap = !grid.snap;
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // Ctrl is part of caption pickup and can remain held through drop.
+        if ui.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Escape)
+                || (e.captions.dragging && i.consume_key(Modifiers::CTRL, Key::Escape))
+        }) {
             if let (Some(at), Some(i)) = (e.drag, e.selected) {
                 let item = &mut e.book.documents[e.doc].sheets[e.index].items[i];
                 if let Some(title) = e.title_drag.take() {
@@ -311,6 +321,7 @@ impl DesktopApp {
         );
         e.canvas(ui, size);
         if properties
+            || std::mem::take(&mut e.item_properties)
             || (ui.rect_contains_pointer(ui.min_rect())
                 && ui.input(|i| {
                     i.pointer
@@ -341,7 +352,15 @@ impl Editor {
         }
     }
     pub(in crate::desktop::ui) fn tools(&mut self, ui: &mut Ui) {
-        if ui.button("Import Changes From PCB").clicked() {
+        let file = self
+            .source
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.kind == eda_model::DocumentKind::Pcb)
+            .and_then(|d| std::path::Path::new(&d.path).file_name()?.to_str())
+            .unwrap_or("PCB (missing)");
+        if ui.button(format!("Import Changes From {file}")).clicked() {
             self.refreshing = Some(Self::refresh_job(
                 self.source.clone(),
                 self.book.documents[self.doc].clone(),
@@ -516,13 +535,11 @@ impl Editor {
         self.place_command(ui, Variants, "Variants");
         self.place_command(ui, Revisions, "Revisions");
     }
-    fn place(&mut self, k: Kind, at: [f64; 2]) {
+    fn place(&mut self, o: Object) {
+        let k = o.kind;
         let sh = &mut self.book.documents[self.doc].sheets[self.index];
         debug_assert_eq!(k.targets(), 0);
-        let mut o = Object::new(k, at);
-        if k == Kind::Fabrication {
-            o.film = pubdoc::Film::Copper(eda_model::Layer::TopCopper);
-        }
+        self.floating = Default::default();
         self.selected = Some(sh.items.len());
         sh.items.push(o);
         if k.planar() || matches!(k, Kind::Stack | Kind::Isometric | Kind::Section) {
@@ -548,32 +565,61 @@ impl Editor {
                 return true;
             }
             if r.secondary_clicked() {
-                self.placing = None;
+                self.clear_selection();
                 return true;
             }
             if let Some(pos) = r.hover_pos() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                let at = (pos - r.rect.min) / z;
-                let [w, h] = Object::new(k, [0., 0.]).size;
-                ui.painter().rect_stroke(
-                    Rect::from_min_size(pos, egui::vec2(w as f32, h as f32) * z),
-                    1.,
-                    egui::Stroke::new(1., Color32::BLUE),
-                    egui::StrokeKind::Outside,
+                let d = &self.book.documents[self.doc];
+                let raw = (pos - r.rect.min) / z;
+                let at = d.grid.position([raw.x as f64, raw.y as f64]);
+                let view = floating::ordinary(k, &self.source, at, d.sheets[self.index].size);
+                let rect = Rect::from_min_size(
+                    r.rect.min + egui::vec2(view.at[0] as f32, view.at[1] as f32) * z,
+                    egui::vec2(view.size[0] as f32, view.size[1] as f32) * z,
                 );
-                if r.clicked()
-                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                let ready = if k.has_title() {
+                    self.floating.show(
+                        ui,
+                        &self.source,
+                        &view,
+                        &d.sheets[self.index],
+                        d.variant,
+                        rect,
+                    )
+                } else {
+                    ui.painter().rect_stroke(
+                        rect,
+                        1.,
+                        (1., Color32::BLUE),
+                        egui::StrokeKind::Outside,
+                    );
+                    true
+                };
+                if ready
+                    && (r.clicked()
+                        || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))
                 {
-                    self.place(k, [at.x as f64, at.y as f64]);
+                    self.place(view);
                 }
             }
             return true;
         }
         if self.pick.is_none() {
             r.context_menu(|ui| {
-                ui.menu_button("Edit", |ui| self.edit_menu(ui));
                 ui.menu_button("Place", |ui| self.place_menu(ui));
                 self.tools(ui);
+                if ui
+                    .add_enabled(
+                        self.selected.is_some(),
+                        egui::Button::new("Item Properties"),
+                    )
+                    .clicked()
+                {
+                    self.item_properties = true;
+                    ui.close();
+                }
+                ui.menu_button("Edit", |ui| self.edit_menu(ui));
             });
             if r.context_menu_opened() {
                 return true;
@@ -663,6 +709,123 @@ mod tests {
         assert_eq!(app.drawing_title(0), "Native");
     }
     #[test]
+    fn ctrl_escape_discards_rotated_caption_before_drop() {
+        use egui::{Event, Key, Modifiers, PointerButton, RawInput};
+        let (_dir, mut app) = project();
+        let ctx = egui::Context::default();
+        let e = app.active_drawing().unwrap();
+        e.source = Arc::new(
+            eda_format::project_io::load_project(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/power_io_routed/power_io.edaproj"),
+            )
+            .unwrap(),
+        );
+        e.place(Object::new(Kind::Assembly, [25., 25.]));
+        let before = e.book.clone();
+        let start = std::time::Instant::now();
+        let preview = loop {
+            let mut ready = None;
+            ctx.run_ui(Default::default(), |ui| {
+                ready = e
+                    .renderer
+                    .show(
+                        ui,
+                        &e.source,
+                        Content::Editor(&e.book.documents[e.doc]),
+                        e.index,
+                        false,
+                        &mut e.features,
+                    )
+                    .cloned();
+            })
+            .textures_delta
+            .clear();
+            if let Some(c) = ready {
+                break c;
+            }
+            assert!(start.elapsed().as_secs() < 15, "caption preview timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let caption = preview.captions.iter().find(|c| c.name == "TP2").unwrap();
+        let screen = |[x, y]: [f64; 2]| egui::pos2(4. * x as f32, 4. * y as f32);
+        let [a, b] = caption.bounds.map(screen);
+        let origin = Rect::from_min_max(a, b).center();
+        let end = origin + egui::vec2(36., 24.);
+        let modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let mouse = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers,
+        };
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.drawing_keys(ui);
+                    let e = app.active_drawing().unwrap();
+                    let r = ui.allocate_rect(
+                        Rect::from_min_size(Pos2::ZERO, Vec2::splat(900.)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if r.drag_started() {
+                        assert_eq!(
+                            e.captions.pick(&preview, origin, screen, true, modifiers),
+                            Some(caption.view)
+                        );
+                    }
+                    let d = &mut e.book.documents[e.doc];
+                    e.captions
+                        .paint(ui, &r, &preview, &mut d.sheets[e.index], 4., d.grid);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        for cancel in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    Event::ModifiersChanged(modifiers),
+                    Event::PointerMoved(origin),
+                ],
+            );
+            frame(&mut app, vec![mouse(origin, true)]);
+            frame(&mut app, vec![Event::PointerMoved(end)]);
+            frame(&mut app, vec![key(Key::Space, true)]);
+            assert!(app.active_drawing().unwrap().captions.dragging);
+            frame(&mut app, vec![key(Key::Space, false)]);
+            if cancel {
+                frame(&mut app, vec![key(Key::Escape, true)]);
+                assert!(!app.active_drawing().unwrap().captions.dragging);
+                frame(&mut app, vec![key(Key::Escape, false)]);
+            }
+            frame(&mut app, vec![mouse(end, false)]);
+            let e = app.active_drawing().unwrap();
+            if cancel {
+                assert_eq!(e.book, before)
+            } else {
+                let style = e.book.documents[e.doc].sheets[e.index].items[0]
+                    .captions
+                    .overrides[&caption.component];
+                assert_eq!(style.rotation, (caption.rotation + 90) % 360);
+                assert_eq!(style.position, pubdoc::CaptionPosition::Manual);
+            }
+        }
+    }
+
+    #[test]
     fn history_keeps_the_visible_sheet_until_its_replacement_is_ready() {
         let (_dir, mut app) = project();
         let ctx = egui::Context::default();
@@ -686,7 +849,7 @@ mod tests {
             visible
         };
         let e = app.active_drawing().unwrap();
-        e.place(Kind::Assembly, [20., 25.]);
+        e.place(Object::new(Kind::Assembly, [20., 25.]));
         assert!(app.flush_drawing());
         let start = std::time::Instant::now();
         loop {
@@ -731,7 +894,7 @@ mod tests {
         let (dir, mut app) = project();
         let editor = app.active_drawing().unwrap();
         editor.insert_sheet();
-        editor.place(Kind::Assembly, [23., 35.]);
+        editor.place(Object::new(Kind::Assembly, [23., 35.]));
         app.print_active();
         let preview = app.publisher.as_mut().unwrap();
         assert_eq!(

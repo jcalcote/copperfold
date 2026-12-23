@@ -5,6 +5,8 @@ use board::Board;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Projection {
+    #[serde(skip_serializing_if = "unlabeled")]
+    pub label: u32,
     pub circle: bool,
     pub vertical: bool,
     pub reverse: bool,
@@ -12,7 +14,22 @@ pub struct Projection {
     /// Origin of the picked board-relative offset, in physical X and downwards Y.
     pub reference: Option<XY>,
 }
+fn unlabeled(label: &u32) -> bool {
+    *label == 0
+}
 impl Projection {
+    /// The cut and its tails extend this far past the board or the cut axis.
+    pub const CUT_REACH: f64 = 4.;
+    pub fn identifier(self) -> String {
+        let mut n = self.label;
+        let mut name = String::new();
+        while n > 0 {
+            n -= 1;
+            name.insert(0, (b'A' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        name
+    }
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -76,6 +93,16 @@ impl Object {
     }
 }
 impl DrawingSheet {
+    pub fn has_section(&self, parent: Id) -> bool {
+        self.items
+            .iter()
+            .any(|o| o.kind == Kind::Section && o.view == Some(parent))
+    }
+    pub fn next_label(&self) -> u32 {
+        let used: std::collections::HashSet<_> =
+            self.items.iter().map(|o| o.projection.label).collect();
+        (1..).find(|v| !used.contains(v)).unwrap()
+    }
     pub fn sync_projections(&mut self) {
         if !self
             .items
@@ -101,7 +128,14 @@ impl DrawingSheet {
         }
     }
 }
-pub(super) fn draw(page: &mut Page, s: &ProjectState, o: &Object, sh: &DrawingSheet) -> Result<()> {
+pub(super) fn draw(
+    page: &mut Page,
+    s: &ProjectState,
+    o: &Object,
+    sh: &DrawingSheet,
+    floating: bool,
+) -> Result<()> {
+    let start = page.svg.len();
     let v = sh
         .items
         .iter()
@@ -110,6 +144,7 @@ pub(super) fn draw(page: &mut Page, s: &ProjectState, o: &Object, sh: &DrawingSh
     let focus = o.marker(s, v).context("Missing target")?;
     let [a, b] = v.source_extent(s).context("Missing parent outline")?;
     let color = "#275984";
+    let label = o.projection.identifier();
     let on_sheet =
         |pt: XY, margin: f64| (0..2).all(|i| pt[i] >= margin && pt[i] + margin <= sh.size[i]);
     if o.kind == Kind::Section {
@@ -117,14 +152,29 @@ pub(super) fn draw(page: &mut Page, s: &ProjectState, o: &Object, sh: &DrawingSh
         let mut ends = [a, b];
         for (k, pt) in ends.iter_mut().enumerate() {
             pt[i] = focus[i];
-            pt[1 - i] += if k == 0 { -4. } else { 4. };
+            pt[1 - i] += if k == 0 {
+                -Projection::CUT_REACH
+            } else {
+                Projection::CUT_REACH
+            };
             let sign = if o.projection.reverse { -1. } else { 1. };
             let mut tail = *pt;
-            tail[i] += sign * 4.;
+            tail[i] += sign * Projection::CUT_REACH;
             ensure!(
                 on_sheet(*pt, 1.) && on_sheet(tail, 0.13),
                 "Section marker outside paper"
             );
+            if !label.is_empty() {
+                let mut at = tail;
+                at[0] += if i == 0 && sign < 0. {
+                    -1. - 2. * label.len() as f64
+                } else {
+                    1.
+                };
+                at[1] += 1.;
+                ensure!(on_sheet(at, 2.), "Section label outside paper");
+                page.text(at, &label, 2.6, color);
+            }
             page.line(*pt, tail, color, 0.25);
             for wing in [-0.8, 0.8] {
                 let mut p = *pt;
@@ -134,11 +184,29 @@ pub(super) fn draw(page: &mut Page, s: &ProjectState, o: &Object, sh: &DrawingSh
             }
         }
         page.line(ends[0], ends[1], color, 0.22);
+        if floating {
+            page.svg.truncate(start);
+        }
         return views::draw(page, s, o, &mut Default::default(), false);
     }
     ensure!(
         (0..2).all(|i| focus[i] >= a[i] && focus[i] <= b[i]),
         "Detail center outside source"
+    );
+    let board = Board::new(s, false)?;
+    let offset = o.offset(board);
+    let [x, y] = [0, 1].map(|i| (board.origin[i] + board.size[i] / 2. + offset[i]) / MM);
+    let outline = s
+        .pcb
+        .board
+        .outline
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect::<Vec<_>>();
+    ensure!(
+        crate::geometry::inside_polygon(crate::geometry::P { x, y: -y }, &outline),
+        "Detail center outside board outline"
     );
     let factor = o.source_scale(s).unwrap() / v.source_scale(s).unwrap();
     let [w, h] = o.size;
@@ -154,6 +222,11 @@ pub(super) fn draw(page: &mut Page, s: &ProjectState, o: &Object, sh: &DrawingSh
             ),
             "Detail marker outside paper"
         );
+    }
+    if !label.is_empty() {
+        let label_at = [fx + w / 2. / factor + 1., fy + 1.];
+        ensure!(on_sheet(label_at, 2.), "Detail label outside paper");
+        page.text(label_at, &label, 2.6, color);
     }
     let shape = if o.projection.circle {
         page.circle(focus, w / 2. / factor, color, "none");
@@ -180,6 +253,9 @@ pub(super) fn draw(page: &mut Page, s: &ProjectState, o: &Object, sh: &DrawingSh
             color,
             0.18,
         );
+    }
+    if floating {
+        page.svg.truncate(start);
     }
     // Reuse the entire parent representation including its layer and caption choices.
     write!(

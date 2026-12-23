@@ -195,6 +195,14 @@ impl Selection {
                 ui.small(
                     "Click a component to override. Ctrl-drag a caption and press Space to rotate.",
                 );
+                o.captions.overrides.retain(|id, _| {
+                    if s.pcb.components.iter().any(|c| c.id == *id) {
+                        return true;
+                    }
+                    ui.colored_label(Color32::YELLOW, format!("Missing component {id}"));
+                    !ui.push_id(*id, |ui| ui.button("Remove missing override").clicked())
+                        .inner
+                });
                 if !o.captions.overrides.is_empty()
                     && ui.button("Reset component overrides").clicked()
                 {

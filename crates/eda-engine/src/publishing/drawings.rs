@@ -201,6 +201,13 @@ impl Kind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_scale: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upright: bool,
+    /// None follows the drawing. A nil ID explicitly selects the base assembly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso_variant: Option<Id>,
     #[serde(default, skip_serializing_if = "Film::legacy")]
     pub film: Film,
     #[serde(default, skip_serializing_if = "Control::is_default")]
@@ -245,6 +252,9 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            custom_scale: false,
+            upright: false,
+            iso_variant: None,
             film: Film::Face,
             control: Default::default(),
             projection: Default::default(),
@@ -572,7 +582,9 @@ impl Drawing {
         let mut frames = pdf::Frames::default();
         for o in sh.items.iter().filter(|o| o.kind.targets() == 0) {
             let [x, y] = o.at;
-            if x < 0. || y < 0. || x + o.size[0] > w + 0.001 || y + o.size[1] > h + 0.001 {
+            if o.kind != Kind::Isometric
+                && (x < 0. || y < 0. || x + o.size[0] > w + 0.001 || y + o.size[1] > h + 0.001)
+            {
                 page.warnings.push(format!("{:?} outside paper", o.kind));
             }
             for (key, value) in &self.fields {
@@ -581,12 +593,12 @@ impl Drawing {
                         .push(format!("Fill in document field {key} before publishing"));
                 }
             }
+            let start = page.svg.len();
             if o.kind == Kind::Note {
                 let expanded = self.expand(s, &o.text, index);
                 if !o.text.trim().is_empty() && expanded.trim().is_empty() {
                     page.warnings.push("Note expands to empty text".into());
                 }
-                let start = page.svg.len();
                 for (j, t) in expanded.lines().enumerate() {
                     let font = o.title.font.unwrap_or(TitleFont {
                         mm: 3.,
@@ -617,13 +629,26 @@ impl Drawing {
                     self,
                     &mut frames,
                 )?;
+            } else if o.kind == Kind::Isometric {
+                if let Err(err) = isometric::draw(&mut page, s, o, &mut frames) {
+                    page.text(o.at, "?  Check isometric view", 3., RED);
+                    page.warnings.push(err.to_string());
+                }
             } else if matches!(o.kind, Kind::Detail | Kind::Section) && o.view.is_some() {
-                if let Err(e) = derived::draw(&mut page, s, o, sh) {
+                if let Err(e) = derived::draw(&mut page, s, o, sh, false) {
                     page.text(o.at, "?  Check source view", 3., RED);
                     page.warnings.push(e.to_string());
                 }
             } else {
                 views::draw(&mut page, s, o, &mut frames, labels.is_some())?;
+            }
+            if o.kind == Kind::Section {
+                frames.add(
+                    &page.svg[start..],
+                    [0.; 2],
+                    sh.size,
+                    "Section and cut labels".into(),
+                );
             }
         }
         for o in sh.items.iter().filter(|o| o.kind.has_title()) {
@@ -680,6 +705,7 @@ impl Drawing {
                     (o.film == Film::Face
                         || o.kind == Kind::Fabrication
                         || (o.kind == Kind::Detail && o.view.is_some()))
+                        && (o.kind == Kind::Isometric || (!o.upright && o.iso_variant.is_none()))
                         && !matches!(o.film,Film::Copper(l) if l.bit()==0)
                         && (!o.projection.circle
                             || (o.kind == Kind::Detail && o.size[0] == o.size[1]))
@@ -927,6 +953,7 @@ impl Drawing {
         }
         for o in d.sheets.iter_mut().flat_map(|s| &mut s.items) {
             o.projection.reference = None;
+            o.iso_variant = None;
             o.captions.overrides.clear();
             if o.kind == Kind::Revisions {
                 o.text.clear();

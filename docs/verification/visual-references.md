@@ -71,3 +71,5 @@ REF-31 · 2026-12-23 · [Z01 inventory](retro-z01-print.md#independent-discovery
 REF-32 · 2026-12-23 · [Z02 inventory](retro-z02-board.md#independent-discovery). Direct PCB printing, composite layers, order, properties and adjacent job routes.
 
 REF-33 · 2026-12-23 · [Z03 inventory](retro-z03-files.md#independent-discovery). Drawing file lifecycle and renaming.
+
+REF-34 · 2026-12-23 · [Z04 inventory](retro-z04-views.md#independent-discovery). Views, titles and source updates.

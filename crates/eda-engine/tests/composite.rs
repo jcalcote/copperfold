@@ -260,3 +260,62 @@ fn job_print_profile_retains_order_color_and_identity() {
     assert_eq!(restored.id, old.id);
     assert_eq!(print_settings(&restored, PcbPrints).unwrap(), settings);
 }
+
+#[test]
+fn fabrication_and_linked_crop_open_only_the_physical_foil() {
+    use eda_model::primitive::{Face, Kind as Shape, Primitive};
+    use publishing::{Drawing, Film, Kind, Object, pdf};
+    let mut s = board();
+    s.pcb.vias[0].layer_mask = 10; // Bottom to inner 2
+    s.pcb.vias.push(Via {
+        id: Id::new_v4(),
+        layer_mask: 3,
+        position: mm(15, 12),
+        ..s.pcb.vias[0].clone()
+    });
+    s.pcb.board.primitives.push(Primitive {
+        id: Id::new_v4(),
+        kind: Shape::Cutout,
+        face: Face::Mechanical,
+        width: 40000,
+        points: rect(12, 8, 14, 10),
+        ..Default::default()
+    });
+    let mut drawing = Drawing::new(&s, "Spans");
+    for kind in [Kind::Fabrication, Kind::Drill] {
+        for layer in [
+            Layer::TopCopper,
+            Layer::BottomCopper,
+            Layer::Inner(1),
+            Layer::Inner(2),
+        ] {
+            for bottom in [true, false] {
+                let mut parent = Object::new(kind, [20., 30.]);
+                if kind == Kind::Fabrication {
+                    parent.film = Film::Copper(layer);
+                }
+                parent.bottom = bottom;
+                parent.scale = Some(2.);
+                let mut child = Object::new(Kind::Detail, [185., 35.]);
+                child.size = [85., 70.];
+                child.scale = Some(4.);
+                child.locate(&s, &parent, parent.center()).unwrap();
+                drawing.sheets[0].items = vec![parent, child];
+                let page = drawing.render(&s, 0).unwrap();
+                let hits = if kind == Kind::Drill || layer.bit() & 10 != 0 {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(
+                    page.svg
+                        .matches("fill=\"white\" stroke=\"black\" stroke-width=\"0.05\"")
+                        .count(),
+                    2 * hits
+                );
+                assert!(page.svg.contains("clipPath"));
+                assert!(pdf(&[page]).is_ok());
+            }
+        }
+    }
+}

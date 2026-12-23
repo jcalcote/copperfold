@@ -12,6 +12,7 @@ mod annotation;
 mod captions;
 mod derived;
 mod draftsman;
+mod floating;
 mod new_document;
 pub(super) use new_document::NewDocument;
 mod edit;
@@ -98,6 +99,8 @@ pub(super) struct Editor {
     group: edit::Group,
     sketch: graphics::Sketch,
     derived: derived::Placement,
+    floating: floating::Floating,
+    item_properties: bool,
     renderer: Renderer,
     sheets: sheets::Sheets,
     composite: Composite,
@@ -141,6 +144,7 @@ struct Preview {
     titles: Arc<std::collections::HashMap<eda_model::Id, pubdoc::TitleGeometry>>,
     captions: Arc<Vec<pubdoc::CaptionGeometry>>,
     labels: Arc<rendering::Labels>,
+    view_scales: Arc<std::collections::HashMap<Id, pubdoc::ViewScale>>,
     board_extents: Arc<std::collections::HashMap<eda_model::Id, [[f64; 2]; 2]>>,
     annotations: Arc<std::collections::HashMap<eda_model::Id, pubdoc::Annotation>>,
     texture: egui::TextureHandle,
@@ -177,6 +181,8 @@ impl DesktopApp {
             group: Default::default(),
             sketch: Default::default(),
             derived: Default::default(),
+            floating: Default::default(),
+            item_properties: false,
             renderer: Renderer::default(),
             grid_dialog: None,
             captions: Default::default(),
@@ -669,6 +675,7 @@ impl Editor {
         self.group.clear();
         self.sketch = Default::default();
         self.derived = Default::default();
+        self.floating = Default::default();
         self.captions = Default::default();
         self.title_drag = None;
         self.title_selection = None;
@@ -876,6 +883,9 @@ impl Editor {
                             .filter(|(id, _)| Some(*id) == owner)
                             .map_or(Vec2::ZERO, |(_, delta)| delta)
                     };
+                    let new_cut = self.derived.pending_section().filter(|&parent| {
+                        !self.book.documents[self.doc].sheets[self.index].has_section(parent)
+                    });
                     let title_rect = |o: &Object| {
                         let title = c.titles.get(&o.id)?;
                         let [min, max] = title.bounds.map(screen);
@@ -883,7 +893,12 @@ impl Editor {
                             screen([o.at[0] + o.title.offset[0], o.at[1] + o.title.offset[1]])
                                 - screen(title.origin)
                         } else {
-                            translation(Some(o.id))
+                            let dy = if new_cut == Some(o.id) {
+                                o.title.location.section_offset() as f32 * z
+                            } else {
+                                0.
+                            };
+                            translation(Some(o.id)) + egui::vec2(0., dy)
                         };
                         Some(Rect::from_min_max(min, max).translate(shift))
                     };
@@ -978,11 +993,41 @@ impl Editor {
                     if zoom_drag {
                         return;
                     }
+                    if self.placing.is_none()
+                        && self.pick.is_none()
+                        && r.secondary_clicked()
+                        && let Some(pos) = r.interact_pointer_pos()
+                    {
+                        let sheet = &self.book.documents[self.doc].sheets[self.index];
+                        if let Some(i) =
+                            derived::context_target(sheet, &self.source, screen, pos, |o| {
+                                let bounds = c
+                                    .board_extents
+                                    .get(&o.id)
+                                    .copied()
+                                    .unwrap_or([[0.; 2], o.size]);
+                                let [a, b] =
+                                    bounds.map(|p| screen([o.at[0] + p[0], o.at[1] + p[1]]));
+                                title_rect(o).is_some_and(|r| r.contains(pos))
+                                    || Rect::from_two_pos(a, b).contains(pos)
+                            })
+                            && self.selected != Some(i)
+                        {
+                            self.clear_selection();
+                            self.selected = Some(i);
+                        }
+                    }
                     // A changed static layer is display-only until the worker
                     // returns matching geometry. Dimension-only moves stay live.
                     if previous.is_some()
                         || (refreshing && self.features.is_none())
                         || self.interactive(ui, &r, z)
+                    {
+                        return;
+                    }
+                    if self.pick.is_none()
+                        && self.group.ids.len() <= 1
+                        && self.adjust_view(ui, &r, z, &c)
                     {
                         return;
                     }
@@ -1035,12 +1080,6 @@ impl Editor {
                     {
                         return;
                     }
-                    if self.group.ids.len() <= 1
-                        && let Some(i) = self.selected
-                        && self.derived.adjust(ui, &r, z, &self.source, sh, i)
-                    {
-                        return;
-                    }
                     let rect = |o: &Object| {
                         if let Some(a) = c.annotations.get(&o.id) {
                             let [min, max] = a.bounds.map(screen);
@@ -1077,8 +1116,8 @@ impl Editor {
                             return;
                         }
                         self.title_selection = None;
-                        if title.is_none()
-                            && label.is_none()
+                        if (title.is_none() && label.is_none()
+                            || (r.drag_started() && ui.input(|i| i.modifiers.ctrl)))
                             && let Some(view) = self.captions.pick(
                                 &c,
                                 pos,

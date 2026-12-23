@@ -30,6 +30,7 @@ mod captions;
 pub use captions::*;
 mod titles;
 pub use titles::*;
+mod isometric;
 mod views;
 pub use pdf::{pdf, preview};
 const MM: f64 = 0.00000254;
@@ -125,9 +126,17 @@ pub struct Annotation {
     pub bounds: [XY; 2],
     pub lines: Vec<[XY; 2]>,
 }
+/// Axis scale and the fixed paper height reserved for a model warning.
+/// Neither the warning nor the title participates in handle scaling.
+#[derive(Clone, Copy)]
+pub struct ViewScale {
+    pub factor: f64,
+    pub warning_height: f64,
+}
 pub struct Page {
     pub captions: Vec<CaptionGeometry>,
     pub titles: std::collections::HashMap<Id, TitleGeometry>,
+    pub view_scales: std::collections::HashMap<Id, ViewScale>,
     /// Printed board extent relative to the layout frame, in millimetres.
     pub board_extents: std::collections::HashMap<Id, [XY; 2]>,
     pub annotations: std::collections::HashMap<Id, Annotation>,
@@ -151,6 +160,7 @@ impl Page {
             svg,
             captions: vec![],
             titles: Default::default(),
+            view_scales: Default::default(),
             board_extents: Default::default(),
             annotations: Default::default(),
             warnings: vec![],
