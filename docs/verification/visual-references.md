@@ -55,3 +55,5 @@ REF-23 · 2026-12-23 · [X08 inventory](retro-x08-signals.md#independent-discove
 REF-24 · 2026-12-23 · [X09 inventory](retro-x09-exit.md#independent-discovery). Published board rule verification and layer-specific correction.
 
 REF-25 · 2026-12-23 · [Y01 inventory](retro-y01-duplicate.md#independent-discovery). Schematic editing, repeated placement and selecting connections.
+
+REF-26 · 2026-12-23 · [Y02 inventory](retro-y02-annotation.md#independent-discovery). Ordering and locks.

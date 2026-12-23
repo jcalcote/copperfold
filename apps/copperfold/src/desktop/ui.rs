@@ -688,6 +688,7 @@ pub struct DesktopApp {
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<annotation::Draft>,
+    annotation_settings: Option<annotation::Settings>,
     git: source_control::Panel,
     releaser: Option<releaser::Panel>,
     comparator: history::compare::Options,
@@ -1021,6 +1022,7 @@ impl DesktopApp {
             board_edge: None,
             wire_vertices: None,
             annotate: None,
+            annotation_settings: None,
             git: Default::default(),
             releaser: None,
             comparator,
@@ -2413,10 +2415,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Split Planes",|ui|self.split_menu(ui));ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
-                        if ui.button("Annotate Schematics…").clicked() {
-                            self.open_annotation();
-                            ui.close();
-                        }
+                        self.annotation_menu(ui);
                     });
                 }
                 if active && self.tab.is_design() {

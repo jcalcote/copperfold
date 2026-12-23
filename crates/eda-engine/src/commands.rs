@@ -4036,11 +4036,7 @@ fn apply_reporting(
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::ReviewAnnotation { review } => {
-            review.validate(state)?;
             let ids = review.apply(state)?;
-            if ids.is_empty() {
-                return Err(EngineError::InvalidGeometry);
-            }
             Ok((ids, vec![state.schematic.id], vec![]))
         }
         Command::AnnotateSchematic {
@@ -4054,35 +4050,10 @@ fn apply_reporting(
             if numbering.start == 0 {
                 return Err(EngineError::InvalidGeometry);
             }
-            let edits: std::collections::HashMap<_, _> =
-                crate::annotation::plan(state, reset_duplicates, sheet_id, numbering)
-                    .into_iter()
-                    .map(|r| {
-                        (
-                            state
-                                .schematic
-                                .components
-                                .iter()
-                                .find(|c| c.id == r.component_id)
-                                .unwrap()
-                                .physical_id(),
-                            r.proposed,
-                        )
-                    })
-                    .collect();
-            let mut ids = Vec::new();
-            for part in &mut state.schematic.components {
-                if let Some(name) = edits.get(&part.physical_id()) {
-                    part.designator.clone_from(name);
-                    ids.push(part.id);
-                }
-            }
-            let docs = if ids.is_empty() {
-                vec![]
-            } else {
-                vec![state.schematic.id]
-            };
-            Ok((ids, docs, vec![]))
+            let review =
+                crate::annotation::numbering_review(state, reset_duplicates, sheet_id, numbering);
+            let ids = review.apply(state)?;
+            Ok((ids, vec![state.schematic.id], vec![]))
         }
         Command::SetWireWidth { wire_id, width_um } => {
             if width_um.is_some_and(|x| !(10..=5000).contains(&x)) {

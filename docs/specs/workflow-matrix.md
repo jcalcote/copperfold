@@ -2808,3 +2808,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y01b | Ten-object +5V move reopened with empty ERC and ECO. IO_IN wire and local label distinct from four logical drawings. | S and Edit → Select → Physical Connection, Active Bar Select Connection, Shift+C, filtered refusal. |
 | Y01c | Deleted wire raised four findings. Restored to zero with four checks omitted. | Validate PCB Project, Ctrl+Z, validate. Reduced menu and target miss. |
 | Y01d | On both backends IO_OUT segment → PCB → schematic → Delete and Ctrl+R kept revision zero. Hierarchical parent and child each reopened with two TP? copies. | Partial selection cleared message on sheet change. Independent X11 MCP refresh also preserved 28 wires. Named Sheet Entry overlap choice selected five. |
+
+### Y02 · Spatial annotation
+
+[Public references and contract](retro-y02-annotation.md) · [REF-26 and evidence](../verification/retro-y02-annotation.md) · SCH-001 · 2026-12-23 · Linux X11 and native Wayland. Extended schemes DC-301, packing DC-302.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y02a | TP50/51 belong to the new IDs. 17 after undo, 19 after redo. Fresh processes verified 17 renames and two additions then empty ECO. | Tools → Annotation → Annotate Schematics. Down Then Across, index 50, Reset All, Update, accept, Validate Changes, Execute Changes. |
+| Y02b | R41/42 persisted. Direct reset changed all 19 and undid. Quietly applied the latest index to the two unset parts. | Tutorial Tab and Resume. Invalid zero, return from ECO and Esc, cancel Force. |
+| Y02c | TP1 alone locked after reopening. Automated cross-sheet and conflicting-name regressions. | Ref lock, Update, validate and execute one change. Mixed-unit desktop remains unverified. |
+| Y02d | Same readback on both backends. | Side-by-side at 1280×800 and stacked at about 900×620. Diagram, proposed rows, scope, counts and action buttons. |

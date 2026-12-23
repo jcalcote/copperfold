@@ -6,8 +6,18 @@
 
 - With objects selected use Edit → Duplicate (Ctrl+R). Click or Enter places another independent copy in the current project. Space and Shift+Space rotate the preview. Escape or right-click stops repetition. Use the existing paste designator preference. Each placement has independent undo. Children of interface groups are excluded.
 - Edit → Select → Connection follows electrical naming. Copperfold also offers Physical Connection after selecting a wire, junction or ordinary label. Expand the selection only through drawn contacts on the sheet. Keep crossing interiors without a junction separate. A disconnected same-name label stays behind. Use existing connected drag and undo on the resulting group.
-- Tools → Annotation → Annotate Schematics supports four orders within document order. Choose part center or designator, sheets, positive starting numbers and optionally selected components. The origin of automatic designators uses the upper left of the oriented symbol body as a layout-independent approximation. Manual offsets follow the symbol transform. Excluded siblings protect the package. Assigned designators and physical overrides reserve names. Review changes to reference locks by package and part locks by occurrence in the same list. Update Changes List, Accept Changes (Create ECO), Validate and Execute form one undoable schematic edit. Closing the review discards pending choices. Resolve duplicate names before execution, then review PCB consequences through Update PCB Document.
+- For logical numbering and lock review use [Annotate Schematics](#y02--2026-12-23). Review physical PCB changes separately through Update PCB Document.
 - MCP uses existing copy, paste, drag and annotation commands. Optional `numbering` on `eda.schematic_annotate` accepts `start`, `columns_first` and `renumber`. Defaults are 1, false and false.
+
+### Y02 · 2026-12-23
+
+[Contract](retro-y02-annotation.md) · [Checks](../verification/retro-y02-annotation.md). In **Tools → Annotation → Annotate Schematics** choose a traversal, Part center or Designator and the scope, processing order and first positive index for each sheet. Select components before opening if you plan to include or ignore the selection. The diagram shows the traversal. The list follows the chosen order.
+
+**Update Changes List** fills unassigned references. To renumber existing parts first choose **Reset All** or **Reset Duplicates**. Check the proposed question marks, update the list and inspect counts and affected units. The reference lock applies to the package. The subpart lock protects the individual unit assignment. Excluding one sibling protects the entire package. Retained references and explicit channel overrides reserve names regardless of case. **Accept Changes (Create ECO)** opens the review. Validate Changes, then Execute Changes for one undoable edit. Closing before execution leaves the drawing unchanged.
+
+The last successfully calculated settings are available during this project session. **Annotate Schematics Quietly** uses them on unset references. The direct reset commands and **Force Annotate All Schematics** ask for confirmation. Direct actions take a fresh selection and do not replay lock edits or package completion.
+
+The engine estimates caption bounds before display collision avoidance using one em height and 0.55 em per character. Automatic captions start 0.5 mm from the symbol. Visible captions can shift the Part center and therefore the numbering order. Manual offsets follow rotation and reflection. The public documentation does not specify font metrics or exact tie resolution.
 
 ### Y01 · 2026-12-23
 

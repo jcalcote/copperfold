@@ -584,3 +584,67 @@ fn mirror_drag_reflects_wired_branch_and_undo_restores_every_member() {
     restored.revision = s.schematic.revision;
     assert_eq!(s.schematic, restored);
 }
+
+#[test]
+fn annotation_duplicate_reset_and_quiet_repair_restore_clean_erc() {
+    use eda_engine::annotation::Review;
+    let source = project();
+    let mut state = source.clone();
+    for c in &mut state.schematic.components {
+        if c.designator == "C2" {
+            c.designator = "C1".into();
+        }
+        if c.designator == "C3" {
+            c.designator = "C?".into();
+        }
+    }
+    let mut engine = Engine::new(state);
+    let mut r = Review {
+        starts: [(source.schematic.sheets[0].id, 1)].into(),
+        duplicates: true,
+        reset_only: true,
+        ..Default::default()
+    };
+    let mut txs = vec![];
+    for expected in [["C1", "C?", "C?"], ["C1", "C2", "C3"]] {
+        let tx = engine
+            .execute(
+                engine.revision(),
+                Command::ReviewAnnotation {
+                    review: Box::new(r.clone()),
+                },
+            )
+            .unwrap();
+        txs.push(tx.transaction_id.unwrap());
+        let s = engine.snapshot();
+        assert_eq!(
+            s.schematic
+                .components
+                .iter()
+                .map(|c| c.designator.as_str())
+                .filter(|name| name.starts_with('C'))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(s.schematic.wires, source.schematic.wires);
+        assert_eq!(s.pcb, source.pcb);
+        r.duplicates = false;
+        r.reset_only = false;
+    }
+    assert!(eda_engine::checks::erc(engine.snapshot()).is_empty());
+    for transaction_id in txs.into_iter().rev() {
+        engine
+            .execute(engine.revision(), Command::Undo { transaction_id })
+            .unwrap();
+    }
+    assert_eq!(
+        engine
+            .snapshot()
+            .schematic
+            .components
+            .iter()
+            .filter(|c| c.designator == "C1")
+            .count(),
+        2
+    );
+}

@@ -1555,3 +1555,68 @@ fn automatic_gate_review_and_back_annotation() {
     );
     assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
 }
+
+#[test]
+fn annotation_part_locks_leave_sibling_protection_and_scope_intact() {
+    use eda_engine::annotation::Review;
+    let (mut e, part) = gates();
+    let a = put(&mut e, part.symbol.id, None, "U1");
+    let power = part
+        .other_units
+        .iter()
+        .find(|s| s.unit.unwrap().number == 5)
+        .unwrap();
+    let supply = put(&mut e, power.id, a.package_id, "U1");
+    let copy = put(&mut e, part.symbol.id, None, "U?");
+    let mut state = e.snapshot().clone();
+    state.schematic.components[1].part_options.lock_designator = true;
+    let mut r = Review {
+        starts: [(a.sheet_id, 1)].into(),
+        locks: [(a.id, (false, true))].into(),
+        ..Default::default()
+    };
+    r.numbering.renumber = true;
+    let next = r.preview(&state).unwrap();
+    assert!(next.schematic.components[0].part_options.lock_part);
+    assert!(next.schematic.components[1].part_options.lock_designator);
+    assert_eq!(next.schematic.components[2].designator, "U2");
+    r.locks.insert(supply.id, (false, true));
+    let unlocked = r.preview(&state).unwrap();
+    assert!(
+        !unlocked.schematic.components[1]
+            .part_options
+            .lock_designator
+    );
+    r.locks.clear();
+    r.selected = Some([a.id, copy.id].into());
+    let selected = r.preview(e.snapshot()).unwrap();
+    assert_eq!(selected.schematic.components[2].designator, "U2");
+    apply(
+        &mut e,
+        Command::AddChildSheet {
+            parent: a.sheet_id,
+            name: "Supply".into(),
+            position: at(0, 0),
+        },
+    );
+    let child = e.snapshot().schematic.sheets[1].id;
+    apply(
+        &mut e,
+        Command::TransferToSheet {
+            child,
+            objects: vec![supply.id],
+        },
+    );
+    r.selected = None;
+    let next = r.preview(e.snapshot()).unwrap();
+    assert_eq!(
+        next.schematic
+            .components
+            .iter()
+            .find(|c| c.id == copy.id)
+            .unwrap()
+            .designator,
+        "U2"
+    );
+    assert_eq!(next.pcb, e.snapshot().pcb);
+}

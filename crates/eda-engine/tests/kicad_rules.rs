@@ -2274,3 +2274,36 @@ fn rectangle_profiles_and_apertures_reject_ambiguous_geometry() {
         }
     }
 }
+
+#[test]
+fn logical_annotation_reserves_case_insensitive_physical_overrides() {
+    use eda_engine::{Command, Engine, annotation::Numbering};
+    let (mut state, _) = convert_project(&source()).unwrap();
+    let part = &mut state.schematic.components[0];
+    let package = part.physical_id();
+    part.designator = "D?".into();
+    let right = state.schematic.sheets[0]
+        .symbols
+        .iter_mut()
+        .find(|s| s.channel.is_some())
+        .unwrap();
+    right.annotations.insert(package, "d1".into());
+    let mut engine = Engine::new(state.clone());
+    engine
+        .execute(
+            engine.revision(),
+            Command::AnnotateSchematic {
+                numbering: Numbering::default(),
+                reset_duplicates: false,
+                sheet_id: None,
+            },
+        )
+        .unwrap();
+    let after = engine.snapshot();
+    assert_eq!(after.schematic.components[0].designator, "D2");
+    assert_eq!(
+        after.schematic.sheets[0].symbols,
+        state.schematic.sheets[0].symbols
+    );
+    assert_eq!(after.pcb, state.pcb);
+}

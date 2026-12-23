@@ -420,6 +420,7 @@ pub(super) fn workspace(
 pub(super) enum Size {
     Form,
     Review,
+    Annotation,
 }
 impl Size {
     fn bounds(self, available: Vec2) -> Vec2 {
@@ -427,6 +428,7 @@ impl Size {
         let width: f32 = match self {
             Self::Form => 360.,
             Self::Review => 560.,
+            Self::Annotation => 1110.,
         };
         Vec2::new(width.min(usable.x), usable.y)
     }
