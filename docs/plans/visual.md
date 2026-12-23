@@ -24,7 +24,7 @@
 0bf372f · [contract](../specs/visual-v7.md) 59276855 · reviewed 66c166d8 · search, filtering and results with local and supplier capabilities distinguished.
 
 ## V8 · Visual regression
-Pending V7 · repeatable screenshot checks across the integrated journey.
+a0a652c · [contract](../specs/visual-v8.md) 73ab0ad5 · reviewed d48f0370 · repeatable screenshot checks across the integrated journey.
 
 ### V5 interaction reference · 2026-12-22
 

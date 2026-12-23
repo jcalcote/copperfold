@@ -501,3 +501,7 @@ Use Project → History & Version Control or right-click a project or source doc
 ### PCB routing preferences and recovery
 
 [Public references and acceptance checks, 2026-12-22](retro-v03-routing.md). Under Preferences → PCB Editor, General controls Protect Locked Objects for tracks and vias. Interactive Routing controls Pickup From Existing Routes and Automatically Terminate Routing. The [routing specification](pcb-routing.md) covers size sources, connection pickup, preserving loops and recovering earlier clicks. Double-click a PCB → Nets row to edit loop protection.
+
+### Desktop conformance checks · 2026-12-22
+
+The [desktop plan](../plans/visual.md) links the current contracts for appearance, panels, Projects, Create Project, tab docking, Preferences, document properties and component search. Use the [reference index](../verification/visual-references.md) for source limits and the [review log](../verification/visual.md) for matched desktop observations. The [repeatable capture check](visual-v8.md) covers selected states. It does not replace task acceptance.

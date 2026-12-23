@@ -43,3 +43,19 @@ WGPU_BACKEND=vulkan python3 scripts/smoke_wayland.py --backend weston
 ```
 
 See [DC-253](document-docking.md) for the reproduced FIFO stall. Only this headless run requests [Mesa mailbox presentation](https://docs.mesa3d.org/envvars.html). Keep the default KWin run independent of that workaround.
+
+## Opt-in desktop appearance replay
+
+Run from repository root on Linux with Python 3.11 or later, Pillow with XCB support, Xvfb on PATH, libX11, libXtst, libseccomp, a kernel with pidfd support and the Mesa Vulkan software driver installed. Use the pinned toolchain. The existing desktop and Wayland smoke checks remain separate.
+
+```sh
+cargo build --locked -p copperfold
+python3 scripts/smoke_visual.py
+python3 scripts/test_smoke_visual.py -v
+```
+
+The first Python command prints a new directory under target containing the desktop log, PNGs and manifest. The second runs a replay plus negative checks. The harness uses an isolated display, temporary home, local sockets and a disposable hierarchical Power IO fixture. Do not point it at an existing display or relax the checks when a prerequisite is missing.
+
+Compare wide and narrow Create to REF-02, Projects and tabs to REF-03, grid and toolbar to REF-05, Preferences to REF-06 and panel roles to REF-04/05 in the [reference index](visual-references.md). Inspect held.png before looking at drag-cancel.png. Expect one floating tab, a directional guide and a shaded preview. Cancellation must leave the sibling active and the unsaved marker on the original tab. Check Undo restores visible graph lines. On a mismatch inspect the named region and adjacent states at 1×. Check for a real regression before adjusting coordinates or tolerance. Repeat the [manual Wayland journey](visual.md#v8-manual-counterpart) for behavior affected by compositor input.
+
+The scripted desktop is a fixed-size, dark-theme sample. Appearance checks use spatial features and changes between frames. They cannot certify every label, alternate theme, scaling factor, provider result, keyboard route or display server.

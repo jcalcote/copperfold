@@ -155,3 +155,35 @@ Independent Xvfb :167 at 1600 × 960 reproduced ordinary flow and verified searc
 Independent 0108c2cd retest revealed overlapping details below the scroll boundary with Filters expanded (v7r/retestRepeat). Corrected height allocation in 66c166d8, with a 144 × 810 rendered bounds regression. KWin repeated minimum width expanded filters, scroll to bottom, inspection of pin mappings and verification (bottomfinal). Independent Xvfb 1600 × 960 and 1600 × 720 both passed at minimum width with placement and Escape (v7r/final*).
 
 Locked workspace build, fmt, Clippy with warnings denied, 1459 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.
+
+## V8 · discovery before disclosure
+
+### V8 independent discovery, 2026-12-22
+
+Read linked Altium pages and supplied `~/Downloads/AD screenshots/Screenshot_20261222_HHMMSS.png` on this date. Times identify files. Playback positions unknown.
+
+1. [Create](https://www.altium.com/documentation/altium-designer/tutorial/creating-project-schematic-document) via File → New → Project. 163225 shows locations, PCB → Empty selection and populated name/details columns, Advanced expanded, Create/Cancel below. Company Workspace selected. Local Projects fields uncertain. Exclude presenter outlines. Exercise Cancel and retry.
+2. 160549 shows dark [workspace](https://www.altium.com/documentation/altium-designer/design-environment), top utilities/search, menus, icon-bearing document tabs, floating Active Bar and bottom editor/status/grid/Panels strip. Left Projects toolbar and search precede indented expanded Source Documents with blue selected row. Project context → Add New to Project → Schematic or [File → New → Schematic](https://www.altium.com/documentation/altium-designer/schematic/setting-up-document). Check renamed saved sheet in tree and active tab.
+3. Compare empty pale graph paper (160549) with populated sheet (160642), faint minor and stronger major lines behind blue wires, junctions and labels. Ctrl+wheel zoom, right-drag pan. Exact scale unknown.
+4. [Panels](https://www.altium.com/documentation/altium-designer/working-with-panels) via View → Panels or bottom Panels. Close and reopen. Switch bottom tabs. Drag name/tab individually versus group caption. Capture blue center preview, edge arrows, reorder insertion arrow, released grouping and Ctrl suppression. Document-tab drag and Escape behavior unresolved.
+5. 162052 Preferences shows searchable category tree, highlighted System → General, grouped checkbox/radio controls and disabled options, defaults/save/load opposite OK/Cancel/Apply. Check edits then Cancel and reopen.
+6. 160642 right Properties shows Document Options, General/Parameters, Standard sizing, zones and nothing selected. [Double-click component](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic), edit designator, deselect and verify sheet mode returns.
+7. 160549 Manufacturer Part Search shows filters, thumbnail rows, blue selection and Details. Distinguish [Components](https://www.altium.com/documentation/altium-designer/schematic/searching-placing-components) compact filters. Exercise clear/search and placement cancellation.
+
+Local proposal: repeat fixed fixture captures on X11 and native Wayland, including narrow/scaled states. Record dimensions, scale and build. Reject missing states and inspect visible differences independently.
+
+### V8 comparison
+
+1 maps to V4 and REF-02, 2 to V2–5 REF-01 and 03, 3 to V1 REF-05, 4 to V2,5 REF-07, 5–6 to V6 REF-06 and 05, 7 to V7 REF-04. Review of d5c19575 flagged major D1 distinct state cues and negative body control, D2 explicit dirty transition and failure integrity. Added in 73ab0ad5 and approved. Harness is a local engineering check. Completed creation, provider rows, placement, persistence and native Wayland remain separately exercised.
+
+### V8 manual counterpart
+
+On a0a652c, native Wayland KWin 1920 × 1080 at 1× fresh profile and no shared desktop bus. See target/retro/visual/w/v8/{start,create,welcome,root,guide,back,prefs,prop,comp,mfg,offline}.png. Welcome → New Project → Escape. Explicit hierarchical Power IO copy, visible grid and selected source, hide grid, open IO, hold dirty main over left arrow, Escape restored IO and retained asterisk. Return to main, Ctrl+Z restored grid, preferences tree and cancel, F11 Document Options, Components tab then Manufacturer Part Search with blank query, switch offline. All seven disposable design files compared byte-identical to before. Source frames remain external.
+
+Initial X11 run 0ea7a836 with 16 captures at target/visual-hnzbvjz8 and independent visual-zf_3v8vt matched the three columns, adaptive footer, visible tree, grid, guide and sidebar roles. Three findings remained. The unsubmitted default public provider was still selected, copying the dirty canvas over the sibling and cancelled state passed incorrectly, and a supervisor SIGTERM left child processes behind. Reviewer cleaned up the interrupted trial. All three require retest.
+
+Final harness d48f0370 on a0a652c. Architect run target/visual-uowu18ua produced 17 PNGs plus manifest at 1280 × 800 and narrow Create 740 × 540, 1×. Checked explicit Project + examples (offline), exact option and filter disclosure. Same script, additional SIGTERM handling on test entry. Independent Xvfb target/visual-x3jcqn4r passed all nine tests. Stale sibling, erased content and wrong-panel substitutions fail as expected. Both entry points exited with cleanup on SIGTERM, including interrupted test manifest target/visual-tc5lt1vg. Reference comparison supports the visible hierarchy. No claim of hosted workspace or live provider behavior. All capture paths are local ignored artifacts.
+
+The initial workspace run reported contention on a .retry file in publication_roundtrip_and_local_history. Three isolated repeats and the complete unchanged suite passed. See target/retro/visual8/{initial,focused,tests}. Cause unconfirmed. If repeated, investigate file lock lifetime in the next free-document history verification. No changes to history behavior or tests.
+
+Locked workspace build, fmt, Clippy with warnings denied, 1459 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.
