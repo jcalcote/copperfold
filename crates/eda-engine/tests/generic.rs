@@ -2746,6 +2746,58 @@ fn package_step_mount_and_override_survive_reopen() {
         override_scene.parts[0].bounds.unwrap(),
         [[16.5, 11.38, -12.85], [25.5, 26.62, 1.4]],
     );
+    // A new body depth creates a new footprint. Only the original ID
+    // owns the linked model and its offset, including after undo and ECO.
+    let apply = |engine: &mut Engine| {
+        let proposal = eco::propose(engine.snapshot(), engine.revision());
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        engine
+            .execute(
+                engine.revision(),
+                Command::ApplyEco {
+                    proposal,
+                    enabled_row_ids,
+                },
+            )
+            .unwrap();
+    };
+    let mut deeper = spec.clone();
+    deeper
+        .physical
+        .as_mut()
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap()
+        .below_face_um = 4000;
+    let other = deeper.footprint().unwrap().id;
+    edit(&mut engine, deeper, component);
+    apply(&mut engine);
+    assert!(mechanical::linked(engine.snapshot(), other).is_none());
+    let transaction_id = engine.undo_tip().unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    assert_eq!(
+        Scene::build(engine.snapshot(), None).unwrap().parts[0].model,
+        "override.step"
+    );
+    engine
+        .execute(engine.revision(), Command::Redo { transaction_id })
+        .unwrap();
+    save_all(&path, engine.snapshot()).unwrap();
+    let changed = Scene::build(&load_project(&path).unwrap(), None).unwrap();
+    assert_eq!(changed.parts[0].model, "Generated package");
+    close_bounds(
+        changed.parts[0].bounds.unwrap(),
+        [[16.5, 12.38, -12.85], [25.5, 27.62, 2.4]],
+    );
+    edit(&mut engine, spec, component);
+    apply(&mut engine);
+    assert_eq!(
+        Scene::build(engine.snapshot(), None).unwrap().parts[0].bounds,
+        override_scene.parts[0].bounds
+    );
     engine
         .execute(
             engine.revision(),
@@ -2761,6 +2813,30 @@ fn package_step_mount_and_override_survive_reopen() {
             .unwrap(),
         expected,
     );
+}
+
+#[test]
+fn package_step_lead_limits_and_frozen_copy() {
+    use eda_engine::mechanical::{decode, package_model};
+    let mut spec = body_spec("electro", 0);
+    let copy = spec.custom_copy(false).unwrap();
+    let recipe = spec.physical.as_mut().unwrap();
+    for below in [9, 10, 100000, 100001] {
+        recipe.body.as_mut().unwrap().below_face_um = below;
+        let generated = generic::physical::generate(recipe);
+        if matches!(below, 9 | 100001) {
+            assert!(generated.is_err());
+        } else {
+            let fp = generated.unwrap();
+            let model = package_model(fp.details.physical.as_ref().unwrap()).unwrap();
+            assert!((model.bounds()[0][2] + f64::from(below) / 1000.).abs() < 0.00002);
+        }
+    }
+    recipe.body = None;
+    let fp = generic::physical::generate(recipe).unwrap();
+    assert!(package_model(fp.details.physical.as_ref().unwrap()).is_err());
+    let frozen = decode(copy.footprint.details.step.as_ref().unwrap()).unwrap();
+    assert!((frozen.bounds()[0][2] + 3.).abs() < 0.00002);
 }
 
 #[test]

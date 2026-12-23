@@ -65,3 +65,9 @@ Copperfold uses a compact viewer toolbar, a board-plane pivot, an additional cen
 ### Generated generic bodies · 2026-12-18
 
 [Physical packages](parametric-packaging.md#generated-package-bodies--p3) share local case and terminal solids between preview, board rendering, mechanical checks and STEP export. Z = 0 is the mounting face and positive Z points away from the board. Standalone AP214 export retains this frame. Board export applies side, rotation and position. Bounding boxes include tails and can overreport opposite-side conflicts. Explicit STEP overrides retain their own placement. The PCB 3D Body panel offers standalone Save STEP for generated models without an override.
+
+### Generated model review · 2026-12-22
+
+[W02 contract and references](retro-w02-bodies.md). On the PCB press 3, open Components, type a designator and select a row. The popup stays open while editing the filter or toggling Missing models only. Escape dismisses the popup. Clear the missing-only filter to find generated models. Select **3D Body…** and **Save STEP…** to export the generated model in package coordinates. Use a new filename even when the system offers Replace. The feedback applies to the current attempt. Cancel clears it. Changing the previewed package invalidates the earlier result.
+
+An attached STEP takes priority for that footprint. Changing to a different footprint identity leaves the override on the original. Inspect the new variant before committing the board update.

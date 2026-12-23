@@ -2618,3 +2618,13 @@ RUL-004, LAY-004, LAY-017, LAY-022, W08-13–15 and W09-01 · [Contract and sour
 | W01b | Generic tests cover family roundtrip, mapped marks, contact limits, QFN EP paste and old artwork. Connected radial CAM independently parsed. | Radial nominal pitch, polarity and drill preview exercised. Other family artwork checked by geometry tests, individual desktop variants unverified. |
 | W01c | Six density examples, rejection, frozen override, reset and reviewed CAM transfer tested. | Local dimension table and calculation dropdown exercised. Each density combination unverified on desktop. |
 | W01d | Reviewed reversal, stale refusal, pitch correction, connected sibling, BOM, board and restart checks. | Properties and Part Actions → Configure Generic, cancel and recheck, ECO validation, execution, undo, redo and save. Local recipe differs from PCB library wizard. |
+
+### 2026-12-22 · W02 generated bodies
+
+[Contract and dated references](retro-w02-bodies.md) · [builds and exercises](../verification/retro-w02-bodies.md). Linux KWin X11 and native Wayland.
+
+| Task | Result | Interaction |
+| --- | --- | --- |
+| W02a | Bounds and references track the active model. Invalid through leads suppress export. | P,P → electro, toggle model, 2D, 3D, Top, Front, ISO, rotate. Local dark inline preview. Narrow sizing and invalid recovery retested on X11. |
+| W02b | Open Cascade read 18 distinct presets and standalone desktop exports. Retry preserved occupied file. Disposable KiCad model import retained STEP. | Native save, cancel and retry. PCB 3D → Components search, filter, J72 → 3D Body → Save STEP. See DC-255 for focus uncertainty. |
+| W02c | Three-terminal body-only change preserved lands. Verified bottom assembly, overrides, ECO, undo/redo and reopening. | Reopened via PCB 3D, selected generated body and inspected local export. Override transitions covered by tests, full manual override cycle unverified here. |

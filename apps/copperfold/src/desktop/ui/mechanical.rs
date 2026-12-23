@@ -56,6 +56,45 @@ fn export(s: &ProjectState, scene: &Scene) -> String {
         Err(e) => e.to_string(),
     }
 }
+fn component_menu(
+    ui: &mut egui::Ui,
+    label: &str,
+    scene: &Scene,
+    filter: &mut String,
+    only_missing: &mut bool,
+) -> Option<Id> {
+    let mut picked = None;
+    egui::containers::menu::MenuButton::new(format!("{label}  ▾"))
+        .config(
+            egui::containers::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        )
+        .ui(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(filter).hint_text("Search components"));
+            ui.checkbox(only_missing, "Missing models only");
+            let query = filter.to_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(310.)
+                .show(ui, |ui| {
+                    for p in &scene.parts {
+                        let text = format!(
+                            "{}   {}   {}",
+                            p.name,
+                            p.package,
+                            if p.fitted { &p.model } else { "DNP" }
+                        );
+                        if (!*only_missing || p.fitted && p.bounds.is_none())
+                            && text.to_lowercase().contains(&query)
+                            && ui.button(text).clicked()
+                        {
+                            picked = Some(p.id);
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    picked
+}
 impl DesktopApp {
     pub(super) fn mechanical_view(&mut self, ui: &mut egui::Ui) {
         let (Some(s), Some(rev)) = (&self.state, self.revision) else {
@@ -175,32 +214,15 @@ impl DesktopApp {
                 v.revision = None
             }
             let selected = scene.parts.iter().find(|p| self.selection.contains(p.id));
-            ui.menu_button(
-                format!("{}  ▾", selected.map_or("Components", |p| &p.name)),
-                |ui| {
-                    ui.text_edit_singleline(&mut v.filter);
-                    ui.checkbox(&mut v.only_missing, "Missing models only");
-                    egui::ScrollArea::vertical()
-                        .max_height(310.)
-                        .show(ui, |ui| {
-                            for p in &scene.parts {
-                                let text = format!(
-                                    "{}   {}   {}",
-                                    p.name,
-                                    p.package,
-                                    if p.fitted { &p.model } else { "DNP" }
-                                );
-                                if (!v.only_missing || p.fitted && p.bounds.is_none())
-                                    && text.to_lowercase().contains(&v.filter.to_lowercase())
-                                    && ui.button(text).clicked()
-                                {
-                                    self.selection.replace(Some(p.id));
-                                    ui.close();
-                                }
-                            }
-                        });
-                },
-            );
+            if let Some(id) = component_menu(
+                ui,
+                selected.map_or("Components", |p| &p.name),
+                scene,
+                &mut v.filter,
+                &mut v.only_missing,
+            ) {
+                self.selection.replace(Some(id));
+            }
             if let Some(p) = selected {
                 if let Some(m) =
                     mech::linked(s, p.footprint).filter(|m| !m.additional_placements.is_empty())
@@ -571,6 +593,7 @@ impl BodyEditor {
             {
                 match mech::read(&path).and_then(|m| mech::decode(&m).map(|_| m)) {
                     Ok(m) => {
+                        self.generated.invalidate();
                         self.model = Some(m);
                         self.frame = None;
                         self.anchor = None;
@@ -940,9 +963,27 @@ pub(super) struct PackagePreview {
     camera: Camera,
     frame: Option<Frame>,
     flat: bool,
-    message: String,
+    message: Option<Result<String, String>>,
 }
 impl PackagePreview {
+    pub(super) fn invalidate(&mut self) {
+        self.key = None;
+        self.frame = None;
+        self.message = None;
+        self.camera.pan = Vec2::ZERO;
+        self.camera.zoom = 1.;
+    }
+
+    fn save(&mut self, model: &mech::Model, name: &str, destination: Option<&std::path::Path>) {
+        self.message = destination.map(|path| {
+            model
+                .package_step(name)
+                .and_then(|data| mech::save_new(path, &data))
+                .map(|()| format!("Saved {}", path.display()))
+                .map_err(|e| format!("Cannot save {} · {}", path.display(), e.root_cause()))
+        });
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, fp: &eda_model::Footprint, allow_flat: bool) -> bool {
         let Some(package) = fp
             .details
@@ -950,16 +991,17 @@ impl PackagePreview {
             .as_ref()
             .filter(|p| p.recipe.body.is_some())
         else {
+            self.invalidate();
             return false;
         };
         if self.key != Some(fp.id) {
-            self.frame = None;
-            self.message.clear();
+            self.invalidate();
             self.key = Some(fp.id);
         }
         let model = match mech::package_model(package) {
             Ok(m) => m,
             Err(e) => {
+                self.invalidate();
                 ui.colored_label(Color32::LIGHT_RED, e.to_string());
                 return false;
             }
@@ -981,23 +1023,22 @@ impl PackagePreview {
                     }
                 }
             }
-            if ui.button("Save STEP…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
+            if ui.button("Save STEP…").clicked() {
+                let destination = rfd::FileDialog::new()
                     .add_filter("STEP", &["step", "stp"])
                     .set_file_name("package.step")
-                    .save_file()
-            {
-                self.message = match model.package_step(&fp.name) {
-                    Ok(data) => match mech::save_new(&path, &data) {
-                        Ok(()) => format!("Saved {}", path.display()),
-                        Err(e) => e.to_string(),
-                    },
-                    Err(e) => e.to_string(),
-                };
+                    .save_file();
+                self.save(&model, &fp.name, destination.as_deref());
             }
         });
-        if !self.message.is_empty() {
-            ui.label(&self.message);
+        match &self.message {
+            Some(Ok(message)) => {
+                ui.label(message);
+            }
+            Some(Err(message)) => {
+                ui.colored_label(Color32::LIGHT_RED, message);
+            }
+            None => {}
         }
         if self.flat {
             return false;
@@ -1055,6 +1096,135 @@ impl PackagePreview {
 #[cfg(test)]
 mod orientation_tests {
     use super::*;
+    #[test]
+    fn component_menu_keeps_filters_open_until_pick_or_escape() {
+        use egui::{Event, Key, Modifiers, Pos2};
+        let ctx = egui::Context::default();
+        let state = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap();
+        let mut scene = Scene::build(&state, None).unwrap();
+        let part = &mut scene.parts[0];
+        part.bounds = Some([[0.; 3], [1.; 3]]);
+        part.name = "J72".into();
+        let part = &scene.parts[0];
+        let mut filter = String::new();
+        let mut missing = false;
+        let mut picked = None;
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(id) =
+                        component_menu(ui, "Components", &scene, &mut filter, &mut missing)
+                    {
+                        picked = Some(id);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            let labels = out
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            move |prefix: &str| {
+                labels
+                    .iter()
+                    .find(|(t, _)| t.starts_with(prefix))
+                    .map(|(_, p)| *p)
+            }
+        };
+        let click = |pos: Pos2| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            vec![Event::PointerMoved(pos), button(true), button(false)]
+        };
+        let menu = frame(vec![])("Components").unwrap();
+        let _ = frame(click(menu));
+        let search = frame(vec![])("Search components").unwrap();
+        let _ = frame(click(search));
+        let _ = frame(vec![Event::Text(part.name.clone())]);
+        let checkbox = frame(vec![])("Missing models only").unwrap();
+        let _ = frame(click(checkbox));
+        let row = format!("{}   ", part.name);
+        assert!(frame(vec![])(&row).is_none());
+        let _ = frame(click(checkbox));
+        let target = frame(vec![])(&row).unwrap();
+        let _ = frame(click(target));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        let _ = frame(click(menu));
+        let _ = frame(vec![]);
+        let _ = frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(filter, part.name);
+        assert_eq!(picked, Some(part.id));
+    }
+
+    #[test]
+    fn package_step_feedback_tracks_last_attempt_and_draft() {
+        let mut recipe = eda_model::physical::Recipe::radial(10000, 12500);
+        recipe.body = Some(eda_model::physical::GeneratedBody {
+            below_face_um: 3000,
+        });
+        let fp = eda_engine::generic::physical::generate(&recipe).unwrap();
+        let model = mech::package_model(fp.details.physical.as_ref().unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("package.step");
+        let mut preview = PackagePreview::default();
+        preview.save(&model, &fp.name, Some(&path));
+        assert!(
+            preview
+                .message
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .contains(&path.display().to_string())
+        );
+        preview.save(&model, &fp.name, None);
+        assert!(preview.message.is_none());
+        preview.save(&model, "replacement", Some(&path));
+        assert!(
+            preview
+                .message
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap_err()
+                .contains(&path.display().to_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            model.package_step(&fp.name).unwrap()
+        );
+        let retry = dir.path().join("retry.step");
+        preview.save(&model, &fp.name, Some(&retry));
+        assert!(preview.message.as_ref().unwrap().is_ok());
+        preview.invalidate();
+        assert!(preview.message.is_none());
+    }
+
     #[test]
     fn number_row_and_keypad_have_distinct_commands() {
         use egui::Key::{Num0, Num1, Num2, Num3, Num7, Num8, Num9};

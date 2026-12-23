@@ -21,3 +21,5 @@ For additional workflows append stable IDs, access dates, URLs and timestamps, a
 V5 · 2026-12-22 · [tutorial](https://www.youtube.com/watch?v=mbP7m_QsJWI) local capture times 16:05:29 active SchLib with Save All tooltip, 16:05:49 dirty schematic with Manufacturer Part Search, 16:31:20 File → New cascade. Playback times unknown. Compare tab contrast, dirty marker, compact icons, bar placement and disabled history. No docking motion shown.
 
 REF-08 · 2026-12-22 · [W01 inventory](retro-w01-physical.md#initial-independent-inventory) frames 2, 4, 6 and 8. AD24 floating generic, selected Properties, raw and calculated footprint wizards. Static public images. Schematic recipe is local.
+
+REF-09 · 2026-12-22 · [W02 inventory](retro-w02-bodies.md#independent-discovery). Public footprint generation, model positioning and STEP export images. Static desktop frames. No timing evidence.

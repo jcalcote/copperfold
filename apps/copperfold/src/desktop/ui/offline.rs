@@ -338,6 +338,7 @@ impl DesktopApp {
                     || spec.arrays != before.arrays
                     || spec.value != before.value
                 {
+                    self.offline.model.invalidate();
                     self.offline.review = None;
                     self.offline.pin = None;
                     self.offline.reselected_order = false;
@@ -347,6 +348,7 @@ impl DesktopApp {
                 let part = match spec.project_part_for(state, editing) {
                     Ok(part) => part,
                     Err(e) => {
+                        self.offline.model.invalidate();
                         ui.colored_label(Color32::LIGHT_RED, e.to_string());
                         cancel = ui.button("Cancel").clicked();
                         return;
