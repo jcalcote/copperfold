@@ -18,7 +18,7 @@
 15f9216 · [contract](../specs/visual-v5.md) 6af8fdee · reviewed 2b29571f · tabs and floating editing commands, preserve DC-253.
 
 ## V6 · Properties
-Pending V5 · document and selection properties and page setup. Also rebuild Preferences navigation as a searchable, collapsible category tree with a selected settings page, per author reference 162052. Distinguish global user settings from document Properties.
+1ce20da · [contract](../specs/visual-v6.md) ad25d64e · reviewed e5e75448 · document and selection properties and page setup. Also rebuild Preferences navigation as a searchable, collapsible category tree with a selected settings page, per author reference 162052. Distinguish global user settings from document Properties.
 
 ## V7 · Components
 Pending V6 · search, filtering and results with local and supplier capabilities distinguished.

@@ -293,14 +293,8 @@ impl Preferences {
     }
 }
 
-fn locations_label(draft: &Preferences, saved: &Preferences) -> &'static str {
-    if draft.document_path == saved.document_path {
-        "Default Locations"
-    } else {
-        "Default Locations *"
-    }
-}
-
+mod navigation;
+use navigation::{NavigationState, band};
 impl Preferences {
     fn validate_location(&self) -> anyhow::Result<()> {
         let path = std::path::Path::new(&self.document_path);
@@ -357,7 +351,7 @@ impl Preferences {
         });
     }
     fn locations(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Default Locations");
+        band(ui, "Default Locations");
         ui.label("Document Path");
         ui.add(
             egui::TextEdit::singleline(&mut self.document_path).desired_width(ui.available_width()),
@@ -388,122 +382,128 @@ impl Preferences {
 pub(super) struct StartupPreferences {
     pub templates: templates::Manager,
     page: PreferencePage,
+    nav: NavigationState,
     tools: RecoveryTools,
     saved: Preferences,
     draft: Preferences,
-    error: String,
+    error: Option<Problem>,
 }
 
 impl StartupPreferences {
     pub fn load() -> anyhow::Result<Self> {
         let saved = Preferences::load()?;
+        let mut nav = NavigationState::default();
+        nav.reveal(PreferencePage::Locations);
         Ok(Self {
             templates: Default::default(),
             page: PreferencePage::Locations,
+            nav,
             tools: Default::default(),
             draft: saved.clone(),
             saved,
-            error: String::new(),
+            error: None,
         })
     }
     pub fn closed(&mut self, ctx: &egui::Context) -> bool {
-        let mut close = false;
+        let problem = self
+            .draft
+            .problem(&self.saved)
+            .or_else(|| self.error.clone());
+        let modified = navigation::PAGES
+            .iter()
+            .copied()
+            .filter(|p| self.draft.modified(&self.saved, *p))
+            .collect::<Vec<_>>();
         let modal = surface::dialog(ctx, "startup preferences").show(ctx, |ui| {
-            ui.set_width(420_f32.min(ctx.content_rect().width() - 32.));
-            ui.horizontal(|ui| {
-                ui.heading("Preferences");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.button("×").clicked()
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(
-                    &mut self.page,
-                    PreferencePage::Locations,
-                    format!("System · {}", locations_label(&self.draft, &self.saved)),
-                );
-                ui.selectable_value(
-                    &mut self.page,
-                    PreferencePage::Templates,
-                    "Data Management · Templates",
-                );
-                ui.selectable_value(
-                    &mut self.page,
-                    PreferencePage::Backup,
-                    "Data Management · Backup",
-                );
-                ui.selectable_value(
-                    &mut self.page,
-                    PreferencePage::LocalHistory,
-                    "Data Management · Local History",
-                );
-            });
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.6)
-                .show(ui, |ui| {
-                    if self
-                        .tools
-                        .controls(ui, self.page, &mut self.draft.recovery, None)
-                    {
-                    } else if self.page == PreferencePage::Templates {
-                        self.templates.controls(
-                            ui,
-                            &mut self.draft.templates,
-                            &self.saved.templates,
-                        );
-                    } else {
-                        ui.collapsing("General", |ui| {
+            self.nav.show(
+                ui,
+                &mut self.page,
+                true,
+                |p| modified.contains(&p),
+                problem,
+                |ui, page| {
+                    use PreferencePage::*;
+                    match page {
+                        General => {
+                            band(ui, "Startup");
                             ui.checkbox(&mut self.draft.reopen_group, "Reopen Last Project Group");
-                            self.draft.advanced(ui)
-                        });
-                        ui.collapsing("View", |ui| {
+                            self.draft.advanced(ui);
+                        }
+                        View => {
+                            band(ui, "Documents");
                             ui.checkbox(
                                 &mut self.draft.restore_documents,
                                 "Restore open documents",
                             );
-                        });
-                        self.draft.locations(ui);
-                    }
-                });
-            if !self.error.is_empty() {
-                ui.colored_label(Color32::LIGHT_RED, &self.error);
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Restore page defaults").clicked() {
-                    if self.page != PreferencePage::Locations {
-                        self.draft.restore_page(self.page);
-                    } else {
-                        self.draft.reopen_group = false;
-                        self.draft.restore_documents = false;
-                        self.draft.manage_missing = true;
-                        self.draft.manager = true;
-                        self.draft.migration = true;
-                        self.draft.document_path.clear();
-                    }
-                    self.error.clear();
-                }
-                let ok = ui.button("OK").clicked();
-                if ok || ui.button("Apply").clicked() {
-                    match self
-                        .draft
-                        .validate_location()
-                        .and_then(|()| self.draft.save_checked(&self.saved))
-                    {
-                        Ok(()) => {
-                            self.saved = self.draft.clone();
-                            self.error.clear();
-                            close = ok;
                         }
-                        Err(e) => self.error = e.to_string(),
+                        Locations => self.draft.locations(ui),
+                        Templates => self.templates.controls(
+                            ui,
+                            &mut self.draft.templates,
+                            &self.saved.templates,
+                        ),
+                        _ => {
+                            self.tools
+                                .controls(ui, page, &mut self.draft.recovery, None);
+                        }
                     }
-                }
-                close |= ui.button("Cancel").clicked();
-            });
+                },
+            )
         });
+        let action = &modal.inner;
+        if action.restore {
+            self.draft.restore_startup(self.page);
+            self.error = None;
+        }
+        if action.apply || action.ok {
+            if let Some(problem) = self.draft.problem(&self.saved) {
+                self.nav.reveal(problem.0);
+                self.page = problem.0;
+                return false;
+            }
+            if let Err(e) = self.draft.save_checked(&self.saved) {
+                self.error = Some((self.draft.error_page(&self.saved, self.page), e.to_string()));
+                return false;
+            }
+            self.saved = self.draft.clone();
+            self.error = None;
+        }
         self.templates.edit.is_some()
-            || close
+            || action.ok
+            || action.cancel
             || modal.should_close()
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    }
+}
+
+type Problem = (PreferencePage, String);
+
+#[derive(Default)]
+struct Provider {
+    key: String,
+    remove: bool,
+    status: Option<String>,
+}
+impl Provider {
+    fn pending(&self) -> bool {
+        self.remove || !self.key.is_empty()
+    }
+    fn apply(
+        &mut self,
+        change: impl FnOnce(Option<&str>) -> anyhow::Result<()>,
+    ) -> Result<bool, Problem> {
+        if !self.pending() {
+            return Ok(false);
+        }
+        if !self.remove && self.key.trim().is_empty() {
+            return Err((
+                PreferencePage::Providers,
+                "Enter a key or clear the field.".into(),
+            ));
+        }
+        change((!self.remove).then(||self.key.trim())).map_err(|_|(PreferencePage::Providers,"Other preferences applied. Credential change failed. Check the OS credential store and retry Apply.".into()))?;
+        *self = Self::default();
+        Ok(true)
     }
 }
 
@@ -514,14 +514,19 @@ pub(super) struct PreferencesDialog {
     templates: templates::Manager,
     pub draft: Option<Preferences>,
     page: PreferencePage,
-    new_mouser_key: String,
-    mouser_status: Option<String>,
-    remove_mouser_key: bool,
-    error: Option<String>,
+    nav: NavigationState,
+    provider: Provider,
+    error: Option<Problem>,
+    chord: Option<Tab>,
+    visited: EditorPages,
 }
-#[derive(Default, PartialEq, Clone, Copy)]
+#[derive(Default)]
+struct EditorPages {
+    last_schematic: Option<PreferencePage>,
+    last_pcb: Option<PreferencePage>,
+}
+#[derive(Default, PartialEq, Clone, Copy, Hash, Debug)]
 enum PreferencePage {
-    #[default]
     Wheel,
     Scene,
     Navigation,
@@ -533,6 +538,7 @@ enum PreferencePage {
     Transparency,
     Locations,
     Templates,
+    #[default]
     General,
     Wiring,
     Routing,
@@ -542,82 +548,99 @@ enum PreferencePage {
     Providers,
 }
 impl Preferences {
-    fn restore_page(&mut self, page: PreferencePage) {
-        let defaults = Self::default();
+    fn problem(&self, saved: &Self) -> Option<Problem> {
+        use PreferencePage::*;
+        if self.scene_steps().is_none() {
+            Some((
+                Scene,
+                "Enter positive rotation up to 360° and panning up to 100000000 mil.".into(),
+            ))
+        } else if !self.new_sheet.valid() {
+            Some((Sheet, "Adjust margins to leave a drawing area.".into()))
+        } else if !self.wheel.valid() {
+            Some((Wheel, "Use different modifiers for each action.".into()))
+        } else if self.document_path != saved.document_path {
+            self.validate_location()
+                .err()
+                .map(|e| (Locations, e.to_string()))
+        } else {
+            None
+        }
+    }
+    fn error_page(&self, saved: &Self, current: PreferencePage) -> PreferencePage {
+        if self.recovery != saved.recovery && self.recovery.validate().is_err() {
+            let mut backup = saved.recovery.clone();
+            backup.backup = self.recovery.backup.clone();
+            if backup.validate().is_err() {
+                PreferencePage::Backup
+            } else {
+                PreferencePage::LocalHistory
+            }
+        } else if self.templates.validate_change(&saved.templates).is_err() {
+            PreferencePage::Templates
+        } else {
+            current
+        }
+    }
+    fn restore_startup(&mut self, page: PreferencePage) {
         match page {
-            PreferencePage::Scene => {
-                self.scene_steps = defaults.scene_steps;
-                self.routing.protect_locked = false;
-            }
-            PreferencePage::Navigation => {
-                self.navigation_dim = defaults.navigation_dim;
-                self.cross_select = false;
-                self.probe_zoom = true;
-                self.probe_dim = false;
-            }
-            PreferencePage::Backup => self.recovery.backup = Default::default(),
-            PreferencePage::LocalHistory => self.recovery.history = Default::default(),
-            PreferencePage::Projects => {
-                self.click_mode = defaults.click_mode;
-                self.files = defaults.files;
-            }
-            PreferencePage::Insight => self.previews = defaults.previews,
-            PreferencePage::Transparency => self.panels.transparency_defaults(),
-            PreferencePage::View => {
-                let old = self.panels.clone();
-                self.panels = PanelSettings {
-                    fade: old.fade,
-                    near: old.near,
-                    far: old.far,
-                    distance: old.distance,
-                    proximity: old.proximity,
-                    ..Default::default()
-                };
-                self.restore_documents = false;
-                self.last_tab = defaults.last_tab;
-                self.previous_close = defaults.previous_close;
-                self.middle_close = defaults.middle_close;
-                self.bar = defaults.bar;
-            }
-            PreferencePage::Templates => self.templates = defaults.templates,
-            PreferencePage::Locations => self.document_path = defaults.document_path,
-            PreferencePage::Colors => self.palette = defaults.palette,
-            PreferencePage::Sheet => self.new_sheet = defaults.new_sheet,
-            PreferencePage::Graphical => {
-                self.reset_designators_on_paste = defaults.reset_designators_on_paste;
-                self.clipboard_reference = defaults.clipboard_reference;
-                self.center_pickup = defaults.center_pickup;
-                self.drag_orthogonal = defaults.drag_orthogonal;
-                self.always_drag = defaults.always_drag;
-                self.iec_symbols = defaults.iec_symbols;
-                self.hide_sheet_colors = false;
-            }
-            PreferencePage::Routing => {
-                self.pin_swapping = true;
-                self.routing.pickup = false;
-                self.routing.terminate = true;
-            }
-            PreferencePage::Wiring => {
-                self.wiring = defaults.wiring;
-                self.components_cut_wires = defaults.components_cut_wires;
-                self.optimize_wires = defaults.optimize_wires;
-            }
             PreferencePage::General => {
                 self.reopen_group = false;
                 self.manage_missing = true;
-                self.manager = defaults.manager;
-                self.migration = defaults.migration;
-                self.directional_selection = defaults.directional_selection;
-                self.numeric_unit_suffix = defaults.numeric_unit_suffix;
+                self.manager = true;
+                self.migration = true;
             }
-            PreferencePage::Wheel => self.wheel = defaults.wheel,
-            PreferencePage::Providers => {}
+            PreferencePage::View => self.restore_documents = false,
+            _ => self.restore_page(page),
         }
     }
 }
 
+// Use one page ownership list for comparison and scoped reset.
+macro_rules! pages {
+ ($($page:ident => [$($field:ident $(.$sub:ident)?),*]),*)=>{
+ impl Preferences {
+ fn modified(&self,saved:&Self,page:PreferencePage)->bool {
+ match page {$(PreferencePage::$page=>false $(||self.$field$(.$sub)?!=saved.$field$(.$sub)?)*),*}
+ }
+ fn restore_page(&mut self,page:PreferencePage) {
+ let defaults=Self::default();
+ match page {$(PreferencePage::$page=>{$(self.$field$(.$sub)?=defaults.$field$(.$sub)?;)*}),*}
+ }
+ }
+ };
+}
+pages!(
+ Scene=>[scene_steps,routing.protect_locked],
+ Navigation=>[navigation_dim,cross_select,probe_zoom,probe_dim],
+ Backup=>[recovery.backup],LocalHistory=>[recovery.history],
+ Projects=>[click_mode,files], Insight=>[previews],
+ Transparency=>[panels.fade,panels.near,panels.far,panels.distance,panels.proximity],
+ View=>[panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,restore_documents,last_tab,previous_close,middle_close,bar],
+ Templates=>[templates],Locations=>[document_path],Colors=>[palette],Sheet=>[new_sheet],
+ Graphical=>[reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors],
+ Routing=>[pin_swapping,routing.pickup,routing.terminate],
+ Wiring=>[wiring,components_cut_wires,optimize_wires],
+ General=>[reopen_group,manage_missing,manager,migration,directional_selection,numeric_unit_suffix],
+ Wheel=>[wheel], Providers=>[]
+);
+
+impl EditorPages {
+    fn remember(&mut self, page: PreferencePage) {
+        let category = page.info().0;
+        if category == PreferencePage::Wiring.info().0 {
+            self.last_schematic = Some(page);
+        }
+        if category == PreferencePage::Scene.info().0 {
+            self.last_pcb = Some(page);
+        }
+    }
+}
 impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
+        self.open_page(PreferencePage::General);
+    }
+    fn open_page(&mut self, page: PreferencePage) {
         // Another desktop may have applied a template location meanwhile.
         if let Ok(saved) = Preferences::load() {
             self.preferences = saved;
@@ -625,17 +648,18 @@ impl DesktopApp {
         self.preferences_dialog.templates = Default::default();
         self.preferences_dialog.draft = Some(self.preferences.clone());
         self.preferences_dialog.error = None;
-        self.preferences_dialog.mouser_status = None;
-        self.preferences_dialog.new_mouser_key.clear();
-        self.preferences_dialog.remove_mouser_key = false;
+
+        self.preferences_dialog.provider = Provider::default();
+        self.preferences_dialog.page = page;
+        self.preferences_dialog.nav = Default::default();
+        self.preferences_dialog.nav.reveal(page);
+        self.preferences_dialog.chord = None;
     }
     pub(super) fn open_template_preferences(&mut self) {
-        self.open_preferences();
-        self.preferences_dialog.page = PreferencePage::Templates;
+        self.open_page(PreferencePage::Templates);
     }
     pub(super) fn open_supplier_preferences(&mut self) {
-        self.open_preferences();
-        self.preferences_dialog.page = PreferencePage::Providers;
+        self.open_page(PreferencePage::Providers);
     }
     pub(super) fn preferences_window(&mut self, ctx: &egui::Context) {
         let dialog = &mut self.preferences_dialog;
@@ -643,230 +667,306 @@ impl DesktopApp {
             return;
         };
         let mut edit_sheet = false;
-        let mut apply = false;
-        let mut save = false;
-        let mut cancel = false;
-        let response = surface::dialog(ctx,"preferences").show(ctx, |ui| {
-            ui.set_width(500_f32.min(ctx.content_rect().width() - 32.).max(250.));
-            ui.horizontal(|ui|{
-                ui.heading(if *draft==self.preferences {"Preferences"}else{"Preferences *"});
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|cancel |= ui.button("×").clicked());
-            });
-            ui.separator();
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(150.);
-                    ui.strong("System");
- ui.selectable_value(&mut dialog.page,PreferencePage::Navigation,"Navigation");
- ui.selectable_value(&mut dialog.page,PreferencePage::Insight,"Design Insight");ui.selectable_value(&mut dialog.page,PreferencePage::Projects,"Projects Panel");
- ui.selectable_value(&mut dialog.page,PreferencePage::View,"View");ui.selectable_value(&mut dialog.page,PreferencePage::Transparency,"Transparency");
-                    ui.selectable_value(&mut dialog.page,PreferencePage::Locations,locations_label(draft,&self.preferences));
-                    ui.selectable_value(&mut dialog.page, PreferencePage::General, "General");
-                    ui.selectable_value(
-                        &mut dialog.page,
-                        PreferencePage::Wheel,
-                        "Mouse Wheel Configuration",
+        let key_id = egui::Id::unique("preferences credential draft");
+
+        let problem = draft
+            .problem(&self.preferences)
+            .or_else(|| dialog.error.clone());
+        let provider = dialog.provider.pending();
+        let layout = dialog.desktop.pending();
+        let modified = navigation::PAGES
+            .iter()
+            .copied()
+            .filter(|p| draft.modified(&self.preferences, *p))
+            .collect::<Vec<_>>();
+        let controls = |ui: &mut egui::Ui, page: PreferencePage| {
+            use PreferencePage::*;
+            match page {
+                Backup | LocalHistory => {
+                    dialog.tools.controls(
+                        ui,
+                        page,
+                        &mut draft.recovery,
+                        Some(&self.client.record.manifest_path),
                     );
-                    ui.selectable_value(&mut dialog.page, PreferencePage::Providers, "Parts Providers");
-                    ui.strong("Data Management");
-ui.selectable_value(&mut dialog.page,PreferencePage::Backup,"Backup");
-ui.selectable_value(&mut dialog.page,PreferencePage::LocalHistory,"Local History");
-                    ui.selectable_value(&mut dialog.page, PreferencePage::Templates, "Templates");
-                    ui.strong("Schematic");
-                    ui.selectable_value(&mut dialog.page,PreferencePage::Colors,"Colors");
-                    ui.selectable_value(&mut dialog.page, PreferencePage::Wiring, "General");
-                    ui.selectable_value(
-                        &mut dialog.page,
-                        PreferencePage::Graphical,
-                        "Graphical Editing",
-                    );
-                    ui.selectable_value(&mut dialog.page, PreferencePage::Sheet, "Default sheet");
-                    ui.strong("PCB Editor");
-                    ui.selectable_value(&mut dialog.page, PreferencePage::Scene, "General");
-                    ui.selectable_value(&mut dialog.page, PreferencePage::Routing, "Interactive Routing");
-                });
-                ui.add_space(4.);
-                ui.vertical(|ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height((ctx.content_rect().height() * 0.60).min(530.))
-                        .show(ui, |ui| {
-                            if dialog.tools.controls(ui,dialog.page,&mut draft.recovery,Some(&self.client.record.manifest_path)){}else if dialog.page==PreferencePage::Navigation{ui.heading("Navigation");ui.checkbox(&mut draft.cross_select,"Cross Select Mode");ui.checkbox(&mut draft.probe_zoom,"Zoom to probed objects");ui.checkbox(&mut draft.probe_dim,"Dim other objects when probing");ui.add(egui::Slider::new(&mut draft.navigation_dim,0..=100).text("Differences dimming %"));}else if dialog.page==PreferencePage::Projects{
- ui.heading("Projects Panel");
- ui.label("Single click");
- for (i,label) in ["Does nothing","Activates open documents / objects","Opens and shows documents / object"].iter().enumerate(){ui.radio_value(&mut draft.click_mode,i as u8,*label);}
- draft.files.controls(ui); }else if dialog.page==PreferencePage::Insight{ui.heading("Design Insight");ui.checkbox(&mut draft.previews[0],"Project Insight");ui.checkbox(&mut draft.previews[1],"Document Insight");}else if dialog.page==PreferencePage::Transparency{
- draft.panels.transparency(ui);
- }else if dialog.page==PreferencePage::View{
- ui.heading("View");ui.checkbox(&mut draft.restore_documents,"Restore open documents");
- ui.checkbox(&mut draft.last_tab,"Ctrl+Tab switches to the last active document");
- ui.checkbox(&mut draft.previous_close,"Close switches to the last active document");
- ui.checkbox(&mut draft.middle_close,"Middle click closes document tab");
- draft.bar.controls(ui);draft.panels.view(ui);
- if let Err(e)=dialog.desktop.ui(ui,&self.free.docks.layout){dialog.error=Some(format!("{e:#}"))}
- }else if dialog.page==PreferencePage::Templates{dialog.templates.controls(ui,&mut draft.templates,&self.preferences.templates);}else if dialog.page==PreferencePage::Locations{draft.locations(ui);}else if dialog.page==PreferencePage::Colors{ui.heading("Schematic Colors");draft.palette.controls(ui);}else if dialog.page == PreferencePage::Providers {
-                                ui.heading("Mouser Electronics");
-                                let status = dialog.mouser_status.get_or_insert_with(|| match mouser_key::configured() {
-                                    Ok(true) => "Search API key saved".into(),
-                                    Ok(false) => "No Search API key saved".into(),
-                                    Err(error) => error.to_string(),
-                                });
-                                ui.label(status.as_str());
-                                ui.add_enabled(!dialog.remove_mouser_key, egui::TextEdit::singleline(&mut dialog.new_mouser_key).password(true).hint_text("Enter a new or replacement key"));
-                                ui.label("Leave blank to keep your saved key. OK saves changes to your OS credential store.");
-                                ui.checkbox(&mut dialog.remove_mouser_key, "Remove saved key");
-                                ui.hyperlink_to("Request a Mouser Search API key", "https://www.mouser.com/en/api-search/");
-                            } else if dialog.page == PreferencePage::Sheet {
-                                ui.heading("Default sheet");
-                                ui.label("Used for new desktop projects.");
-                                draft.new_sheet.controls(ui);
-                                ui.separator();
-                                if ui
-                                    .add_enabled(
-                                        draft.new_sheet.valid() && draft.wheel.valid() && draft.scene_steps().is_some(),
-                                        egui::Button::new(if *draft == self.preferences {
-                                            "Edit current sheet…"
-                                        } else {
-                                            "Save defaults and edit current sheet…"
-                                        }),
-                                    )
-                                    .on_hover_text("Open the schematic’s Document Options")
-                                    .clicked()
-                                {
-                                    edit_sheet = true;
-                                }
-                            } else if dialog.page == PreferencePage::Graphical {
-                                ui.heading("Graphical Editing");
-                                let mut show = !draft.hide_sheet_colors;
-                                if ui.checkbox(&mut show,"Show Net Color Override").changed() { draft.hide_sheet_colors = !show; }
-                                ui.label("Generic symbol mode");
-                                ui.horizontal(|ui|{
-                                    ui.radio_value(&mut draft.iec_symbols,false,"ANSI · zigzag resistors");
-                                    ui.radio_value(&mut draft.iec_symbols,true,"IEC · rectangular resistors");
-                                });
-                                ui.weak("Applies across schematics. Override individual generics in Properties → Mode. Imported and custom artwork keep their library style.");
-                                ui.checkbox(&mut draft.always_drag, "Always Drag");
-                                ui.checkbox(&mut draft.drag_orthogonal,"Drag Orthogonal");
-                                ui.checkbox(&mut draft.center_pickup,"Always pick up component at center");
-                                ui.checkbox(&mut draft.clipboard_reference,"Clipboard Reference");
-                                ui.checkbox(
-                                    &mut draft.reset_designators_on_paste,
-                                    "Reset Parts Designators on Paste",
-                                );
-                            } else if dialog.page == PreferencePage::Scene {
-                                ui.heading("PCB Editor · General");
-                                ui.checkbox(&mut draft.routing.protect_locked,"Protect Locked Objects").on_hover_text("Ignore locked tracks and vias during graphical selection. Use All Locked to inspect or unlock them.");
-                                for (value,label) in draft.scene_steps.iter_mut().zip(["3D Scene Rotation (°)", "3D Scene Panning (mil)"]) {
-                                    ui.label(label);
-                                    ui.text_edit_singleline(value);
-                                }
-                                if draft.scene_steps().is_none() {
-                                    ui.colored_label(Color32::LIGHT_RED,"Enter positive steps up to 360° and 100000000 mil.");
-                                }
-                            } else if dialog.page == PreferencePage::Routing {
-                                ui.heading("Interactive Routing");
-                                ui.checkbox(&mut draft.routing.pickup,"Pickup From Existing Routes");
-                                ui.checkbox(&mut draft.routing.terminate,"Automatically Terminate Routing");
-                                ui.checkbox(&mut draft.pin_swapping,"Pin Swapping");
-                            } else if dialog.page == PreferencePage::Wiring {
-                                ui.heading("Schematic wiring");
-                                ui.checkbox(&mut draft.optimize_wires, "Optimize Wires & Buses");
-                                ui.add_enabled(
-                                    draft.optimize_wires,
-                                    egui::Checkbox::new(
-                                        &mut draft.components_cut_wires,
-                                        "Components Cut Wires",
-                                    ),
-                                );
-                            draft.wiring.controls(ui); } else if dialog.page == PreferencePage::General {draft.advanced(ui);
-                                ui.heading("General");ui.checkbox(&mut draft.reopen_group,"Reopen Last Project Group");
-                                ui.checkbox(
-                                    &mut draft.numeric_unit_suffix,
-                                    "Numeric part suffix (U1:1)",
-                                );
-                                ui.checkbox(
-                                    &mut draft.directional_selection,
-                                    "Use Left/Right Selection",
-                                );
-                            } else {
-                                ui.heading("Mouse Wheel Configuration");
-                                draft.wheel.controls(ui);
-                            }
-                        });
-                });
-            });
-            ui.separator();
-            if let Some(e) = &dialog.error {
-                ui.colored_label(Color32::LIGHT_RED, e);
-            }
-            ui.horizontal(|ui| {
-                if dialog.page != PreferencePage::Providers && ui.button("Restore page defaults").clicked() {
-                    draft.restore_page(dialog.page);
-                    if dialog.page==PreferencePage::Locations {dialog.error=None;}
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    cancel |= ui.button("Cancel").clicked();
-                    apply=ui.add_enabled(draft.new_sheet.valid() && draft.wheel.valid() && draft.scene_steps().is_some(),egui::Button::new("Apply")).clicked();
-                    save = ui
+                Navigation => {
+                    band(ui, "Navigation");
+                    ui.checkbox(&mut draft.cross_select, "Cross Select Mode");
+                    ui.checkbox(&mut draft.probe_zoom, "Zoom to probed objects");
+                    ui.checkbox(&mut draft.probe_dim, "Dim other objects when probing");
+                    ui.add(
+                        egui::Slider::new(&mut draft.navigation_dim, 0..=100)
+                            .text("Differences dimming %"),
+                    );
+                }
+                Projects => {
+                    band(ui, "Projects Panel");
+                    ui.label("Single click");
+                    for (i, label) in [
+                        "Does nothing",
+                        "Activates open documents / objects",
+                        "Opens and shows documents / object",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.radio_value(&mut draft.click_mode, i as u8, *label);
+                    }
+                    draft.files.controls(ui);
+                }
+                Insight => {
+                    band(ui, "Design Insight");
+                    ui.checkbox(&mut draft.previews[0], "Project Insight");
+                    ui.checkbox(&mut draft.previews[1], "Document Insight");
+                }
+                Transparency => {
+                    draft.panels.transparency(ui);
+                }
+                View => {
+                    band(ui, "View");
+                    ui.checkbox(&mut draft.restore_documents, "Restore open documents");
+                    ui.checkbox(
+                        &mut draft.last_tab,
+                        "Ctrl+Tab switches to the last active document",
+                    );
+                    ui.checkbox(
+                        &mut draft.previous_close,
+                        "Close switches to the last active document",
+                    );
+                    ui.checkbox(&mut draft.middle_close, "Middle click closes document tab");
+                    draft.bar.controls(ui);
+                    draft.panels.view(ui);
+                    if let Err(e) = dialog.desktop.ui(ui, &self.free.docks.layout) {
+                        dialog.error = Some((page, format!("{e:#}")))
+                    }
+                }
+                Templates => {
+                    dialog.templates.controls(
+                        ui,
+                        &mut draft.templates,
+                        &self.preferences.templates,
+                    );
+                }
+                Locations => {
+                    draft.locations(ui);
+                }
+                Colors => {
+                    band(ui, "Schematic Colors");
+                    draft.palette.controls(ui);
+                }
+                Providers => {
+                    band(ui, "Mouser Electronics");
+                    let status =
+                        dialog.provider.status.get_or_insert_with(
+                            || match mouser_key::configured() {
+                                Ok(true) => "Search API key saved".into(),
+                                Ok(false) => "No Search API key saved".into(),
+                                Err(_) => "Credential store unavailable".into(),
+                            },
+                        );
+                    ui.label(status.as_str());
+                    ui.add_enabled(
+                        !dialog.provider.remove,
+                        egui::TextEdit::singleline(&mut dialog.provider.key)
+                            .id(key_id)
+                            .password(true)
+                            .hint_text("Enter a new or replacement key"),
+                    );
+                    ui.label("Leave blank to keep your saved key. Apply or OK saves changes to your OS credential store.");
+                    ui.checkbox(&mut dialog.provider.remove, "Remove saved key");
+                    ui.hyperlink_to(
+                        "Request a Mouser Search API key",
+                        "https://www.mouser.com/en/api-search/",
+                    );
+                }
+                Sheet => {
+                    band(ui, "Default sheet");
+                    ui.label("Used for new desktop projects.");
+                    draft.new_sheet.controls(ui);
+                    ui.separator();
+                    if ui
                         .add_enabled(
-                            draft.new_sheet.valid() && draft.wheel.valid() && draft.scene_steps().is_some(),
-                            egui::Button::new("OK"),
+                            draft.new_sheet.valid()
+                                && draft.wheel.valid()
+                                && draft.scene_steps().is_some(),
+                            egui::Button::new(
+                                if *draft == self.preferences && !provider && !layout {
+                                    "Edit current sheet…"
+                                } else {
+                                    "Save defaults and edit current sheet…"
+                                },
+                            ),
                         )
-                        .clicked();
-                });
-            });
-        });
-        if apply || save || (edit_sheet && *draft != self.preferences) {
-            if let Err(e) = (if draft.document_path != self.preferences.document_path {
-                draft.validate_location()
-            } else {
-                Ok(())
-            })
-            .and_then(|()| {
-                if *draft != self.preferences {
-                    draft.save_checked(&self.preferences)
-                } else {
-                    Ok(())
+                        .on_hover_text("Open the schematic’s Document Options")
+                        .clicked()
+                    {
+                        edit_sheet = true;
+                    }
                 }
-            }) {
-                dialog.error = Some(e.to_string());
+                Graphical => {
+                    band(ui, "Graphical Editing");
+                    let mut show = !draft.hide_sheet_colors;
+                    if ui.checkbox(&mut show, "Show Net Color Override").changed() {
+                        draft.hide_sheet_colors = !show;
+                    }
+                    ui.label("Generic symbol mode");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut draft.iec_symbols, false, "ANSI · zigzag resistors");
+                        ui.radio_value(&mut draft.iec_symbols, true, "IEC · rectangular resistors");
+                    });
+                    ui.weak("Applies across schematics. Override individual generics in Properties → Mode. Imported and custom artwork keep their library style.");
+                    ui.checkbox(&mut draft.always_drag, "Always Drag");
+                    ui.checkbox(&mut draft.drag_orthogonal, "Drag Orthogonal");
+                    ui.checkbox(
+                        &mut draft.center_pickup,
+                        "Always pick up component at center",
+                    );
+                    ui.checkbox(&mut draft.clipboard_reference, "Clipboard Reference");
+                    ui.checkbox(
+                        &mut draft.reset_designators_on_paste,
+                        "Reset Parts Designators on Paste",
+                    );
+                }
+                Scene => {
+                    band(ui, "PCB Editor · General");
+                    ui.checkbox(&mut draft.routing.protect_locked,"Protect Locked Objects").on_hover_text("Ignore locked tracks and vias during graphical selection. Use All Locked to inspect or unlock them.");
+                    for (value, label) in draft
+                        .scene_steps
+                        .iter_mut()
+                        .zip(["3D Scene Rotation (°)", "3D Scene Panning (mil)"])
+                    {
+                        ui.label(label);
+                        ui.text_edit_singleline(value);
+                    }
+                    if draft.scene_steps().is_none() {
+                        ui.colored_label(
+                            Color32::LIGHT_RED,
+                            "Enter positive steps up to 360° and 100000000 mil.",
+                        );
+                    }
+                }
+                Routing => {
+                    band(ui, "Interactive Routing");
+                    ui.checkbox(&mut draft.routing.pickup, "Pickup From Existing Routes");
+                    ui.checkbox(
+                        &mut draft.routing.terminate,
+                        "Automatically Terminate Routing",
+                    );
+                    ui.checkbox(&mut draft.pin_swapping, "Pin Swapping");
+                }
+                Wiring => {
+                    band(ui, "Schematic wiring");
+                    ui.checkbox(&mut draft.optimize_wires, "Optimize Wires & Buses");
+                    ui.add_enabled(
+                        draft.optimize_wires,
+                        egui::Checkbox::new(
+                            &mut draft.components_cut_wires,
+                            "Components Cut Wires",
+                        ),
+                    );
+                    draft.wiring.controls(ui);
+                }
+                General => {
+                    band(ui, "Startup");
+                    ui.checkbox(&mut draft.reopen_group, "Reopen Last Project Group");
+                    band(ui, "General");
+                    ui.checkbox(&mut draft.numeric_unit_suffix, "Numeric part suffix (U1:1)");
+                    ui.checkbox(&mut draft.directional_selection, "Use Left/Right Selection");
+                    draft.advanced(ui);
+                }
+                Wheel => {
+                    band(ui, "Mouse Wheel Configuration");
+                    draft.wheel.controls(ui);
+                }
+            }
+        };
+        let response = surface::dialog(ctx, "preferences").show(ctx, |ui| {
+            dialog.nav.show(
+                ui,
+                &mut dialog.page,
+                false,
+                |p| {
+                    modified.contains(&p)
+                        || (p == PreferencePage::Providers && provider)
+                        || (p == PreferencePage::View && layout)
+                },
+                problem,
+                controls,
+            )
+        });
+        dialog.visited.remember(dialog.page);
+        let action = &response.inner;
+        if action.restore {
+            draft.restore_page(dialog.page);
+            if dialog.page == PreferencePage::View {
+                dialog.desktop = Default::default();
+            }
+            if dialog
+                .error
+                .as_ref()
+                .is_some_and(|(page, _)| *page == dialog.page)
+            {
+                dialog.error = None;
+            }
+        }
+        if action.apply || action.ok || edit_sheet {
+            if let Some((p, _)) = draft.problem(&self.preferences) {
+                dialog.page = p;
+                dialog.nav.reveal(p);
                 return;
             }
-            dialog.error = None;
-            self.pickup_width = draft.routing.pickup;
-            self.preferences = draft.clone();
-            if let Err(e) = dialog.desktop.apply(&mut self.free.docks) {
-                dialog.error = Some(format!("{e:#}"));
-                return;
-            }
-            if dialog.remove_mouser_key || !dialog.new_mouser_key.trim().is_empty() {
-                let replacement = (!dialog.remove_mouser_key).then(|| dialog.new_mouser_key.trim());
-                if let Err(e) = mouser_key::change(replacement) {
-                    dialog.error = Some(e.to_string());
+            if *draft != self.preferences {
+                if let Err(e) = draft.save_checked(&self.preferences) {
+                    dialog.error = Some((
+                        draft.error_page(&self.preferences, dialog.page),
+                        e.to_string(),
+                    ));
                     return;
                 }
-                self.sourcing.mouser_key_changed();
-                dialog.remove_mouser_key = false;
-                dialog.new_mouser_key.clear();
+                self.pickup_width = draft.routing.pickup;
+                self.preferences = draft.clone();
+            }
+            dialog.error = None;
+            if let Err(e) = dialog.desktop.apply(&mut self.free.docks) {
+                dialog.error = Some((
+                    PreferencePage::View,
+                    format!("Preferences saved. Desktop layout failed: {e:#}"),
+                ));
+                return;
+            }
+            match dialog.provider.apply(mouser_key::change) {
+                Ok(true) => {
+                    ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(key_id));
+                    self.sourcing.mouser_key_changed()
+                }
+                Ok(false) => {}
+                Err(problem) => {
+                    dialog.error = Some(problem);
+                    return;
+                }
             }
         }
         let edit = dialog.templates.edit.take();
-        if save
+        if action.ok
             || edit.is_some()
-            || cancel
+            || action.cancel
             || edit_sheet
             || response.should_close()
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             dialog.desktop = Default::default();
+            ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(key_id));
             dialog.draft = None;
-            dialog.new_mouser_key.clear();
-            dialog.remove_mouser_key = false;
+            dialog.provider = Default::default();
         }
         if let Some(p) = edit {
             self.template_edit = Some(p);
         }
         if edit_sheet {
-            self.select_tab(Tab::Schematic);
+            if !self.tab.is_schematic() {
+                self.select_tab(Tab::Schematic);
+            }
             self.show_sheet_options();
         }
     }
@@ -987,7 +1087,7 @@ impl RecoveryTools {
         };
         match page {
             PreferencePage::Backup => {
-                ui.heading("Backup");
+                band(ui, "Backup");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut p.backup.enabled, "Auto save every");
                     if ui
@@ -1087,7 +1187,7 @@ impl RecoveryTools {
                 }
             }
             PreferencePage::LocalHistory => {
-                ui.heading("Local History");
+                band(ui, "Local History");
                 ui.horizontal(|ui| {
                     ui.label("Keep file history for");
                     Self::count(ui, &mut p.history.days);
@@ -1382,18 +1482,8 @@ impl PanelSettings {
         ui.strong("Desktop");
         ui.checkbox(&mut self.autosave, "Autosave desktop");
     }
-    fn transparency_defaults(&mut self) {
-        let d = Self::default();
-        (
-            self.fade,
-            self.proximity,
-            self.distance,
-            self.near,
-            self.far,
-        ) = (d.fade, d.proximity, d.distance, d.near, d.far);
-    }
     fn transparency(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Transparency");
+        band(ui, "Transparency");
         ui.checkbox(
             &mut self.fade,
             "Fade floating panels during interactive commands",
@@ -1425,4 +1515,66 @@ fn scene_steps_survive_restart_and_reject_invalid_input() {
         Preferences::load_at(&path).unwrap().scene_steps().unwrap(),
         [22.5f64.to_radians(), 25.4]
     );
+}
+
+impl DesktopApp {
+    pub(super) fn preference_keys(&mut self, ui: &egui::Ui) -> bool {
+        let chord = self.preferences_dialog.chord.take();
+        if !self.tab.is_design()
+            || self.tool != Tool::Select
+            || self.dragging
+            || self.place_accelerator
+            || self.placement_paused
+            || self.block_editor.busy()
+            || self.drawing.busy()
+            || self.graphics.busy()
+            || self.fixed_busy()
+            || self.polygon_active()
+            || self.jump.open
+            || self.zoom_open
+            || self.command_help
+            || self.mechanical.active
+            || self.similar.picking
+            || self.simulation.is_placing()
+            || self.documents.hierarchy.gesture()
+            || ui.ctx().egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ui.ctx())
+            || self.free.docks.has_keyboard_focus()
+        {
+            return false;
+        }
+        let prefix = free::exact_key(ui, egui::Key::T, |m| m.is_none());
+        if prefix || chord == Some(self.tab) {
+            if free::exact_key(ui, egui::Key::P, |m| m.is_none()) {
+                self.open_page(if self.tab == Tab::Pcb {
+                    self.preferences_dialog
+                        .visited
+                        .last_pcb
+                        .unwrap_or(PreferencePage::Scene)
+                } else {
+                    self.preferences_dialog
+                        .visited
+                        .last_schematic
+                        .unwrap_or(PreferencePage::Wiring)
+                });
+                self.status = "Preferences".into();
+                return true;
+            }
+            if !ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                    )
+                })
+            }) {
+                self.preferences_dialog.chord = Some(self.tab);
+                self.status = "Tools · P Preferences".into();
+            } else if self.status == "Tools · P Preferences" {
+                self.status.clear();
+            }
+        }
+        prefix
+    }
 }

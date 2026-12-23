@@ -3335,6 +3335,21 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
 
+    fn schematic_grid_controls(&mut self, ui: &mut egui::Ui) {
+        let mut grid_changed = ui
+            .horizontal(|ui| {
+                ui.label("Snap Grid mm");
+                ui.add(egui::DragValue::new(&mut self.grid).range(0.05..=10.0))
+                    .changed()
+            })
+            .inner;
+        grid_changed |= ui
+            .checkbox(&mut self.show_schematic_grid, "Visible Grid")
+            .changed();
+        if grid_changed {
+            self.commit_schematic_grid();
+        }
+    }
     fn properties(&mut self, ui: &mut egui::Ui) {
         self.refresh_selection();
         if self.tab == Tab::Stackup {
@@ -3543,7 +3558,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.resume_interaction();
             }
         }
-        let mut grid_changed = false;
         if board {
             ui.horizontal(|ui| {
                 ui.label("Snap Grid");
@@ -3574,20 +3588,23 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     "Pick up a footprint by a nearby pad to place that pad on the grid.",
                 );
         } else if self.tab.is_schematic() {
-            ui.horizontal(|ui| {
-                ui.label("Snap Grid mm");
-                grid_changed = ui
-                    .add(egui::DragValue::new(&mut self.grid).range(0.05..=10.0))
-                    .changed();
-            });
-        }
-        if self.tab.is_schematic() {
-            grid_changed |= ui
-                .checkbox(&mut self.show_schematic_grid, "Visible Grid")
-                .changed();
-            if grid_changed {
-                self.commit_schematic_grid();
+            if self.tool == Tool::Select
+                && self.selection.ids.is_empty()
+                && let Some(sheet) = state.schematic.sheets.first()
+            {
+                self.document_options(ui, sheet);
+                return;
             }
+            if self.tool == Tool::Select
+                && let Some(part) = state
+                    .schematic
+                    .components
+                    .iter()
+                    .find(|p| Some(p.id) == self.selection.single())
+            {
+                ui.strong(format!("Component · {}", part.designator));
+            }
+            self.schematic_grid_controls(ui);
         }
         match self.tab {
             Tab::Schematic | Tab::Child(_) => {
@@ -3901,14 +3918,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     {
                         self.selection.replace(None);
                     }
-                } else if self.selection.single().is_none()
-                    && self.tool == Tool::Select
-                    && let Some(sheet) = state.schematic.sheets.first()
-                {
-                    ui.collapsing("Selection Filter", |ui| {
-                        self.type_controls(ui);
-                    });
-                    self.document_options(ui, sheet);
                 } else {
                     if self.tool == Tool::Component {
                         ui.strong("Placement Properties");
@@ -7441,7 +7450,7 @@ impl DesktopApp {
         if !self.polygon_active() && self.mechanical_keys(ui) {
             return;
         }
-        if self.graphic_keys(ui) {
+        if self.preference_keys(ui) || self.graphic_keys(ui) {
             return;
         }
         if self.drc_dialog || self.net_status_open {

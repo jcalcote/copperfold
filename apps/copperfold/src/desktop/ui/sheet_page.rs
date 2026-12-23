@@ -84,25 +84,118 @@ impl PageFormat {
     pub fn valid(&self) -> bool {
         self.style.fits(self.width, self.height)
     }
-    pub fn controls(&mut self, ui: &mut egui::Ui) {
-        let portrait = self.height > self.width;
-        let long = self.width.max(self.height);
-        let short = self.width.min(self.height);
-        let name = STANDARD_PAPER
+    fn paper(&self) -> &'static str {
+        STANDARD_PAPER
             .iter()
-            .find(|(_, w, h)| *w == long && *h == short)
-            .map_or("Custom", |s| s.0);
-        ui.label("Sheet size");
-        egui::ComboBox::from_id_salt("paper")
-            .selected_text(name)
-            .show_ui(ui, |ui| {
-                for &(label, w, h) in STANDARD_PAPER {
-                    if ui.selectable_label(name == label, label).clicked() {
-                        (self.width, self.height) = if portrait { (h, w) } else { (w, h) };
+            .find(|(_, w, h)| {
+                *w == self.width.max(self.height) && *h == self.height.min(self.width)
+            })
+            .map_or("Custom", |s| s.0)
+    }
+    pub fn controls(&mut self, ui: &mut egui::Ui) {
+        self.format(ui, None);
+    }
+    fn parameters(&mut self, ui: &mut egui::Ui) {
+        for (label, value) in [
+            ("Title", &mut self.style.title),
+            ("Document number", &mut self.style.document_number),
+            ("Revision", &mut self.style.revision),
+            ("Drawn by", &mut self.style.drawn_by),
+        ] {
+            ui.label(label);
+            ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()));
+        }
+    }
+    fn template_controls(&mut self, ui: &mut egui::Ui, status: &mut String) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Load Template…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Copperfold page template", &["edatemplate"])
+                    .pick_file()
+            {
+                match std::fs::read(path)
+                    .ok()
+                    .and_then(|b| PageFormat::decode(&b).ok())
+                    .filter(PageFormat::valid)
+                {
+                    Some(style) => {
+                        self.apply_template(style);
+                        *status = "Template loaded · review then Apply Page Options".into();
+                    }
+                    None => *status = "Cannot read a valid drawing sheet template".into(),
+                }
+            }
+            if ui
+                .add_enabled(self.valid(), egui::Button::new("Save Template…"))
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("Sheet.edatemplate")
+                    .save_file()
+            {
+                let template = self.template();
+                *status = match serde_json::to_vec_pretty(&template)
+                    .map_err(std::io::Error::other)
+                    .and_then(|data| std::fs::write(path, data))
+                {
+                    Ok(()) => "Saved sheet template".into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+        });
+    }
+    fn format(&mut self, ui: &mut egui::Ui, document: Option<(&mut FormatMode, &mut String)>) {
+        let defaults = document.is_none();
+        let mut mode = FormatMode::Standard;
+        ui.strong("Formatting and Size");
+        if let Some((selected, status)) = document {
+            ui.columns(3, |cols| {
+                for (col, (option, label)) in cols.iter_mut().zip([
+                    (FormatMode::Template, "Template"),
+                    (FormatMode::Standard, "Standard"),
+                    (FormatMode::Custom, "Custom"),
+                ]) {
+                    if col
+                        .add_sized(
+                            [col.available_width(), 21.],
+                            egui::Button::selectable(*selected == option, label),
+                        )
+                        .clicked()
+                    {
+                        if option == FormatMode::Standard && self.paper() == "Custom" {
+                            let (_, w, h) = eda_model::schematic::A4_PAPER;
+                            (self.width, self.height) = if self.height > self.width {
+                                (h, w)
+                            } else {
+                                (w, h)
+                            };
+                        }
+                        *selected = option;
                     }
                 }
             });
-        ui.horizontal(|ui| {
+            mode = *selected;
+            if mode == FormatMode::Template {
+                self.template_controls(ui, status);
+            }
+        }
+        let portrait = self.height > self.width;
+        let name = self.paper();
+        if mode == FormatMode::Standard {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Sheet size");
+                egui::ComboBox::from_id_salt("paper")
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        for &(label, w, h) in STANDARD_PAPER {
+                            if ui.selectable_label(name == label, label).clicked() {
+                                (self.width, self.height) = if portrait { (h, w) } else { (w, h) };
+                            }
+                        }
+                    });
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Orientation");
             for (label, vertical) in [("Landscape", false), ("Portrait", true)] {
                 if ui.selectable_label(portrait == vertical, label).clicked()
                     && portrait != vertical
@@ -111,10 +204,24 @@ impl PageFormat {
                 }
             }
         });
-        egui::Grid::new("page_dimensions").show(ui, |ui| {
-            length(ui, "Width", &mut self.width, 1.);
-            length(ui, "Height", &mut self.height, 1.);
-        });
+        if defaults || mode == FormatMode::Custom {
+            egui::Grid::new("page_dimensions").show(ui, |ui| {
+                length(ui, "Width", &mut self.width, 1.);
+                length(ui, "Height", &mut self.height, 1.);
+            });
+        } else {
+            ui.label(format!("{:.2} × {:.2} mm", mm(self.width), mm(self.height)));
+        }
+        egui::ComboBox::from_label("Title block")
+            .selected_text(if self.style.title_block {
+                "Copperfold"
+            } else {
+                "None"
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.style.title_block, true, "Copperfold");
+                ui.selectable_value(&mut self.style.title_block, false, "None");
+            });
         ui.separator();
         ui.collapsing("Border, Colors and Font", |ui| {
             let a = &mut self.style.appearance;
@@ -150,65 +257,45 @@ impl PageFormat {
                 a.font_percent = (size != 100).then_some(size);
             }
         });
+        ui.strong("Margin and Zones");
         ui.checkbox(&mut self.style.show_zones, "Show Zones");
-        ui.collapsing("Margin and Zones", |ui| {
-            egui::Grid::new("zones").show(ui, |ui| {
-                ui.label("Horizontal");
-                ui.add(egui::DragValue::new(&mut self.style.columns).range(1..=99));
-                ui.end_row();
-                ui.label("Vertical");
-                ui.add(egui::DragValue::new(&mut self.style.rows).range(1..=26));
-                ui.end_row();
-                for (name, m) in ["Left", "Top", "Right", "Bottom"]
-                    .into_iter()
-                    .zip(&mut self.style.margins)
-                {
-                    length(ui, name, m, 0.);
-                }
-            });
-            let origins = [
-                (ZoneOrigin::TopLeft, "Top left"),
-                (ZoneOrigin::TopRight, "Top right"),
-                (ZoneOrigin::BottomLeft, "Bottom left"),
-                (ZoneOrigin::BottomRight, "Bottom right"),
-            ];
-            egui::ComboBox::from_label("Origin")
-                .selected_text(
-                    origins
-                        .iter()
-                        .find(|(o, _)| *o == self.style.origin)
-                        .unwrap()
-                        .1,
-                )
-                .show_ui(ui, |ui| {
-                    for (o, name) in origins {
-                        ui.selectable_value(&mut self.style.origin, o, name);
-                    }
-                });
+        egui::Grid::new("zones").show(ui, |ui| {
+            ui.label("Horizontal");
+            ui.add(egui::DragValue::new(&mut self.style.columns).range(1..=99));
+            ui.end_row();
+            ui.label("Vertical");
+            ui.add(egui::DragValue::new(&mut self.style.rows).range(1..=26));
+            ui.end_row();
+            for (name, m) in ["Left", "Top", "Right", "Bottom"]
+                .into_iter()
+                .zip(&mut self.style.margins)
+            {
+                length(ui, name, m, 0.);
+            }
         });
-        ui.separator();
-        egui::ComboBox::from_label("Title block")
-            .selected_text(if self.style.title_block {
-                "Copperfold"
-            } else {
-                "None"
-            })
+        let origins = [
+            (ZoneOrigin::TopLeft, "Top left"),
+            (ZoneOrigin::TopRight, "Top right"),
+            (ZoneOrigin::BottomLeft, "Bottom left"),
+            (ZoneOrigin::BottomRight, "Bottom right"),
+        ];
+        egui::ComboBox::from_label("Origin")
+            .selected_text(
+                origins
+                    .iter()
+                    .find(|(o, _)| *o == self.style.origin)
+                    .unwrap()
+                    .1,
+            )
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.style.title_block, true, "Copperfold");
-                ui.selectable_value(&mut self.style.title_block, false, "None");
-            });
-        if self.style.title_block {
-            ui.collapsing("Parameters", |ui| {
-                for (label, value) in [
-                    ("Title", &mut self.style.title),
-                    ("Document number", &mut self.style.document_number),
-                    ("Revision", &mut self.style.revision),
-                    ("Drawn by", &mut self.style.drawn_by),
-                ] {
-                    ui.label(label);
-                    ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()));
+                for (o, name) in origins {
+                    ui.selectable_value(&mut self.style.origin, o, name);
                 }
             });
+        ui.separator();
+
+        if defaults && self.style.title_block {
+            ui.collapsing("Parameters", |ui| self.parameters(ui));
         }
         if !self.valid() {
             ui.colored_label(
@@ -236,7 +323,46 @@ fn length(ui: &mut egui::Ui, label: &str, value: &mut i64, min: f64) {
     ui.end_row();
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FormatMode {
+    Standard,
+    Custom,
+    Template,
+}
+
+#[derive(Clone, Default)]
+struct OptionsView {
+    query: String,
+    parameters: bool,
+}
+
+impl OptionsView {
+    fn matches(&self, keywords: &str, parameters: bool) -> bool {
+        if self.query.trim().is_empty() {
+            self.parameters == parameters
+        } else {
+            self.query
+                .to_lowercase()
+                .split_whitespace()
+                .all(|q| keywords.contains(q))
+        }
+    }
+    fn group(
+        &self,
+        ui: &mut egui::Ui,
+        title: &str,
+        expanded: bool,
+        controls: impl FnOnce(&mut egui::Ui),
+    ) {
+        egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+            .default_open(expanded)
+            .open((!self.query.trim().is_empty()).then_some(true))
+            .id_salt((title, !self.query.trim().is_empty()))
+            .show_unindented(ui, controls);
+    }
+}
 pub(super) struct PageDraft {
+    mode: FormatMode,
     id: Id,
     original: PageFormat,
     edited: PageFormat,
@@ -249,10 +375,49 @@ impl PageDraft {
 impl DesktopApp {
     pub(super) fn document_options(&mut self, ui: &mut egui::Ui, sheet: &Sheet) {
         ui.strong("Document Options");
-        self.drawing_controls(ui, sheet);
-        ui.label("Page Options");
+        let id = ui.scope_id().with(("sheet options", sheet.id));
+        let mut view = ui
+            .data(|d| d.get_temp::<OptionsView>(id))
+            .unwrap_or_default();
+        panel_tools::search(ui, &mut view.query);
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_value(&mut view.parameters, false, "General")
+                .clicked()
+                || ui
+                    .selectable_value(&mut view.parameters, true, "Parameters")
+                    .clicked()
+            {
+                view.query.clear();
+            }
+        });
+        ui.separator();
+        let filter = view.matches(
+            "selection filter components wires junctions net labels captions",
+            false,
+        );
+        let general = view.matches("general snap grid visible text drawings", false);
+        let page=view.matches("page options formatting and size template custom standard orientation landscape portrait width height dimensions paper sheet size title block border colors font margin and zones origin vertical horizontal",false);
+        let parameters = view.matches("parameters title document number revision drawn by", true);
+        if filter {
+            view.group(ui, "Selection Filter", false, |ui| self.type_controls(ui));
+        }
+        if general {
+            view.group(ui, "General", false, |ui| {
+                self.schematic_grid_controls(ui);
+                self.drawing_controls(ui, sheet);
+            });
+        }
+        if !filter && !general && !page && !parameters {
+            ui.label("No matches");
+        }
         let current = PageFormat::from(sheet);
         let d = self.page_draft.get_or_insert_with(|| PageDraft {
+            mode: if current.paper() == "Custom" {
+                FormatMode::Custom
+            } else {
+                FormatMode::Standard
+            },
             id: sheet.id,
             original: current.clone(),
             edited: current.clone(),
@@ -268,47 +433,36 @@ impl DesktopApp {
             || (current != d.original && (!conflict || ui.button("Reload Page Options").clicked()))
         {
             *d = PageDraft {
+                mode: if current.paper() == "Custom" {
+                    FormatMode::Custom
+                } else {
+                    FormatMode::Standard
+                },
                 id: sheet.id,
                 original: current.clone(),
                 edited: current,
             };
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Load Template…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Copperfold page template", &["edatemplate"])
-                    .pick_file()
-            {
-                match std::fs::read(path)
-                    .ok()
-                    .and_then(|b| PageFormat::decode(&b).ok())
-                    .filter(PageFormat::valid)
-                {
-                    Some(style) => {
-                        d.edited.apply_template(style);
-                        self.status = "Template loaded · review then Apply Page Options".into();
-                    }
-                    None => self.status = "Cannot read a valid drawing sheet template".into(),
-                }
-            }
-            if ui
-                .add_enabled(d.edited.valid(), egui::Button::new("Save Template…"))
-                .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("Sheet.edatemplate")
-                    .save_file()
-            {
-                let template = d.edited.template();
-                self.status = match serde_json::to_vec_pretty(&template)
-                    .map_err(std::io::Error::other)
-                    .and_then(|data| std::fs::write(path, data))
-                {
-                    Ok(()) => "Saved sheet template".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
-        });
-        d.edited.controls(ui);
+
+        if page {
+            view.group(ui, "Page Options", true, |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(5)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        d.edited.format(ui, Some((&mut d.mode, &mut self.status)));
+                    });
+            });
+        }
+        if parameters {
+            ui.strong("Parameters");
+            d.edited.parameters(ui);
+        }
+        if !d.edited.valid() && !page {
+            ui.colored_label(Color32::LIGHT_RED, "Check Page Options margins and size.");
+        }
+        ui.data_mut(|data| data.insert_temp(id, view));
         if ui
             .add_enabled(
                 !conflict && d.edited != d.original && d.edited.valid(),

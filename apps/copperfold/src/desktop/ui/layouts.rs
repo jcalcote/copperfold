@@ -321,6 +321,9 @@ fn export(path: &Path, layout: &Layout, confirm: impl FnOnce() -> bool) -> Resul
 #[derive(Default)]
 pub(super) struct Choice(Option<Option<Layout>>);
 impl Choice {
+    pub fn pending(&self) -> bool {
+        self.0.is_some()
+    }
     pub fn ui(&mut self, ui: &mut egui::Ui, current: &Layout) -> Result<()> {
         ui.horizontal(|ui| -> Result<()> {
             let picker = || rfd::FileDialog::new().add_filter("Copperfold desktop", &["cflayout"]);

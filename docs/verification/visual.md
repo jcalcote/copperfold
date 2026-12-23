@@ -100,3 +100,30 @@ Final 2b29571f KWin replay (return2, join2, panels) showed just Stack on X11, so
 Independent X11 retest of 2b29571f passed moving back and forth across windows, outside and over arrow and body with one cue. Ten drag tests passed.
 
 Locked workspace build, fmt, Clippy with warnings denied, 1451 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.
+
+## V6 · discovery before disclosure
+
+### V6 independent discovery, 2026-12-22
+
+1. [Preferences](https://www.altium.com/documentation/altium-designer/preferences) applies across projects. Use the upper-right gear near Home and Workspace, distinct from global Search. In schematic or PCB, [T then P](https://www.altium.com/documentation/altium-designer/shortcut-keys) opens that editor’s General page or its previously visited page.
+2. Supplied documentation capture 16:20:52 (1156×903) isolates the dark Preferences dialog, centered title, red close X. Magnifier Search sits above a quarter-width tree. Click category name or disclosure to expand, then an indented page for details. System expanded, General selected blue, other categories including Data Management, Schematic and PCB Editor collapsed. Orange outline appears editorial. Right icon and System – General banner precede stacked section bars, startup checks, selection behavior, reload radios and dimmed localization dependencies. Advanced sits lower right.
+3. Changed page becomes bold with trailing asterisk. Footer split actions Set To Defaults (page, selected parent branch, all), Save, Load and disabled Import From sit opposite outlined OK, Cancel and disabled Apply in this state. Search matching, no-results recovery, gear landing, close/Esc and post-Apply cancellation semantics unverified.
+4. [Properties](https://www.altium.com/documentation/altium-designer/design-environment-elements) via bottom-right Panels or F11 follows selection. Double-click object for its properties. Clear selection on blank SchDoc space for [Document Options](https://www.altium.com/documentation/altium-designer/schematic/setting-up-document), also reachable by double-clicking sheet border.
+5. [Supplied tutorial](https://www.youtube.com/watch?v=mbP7m_QsJWI) capture 16:06:42 (1919×1080, playback time unknown) shows menus, document tabs, floating tools above populated gridded LDO circuit, coordinate/grid status below. Right quarter dock has pin/close, filter, own Search, General/Parameters tabs, Nothing selected and panel tabs below. Selection Filter and General folded, Page Options expanded. Template / blue Standard / Custom, A 9500×7500 mil, Landscape, checked Standard title block, zones enabled 4×4 Upper Left. Zone origin governs border numbering.
+6. [Setup tutorial](https://www.altium.com/documentation/altium-designer/tutorial/creating-project-schematic-document) chooses Workspace ANSI B Landscape template, limits update to current document and new parameters, confirms twice, sets visible/snap grids to 100mil, View » Fit Document, Projects sheet right-click Save. Switching to Standard or Custom removes template use. Reopen and revise size, check border, zone labels and circuit placement as proposed follow-up. Invalid inputs, undo and output unverified.
+
+### V6 comparison
+
+Discovery 1–3 to V6a/b, 4–5 to V6c, 6 to V6c/d with a local template. After comparison with 24489e22 the reviewer required major R1 separate provider and ordinary saves, R2 visible hidden validation, minor R3 keyboard and alternate entries. Added and approved at ad25d64e. System General by gear and filter semantics are provisional.
+
+### V6 live evidence
+
+Linux KWin X11 and Wayland 1× 1920 × 1080, fresh profiles and independent hierarchical Power IO copies. See target/retro/visual/{x,w}/v6. Draft gear showed missing glyphs and centered captions, corrected before review. a9658a77 gear2 matched tree, search icon, selection and section bands of 162052. Checked General reopen group and Navigation cross select (two stars), scoped reset, zzz no matches, clear, Apply, another edit and Cancel. Gear showed saved General option. T P opened schematic General but forgot a Colors visit on repeat.
+
+F11, pin, Standard/Custom strip, Portrait and Parameters title demo, Apply Page Options, Undo restored landscape, Redo and Save retained portrait. IO.edasch hash unchanged. Explicit restart restored portrait page with border, top-left zones and title. Border double click reopened page controls, selected J1 showed component header, blank click restored document controls. Compared with 160642. Shrinking page leaves existing circuit coordinates untouched, including items extending off the smaller page. No live provider operations.
+
+Independent isolated X11 confirmed startup, editor and orientation flow. R2 real invalid PCB rotation reason overflowed at 420 × 320 (v6r/bad3). R3 last visited page lost. Final e5e75448 on both KWin hosts, Colors → Escape → T P returned to Colors, first PCB T P to PCB General. See colorsagain and tpPCB. Gear close control is themed, trees reflect supported pages, Properties uses segmented orientation. Alternate menu/context routes not all replayed. Broader settings coverage retains branch/all reset and additional AD pages outside this redesign.
+
+Independent final Xvfb :155 retest passed real error, Show and scoped reset at 420 × 320. T P returned to Colors and PCB Interactive Routing independently (v6r/fix*). A preliminary launch inherited a display, received no input or project, and was stopped. Reviewer found no profile changes. Only isolated runs count.
+
+Locked workspace build, fmt, Clippy with warnings denied, 1455 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.
