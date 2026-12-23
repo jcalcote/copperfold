@@ -108,6 +108,16 @@ pub(super) struct Printer {
     error: String,
 }
 impl Printer {
+    pub(super) fn available(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.search.is_none() && self.queues.names.contains(&self.request.queue)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
     pub(super) fn open() -> Self {
         Self {
             #[cfg(unix)]
@@ -149,9 +159,9 @@ impl Printer {
         response
     }
     #[cfg(unix)]
-    pub(super) fn settings(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.search
-            && let Some(result) = job.poll(ui.ctx())
+            && let Some(result) = job.poll(ctx)
         {
             self.search = None;
             match result {
@@ -167,6 +177,9 @@ impl Printer {
                 }
             }
         }
+    }
+    #[cfg(unix)]
+    pub(super) fn settings(&mut self, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
             ui.label("Printer");
             if self.search.is_some() {
@@ -201,7 +214,7 @@ impl Printer {
             self.copies_field(ui);
         });
         ui.small("Print at the preview scale without additional printer scaling.");
-        self.search.is_none() && self.queues.names.contains(&self.request.queue)
+        self.available()
     }
 }
 #[cfg(all(test, unix))]
@@ -274,6 +287,30 @@ mod tests {
         frame(false, vec![]);
         frame(false, replace("5"));
         assert_eq!(frame(false, vec![key(egui::Key::Enter)]).copies, 5);
+    }
+    #[test]
+    fn discovery_completes_without_displaying_general_settings() {
+        let ctx = egui::Context::default();
+        let mut printer = Printer {
+            request: Request::default(),
+            copies_before_edit: None,
+            queues: Queues::default(),
+            search: Some(Job::start(|| {
+                Queues::parse(
+                    "Mock accepting requests since today\nsystem default destination: Mock",
+                )
+            })),
+            error: String::new(),
+        };
+        assert!(!printer.available());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while printer.search.is_some() {
+            printer.poll(&ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(printer.available());
+        assert_eq!(printer.request.queue, "Mock");
     }
     #[test]
     fn no_default_requires_explicit_selection() {

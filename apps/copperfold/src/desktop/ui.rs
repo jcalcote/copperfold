@@ -2044,7 +2044,7 @@ impl DesktopApp {
                 }
                 if active && self.tab==Tab::Pcb {ui.menu_button((surface::gutter(""),"Export"),|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
                 if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && self.tab!=Tab::Stackup && ui.add(egui::Button::new((surface::gutter(""),"Print…")).shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
-                if active && self.tab.is_schematic() && ui.button((surface::gutter(""),"Print Preview")).clicked(){self.print_active();ui.close();}
+                if active && (self.tab.is_schematic()||self.tab==Tab::Pcb) && ui.button((surface::gutter(""),"Print Preview")).clicked(){self.print_active();ui.close();}
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
                 self.saved_menu(ui);

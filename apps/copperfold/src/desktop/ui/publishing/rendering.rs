@@ -113,7 +113,7 @@ impl Content<'_> {
                 Box::new(move |s| Ok((pubdoc::schematic_page(s, &p, index)?, Labels::new())))
             }
         };
-        let schematic = matches!(self, Self::Schematic(_));
+        let reduce = matches!(self, Self::Schematic(_) | Self::Board(_));
         Job::start(move || {
             let (page, labels) = render(&s)?;
             let resolution = ctx.input(|i| i.max_texture_side.min(2150)) as u32;
@@ -123,7 +123,7 @@ impl Content<'_> {
             // Linear filtering samples only adjacent pixels. At Fit a wire can
             // fall entirely between samples, so average ink on the worker.
             let mut reduced = Vec::new();
-            if schematic {
+            if reduce {
                 let mut pixels = image::RgbaImage::from_raw(w, h, data).expect("RGBA page");
                 for _ in 0..3 {
                     pixels = image::imageops::thumbnail(
@@ -232,6 +232,10 @@ fn priority(index: usize, count: usize) -> impl Iterator<Item = usize> {
         .take(LIMIT)
 }
 impl Renderer {
+    pub(super) fn board_ready(&self, p: &Print) -> bool {
+        self.key == Content::Board(p).key()
+            && self.pages.iter().any(|(i, page)| *i == 0 && page.is_ok())
+    }
     /// A new project revision can change the board even when the drawing
     /// settings are identical. Bridge only the page already on screen.
     pub(super) fn carry_display(&mut self, old: &mut Self, index: usize) {

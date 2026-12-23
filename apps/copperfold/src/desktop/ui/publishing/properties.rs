@@ -52,17 +52,7 @@ pub(in crate::desktop::ui) fn scale(ui: &mut Ui, v: &mut Option<f64>) {
         }
     });
 }
-fn toggle<T: PartialEq>(ui: &mut Ui, values: &mut Vec<T>, key: T, label: &str) {
-    let mut on = values.contains(&key);
-    if ui.checkbox(&mut on, label).changed() {
-        if on {
-            values.push(key);
-        } else {
-            values.retain(|k| k != &key);
-        }
-    }
-}
-fn page_settings(ui: &mut Ui, p: &mut pubdoc::Print) {
+fn page_settings(ui: &mut Ui, p: &mut pubdoc::Print, pcb: bool) {
     ui.separator();
     ui.strong("Page Settings");
     ui.horizontal(|ui| {
@@ -76,7 +66,7 @@ fn page_settings(ui: &mut Ui, p: &mut pubdoc::Print) {
         }
     });
     let mut auto = p.paper.is_none();
-    if ui.checkbox(&mut auto, "Use design size").changed() {
+    if !pcb && ui.checkbox(&mut auto, "Use design size").changed() {
         p.paper = (!auto).then_some([297., 210.]);
     }
     if let Some(size) = &mut p.paper {
@@ -174,23 +164,24 @@ impl Editor {
         };
         if !pcb && !self.job {
             self.sheets.controls(ui, &self.source, &mut p.sheets);
-            page_settings(ui, p);
+            page_settings(ui, p, false);
             return;
         }
-        ui.heading(if pcb {
-            "PCB Prints"
-        } else {
-            "Schematic Prints"
-        });
-        if self.job {
-            ui.checkbox(enabled, "Include PDF in Output Job");
-        }
-        let mut auto = p.paper.is_none();
-        if !pcb && ui.checkbox(&mut auto, "Use design size").changed() {
-            p.paper = (!auto).then_some([297., 210.]);
-        }
         if pcb {
+            if self.job {
+                ui.checkbox(enabled, "Include PDF in Output Job");
+            }
+            ui.strong("1. Multilayer Composite Print");
+            ui.small("Entire board · centered");
             p.paper.get_or_insert([297., 210.]);
+            page_settings(ui, p, true);
+            return;
+        }
+        ui.heading("Schematic Prints");
+        ui.checkbox(enabled, "Include PDF in Output Job");
+        let mut auto = p.paper.is_none();
+        if ui.checkbox(&mut auto, "Use design size").changed() {
+            p.paper = (!auto).then_some([297., 210.]);
         }
         if let Some(d) = &mut p.paper {
             paper(ui, d);
@@ -214,28 +205,7 @@ impl Editor {
             }
         });
         ui.separator();
-        if pcb {
-            ui.checkbox(&mut p.mirror, "Mirror horizontally");
-            ui.checkbox(&mut p.holes, "Show drill holes");
-            ui.strong("Layers");
-            for name in eda_model::OutputJob::GERBER_LAYERS
-                .into_iter()
-                .map(String::from)
-                .chain(
-                    self.source
-                        .pcb
-                        .board
-                        .layers()
-                        .iter()
-                        .filter(|l| l.bit() > 2)
-                        .map(|l| l.gerber()),
-                )
-            {
-                toggle(ui, &mut p.layers, name.clone(), &name.replace('_', " "));
-            }
-        } else {
-            self.sheets.controls(ui, &self.source, &mut p.sheets);
-        }
+        self.sheets.controls(ui, &self.source, &mut p.sheets);
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
         ui.small("Drawing document · Project undo");

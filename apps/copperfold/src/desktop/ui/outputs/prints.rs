@@ -3,6 +3,7 @@ use doc::{BoardPage, Book, Color, Print, PrintSettings};
 use egui::Ui;
 
 pub(super) struct Draft {
+    composite: publishing::Composite,
     revision: ProjectRevision,
     g: G,
     settings: Option<PrintSettings>,
@@ -110,7 +111,13 @@ fn setup(ui: &mut Ui, p: &mut Print, pcb: bool) {
         }
     });
 }
-fn controls(ui: &mut Ui, s: &ProjectState, settings: &mut PrintSettings, index: &mut usize) {
+fn controls(
+    ui: &mut Ui,
+    s: &ProjectState,
+    settings: &mut PrintSettings,
+    index: &mut usize,
+    composite: &mut publishing::Composite,
+) {
     match settings {
         PrintSettings::Schematic(p) => {
             setup(ui, p, false);
@@ -197,23 +204,7 @@ fn controls(ui: &mut Ui, s: &ProjectState, settings: &mut PrintSettings, index: 
             ui.text_edit_singleline(&mut page.name);
             let p = &mut page.setup;
             setup(ui, p, true);
-            ui.checkbox(&mut p.mirror, "Mirror horizontally");
-            ui.checkbox(&mut p.holes, "Show drill holes");
-            ui.strong("Layers in print order");
-            let choices = eda_model::OutputJob::GERBER_LAYERS
-                .into_iter()
-                .map(String::from)
-                .chain(
-                    s.pcb
-                        .board
-                        .layers()
-                        .iter()
-                        .filter(|l| l.bit() > 2)
-                        .map(|l| l.gerber()),
-                )
-                .map(|l| (l.clone(), l.replace('_', " ")))
-                .collect::<Vec<_>>();
-            ordered(ui, &choices, &mut p.layers, false);
+            composite.card(ui, s, p, *index + 1);
         }
     }
 }
@@ -234,6 +225,7 @@ impl DesktopApp {
             }
         };
         self.output_ui.print = Some(Draft {
+            composite: Default::default(),
             revision,
             g,
             settings,
@@ -260,7 +252,7 @@ impl DesktopApp {
                     .max_height(height)
                     .show(&mut cols[0], |ui| {
                         if let Some(settings) = &mut d.settings {
-                            controls(ui, s, settings, &mut d.page)
+                            controls(ui, s, settings, &mut d.page, &mut d.composite)
                         } else {
                             ui.label("Edit columns in Bill of Materials. Long cells wrap.");
                         }

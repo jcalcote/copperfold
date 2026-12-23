@@ -63,13 +63,20 @@ fn print(p: &Print, destination: Option<&ProjectState>) -> Result<()> {
             .is_none_or(|size| size.iter().all(|d| *d > 2. * p.margin)),
         "Reduce print margins"
     );
+    layers(
+        &p.layer_colors.keys().cloned().collect::<Vec<_>>(),
+        destination,
+    )?;
     layers(&p.layers, destination)
 }
 
 fn schematic_print(setup: &Print, destination: Option<&ProjectState>) -> Result<()> {
     print(setup, destination)?;
     ensure!(
-        !setup.mirror && setup.holes && setup.layers == Print::default().layers,
+        setup.layer_colors.is_empty()
+            && !setup.mirror
+            && setup.holes
+            && setup.layers == Print::default().layers,
         "Remove board settings from schematic prints"
     );
     Ok(())

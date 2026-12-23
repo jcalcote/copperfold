@@ -6,6 +6,8 @@ use eda_engine::publishing::{
     self as pubdoc, Book, Color, Drawing, DrawingSheet, Feature, Kind, Object, Page,
 };
 use egui::{DragValue, Ui};
+mod composite;
+pub(super) use composite::Composite;
 mod annotation;
 mod captions;
 mod derived;
@@ -28,6 +30,25 @@ pub(super) enum Mode {
     Board,
     Drawing,
 }
+// Print previews center the paper inside any unused space. Record the
+// current viewport relative to that center, including a user's manual pan.
+#[derive(Clone, Copy)]
+struct PrintView {
+    paper: Vec2,
+    viewport: Rect,
+}
+impl PrintView {
+    fn resized(self, paper: Vec2, size: Vec2) -> Option<Vec2> {
+        if self.paper == paper && self.viewport.size() == size {
+            return None;
+        }
+        let displacement =
+            self.viewport.center().to_vec2() - self.paper.max(self.viewport.size()) * 0.5;
+        let limit = (paper - size).max(Vec2::ZERO);
+        Some((limit * 0.5 + displacement / self.paper * paper).clamp(Vec2::ZERO, limit))
+    }
+}
+
 // egui applies scroll physics against the preceding frame's content bounds.
 // An anchored zoom can legitimately exceed those bounds. Don't turn the
 // resize into an overscroll spring or carry its velocity into later frames.
@@ -79,6 +100,7 @@ pub(super) struct Editor {
     derived: derived::Placement,
     renderer: Renderer,
     sheets: sheets::Sheets,
+    composite: Composite,
 
     refreshing: Option<Job<String>>,
     output: Option<Job<String>>,
@@ -101,6 +123,7 @@ pub(super) struct Editor {
     zoom: f32,
     zoom_offset: Option<Vec2>,
     zoom_anchor: Option<Vec2>,
+    print_view: Option<PrintView>,
     print: Option<printer::Printer>,
     pick: Option<(eda_model::Id, usize)>,
     job: bool,
@@ -132,6 +155,7 @@ impl DesktopApp {
             .map_err(|e| self.status = e.to_string())
             .ok()?;
         Some(Editor {
+            composite: Default::default(),
             sheets: sheets::Sheets::new(&source, &book.schematic),
             features: None,
 
@@ -162,6 +186,7 @@ impl DesktopApp {
             zoom: 1.,
             zoom_offset: None,
             zoom_anchor: None,
+            print_view: None,
             print: None,
             pick: None,
             job: false,
@@ -190,8 +215,16 @@ impl DesktopApp {
         };
         self.open_publication(mode, false);
     }
-    pub(super) fn print_schematic(&mut self, tab: Tab) {
-        self.open_target(Mode::Schematic, false, tab);
+    pub(super) fn print_document(&mut self, tab: Tab) {
+        self.open_target(
+            if tab == Tab::Pcb {
+                Mode::Board
+            } else {
+                Mode::Schematic
+            },
+            false,
+            tab,
+        );
     }
     fn open_publication(&mut self, mode: Mode, job: bool) {
         self.open_target(mode, job, self.tab);
@@ -336,7 +369,13 @@ impl DesktopApp {
         let name = match e.mode {
             Mode::Drawing => &e.book.documents[e.doc].title,
             Mode::Schematic => "Schematics",
-            Mode::Board => "PCB",
+            Mode::Board => e
+                .source
+                .manifest
+                .documents
+                .iter()
+                .find(|d| d.kind == eda_model::DocumentKind::Pcb)
+                .map_or("PCB", |d| d.path.as_str()),
         };
         let requested = surface::workspace(
             ctx,
@@ -345,7 +384,12 @@ impl DesktopApp {
             std::mem::take(&mut e.focus),
             |ui| {
                 let schematic = e.mode == Mode::Schematic && !e.job;
-                if schematic {
+                let board = e.mode == Mode::Board;
+                #[cfg(unix)]
+                if let Some(printer) = &mut e.print {
+                    printer.poll(ui.ctx());
+                }
+                if schematic || board {
                     ui.visuals_mut().widgets.active.bg_stroke =
                         egui::Stroke::new(1.5, Color32::LIGHT_BLUE);
                 }
@@ -382,12 +426,15 @@ impl DesktopApp {
                         .id_salt("print status")
                         .max_height(56.)
                         .show(ui, |ui| {
+                            if board {
+                                ui.small("Previous output · settings may have changed");
+                            }
                             ui.label(&e.error);
                         });
                 }
                 let height = (ui.available_height() - 46.).max(200.);
                 let mut available = false;
-                let controls = if schematic {
+                let controls = if schematic || board {
                     (ui.available_width() * 0.36).clamp(310., 369.)
                 } else {
                     305.
@@ -407,9 +454,38 @@ impl DesktopApp {
                                     .show(ui, |ui| {
                                         ui.set_width(controls - 19.);
                                         ui.spacing_mut().item_spacing.y = 6.;
-                                        ui.heading("General");
+                                        if board {
+                                            ui.horizontal(|ui| {
+                                                ui.selectable_value(
+                                                    &mut e.composite.pages,
+                                                    false,
+                                                    "General",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut e.composite.pages,
+                                                    true,
+                                                    "Pages",
+                                                );
+                                            });
+                                            if e.composite.pages {
+                                                ui.strong("Pages · 1");
+                                                e.composite.card(
+                                                    ui,
+                                                    &e.source,
+                                                    &mut e.book.board,
+                                                    1,
+                                                );
+                                                available = e
+                                                    .print
+                                                    .as_ref()
+                                                    .is_some_and(printer::Printer::available);
+                                                return;
+                                            }
+                                        } else {
+                                            ui.heading("General");
+                                        }
                                         if let Some(printer) = &mut e.print {
-                                            if schematic {
+                                            if schematic || board {
                                                 ui.strong("Printer & Presets Settings");
                                             }
                                             available = printer.settings(ui);
@@ -457,10 +533,10 @@ impl DesktopApp {
                             e.zoom_bar(ui);
                             let area = egui::vec2(
                                 ui.available_width().max(100.),
-                                height - if schematic { 116. } else { 90. },
+                                height - if schematic || board { 116. } else { 90. },
                             );
                             ui.allocate_ui(area, |ui| {
-                                if schematic {
+                                if schematic || board {
                                     ui.painter().rect_filled(
                                         Rect::from_min_size(ui.cursor().min, area),
                                         0.,
@@ -471,6 +547,10 @@ impl DesktopApp {
                             });
                             if e.mode == Mode::Schematic {
                                 e.sheets.pager(ui, &e.book.schematic.sheets);
+                            } else if board {
+                                ui.vertical_centered(|ui| {
+                                    ui.label("Page 1 of 1");
+                                });
                             } else if e.mode == Mode::Drawing {
                                 e.pager(ui);
                             }
@@ -480,7 +560,7 @@ impl DesktopApp {
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.add_enabled(idle, egui::Button::new("Cancel")).clicked();
-                    let ready = idle && !stale;
+                    let ready = idle && !stale && (!board || e.renderer.board_ready(&e.book.board));
                     if e.job {
                         apply = ui
                             .add_enabled(ready, egui::Button::new("Apply to Job"))
@@ -639,15 +719,27 @@ impl Editor {
         let [w, h] = c.size;
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
+        let offset = if self.mode == Mode::Drawing {
+            self.zoom_offset.take()
+        } else {
+            self.print_view
+                .map_or(Some((paper_size - size).max(Vec2::ZERO) * 0.5), |view| {
+                    view.resized(paper_size, size)
+                })
+        };
         paper_scroll(
             ui,
             egui::ScrollArea::both()
                 .id_salt(("paper", self.editable, self.doc, index))
                 .max_width(size.x)
                 .max_height(size.y),
-            self.zoom_offset.take(),
+            offset,
             |ui, viewport| {
-                let r = if self.mode == Mode::Schematic {
+                let r = if self.mode != Mode::Drawing {
+                    self.print_view = Some(PrintView {
+                        paper: paper_size,
+                        viewport,
+                    });
                     let (frame, _) =
                         ui.allocate_exact_size(size.max(paper_size), egui::Sense::hover());
                     let rect = Rect::from_center_size(frame.center(), paper_size);
@@ -1194,6 +1286,30 @@ impl DesktopApp {
 mod zoom_tests {
     use super::*;
 
+    #[test]
+    fn print_zoom_centers_both_axes_preserves_pan_and_clamps_fit() {
+        let size = egui::vec2(600., 500.);
+        let paper = egui::vec2(600., 400.);
+        let view = PrintView {
+            paper,
+            viewport: Rect::from_min_size(Pos2::ZERO, size),
+        };
+        assert_eq!(view.resized(paper, size), None);
+        assert_eq!(view.resized(paper * 4., size), Some(egui::vec2(900., 550.)));
+        let panned = PrintView {
+            paper: paper * 2.,
+            viewport: Rect::from_min_size(egui::pos2(450., 50.), size),
+        };
+        assert_eq!(
+            panned.resized(paper * 4., size),
+            Some(egui::vec2(1200., 350.))
+        );
+        assert_eq!(panned.resized(paper, size), Some(Vec2::ZERO));
+        assert_eq!(
+            panned.resized(paper * 1.25, size),
+            Some(egui::vec2(150., 0.))
+        );
+    }
     #[test]
     fn expanding_paper_past_old_scroll_limit_does_not_coast() {
         let ctx = egui::Context::default();

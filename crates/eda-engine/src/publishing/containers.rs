@@ -228,7 +228,10 @@ pub fn print_output(s: &ProjectState, g: G, settings: &PrintSettings) -> Result<
     match (g, settings) {
         (G::SchematicPrints, PrintSettings::Schematic(p)) => {
             ensure!(
-                !p.mirror && p.holes && p.layers == Print::default().layers,
+                p.layer_colors.is_empty()
+                    && !p.mirror
+                    && p.holes
+                    && p.layers == Print::default().layers,
                 "Board settings do not apply to schematics"
             );
             for page in schematic::schematics(s, p)? {

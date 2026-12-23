@@ -56,6 +56,8 @@ pub struct Print {
     pub color: Color,
     pub sheets: Vec<Id>,
     pub layers: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layer_colors: std::collections::BTreeMap<String, [u8; 3]>,
     pub mirror: bool,
     pub holes: bool,
 }
@@ -72,6 +74,7 @@ impl Default for Print {
                 "top_silkscreen".into(),
                 "board_outline".into(),
             ],
+            layer_colors: Default::default(),
             mirror: false,
             holes: true,
         }
@@ -223,6 +226,7 @@ fn rgb([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 mod board;
+pub use board::layer_color;
 pub fn pages(s: &ProjectState, source: &str, print: &Print) -> Result<Vec<Page>> {
     match source {
         "schematics" => schematics(s, print),

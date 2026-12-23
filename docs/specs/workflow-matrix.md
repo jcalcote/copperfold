@@ -2884,3 +2884,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Z01b | Four pages, four bookmarks and 15 links. Pages 2–3 renumbered and excluded links removed. | Current follows origin. Browsing excluded IO retained output subset. Pages From, checkboxes, clipping and recovery. |
 | Z01c | Moved J3 labels clear of wires in PDF, title headings, zones, shared filenames, explicit number and mixed page sizes retained. | Use design size, A4 portrait, Gray, Actual Size, Fit, context zoom and toolbar Fit. |
 | Z01d | Output snapshot retained through a range change. Existing PDF intact, fresh export verified. | Queue discovery, Refresh, no default, rejection, retry, Copies cancel, native Linux chooser cancel, overwrite and denied write. |
+
+### Z02 · PCB composite print
+
+[Contract and references](retro-z02-board.md) · [Review and measurements](../verification/retro-z02-board.md) · 2026-12-23, Linux X11 and native Wayland, simulated queues. DC-332–343 track adjacent gaps. Physical printers and Windows/macOS interaction unverified.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z02a | Conflicting mirrored bottom-only job unchanged by direct print. | Both File and closed Projects Print and Print Preview commands, Ctrl+P, source, General, Pages, cancellation. |
+| Z02b | Four-layer selection retained unfiltered layers. Applied color and order survived undo, redo, save, reopen and discarded edits. | Filter, partial group, clear, move up/down, swatch, Reset, Configure PCB Prints, Apply to Job. |
+| Z02c | Measured five crossings in both orders, four reflected drill centers and controlled blind hole. Reimported Dual produced identical PDF. | Mirror, Show Holes, reorder, Gray, Mono, preview and simulated queue. Buried spans, slots and voids via engine tests. |
+| Z02d | A4 1:1 measured 50.1 × 30.1 mm with stroke. Empty and oversized output blocked. | Narrow settings, Fit, 4× zoom, delayed discovery on Pages, rejection and retry. |
