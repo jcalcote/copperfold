@@ -39,6 +39,10 @@ During Move Selection, Drag Selection, Duplicate and Paste, use X or Y to reflec
 
 ## S5–S6 · Channel paths
 
+[Y03](retro-y03-channels.md) · 2026-12-23. Navigator Full Tree nests each physical instance beneath its own parent. Compiled tabs are read only in Copperfold. Choose Editor to make a shared change. New ambiguous channel names are rejected even on empty sheets. Existing collisions can be repaired.
+
+Design → Synchronize Sheet Entries and Ports initially shows just the mismatched symbols. The symbol context command stays local. Clear the filter to inspect all links. Changes take effect immediately. Undo reverses the command, including a complete sibling batch. Unlink only changes the comparison for that entry and port.
+
 Design → Create Sheet Symbol From Sheet can repeat a child that contains other sheet symbols. Adding children to an existing repeated schematic is supported. Open the source and choose a compiled tab to inspect physical references. Use Editor to change all instances. In Synchronize Sheet Entries and Ports select a port and corresponding entry. Apply Port to All N Entries matches the selected entry's previous name across every sibling. Missing matches require individual repair and a name collision rejects the transaction. MCP uses eda.schematic_synchronize_channel_entries with source port and target entry IDs.
 
 The original occurrence retains source IDs. Additional occurrences scope object IDs by each sheet symbol along their path. A copied child of BankB gets a BankB prefix on its channel suffix. Local nets follow physical scope. Supply names share connectivity only through actual interfaces or global declarations. Explicit symbols implement repetition here. Altium Repeat expressions, room replication and per-path overrides on descendants are open. Native validation and edits cap additional physical sheets at 4096 to bound multiplicative expansion.

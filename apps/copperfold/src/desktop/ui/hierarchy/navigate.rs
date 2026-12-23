@@ -46,10 +46,16 @@ impl DesktopApp {
             for parent in &full.sheets {
                 for sym in parent.symbols.iter().filter(|sym| sym.child == sheet.id) {
                     let parent_instance = instance.and_then(|i| {
-                        eda_engine::channels::views(full, parent.id)
-                            .into_iter()
-                            .find(|(v, _)| eda_engine::channels::scoped(*v, sym.id) == i)
-                            .map(|(i, _)| i)
+                        let parents = eda_engine::channels::views(full, parent.id);
+                        if parents.len() < 2 {
+                            return None;
+                        }
+                        parents.into_iter().find_map(|(v, _)| {
+                            let scope = eda_engine::channels::drawing_scope(full, Some(v));
+                            (scope.map_or(sym.id, |id| eda_engine::channels::scoped(id, sym.id))
+                                == i)
+                                .then_some(v)
+                        })
                     });
                     if instance.is_none_or(|i| sym.id == i) || parent_instance.is_some() {
                         let sym = sym.clone();

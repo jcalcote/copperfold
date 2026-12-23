@@ -141,6 +141,9 @@ impl DesktopApp {
                 && (ui.input(|i| i.modifiers.ctrl) || self.documents.hierarchy.navigate)
             {
                 if !(response.double_clicked() && self.documents.hierarchy.suppress_double) {
+                    if self.documents.hierarchy.navigate {
+                        self.status = "Navigation ended".into();
+                    }
                     self.jump_interface(id);
                 }
                 self.documents.hierarchy.navigate = false;

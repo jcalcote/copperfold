@@ -14,10 +14,60 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
+    fn linked(&self, entry: &SheetTerminal, port: &SheetTerminal) -> bool {
+        port.named(&entry.name) && port.io == entry.io && !self.loose.contains(&(entry.id, port.id))
+    }
+
+    pub(super) fn targets<'a>(
+        &mut self,
+        full: &'a eda_model::Schematic,
+    ) -> Vec<(
+        &'a eda_model::schematic::Sheet,
+        &'a SheetSymbol,
+        &'a eda_model::schematic::Sheet,
+    )> {
+        let mut pairs = Vec::new();
+        for parent in &full.sheets {
+            for symbol in &parent.symbols {
+                if self.focused && self.instance != Some(symbol.id) {
+                    continue;
+                }
+                let Some(child) = full.sheets.iter().find(|c| c.id == symbol.child) else {
+                    continue;
+                };
+                if self.filter
+                    && symbol.entries.len() == child.ports.len()
+                    && symbol
+                        .entries
+                        .iter()
+                        .all(|e| child.ports.iter().any(|p| self.linked(e, p)))
+                {
+                    continue;
+                }
+                pairs.push((parent, symbol, child));
+            }
+        }
+        if !self.focused
+            && !pairs
+                .iter()
+                .any(|(_, sym, _)| Some(sym.id) == self.instance)
+        {
+            self.instance = pairs.first().map(|(_, sym, _)| sym.id);
+            self.clear();
+        }
+        pairs
+    }
+
     fn clear(&mut self) {
         self.selected = Default::default();
         self.anchor = Default::default();
         self.draft = None;
+    }
+    fn relink(&mut self, pairs: Vec<(Id, Id)>) {
+        for pair in pairs {
+            self.loose.remove(&pair);
+        }
+        self.clear();
     }
     fn unlink(&mut self, entry: Id, port: Id) {
         self.clear();
@@ -54,10 +104,15 @@ impl Comparison {
         list: &[&SheetTerminal],
         peer: &[SheetTerminal],
     ) {
-        let selected = &mut self.selected[index];
         for (i, t) in list.iter().enumerate() {
-            let matched = !self.loose.iter().any(|&(e, p)| e == t.id || p == t.id)
-                && peer.iter().any(|p| p.named(&t.name) && p.io == t.io);
+            let matched = peer.iter().any(|other| {
+                if index == 0 {
+                    self.linked(t, other)
+                } else {
+                    self.linked(other, t)
+                }
+            });
+            let selected = &mut self.selected[index];
             let row = ui.add(
                 egui::Button::selectable(
                     selected.contains(&t.id),
@@ -112,44 +167,56 @@ impl DesktopApp {
         let Some(full) = self.documents.full_schematic.as_ref() else {
             return;
         };
-        let pairs: Vec<_> = full
-            .sheets
-            .iter()
-            .flat_map(|p| {
-                p.symbols.iter().filter_map(move |sym| {
-                    full.sheets
-                        .iter()
-                        .find(|c| c.id == sym.child)
-                        .map(|c| (p, sym, c))
-                })
-            })
-            .filter(|(_, sym, _)| !review.focused || Some(sym.id) == review.instance)
-            .collect();
-        let Some(&(parent, sym, child)) = pairs
-            .iter()
-            .find(|(_, s, _)| Some(s.id) == review.instance)
-            .or_else(|| pairs.first())
-        else {
-            self.status = "No linked sheets to synchronize".into();
-            return;
-        };
-        review.instance = Some(sym.id);
         let stale = review.revision.is_some() && review.revision != self.revision;
         if stale {
             review.clear();
             review.loose.clear();
+            self.status = "Project changed · select rows again".into();
         }
         review.revision = self.revision;
+        if review.focused && review.targets(full).is_empty() {
+            self.status = "Selected sheet symbol is no longer available".into();
+            return;
+        }
         let mut command = None;
         let mut relink = Vec::new();
         let mut create = None;
         let mut locate = None;
         let mut open = true;
+        // ui.close() here collapses the window body and leaves the title bar.
+        let mut close_requested = false;
         surface::tool("Synchronize Sheet Entries and Ports")
             .open(&mut open)
-            .default_width(620.)
+            .default_size([620., 320.])
+            .vscroll(true)
             .resizable(true)
             .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Close").clicked() {
+                        close_requested = true;
+                    }
+                    ui.label("Changes apply immediately · use Undo to reverse a command");
+                });
+                if !review.focused
+                    && ui
+                        .checkbox(&mut review.filter, "Only show unmatched sheet symbols")
+                        .changed()
+                {
+                    review.clear();
+                }
+                let pairs = review.targets(full);
+                let Some(&(parent, sym, child)) =
+                    pairs.iter().find(|(_, s, _)| Some(s.id) == review.instance)
+                else {
+                    if review.filter && full.sheets.iter().any(|s| !s.symbols.is_empty()) {
+                        ui.label(
+                            "All project entries and ports match. Clear the filter to see links.",
+                        );
+                    } else {
+                        ui.label("No linked sheets to synchronize");
+                    }
+                    return;
+                };
                 ui.horizontal_wrapped(|ui| {
                     for &(_, s, c) in &pairs {
                         if ui
@@ -164,15 +231,12 @@ impl DesktopApp {
                 if review.instance != Some(sym.id) {
                     return;
                 }
-                if stale {
-                    ui.label("Project changed · select rows again");
-                }
-                if ui
-                    .checkbox(&mut review.filter, "Show unmatched only")
-                    .changed()
-                {
-                    review.clear();
-                }
+                ui.strong(format!(
+                    "Parent {} · Symbol {} · Child {}",
+                    parent.name,
+                    sym.channel.as_ref().unwrap_or(&child.name),
+                    child.name
+                ));
                 let links: Vec<_> = sym
                     .entries
                     .iter()
@@ -180,11 +244,7 @@ impl DesktopApp {
                         child
                             .ports
                             .iter()
-                            .find(|p| {
-                                p.named(&e.name)
-                                    && p.io == e.io
-                                    && !review.loose.contains(&(e.id, p.id))
-                            })
+                            .find(|p| review.linked(e, p))
                             .map(|p| (e, p))
                     })
                     .collect();
@@ -198,9 +258,6 @@ impl DesktopApp {
                     .iter()
                     .filter(|t| !review.filter || !links.iter().any(|(_, p)| p.id == t.id))
                     .collect();
-                if review.filter && entries.is_empty() && ports.is_empty() {
-                    ui.label("All entries and ports match. Clear the filter to see links.");
-                }
                 ui.columns(2, |cols| {
                     for (i, terms, peer, title, page, owner, other) in [
                         (
@@ -230,7 +287,7 @@ impl DesktopApp {
                             .map(|t| (**t).clone())
                             .rev()
                             .collect();
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add_enabled(
                                     !missing.is_empty(),
@@ -268,7 +325,7 @@ impl DesktopApp {
                     .collect();
                 if !selected.is_empty() {
                     ui.label(format!(
-                        "{} adjacent pairs · place missing counterparts for extra source rows",
+                        "Adjacent pairs · {} · place missing counterparts for extra source rows",
                         selected.len()
                     ));
                     ui.horizontal_wrapped(|ui| {
@@ -305,28 +362,37 @@ impl DesktopApp {
                         }
                         if !review.focused
                             && let [(entry, port)] = selected.as_slice()
-                            && let Ok(ids) =
-                                eda_engine::hierarchy::matching_entries(full, *port, *entry)
-                            && ids.len() > 1
-                            && ui
-                                .button(format!("Apply Port to All {} Entries", ids.len()))
-                                .clicked()
+                            && review.selected.iter().all(|side| side.len() == 1)
                         {
-                            command = Some(Command::SynchronizeChannelEntries {
-                                source: *port,
-                                target: *entry,
-                            });
+                            match eda_engine::hierarchy::matching_entries(full, *port, *entry) {
+                                Ok(ids) if ids.len() > 1 => {
+                                    if ui
+                                        .button(format!("Apply Port to All {} Entries", ids.len()))
+                                        .clicked()
+                                    {
+                                        relink.extend(ids.into_iter().map(|id| (id, *port)));
+                                        command = Some(Command::SynchronizeChannelEntries {
+                                            source: *port,
+                                            target: *entry,
+                                        });
+                                    }
+                                }
+                                Err(error) => {
+                                    ui.label(error.to_string());
+                                }
+                                _ => {}
+                            }
                         }
                     });
                 }
                 if !review.filter {
-                    ui.strong("Matched links");
+                    ui.strong("Links");
                     egui::ScrollArea::vertical()
                         .id_salt("links")
                         .max_height(130.)
                         .show(ui, |ui| {
                             for (e, p) in links {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if ui
                                         .button("Unlink")
                                         .on_hover_text("Comparison only · no electrical changes")
@@ -366,12 +432,12 @@ impl DesktopApp {
                 }
                 ui.weak(&self.status);
             });
+        if close_requested || !open {
+            return;
+        }
         if let Some(cmd) = command {
             if self.execute_result(cmd) {
-                for pair in relink {
-                    review.loose.remove(&pair);
-                }
-                review.clear();
+                review.relink(relink);
                 review.revision = self.revision;
             } else {
                 create = None;
@@ -394,7 +460,7 @@ impl DesktopApp {
             self.documents.hierarchy.terminal = Some((entry, term.name));
             self.status =
                 "Click or Enter places each counterpart · Esc returns to comparison".into();
-        } else if open {
+        } else {
             if let Some((tab, id, at)) = locate {
                 self.select_tab(tab);
                 self.focused = Some((tab, at));
@@ -409,6 +475,83 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_close_dismisses_window_and_reopens_with_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controller.edaproj");
+        eda_format::project_io::save_all(&path, &super::super::controller::build()).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        surface::install(&ctx);
+        let render = |app: &mut DesktopApp, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 620.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.compare_dialog(ui.ctx()),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Close" => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+        };
+        for _ in 0..2 {
+            app.documents.hierarchy.comparison = Some(Comparison::default());
+            for _ in 0..4 {
+                render(&mut app, vec![]);
+            }
+            let pos = render(&mut app, vec![]).expect("comparison body visible");
+            for pressed in [true, false] {
+                render(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert!(app.documents.hierarchy.comparison.is_none());
+            assert!(render(&mut app, vec![]).is_none());
+        }
+    }
+
+    #[test]
+    fn comparison_loose_pairs_are_local_and_batch_relinks_each_sibling() {
+        let full = super::super::controller::build().schematic;
+        let child = full.sheets.iter().find(|p| p.name == "IO").unwrap();
+        let port = child.ports.iter().find(|p| p.named("+5V")).unwrap();
+        let entries = full
+            .instances(child.id)
+            .map(|s| s.entries.iter().find(|e| e.named(&port.name)).unwrap())
+            .collect::<Vec<_>>();
+        let mut review = Comparison {
+            filter: true,
+            ..Default::default()
+        };
+        review.unlink(entries[0].id, port.id);
+        assert!(!review.linked(entries[0], port));
+        assert!(review.linked(entries[1], port));
+        assert_eq!(review.targets(&full).len(), 1);
+        review.unlink(entries[2].id, port.id);
+        let ids = eda_engine::hierarchy::matching_entries(&full, port.id, entries[0].id).unwrap();
+        review.relink(ids.into_iter().map(|id| (id, port.id)).collect());
+        assert!(review.targets(&full).is_empty());
+    }
 
     #[test]
     fn comparison_unlink_discards_unrelated_draft_and_queues_only_extra_sources() {

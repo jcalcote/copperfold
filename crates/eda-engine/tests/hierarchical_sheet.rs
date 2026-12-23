@@ -1879,3 +1879,278 @@ fn moving_sheet_symbol_with_selected_entries_translates_once() {
     restored.revision = original.schematic.revision;
     assert_eq!(restored, original.schematic);
 }
+
+#[test]
+fn nested_batch_preflights_every_sibling_and_preserves_all_connections() {
+    let state = controller::build();
+    let leaf = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.name == "IO")
+        .unwrap();
+    let port = leaf.ports.iter().find(|t| t.named("IO_OUT")).unwrap();
+    let entries: Vec<_> = state
+        .schematic
+        .instances(leaf.id)
+        .map(|s| s.entries.iter().find(|e| e.named(&port.name)).unwrap().id)
+        .collect();
+    let bank = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.name == "Bank")
+        .unwrap();
+    let unrelated = state.schematic.instances(bank.id).next().unwrap().entries[0].id;
+    let batch = |target| Command::SynchronizeChannelEntries {
+        source: port.id,
+        target,
+    };
+    let edit = |terminal, name: &str, io| Command::EditSheetTerminal {
+        terminal,
+        name: name.into(),
+        io,
+        facing: None,
+    };
+    let mut e = Engine::new(state.clone());
+    let stale = e.revision();
+    run(&mut e, edit(port.id, "TEST_OUT", port.io));
+    let before = e.snapshot().clone();
+    for (rev, target) in [(stale, entries[0]), (e.revision(), unrelated)] {
+        assert!(e.execute(rev, batch(target)).is_err());
+        assert_eq!(*e.snapshot(), before);
+    }
+    for id in [
+        entries[3],
+        bank.symbols[3]
+            .entries
+            .iter()
+            .find(|t| t.named("IO_IN"))
+            .unwrap()
+            .id,
+    ] {
+        let result = run(&mut e, edit(id, "TEST_OUT", port.io));
+        let previous = e.snapshot().clone();
+        let tip = e.undo_tip();
+        let rev = e.revision();
+        let err = e.execute(rev, batch(entries[0])).unwrap_err().to_string();
+        assert!(
+            err.contains("Zone4") && err.contains("individually"),
+            "{err}"
+        );
+        assert_eq!((e.revision(), e.undo_tip()), (rev, tip));
+        assert_eq!(*e.snapshot(), previous);
+        run(
+            &mut e,
+            Command::Undo {
+                transaction_id: result.transaction_id.unwrap(),
+            },
+        );
+    }
+    let connections = |s: &eda_model::ProjectState| {
+        connectivity::compile(s)
+            .into_iter()
+            .map(|n| n.pins)
+            .collect::<Vec<_>>()
+    };
+    for io in [port.io, PortDirection::Output] {
+        if io != port.io {
+            run(&mut e, edit(port.id, "TEST_OUT", io));
+        }
+        let result = run(&mut e, batch(entries[1]));
+        assert_eq!(result.changed_object_ids, entries);
+        let transaction_id = result.transaction_id.unwrap();
+        run(&mut e, Command::Undo { transaction_id });
+        assert!(!eda_engine::hierarchy::interface_findings(e.snapshot()).is_empty());
+        run(&mut e, Command::Redo { transaction_id });
+        assert_eq!(checks::erc(e.snapshot()), []);
+        assert_eq!(e.snapshot().schematic.wires, state.schematic.wires);
+        assert_eq!(connections(e.snapshot()), connections(&state));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("controller.edaproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let reopened = load_project(&path).unwrap();
+    assert_eq!(checks::erc(&reopened), []);
+    assert_eq!(connections(&reopened), connections(&state));
+}
+
+#[test]
+fn nested_channel_budget_counts_additional_sheets_only() {
+    let mut e = Engine::new(eda_engine::fixture::empty_project("Budget"));
+    let root = e.snapshot().schematic.sheets[0].id;
+    let mut add = |parent, name: &str| {
+        run(
+            &mut e,
+            Command::AddChildSheet {
+                parent,
+                name: name.into(),
+                position: mm(20, 20),
+            },
+        )
+        .changed_object_ids[0]
+    };
+    let bank = add(root, "Bank");
+    let leaf = add(bank, "Leaf");
+    let mut state = e.snapshot().clone();
+    // Six banks with 682 leaves each. Two originals and 4096 additional sheets.
+    for (id, count) in [(root, 6), (bank, 682)] {
+        let page = state
+            .schematic
+            .sheets
+            .iter_mut()
+            .find(|p| p.id == id)
+            .unwrap();
+        for i in 1..count {
+            page.symbols.push(eda_model::schematic::SheetSymbol {
+                id: Id::new_v4(),
+                channel: Some(format!("{}_{i}", page.name)),
+                ..page.symbols[0].clone()
+            });
+        }
+    }
+    eda_format::project_io::validate_project(&state).unwrap();
+    assert_eq!(
+        eda_engine::channels::views(&state.schematic, leaf).len(),
+        4092
+    );
+    let mut e = Engine::new(state.clone());
+    let rev = e.revision();
+    let error = e
+        .execute(
+            rev,
+            Command::PlaceSheetInstance {
+                parent: bank,
+                child: leaf,
+                name: "More".into(),
+                position: mm(80, 80),
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("4096"), "{error}");
+    assert_eq!(e.revision(), rev);
+    assert_eq!(e.undo_tip(), None);
+    assert_eq!(*e.snapshot(), state);
+    let page = state
+        .schematic
+        .sheets
+        .iter_mut()
+        .find(|p| p.id == bank)
+        .unwrap();
+    page.symbols.push(eda_model::schematic::SheetSymbol {
+        id: Id::new_v4(),
+        channel: Some("More".into()),
+        ..page.symbols[0].clone()
+    });
+    assert!(
+        eda_format::project_io::validate_project(&state)
+            .unwrap_err()
+            .to_string()
+            .contains("Too many repeated sheets")
+    );
+}
+
+#[test]
+fn nested_generated_reference_cannot_be_shadowed_by_a_sibling() {
+    let state = controller::build();
+    let leaf = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.name == "IO")
+        .unwrap();
+    let bank = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.name == "Bank")
+        .unwrap();
+    let mut engine = Engine::new(state.clone());
+    let rev = engine.revision();
+    let error = engine
+        .execute(
+            rev,
+            Command::PlaceSheetInstance {
+                parent: bank.id,
+                child: leaf.id,
+                name: "bankb_zone4".into(),
+                position: mm(220, 80),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Duplicate physical designator"),
+        "{error}"
+    );
+    assert_eq!(engine.revision(), rev);
+    assert_eq!(engine.undo_tip(), None);
+    assert_eq!(engine.snapshot(), &state);
+}
+
+#[test]
+fn nested_empty_channels_reject_new_aliases_and_allow_legacy_repair() {
+    let state = controller::build();
+    let bank = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.name == "Bank")
+        .unwrap()
+        .id;
+    let mut e = Engine::new(state);
+    let child = run(
+        &mut e,
+        Command::AddChildSheet {
+            parent: bank,
+            name: "Probe".into(),
+            position: mm(50, 65),
+        },
+    )
+    .changed_object_ids[0];
+    let place = |name: &str| Command::PlaceSheetInstance {
+        parent: bank,
+        child,
+        name: name.into(),
+        position: mm(50, 85),
+    };
+    let rev = e.revision();
+    let tip = e.undo_tip();
+    let before = e.snapshot().clone();
+    for name in ["BankB_Probe", "bankb_probe"] {
+        let err = e.execute(rev, place(name)).unwrap_err();
+        assert!(
+            err.to_string().contains("Duplicate physical channel"),
+            "{err}"
+        );
+        assert_eq!((e.revision(), e.undo_tip()), (rev, tip));
+        assert_eq!(e.snapshot(), &before);
+    }
+    let symbol = run(&mut e, place("Spare")).changed_object_ids[0];
+    let mut legacy = e.snapshot().clone();
+    let sym = legacy
+        .schematic
+        .sheets
+        .iter_mut()
+        .flat_map(|p| &mut p.symbols)
+        .find(|s| s.id == symbol)
+        .unwrap();
+    sym.channel = Some("BankB_Probe".into());
+    let rename = |name: &str| Command::Hierarchy {
+        edit: Box::new(eda_engine::hierarchy::Edit::Symbol {
+            symbol,
+            designator: name.into(),
+            at: sym.position,
+            size: sym.dimensions(),
+        }),
+    };
+    let fix = rename("Spare");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("controller.edaproj");
+    save_all(&path, &legacy).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    run(&mut e, place("Probe3"));
+    run(&mut e, fix);
+    let views = eda_engine::channels::views(&e.snapshot().schematic, child);
+    assert_eq!(views.iter().filter(|(_, n)| n == "BankB_Probe").count(), 1);
+    assert_eq!(views.len(), 6);
+}

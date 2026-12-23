@@ -193,6 +193,52 @@ pub(crate) fn check_references(
             )));
         }
     }
+    if let Some(before) = before {
+        check_channel_names(before, s)?;
+    }
+    Ok(())
+}
+
+// Empty and unannotated sheets still have physical tabs. Keep legacy projects
+// editable, but never allow a new instance to acquire an ambiguous path name.
+fn check_channel_names(before: &Schematic, s: &Schematic) -> Result<(), crate::EngineError> {
+    use std::collections::HashMap;
+    let labels = |s: &Schematic| {
+        let mut names: HashMap<_, _> = s
+            .sheets
+            .iter()
+            .map(|page| (page.id, page.name.to_lowercase()))
+            .collect();
+        names.extend(
+            paths(s)
+                .into_iter()
+                .map(|p| (p.instance, p.name.to_lowercase())),
+        );
+        names
+    };
+    let mut previous = None;
+    let mut names: HashMap<_, _> = s
+        .sheets
+        .iter()
+        .map(|page| (page.name.to_lowercase(), page.id))
+        .collect();
+    for path in paths(s) {
+        let key = path.name.to_lowercase();
+        if let Some(&other) = names.get(&key) {
+            let old = previous.get_or_insert_with(|| labels(before));
+            if ![other, path.instance]
+                .iter()
+                .all(|id| old.get(id) == Some(&key))
+            {
+                return Err(crate::EngineError::Hierarchy(format!(
+                    "Duplicate physical channel {}. Change the sheet designator.",
+                    path.name
+                )));
+            }
+        } else {
+            names.insert(key, path.instance);
+        }
+    }
     Ok(())
 }
 

@@ -2,6 +2,60 @@ use super::*;
 use eda_engine::channels;
 use eda_engine::connectivity::{CompiledNet, compile};
 
+struct DocumentRow<'a> {
+    page: &'a eda_model::schematic::Sheet,
+    depth: usize,
+    channel: Option<Id>,
+    name: Option<String>,
+}
+
+fn document_rows(full: &eda_model::Schematic, tree: bool) -> Vec<DocumentRow<'_>> {
+    let mut pages = Vec::new();
+    let mut views = HashMap::new();
+    let mut stack = Vec::new();
+    for page in &full.sheets {
+        let choices = channels::views(full, page.id);
+        if choices.is_empty() {
+            stack.push((page, 0, None));
+        } else if choices.len() > 1 {
+            views.insert(page.id, choices);
+        }
+    }
+    while let Some((page, depth, instance)) = stack.pop() {
+        let choices = views.get(&page.id);
+        let channel = instance.filter(|_| choices.is_some());
+        let name = channel.and_then(|id| choices?.iter().find(|v| v.0 == id).map(|v| v.1.clone()));
+        pages.push(DocumentRow {
+            page,
+            depth,
+            channel,
+            name,
+        });
+        if !tree && let Some(choices) = choices {
+            pages.extend(choices.iter().map(|(id, name)| DocumentRow {
+                page,
+                depth: 1,
+                channel: Some(*id),
+                name: Some(name.clone()),
+            }));
+        }
+        let scope = channels::drawing_scope(full, channel);
+        for symbol in page
+            .symbols
+            .iter()
+            .rev()
+            .filter(|s| tree || s.channel.is_none())
+        {
+            if let Some(child) = full.sheets.iter().find(|p| p.id == symbol.child) {
+                let tab =
+                    tree.then(|| scope.map_or(symbol.id, |id| channels::scoped(id, symbol.id)));
+                stack.push((child, if tree { depth + 1 } else { 0 }, tab));
+            }
+        }
+    }
+    pages
+}
+
 #[derive(Default)]
 pub(super) struct NetNavigator {
     revision: Option<ProjectRevision>,
@@ -309,61 +363,27 @@ impl DesktopApp {
                 }
             }
         });
-        let mut pages = Vec::new();
-        let mut stack: Vec<_> = full
-            .sheets
-            .iter()
-            .filter(|p| full.instances(p.id).next().is_none())
-            .map(|p| (p, 0usize))
-            .collect();
-        while let Some((page, depth)) = stack.pop() {
-            pages.push((page, depth));
-            for child in page
-                .symbols
-                .iter()
-                .filter(|sym| sym.channel.is_none())
-                .rev()
-            {
-                if let Some(peer) = full.sheets.iter().find(|p| p.id == child.child) {
-                    stack.push((peer, depth + 1));
-                }
-            }
-        }
-        for (page, depth) in pages {
-            let tab = page.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
-            let pad = if self.sch_nets.scope == 0 {
-                "   ".repeat(depth)
+        for row in document_rows(full, self.sch_nets.scope == 0) {
+            let tab = row.page.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
+            let selected =
+                self.sch_nets.page == Some(row.page.id) && self.sch_nets.channel == row.channel;
+            let pad = "   ".repeat(row.depth);
+            let response = if let Some((_, name)) = row.channel.zip(row.name) {
+                ui.selectable_label(selected, format!("{pad}{name} · compiled"))
+                    .on_hover_text(format!(
+                        "{} · switch to Editor to edit the shared source",
+                        row.page.name
+                    ))
             } else {
-                String::new()
+                ui.selectable_label(selected, format!("{pad}{}", row.page.name))
+                    .on_hover_text("Click to filter compiled objects · double-click for source")
             };
-            let row = ui
-                .selectable_label(
-                    self.sch_nets.page == Some(page.id) && self.sch_nets.channel.is_none(),
-                    format!("{pad}{}", page.name),
-                )
-                .on_hover_text("Click to filter compiled objects · double-click for source");
-            if row.clicked() {
-                self.sch_nets.page = Some(page.id);
-                self.sch_nets.channel = None;
+            if response.clicked() {
+                self.sch_nets.page = Some(row.page.id);
+                self.sch_nets.channel = row.channel;
                 self.sch_nets.selected = None;
-            }
-            if row.double_clicked() {
-                open = Some((tab, None));
-            }
-            if full.repeated(page.id) {
-                for (id, name) in eda_engine::channels::views(full, page.id) {
-                    if ui
-                        .selectable_label(
-                            self.sch_nets.channel == Some(id),
-                            format!("{pad}   {name} · compiled"),
-                        )
-                        .clicked()
-                    {
-                        self.sch_nets.page = Some(page.id);
-                        self.sch_nets.channel = Some(id);
-                        self.sch_nets.selected = None;
-                        open = Some((tab, Some(id)));
-                    }
+                if row.channel.is_some() || response.double_clicked() {
+                    open = Some((tab, row.channel));
                 }
             }
         }
@@ -690,4 +710,39 @@ fn physical_connection_is_atomic_and_named_connection_dims_remote_peers_together
     app.selection.replace(Some(junction.id));
     app.physical_connection();
     assert_eq!(app.selection.ids.len(), 10);
+}
+
+#[test]
+fn nested_tree_retains_original_and_scoped_parent_chains() {
+    let full = hierarchy::controller::build().schematic;
+    let rows = document_rows(&full, true);
+    let banks = rows
+        .iter()
+        .filter(|r| r.page.name == "Bank")
+        .collect::<Vec<_>>();
+    assert_eq!(banks.len(), 2);
+    let mut leaves = rows.iter().filter(|r| r.page.name == "IO");
+    for bank in banks {
+        assert_eq!(bank.depth, 1);
+        for symbol in &bank.page.symbols {
+            let leaf = leaves.next().unwrap();
+            let scope = channels::drawing_scope(&full, bank.channel);
+            let expected = scope.map_or(symbol.id, |i| channels::scoped(i, symbol.id));
+            assert_eq!(leaf.depth, 2);
+            assert_eq!(leaf.channel, Some(expected));
+            assert!(leaf.name.is_some());
+        }
+    }
+    assert!(leaves.next().is_none());
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.name.as_deref() == Some("BankB_Zone4"))
+            .count(),
+        1
+    );
+    assert!(
+        document_rows(&full, false)
+            .iter()
+            .any(|r| r.page.name == "IO" && r.channel.is_none())
+    );
 }

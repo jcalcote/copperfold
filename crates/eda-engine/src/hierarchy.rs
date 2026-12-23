@@ -391,10 +391,10 @@ pub fn matching_entries(
     source: Id,
     target: Id,
 ) -> Result<Vec<Id>, EngineError> {
-    let child = s
+    let (child, port) = s
         .sheets
         .iter()
-        .find(|p| p.ports.iter().any(|t| t.id == source))
+        .find_map(|p| p.ports.iter().find(|t| t.id == source).map(|t| (p, t)))
         .ok_or(EngineError::UnknownId)?;
     let entry = s
         .instances(child.id)
@@ -403,13 +403,18 @@ pub fn matching_entries(
         .ok_or(EngineError::UnknownId)?;
     s.instances(child.id)
         .map(|p| {
-            p.entries
-                .iter()
-                .find(|t| t.named(&entry.name))
-                .map(|t| t.id)
-                .ok_or_else(|| {
-                    invalid("A channel has no matching entry. Synchronize it individually first.")
-                })
+            let channel = p.channel.as_ref().unwrap_or(&child.name);
+            let old = p.entries.iter().find(|t| t.named(&entry.name)).ok_or_else(|| {
+                EngineError::Hierarchy(format!(
+                    "{channel} has no {} entry. Check for a prior repair and synchronize remaining symbols individually.", entry.name
+                ))
+            })?;
+            if p.entries.iter().any(|t| t.id != old.id && t.named(&port.name)) {
+                return Err(EngineError::Hierarchy(format!(
+                    "{channel} already has a {} entry. Resolve the conflict individually before applying to all.", port.name
+                )));
+            }
+            Ok(old.id)
         })
         .collect()
 }

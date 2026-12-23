@@ -32,6 +32,7 @@ pub(super) struct HierarchyUi {
     placing: Option<(String, Option<Id>)>,
     choose_instance: Option<(Id, String)>,
     pub(super) compiled: Option<Id>,
+    channel_strip: Option<(Id, f32)>,
     channel_cache: Option<(Id, Option<ProjectRevision>, eda_model::Schematic)>,
     comparison: Option<Comparison>,
     sync_placement: Option<SyncPlacement>,
@@ -382,39 +383,79 @@ impl DesktopApp {
         }
     }
 
+    fn switch_channel(&mut self, selected: Option<Id>) {
+        self.reset_editor_interaction();
+        self.selection.replace(None);
+        self.tool = Tool::Select;
+        self.documents.hierarchy.compiled = selected;
+        self.show_trace();
+        self.status = if selected.is_some() {
+            "Compiled channel is read only · Select Editor to change all channels"
+        } else {
+            "Editor · editing the shared source"
+        }
+        .into();
+    }
+
     pub(super) fn channel_tabs(&mut self, ui: &mut egui::Ui) -> Option<eda_model::Schematic> {
         let page = self.state.as_ref()?.schematic.sheets.first()?;
         let full = self.documents.full_schematic.as_ref()?;
-        if !full.repeated(page.id) {
-            self.documents.hierarchy.compiled = None;
-            return None;
-        }
-        let choices = eda_engine::channels::views(full, page.id);
+        let choices = if full.repeated(page.id) {
+            eda_engine::channels::views(full, page.id)
+        } else {
+            Vec::new()
+        };
         let old = self.documents.hierarchy.compiled;
         let mut selected = old.filter(|id| choices.iter().any(|c| c.0 == *id));
+        if old != selected {
+            self.switch_channel(None);
+            self.status = "Compiled channel no longer available · returned to Editor".into();
+        }
+        if choices.is_empty() {
+            self.documents.hierarchy.channel_strip = None;
+            return None;
+        }
         egui::Panel::bottom("compiled channels")
             .resizable(false)
             .show(ui, |ui| {
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut selected, None, "Editor")
-                            .on_hover_text("Edit the shared source for every channel");
-                        for (id, name) in &choices {
-                            ui.selectable_value(&mut selected, Some(*id), name)
-                                .on_hover_text("Compiled physical channel");
-                        }
-                        if selected.is_some() {
-                            ui.label("Read only · Edit in Editor");
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut selected, None, "Editor")
+                        .on_hover_text("Edit the shared source for every channel");
+                    let width = ui.available_width();
+                    let strip = &mut self.documents.hierarchy.channel_strip;
+                    let current = selected.map(|id| (id, width));
+                    // Reveal on navigation or resize without fighting manual scrolling.
+                    let reveal = current != *strip;
+                    *strip = current;
+                    egui::ScrollArea::horizontal()
+                        .max_width(if selected.is_some() {
+                            (width - 78.).max(40.)
+                        } else {
+                            width
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (id, name) in &choices {
+                                    let row = ui
+                                        .selectable_value(&mut selected, Some(*id), name)
+                                        .on_hover_text("Compiled physical channel");
+                                    if selected == Some(*id) && reveal {
+                                        row.scroll_to_me_animation(
+                                            None,
+                                            egui::style::ScrollAnimation::none(),
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                    if selected.is_some() {
+                        ui.label("Read only")
+                            .on_hover_text("Use Editor to edit the shared source");
+                    }
                 });
             });
-        if selected != old {
-            self.reset_editor_interaction();
-            self.selection.replace(None);
-            self.tool = Tool::Select;
-            self.documents.hierarchy.compiled = selected;
-            self.show_trace();
+        if selected != self.documents.hierarchy.compiled {
+            self.switch_channel(selected);
         }
         let id = selected?;
         if let Some((old, revision, view)) = &self.documents.hierarchy.channel_cache
@@ -1251,4 +1292,141 @@ fn port_drag_keeps_both_space_directions_until_drop() {
     let t = &app.state.as_ref().unwrap().schematic.sheets[0].ports[0];
     assert_eq!(t.facing, PortFacing::Right);
     assert_ne!(t.position, position);
+}
+
+#[cfg(test)]
+#[path = "../../../../../crates/eda-engine/tests/support/controller.rs"]
+pub(super) mod controller;
+
+#[test]
+fn nested_review_tracks_only_unmatched_symbols_and_preserves_local_scope() {
+    let mut full = controller::build().schematic;
+    let leaf = full.sheets.iter_mut().find(|p| p.name == "IO").unwrap();
+    let child = leaf.id;
+    leaf.ports
+        .iter_mut()
+        .find(|t| t.named("IO_OUT"))
+        .unwrap()
+        .name = "TEST_OUT".into();
+    let mut review = Comparison {
+        filter: true,
+        ..Default::default()
+    };
+    let targets = |review: &mut Comparison, full: &eda_model::Schematic| {
+        review
+            .targets(full)
+            .into_iter()
+            .map(|(_, s, _)| s.id)
+            .collect::<Vec<_>>()
+    };
+    let symbols = full.instances(child).map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(targets(&mut review, &full), symbols);
+    assert_eq!(review.instance, Some(symbols[0]));
+    review.instance = Some(symbols[2]);
+    targets(&mut review, &full);
+    assert_eq!(review.instance, Some(symbols[2]));
+    for id in [symbols[2], symbols[0], symbols[1], symbols[3]] {
+        let symbol = full
+            .sheets
+            .iter_mut()
+            .flat_map(|p| &mut p.symbols)
+            .find(|s| s.id == id)
+            .unwrap();
+        symbol
+            .entries
+            .iter_mut()
+            .find(|t| t.named("IO_OUT"))
+            .unwrap()
+            .name = "TEST_OUT".into();
+        let remaining = targets(&mut review, &full);
+        assert_eq!(review.instance, remaining.first().copied());
+    }
+    assert!(review.instance.is_none());
+    review.filter = false;
+    assert_eq!(targets(&mut review, &full).len(), 7);
+    review.instance = Some(symbols[3]);
+    review.focused = true;
+    assert_eq!(targets(&mut review, &full), [symbols[3]]);
+    full.sheets
+        .iter_mut()
+        .for_each(|p| p.symbols.retain(|s| s.id != symbols[3]));
+    assert!(targets(&mut review, &full).is_empty());
+}
+
+#[test]
+fn nested_tabs_reveal_selection_on_resize_and_jump_then_drop_missing_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("controller.edaproj");
+    let state = controller::build();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let leaf = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.name == "IO")
+        .unwrap();
+    let port = leaf.ports.iter().find(|p| p.named("IO_OUT")).unwrap();
+    app.select_tab(app.tab_for_object(port.id));
+    let tabs = eda_engine::channels::views(&state.schematic, leaf.id);
+    let ctx = egui::Context::default();
+    surface::install(&ctx);
+    for (width, index) in [(1100., 7), (390., 7), (390., 0), (390., 7)] {
+        let (id, name) = &tabs[index];
+        app.documents.hierarchy.compiled = Some(*id);
+        let mut visible = Vec::new();
+        for _ in 0..4 {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 500.));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.channel_tabs(ui);
+                },
+            );
+            output.textures_delta.clear();
+            visible.clear();
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape
+                    && shape
+                        .clip_rect
+                        .intersect(screen)
+                        .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+                {
+                    visible.push(t.galley.text().to_string());
+                }
+            }
+        }
+        for text in ["Editor", "Read only", name] {
+            assert!(
+                visible.iter().any(|t| t == text),
+                "{text} missing at {width}: {visible:?}"
+            );
+        }
+        app.jump_interface(port.id);
+        let parent = app.documents.hierarchy.compiled.unwrap();
+        let bank = state
+            .schematic
+            .sheets
+            .iter()
+            .find(|p| p.name == "Bank")
+            .unwrap();
+        assert_eq!(
+            eda_engine::channels::views(&state.schematic, bank.id)[index / 4].0,
+            parent
+        );
+        app.jump_interface(app.selection.single().unwrap());
+        assert_eq!(app.documents.hierarchy.compiled, Some(*id));
+    }
+    app.documents.hierarchy.compiled = Some(Id::new_v4());
+    ctx.run_ui(Default::default(), |ui| {
+        assert!(app.channel_tabs(ui).is_none());
+    })
+    .textures_delta
+    .clear();
+    assert!(app.documents.hierarchy.compiled.is_none());
+    assert!(app.status.contains("returned to Editor"));
 }

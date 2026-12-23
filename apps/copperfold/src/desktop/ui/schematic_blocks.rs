@@ -1274,8 +1274,7 @@ impl DesktopApp {
 }
 
 #[cfg(test)]
-#[path = "../../../../../crates/eda-engine/tests/support/bus.rs"]
-mod bus_fixture;
+use super::hierarchy::controller::bus as bus_fixture;
 
 #[test]
 fn bus_entry_snap_uses_transformed_trunk_tip_for_both_pickups() {

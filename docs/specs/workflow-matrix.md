@@ -2819,3 +2819,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y02b | R41/42 persisted. Direct reset changed all 19 and undid. Quietly applied the latest index to the two unset parts. | Tutorial Tab and Resume. Invalid zero, return from ECO and Esc, cancel Force. |
 | Y02c | TP1 alone locked after reopening. Automated cross-sheet and conflicting-name regressions. | Ref lock, Update, validate and execute one change. Mixed-unit desktop remains unverified. |
 | Y02d | Same readback on both backends. | Side-by-side at 1280×800 and stacked at about 900×620. Diagram, proposed rows, scope, counts and action buttons. |
+
+### Y03 · Nested channels
+
+[Contract](retro-y03-channels.md) · [Public sources, captures reviewed and results](../verification/retro-y03-channels.md) · SCH-005, SCH-013 · 2026-12-23 · X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y03a | Eight revised driver identities. Existing board components and tracks preserved. | Editor, Properties, undo/redo, save, physical tabs. Navigator Full Tree, BankB_Zone4 pin and net. |
+| Y03b | Third bank adds four leaves. Child on a reused driver reopened with eight instances. | Design and canvas Sheet Actions, cancel and Enter or click. Place → Sheet Symbol, two corners. |
+| Y03c | 16 findings on a renamed port, 12 after individual repair, zero after batch and save/reopen. | Filtered Design review, select old entry and port, directional action, sibling guidance, Ctrl+Z, Apply Port to All 4 Entries, Links. |
+| Y03d | Removed active instance returned to logical sheet. | Ctrl+click, Ctrl+double-click, Up/Down Hierarchy, narrow mode, concurrent MCP undo. |
