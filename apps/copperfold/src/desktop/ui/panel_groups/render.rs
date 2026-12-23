@@ -697,10 +697,11 @@ impl DockState {
                 .show(&mut region, |ui| {
                     ui.set_max_width(content.width());
                     ui.set_max_height(content.height());
-                    let refresh = t == Storage
+                    let refresh = matches!(t, Storage | Reuse)
+                        && self.last == Some(t)
                         && self.owns_refresh(ui.ctx().viewport_id())
                         && ui.is_enabled()
-                        && !ui.ctx().text_edit_focused()
+                        && (t == Reuse || !ui.ctx().text_edit_focused())
                         && !egui::Popup::is_any_open(ui.ctx())
                         && free::exact_key(ui, egui::Key::F5, |m| m.is_none());
                     body(ui, t, refresh);

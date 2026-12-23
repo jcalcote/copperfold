@@ -2841,3 +2841,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y04b | Mismatched SPI and SPI_B compared, corrected and saved without retyping any declaration. | Hover, Design synchronization in both directions and Ctrl+Z, Properties project harness picker. Duplicate name blocked. |
 | Y04c | Reordered child kept exact pin pairs. Wrong set diagnosed, corrected, undone and replayed. | MCP child placement, stale call, revision, undo/redo, ECO and reopen. Desktop Validate and Execute six changes, PCB Import Changes empty. |
 | Y04d | Compact captions on the sheet and in sync. | Both Linux backends at normal and reduced size. Independent bodies and richer reuse remain DC-303–308. |
+
+### Y05 · Local schematic snippets
+
+[Contract](retro-y05-snippets.md) · [Public sources and results](../verification/retro-y05-snippets.md) · SCH-006 · 2026-12-23 · X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y05a | R1, D2, wire, label and four bindings captured. | Box select, Tools → Convert, New Schematic Snippet, Path → New Folder, cancel back twice and Create. |
+| Y05b | Rename conflict retained both sources. Refused externally changed item. | Edit → Design Reuse, description search, legacy preview, Properties rename, ellipsis and F5. |
+| Y05c | Two physically separate circuits with shared LED_A name. Only the first value and attached lead changed after editing. | Row context Place, Space, Escape, click, reissue and Enter, Properties, drag, undo/redo and reopen. |
+| Y05d | Local cross-project reuse with library conflict guard. | MCP portable and ordinary controls. See review for backend and revision details. |

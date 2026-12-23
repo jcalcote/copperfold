@@ -277,14 +277,17 @@ impl DockState {
         self.focused && !self.full && self.last.is_some_and(|t| self.showing(t))
     }
     pub fn owns_refresh(&self, viewport: egui::ViewportId) -> bool {
-        let i = self.layout.index(Storage);
+        let Some(t @ (Storage | Reuse)) = self.last else {
+            return false;
+        };
+        let i = self.layout.index(t);
         let host = &self.layout.hosts[i];
         let window = if i < 4 {
             egui::ViewportId::ROOT
         } else {
             surface::panel_id(host.id)
         };
-        self.focused && self.last == Some(Storage) && self.showing(Storage) && window == viewport
+        self.focused && self.showing(t) && window == viewport
     }
     pub(super) fn covers(&self, pos: Pos2) -> bool {
         !self.full
@@ -607,10 +610,10 @@ impl DesktopApp {
             Violations => self.violations_panel(ui),
             Properties => self.properties(ui),
             PanelTab::View => self.view_settings(ui),
-            Reuse | Components if self.tab == Tab::Pcb => {
+            Components if self.tab == Tab::Pcb => {
                 ui.label("Activate a schematic to place components or design reuse blocks.");
             }
-            Reuse => self.reuse_panel(ui),
+            Reuse => self.reuse_panel(ui, refresh),
             Components => self.component_browser(ui),
             Manufacturer => self.manufacturer_panel(ui),
             Pcb => self.board_panel_modes(ui),

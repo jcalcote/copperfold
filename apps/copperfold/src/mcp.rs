@@ -2054,6 +2054,61 @@ mod save_tests {
     }
 
     #[test]
+    fn snippet_mcp_portable_copy_and_cross_project_paste() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let target = tempfile::tempdir()?;
+        let s = eda_engine::fixture::power_io();
+        let c = &s.schematic.components[0];
+        let t = eda_engine::fixture::empty_project("Target");
+        let start = |dir: &Path, state: &eda_model::ProjectState| -> Result<_> {
+            let path = dir.join("Test.edaproj");
+            save_all(&path, state)?;
+            let host = Host::start(&path, SessionMode::Visible)?;
+            let mcp = EdaMcp {
+                client: Client::attach(&path)?,
+                routing: Default::default(),
+                update_review: Default::default(),
+            };
+            Ok((host, mcp))
+        };
+        let (_source, a) = start(source.path(), &s)?;
+        let (_target, b) = start(target.path(), &t)?;
+        let revision = invoke(&b, "eda.project_open", json!({}))["project_revision"].clone();
+        for portable in [false, true] {
+            let copied = invoke(
+                &a,
+                "eda.schematic_copy_selection",
+                json!({"object_ids":[c.id],"portable":portable}),
+            );
+            let args = json!({"expected_revision":revision,"sheet_id":t.schematic.sheets[0].id,"block":copied["block"],"transform":{"anchor":c.position,"destination":c.position,"rotation":0},"reset_designators":true});
+            if portable {
+                for pointer in [
+                    "/block/components/0/position/x",
+                    "/transform/anchor/y",
+                    "/transform/destination/x",
+                ] {
+                    let mut bad = args.clone();
+                    *bad.pointer_mut(pointer).unwrap() = i64::MAX.into();
+                    let failure = invoke(&b, "eda.schematic_paste_selection", bad);
+                    assert!(!failure["error_code"].is_null(), "{failure}");
+                    assert_eq!(b.client.snapshot()?, t);
+                }
+            }
+            let result = invoke(&b, "eda.schematic_paste_selection", args);
+            assert_eq!(result["error_code"].is_null(), portable, "{result}");
+            let after = b.client.snapshot()?;
+            if portable {
+                assert_eq!(after.schematic.components.len(), 1);
+                assert_eq!(after.schematic.components[0].symbol_id, c.symbol_id);
+                assert_ne!(after.schematic.components[0].id, c.id);
+            } else {
+                assert_eq!(after, t);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn waiver_review_keeps_legacy_strings_and_checks_optional_author() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("Review.edaproj");

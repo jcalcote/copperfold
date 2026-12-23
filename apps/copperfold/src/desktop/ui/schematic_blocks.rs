@@ -6,6 +6,7 @@ use eda_engine::schematic_selection::{Block, OrientedTransform, Transform, Trans
 enum Action {
     Move { keep: bool },
     Paste,
+    Snippet { sheet: Id },
     Duplicate { sheet: Id },
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -20,6 +21,7 @@ impl Capture {
     }
 }
 struct Gesture {
+    snippet: Option<std::sync::Arc<snippets::Item>>,
     revision: Option<ProjectRevision>,
     action: Action,
     anchor: Point,
@@ -285,11 +287,21 @@ impl DesktopApp {
                 .as_ref()
                 .filter(|(id, ..)| *id == s.manifest.id)
                 .and_then(|(_, b, at)| at.or_else(|| b.anchor())),
+            Action::Snippet { .. } => self
+                .snippets
+                .selected
+                .as_ref()
+                .and_then(|i| i.block.anchor()),
             Action::Move { .. } => Block::move_anchor(s, &self.selection.ids).ok(),
         };
         if let Some(anchor) = anchor {
             self.tool = Tool::Select;
             self.block_editor.gesture = Some(Gesture {
+                snippet: if matches!(action, Action::Snippet { .. }) {
+                    self.snippets.selected.clone()
+                } else {
+                    None
+                },
                 repeat_pickup: false,
                 hotspot_offset: None,
                 axis: None,
@@ -407,6 +419,7 @@ impl DesktopApp {
         let keep = explicit.unwrap_or(self.preferences.always_drag ^ ctrl);
         self.selection.replace(Some(id));
         self.block_editor.gesture = Some(Gesture {
+            snippet: None,
             repeat_pickup: explicit.is_some() && !mouse_drag,
             hotspot_offset: None,
             axis: None,
@@ -440,6 +453,7 @@ impl DesktopApp {
             .unwrap_or(self.preferences.always_drag ^ ctrl);
         self.selection.replace(Some(label.id));
         self.block_editor.gesture = Some(Gesture {
+            snippet: None,
             repeat_pickup: false,
             revision: self.revision,
             action: Action::Move { keep },
@@ -764,6 +778,7 @@ impl DesktopApp {
             && self.selection.hit_selected(at, self.revision)
         {
             self.block_editor.gesture = Some(Gesture {
+                snippet: None,
                 repeat_pickup: false,
                 hotspot_offset: None,
                 axis: None,
@@ -875,7 +890,9 @@ impl DesktopApp {
         } else {
             g.axis = None;
         }
-        if matches!(g.action, Action::Duplicate { .. }) && !self.placement_paused {
+        if matches!(g.action, Action::Duplicate { .. } | Action::Snippet { .. })
+            && !self.placement_paused
+        {
             response
                 .clone()
                 .on_hover_cursor(egui::CursorIcon::Crosshair);
@@ -919,11 +936,28 @@ impl DesktopApp {
             None
         };
         let preview = match g.action {
-            Action::Paste | Action::Duplicate { .. } => {
-                let Some((_, b, _)) = &self.block_editor.clipboard else {
+            Action::Paste | Action::Duplicate { .. } | Action::Snippet { .. } => {
+                let Some(sheet) = s.schematic.sheets.first().map(|x| x.id) else {
                     return true;
                 };
-                let Some(sheet) = s.schematic.sheets.first().map(|x| x.id) else {
+                let b = if let Action::Snippet { sheet: target } = g.action {
+                    let Some(item) = &g.snippet else {
+                        return true;
+                    };
+                    if sheet != target
+                        || self.documents.hierarchy.compiled.is_some()
+                        || (finished && item.check().is_err())
+                    {
+                        self.block_editor.cancel();
+                        self.status =
+                            "Snippet or target changed · refresh Design Reuse and place again"
+                                .into();
+                        return true;
+                    }
+                    &item.block
+                } else if let Some((_, b, _)) = &self.block_editor.clipboard {
+                    b
+                } else {
                     return true;
                 };
                 let reset = self.preferences.reset_designators_on_paste;
@@ -989,6 +1023,7 @@ impl DesktopApp {
             Action::Move { keep: true } => "Drag · connectivity OK",
             Action::Move { keep: false } => "Move selection",
             Action::Paste => "Paste",
+            Action::Snippet { .. } => "Place Snippet",
             Action::Duplicate { .. } => "Duplicate",
         };
         let tip = preview.as_ref().map_or_else(
@@ -1116,162 +1151,8 @@ fn sheet_ids(s: &eda_model::Schematic) -> HashSet<Id> {
         .collect()
 }
 
-#[derive(Default)]
-pub(super) struct Snippets {
-    folder: Option<std::path::PathBuf>,
-    files: Vec<std::path::PathBuf>,
-    selected: Option<(String, Block)>,
-    name: String,
-    query: String,
-    message: String,
-}
-impl Snippets {
-    fn scan(&mut self) {
-        self.selected = None;
-        self.files.clear();
-        let Some(folder) = &self.folder else { return };
-        match std::fs::read_dir(folder) {
-            Ok(files) => {
-                self.files = files
-                    .flatten()
-                    .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
-                    .map(|f| f.path())
-                    .filter(|p| p.extension().is_some_and(|e| e == "edasnip"))
-                    .collect();
-                self.files.sort();
-                self.message = format!("{} local snippets", self.files.len());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.message = "Save a selection to create this folder.".into()
-            }
-            Err(e) => self.message = e.to_string(),
-        }
-    }
-    fn save(&mut self, s: &ProjectState, ids: &[Id]) -> anyhow::Result<()> {
-        use std::io::Write;
-        let folder = self
-            .folder
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Choose a folder"))?;
-        let name = self.name.trim();
-        anyhow::ensure!(
-            !name.is_empty()
-                && name.len() <= 100
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || " _-".contains(c)),
-            "Use letters, numbers, spaces, underscores or hyphens."
-        );
-        let snippet = Block::snippet(s, ids)?;
-        std::fs::create_dir_all(folder)?;
-        let mut file = tempfile::NamedTempFile::new_in(folder)?;
-        serde_json::to_writer(&mut file, &snippet)?;
-        file.flush()?;
-        file.persist_noclobber(folder.join(format!("{name}.edasnip")))?;
-        self.scan();
-        self.name.clear();
-        self.query.clear();
-        Ok(())
-    }
-    fn read(path: &std::path::Path) -> anyhow::Result<Block> {
-        let block: Block =
-            serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(path)?))?;
-        anyhow::ensure!(
-            block.portable() && block.anchor().is_some(),
-            "Invalid snippet"
-        );
-        Ok(block)
-    }
-}
-impl DesktopApp {
-    pub(super) fn reuse_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(state) = &self.state else { return };
-        let editor = self.documents.hierarchy.compiled.is_none();
-        let d = &mut self.snippets;
-        if d.folder.is_none()
-            && let Ok(path) = preferences::Preferences::path()
-        {
-            d.folder = Some(path.with_file_name("Snippets"));
-            d.scan();
-        }
-        ui.strong("Local snippets");
-        ui.horizontal(|ui| {
-            if ui.button("Choose folder…").clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_folder()
-            {
-                d.folder = Some(path);
-                d.scan();
-            }
-            if ui.button("Refresh").clicked() {
-                d.scan();
-            }
-        });
-        if let Some(p) = &d.folder {
-            ui.weak(p.display().to_string());
-        }
-        ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("New snippet name"));
-        if ui
-            .add_enabled(
-                editor && !self.selection.ids.is_empty(),
-                egui::Button::new("Save Selection"),
-            )
-            .clicked()
-        {
-            d.message = match d.save(state, &self.selection.ids) {
-                Ok(()) => "Saved local snippet".into(),
-                Err(e) => e.to_string(),
-            };
-        }
-        ui.weak("Includes referenced libraries and embedded assets. Check redistribution rights before sharing.");
-        ui.separator();
-        ui.add(egui::TextEdit::singleline(&mut d.query).hint_text("Find a snippet"));
-        egui::ScrollArea::vertical()
-            .id_salt("snippet_list")
-            .max_height(210.)
-            .show(ui, |ui| {
-                for path in &d.files {
-                    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                    if name.to_lowercase().contains(&d.query.to_lowercase())
-                        && ui
-                            .selectable_label(
-                                d.selected.as_ref().is_some_and(|(n, _)| n == &name),
-                                name.as_ref(),
-                            )
-                            .clicked()
-                    {
-                        d.selected = None;
-                        match Snippets::read(path) {
-                            Ok(b) => {
-                                d.selected = Some((name.into_owned(), b));
-                                d.message.clear();
-                            }
-                            Err(e) => d.message = e.to_string(),
-                        }
-                    }
-                }
-            });
-        ui.label(&d.message);
-        if let Some((name, b)) = &d.selected {
-            ui.strong(name);
-            let (symbols, footprints) = b.inventory().unwrap_or_default();
-            ui.label(format!(
-                "{} components · {} wires\n{symbols} symbols · {footprints} footprints",
-                b.components.len(),
-                b.wires.len()
-            ));
-            for c in b.components.iter().take(6) {
-                ui.label(format!("{}  {}", c.designator, c.value));
-            }
-            if ui
-                .add_enabled(editor, egui::Button::new("Place Snippet"))
-                .clicked()
-            {
-                self.block_editor.clipboard = Some((state.manifest.id, b.clone(), None));
-                self.begin_block(Action::Paste);
-            }
-        }
-    }
-}
+mod snippets;
+pub(super) use snippets::Snippets;
 
 #[cfg(test)]
 use super::hierarchy::controller::bus as bus_fixture;

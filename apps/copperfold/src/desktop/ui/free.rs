@@ -76,6 +76,7 @@ pub(super) use edit::{Action, save_menu};
 
 #[derive(Default)]
 pub(super) struct Files {
+    pub snippet_folder: Option<PathBuf>,
     pub storage: history::Manager,
     pub docks: DockState,
     pub windows: windows::Windows,

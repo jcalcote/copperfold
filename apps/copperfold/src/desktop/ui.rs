@@ -2176,6 +2176,7 @@ impl DesktopApp {
             }
             if active && self.tab.is_schematic() {
                 ui.menu_button("Place", |ui| {
+                    if ui.button("Reuse Block").clicked(){self.reveal(PanelTab::Reuse);ui.close();}
                     if ui.button("Part    P, P").clicked() {
                         self.open_parts();
                         ui.close();
@@ -2384,7 +2385,14 @@ self.requirement_menu(ui,active);
                 });
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
-            ui.menu_button("Tools", |ui| {if active&&self.tab.is_schematic()&&ui.button("Up/Down Hierarchy").clicked(){self.begin_hierarchy_navigation();ui.close();}
+            ui.menu_button("Tools", |ui| {
+                if active && self.tab.is_schematic() {
+                    ui.menu_button("Convert", |ui| self.snippet_create_button(ui));
+                    if ui.button("Up/Down Hierarchy").clicked() {
+                        self.begin_hierarchy_navigation();
+                        ui.close();
+                    }
+                }
                 if active&&self.tab==Tab::Pcb&&self.mechanical.active {ui.menu_button("3D Body Placement",|ui|{if ui.button("Measure Distances").clicked(){self.vertex_3d();ui.close();}});}
                 if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui,self.state.as_ref()));return;}
  if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
@@ -5219,10 +5227,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.close();
                         }
                     }
-                    if ui.button("Create Snippet From Selected Objects…").clicked() {
-                        self.reveal(PanelTab::Reuse);
-                        ui.close();
-                    }
+                    ui.menu_button("Snippets", |ui| self.snippet_create_button(ui));
                     self.hierarchy_context(ui, &state, &view);
                     self.refactor_menu(ui);
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
@@ -8459,6 +8464,7 @@ impl eframe::App for DesktopApp {
         self.text_dialog(ui.ctx());
         self.harness_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
+        self.snippet_dialog(ui.ctx());
         self.review_part_change(ui.ctx());
         self.edit_library_units(ui.ctx());
         self.review_gate_swap(ui.ctx());

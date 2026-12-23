@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_id: Option<Id>,
@@ -303,6 +304,11 @@ impl Block {
         for label in &mut self.labels {
             if let Some(power) = &mut label.power {
                 // Power orientations count counterclockwise, unlike sheet transforms.
+                if !matches!(power.rotation, 0 | 90 | 180 | 270)
+                    || !matches!(t.rotation, 0 | 90 | 180 | 270)
+                {
+                    return Err(EngineError::InvalidRotation);
+                }
                 power.rotation = (power.rotation + 360 - t.rotation) % 360;
             }
         }
@@ -325,6 +331,7 @@ impl Block {
         t: Transform,
         reset_designators: bool,
     ) -> Result<Vec<Id>, EngineError> {
+        self.check_paste_geometry(t)?;
         if self.portable() {
             return self.paste_portable(s, sheet, t, reset_designators);
         }
@@ -338,7 +345,6 @@ impl Block {
             .components
             .iter()
             .any(|c| !matches!(c.rotation, 0 | 90 | 180 | 270))
-            || self.buses.iter().any(|b| !b.valid())
             || self.wires.iter().any(|w| !valid_wire(&w.vertices))
         {
             return Err(EngineError::InvalidGeometry);

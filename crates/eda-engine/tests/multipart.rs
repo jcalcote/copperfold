@@ -1620,3 +1620,31 @@ fn annotation_part_locks_leave_sibling_protection_and_scope_intact() {
     );
     assert_eq!(next.pcb, e.snapshot().pcb);
 }
+
+#[test]
+fn snippet_includes_unplaced_gates_and_rejects_missing_units() {
+    use eda_engine::schematic_selection::{Block, Transform};
+    let (mut e, part) = gates();
+    let c = put(&mut e, part.symbol.id, None, "U1");
+    let block = Block::snippet(e.snapshot(), &[c.id]).unwrap();
+    assert_eq!(block.inventory().unwrap().0, 1 + part.other_units.len());
+    let mut dest = fixture::empty_project("Other");
+    let sheet = dest.schematic.sheets[0].id;
+    let pose = Transform {
+        anchor: c.position,
+        destination: c.position,
+        rotation: 0,
+    };
+    block.clone().paste(&mut dest, sheet, pose, false).unwrap();
+    assert_ne!(dest.schematic.components[0].package_id, c.package_id);
+    let mut damaged = serde_json::to_value(block).unwrap();
+    let defs = damaged["dependencies"]["symbols"].as_array_mut().unwrap();
+    defs.retain(|s| s["id"] != part.other_units[0].id.to_string());
+    let damaged: Block = serde_json::from_value(damaged).unwrap();
+    let before = dest.clone();
+    assert!(damaged.clone().paste(&mut dest, sheet, pose, true).is_err());
+    assert_eq!(dest, before);
+    let mut blank = fixture::empty_project("Blank");
+    let sheet = blank.schematic.sheets[0].id;
+    assert!(damaged.paste(&mut blank, sheet, pose, true).is_err());
+}
