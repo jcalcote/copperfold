@@ -2852,3 +2852,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y05b | Rename conflict retained both sources. Refused externally changed item. | Edit → Design Reuse, description search, legacy preview, Properties rename, ellipsis and F5. |
 | Y05c | Two physically separate circuits with shared LED_A name. Only the first value and attached lead changed after editing. | Row context Place, Space, Escape, click, reissue and Enter, Properties, drag, undo/redo and reopen. |
 | Y05d | Local cross-project reuse with library conflict guard. | MCP portable and ordinary controls. See review for backend and revision details. |
+
+### Y06 · Sheet decoration and page settings
+
+[Contract](retro-y06-drawing.md) · [Public sources and replay](../verification/retro-y06-drawing.md) · SCH-014/015 · 2026-12-23 · X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y06a | Bias and three shapes retained as independent decorations. | Place, Tab and resume, click, line Space, Backspace, Enter, Escape. |
+| Y06b | Six shapes and two notes reopened, no editing handles in PDF. Child replacement protected. Drawing-only excludes ports, text-only selects both notes. | Edge, handle resize, box, drag, copy/paste, undo/redo and concurrent MCP edit, F2, tab cancel and delayed click. |
+| Y06c | ANSI B landscape on one populated sheet. Source Drawn By excluded. | Design → Sheet Templates → Local, invalid file, cancel, review, apply and reopen. |
+| Y06d | A4 and Tabloid PDF inspected. | Reference states and open questions recorded separately in review. |

@@ -26,6 +26,32 @@ struct Source {
     fingerprint: String,
 }
 
+impl Settings {
+    pub(in super::super) fn local_pages(&self, ui: &egui::Ui) -> Vec<PathBuf> {
+        if self.visibility == Visibility::Server {
+            return vec![];
+        }
+        let mut paths = self.registry.registered.clone();
+        if self.enabled() {
+            let id = egui::Id::unique("page option catalog");
+            let now = ui.input(|i| i.time);
+            let mut cached = ui.data(|d| d.get_temp::<(String, f64, Vec<PathBuf>)>(id));
+            if cached
+                .as_ref()
+                .is_none_or(|(folder, time, _)| folder != &self.folder || now - *time > 5.)
+            {
+                cached = Some((
+                    self.folder.clone(),
+                    now,
+                    storage::discover(Path::new(&self.folder)).sheets,
+                ));
+                ui.data_mut(|d| d.insert_temp(id, cached.clone().unwrap()));
+            }
+            paths.extend(cached.unwrap().2);
+        }
+        paths.into_iter().filter(|p| page_file(p)).collect()
+    }
+}
 fn page_file(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate"))

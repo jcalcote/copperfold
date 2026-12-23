@@ -695,7 +695,7 @@ impl DesktopApp {
             }
             return true;
         }
-        self.sheet_drag_canvas(ui, response, view, state)
+        self.sch_filter.interfaces && self.sheet_drag_canvas(ui, response, view, state)
     }
     fn end_terminal_placement(&mut self) {
         self.documents.hierarchy.terminal = None;

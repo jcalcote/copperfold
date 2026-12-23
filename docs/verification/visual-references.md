@@ -63,3 +63,5 @@ REF-27 · 2026-12-23 · [Y03 inventory](retro-y03-channels.md#independent-discov
 REF-28 · 2026-12-23 · [Y04 inventory](retro-y04-harness.md#independent-discovery). Harness connector, entry and port interactions.
 
 REF-29 · 2026-12-23 · [Y05 inventory](retro-y05-snippets.md#independent-discovery). Local snippet discovery, panel layout and intervening states.
+
+REF-30 · 2026-12-23 · [Y06 inventory](retro-y06-drawing.md#independent-discovery). Decorative objects, sheet and template settings.

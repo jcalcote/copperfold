@@ -59,27 +59,50 @@ pub(super) fn draw_symbol_text(
     orientation: (u16, bool),
     color: egui::Color32,
 ) {
+    paint_text(painter, text, at, height, Some(orientation), color);
+}
+
+pub(super) fn draw_sheet_text(
+    painter: &egui::Painter,
+    text: &eda_model::schematic::SymbolText,
+    at: egui::Pos2,
+    height: f32,
+    color: egui::Color32,
+) -> egui::Rect {
+    paint_text(painter, text, at, height, None, color)
+}
+
+fn paint_text(
+    painter: &egui::Painter,
+    text: &eda_model::schematic::SymbolText,
+    at: egui::Pos2,
+    height: f32,
+    orientation: Option<(u16, bool)>,
+    color: egui::Color32,
+) -> egui::Rect {
     use eda_model::schematic::TextAnchor;
     let align = |anchor, reverse| match (anchor, reverse) {
         (TextAnchor::Start, false) | (TextAnchor::End, true) => egui::Align::Min,
         (TextAnchor::End, false) | (TextAnchor::Start, true) => egui::Align::Max,
         (TextAnchor::Center, _) => egui::Align::Center,
     };
-    let (rotation, mirrored) = orientation;
+    let (rotation, mirrored) = orientation.unwrap_or_default();
     let local = i32::from(text.rotation);
     let angle = (i32::from(rotation) + if mirrored { -local } else { local }).rem_euclid(360);
-    let flip = angle == 90 || angle == 180;
+    let flip = orientation.is_some() && (angle == 90 || angle == 180);
     let anchor = egui::Align2([
         align(text.horizontal, mirrored ^ flip),
         align(text.vertical, flip),
     ]);
-    let angle = if angle % 180 == 0 {
+    let angle = if orientation.is_none() {
+        (angle as f32).to_radians()
+    } else if angle % 180 == 0 {
         0.
     } else {
         -std::f32::consts::FRAC_PI_2
     };
     if height < 1.0 || text.value.is_empty() || !text.valid() {
-        return;
+        return egui::Rect::NOTHING;
     }
     let height = height.min(256.);
     let mut job = egui::text::LayoutJob::default();
@@ -145,7 +168,9 @@ pub(super) fn draw_symbol_text(
         weight.pos += rotation * egui::vec2(height * 0.045, 0.);
         painter.add(weight);
     }
+    let bounds = egui::Rect::from_points(&[shape.pos, shape.pos + rotation * shape.galley.size()]);
     painter.add(shape);
+    bounds
 }
 
 /// Paint opaque symbol backgrounds before their internal strokes and pin leads.

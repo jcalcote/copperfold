@@ -1,0 +1,357 @@
+use super::*;
+use egui::{Event, Key as K, Modifiers};
+fn frame(ctx: &egui::Context, app: &mut DesktopApp, events: Vec<Event>) {
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            ui.allocate_space(Vec2::new(995., 28.));
+            app.editor_keys(ui);
+            app.editor(ui);
+        },
+    )
+    .textures_delta
+    .clear();
+}
+fn key(k: K) -> Event {
+    Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+fn setup() -> (tempfile::TempDir, DesktopApp, egui::Context) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("annotations.edaproj");
+    eda_format::project_io::save_all(&path, &eda_engine::fixture::power_io()).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.select_tab(Tab::Schematic);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, vec![]);
+    let camera = app.schematic_camera.as_mut().unwrap();
+    camera.center_on(Point::new(25_000_000, 5_000_000));
+    camera.scale = 12.;
+    (dir, app, ctx)
+}
+fn figure(kind: DrawingKind) -> SheetGraphic {
+    SheetGraphic {
+        kind,
+        start: Point::new(0, 0),
+        end: Point::new(100, 200),
+        color: [18, 29, 32],
+        width_um: 350,
+    }
+}
+#[test]
+fn confirmed_lines_retract_and_finish_independently() {
+    let (_dir, mut app, ctx) = setup();
+    let old = app.page().unwrap().graphics.clone();
+    let at = Pos2::new(400., 350.);
+    let step = Vec2::new(60., 30.);
+    app.start_drawing(Item::Figure(figure(Line)), false);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Space)]);
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(at + step), key(K::Enter)],
+    );
+    let g = *app.page().unwrap().graphics.last().unwrap();
+    assert_eq!(g.start.y, g.end.y);
+    assert_eq!(g.width_um, 350);
+    assert!(app.drawing.busy(), "{}", app.status);
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(at + 2. * step), key(K::Enter)],
+    );
+    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 2);
+    frame(&ctx, &mut app, vec![key(K::Backspace)]);
+    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 1);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(app.drawing.busy());
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(!app.drawing.busy());
+    assert_eq!(app.page().unwrap().graphics.last(), Some(&g));
+    app.change_history(false);
+    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 2);
+    app.change_history(true);
+    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 1);
+}
+#[test]
+fn text_pause_rotate_repeat_edit_and_stale_delete() {
+    let (_dir, mut app, ctx) = setup();
+    let n = app.page().unwrap().notes.len();
+    let at = Pos2::new(400., 350.);
+    app.place_string();
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at), key(K::Tab)]);
+    assert!(app.drawing.paused);
+    frame(&ctx, &mut app, vec![button(at, true), button(at, false)]);
+    assert!(!app.drawing.paused);
+    assert_eq!(app.page().unwrap().notes.len(), n);
+    frame(&ctx, &mut app, vec![key(K::Space)]);
+    assert_eq!(app.page().unwrap().notes.len(), n);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    assert_eq!(app.page().unwrap().notes[n].rotation, 270);
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(at + Vec2::splat(80.)), key(K::Enter)],
+    );
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let s = app.page().unwrap().clone();
+    assert_eq!(s.notes.len(), n + 2, "{:?}", s.notes);
+    app.select_drawings(&s, vec![Key::Text(n)]);
+    frame(&ctx, &mut app, vec![key(K::F2)]);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Text("Bias".into())]);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    assert_eq!(app.page().unwrap().notes[n].value, "Bias");
+    let mut replacement = app.page().unwrap().clone();
+    replacement.notes.remove(n);
+    app.execute(update(&replacement));
+    frame(&ctx, &mut app, vec![key(K::Delete)]);
+    assert!(!app.drawing.selected());
+    assert_eq!(app.page().unwrap().notes, replacement.notes);
+}
+#[test]
+fn ellipse_edge_box_handle_and_outline_redraw() {
+    let (_dir, mut app, ctx) = setup();
+    let at = Pos2::new(400., 350.);
+    let end = Pos2::new(520., 410.);
+    let count = app.page().unwrap().graphics.len();
+    app.start_drawing(Item::Figure(figure(Ellipse)), false);
+    for q in [at, at, end] {
+        frame(&ctx, &mut app, vec![Event::PointerMoved(q), key(K::Enter)]);
+    }
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let original = app.page().unwrap().graphics[count];
+    let edge = Pos2::new(end.x, (at.y + end.y) / 2.);
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            Event::PointerMoved(edge),
+            button(edge, true),
+            button(edge, false),
+        ],
+    );
+    assert!(app.drawing.selected(), "{}", app.status);
+    let next = edge + Vec2::new(30., 0.);
+    frame(&ctx, &mut app, vec![button(edge, true)]);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(next)]);
+    frame(&ctx, &mut app, vec![button(next, false)]);
+    let resized = app.page().unwrap().graphics[count];
+    assert_ne!(original.end.x, resized.end.x);
+    assert_eq!(original.start, resized.start);
+    app.start_drawing(Item::Figure(resized), true);
+    for q in [at, end] {
+        frame(&ctx, &mut app, vec![Event::PointerMoved(q), key(K::Enter)]);
+    }
+    assert_eq!(app.page().unwrap().graphics[count], original);
+    assert_eq!(app.page().unwrap().graphics.len(), count + 1);
+}
+
+#[test]
+fn mixed_selection_clipboard_and_filtered_box_keep_circuit_intact() {
+    let (_dir, mut app, ctx) = setup();
+    let mut s = app.page().unwrap().clone();
+    let wires = app.state.as_ref().unwrap().schematic.wires.clone();
+    let count = s.graphics.len();
+    s.graphics.extend([figure(Rectangle), figure(Ellipse)]);
+    app.execute(update(&s));
+    app.select_all_on_sheet();
+    assert!(!app.drawing.selected() && app.selection.ids.is_empty());
+    assert!(app.status.contains("Mixed selection"));
+    app.sch_filter = SchematicFilter {
+        components: false,
+        wires: false,
+        junctions: false,
+        labels: false,
+        notes: false,
+        ..Default::default()
+    };
+    app.select_all_on_sheet();
+    assert_eq!(app.drawing.selected.len(), count + 2);
+    frame(&ctx, &mut app, vec![Event::Cut]);
+    assert!(app.page().unwrap().graphics.is_empty());
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::Paste("Copperfold sheet drawings · 2 objects".into())],
+    );
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(Pos2::new(350., 300.)), key(K::Enter)],
+    );
+    let after = app.page().unwrap();
+    assert_eq!(after.graphics.len(), count + 2);
+    assert_eq!(after.graphics[0].width_um, 350);
+    assert_eq!(app.state.as_ref().unwrap().schematic.wires, wires);
+}
+#[test]
+fn box_hits_distinguish_edges_and_inside() {
+    let (_dir, app, ctx) = setup();
+    let mut s = app.page().unwrap().clone();
+    let v = View {
+        rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(1000., 800.)),
+        camera: app.schematic_camera.unwrap(),
+    };
+    let start = Pos2::new(400., 300.);
+    let end = Pos2::new(600., 500.);
+    s.graphics = vec![SheetGraphic {
+        start: v.native(start, 0.),
+        end: v.native(end, 0.),
+        ..figure(Rectangle)
+    }];
+    let p = ctx.debug_painter();
+    let hits = |r, c| matching(&s, SchematicFilter::default(), &p, &v, r, c);
+    assert!(hits(Rect::from_two_pos(start, end).shrink(10.), true).is_empty());
+    assert!(hits(Rect::from_center_size(start, Vec2::splat(10.)), false).is_empty());
+    assert_eq!(
+        hits(Rect::from_center_size(start, Vec2::splat(10.)), true),
+        vec![Key::Figure(0)]
+    );
+    assert_eq!(
+        hits(Rect::from_two_pos(start, end).expand(10.), false),
+        vec![Key::Figure(0)]
+    );
+}
+fn hierarchical() -> (tempfile::TempDir, DesktopApp, egui::Context, Id) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_hierarchical/power_io.edaproj"),
+    )
+    .unwrap();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let ctx = egui::Context::default();
+    let child = state
+        .schematic
+        .sheets
+        .iter()
+        .find_map(|s| s.file)
+        .unwrap()
+        .0;
+    (dir, app, ctx, child)
+}
+#[test]
+fn hierarchy_filter_protects_child_ports_and_parent_symbols_even_without_drawing_matches() {
+    let (_dir, mut app, ctx, child) = hierarchical();
+    for tab in [Tab::Schematic, Tab::Child(child)] {
+        app.select_tab(tab);
+        app.sch_filter = SchematicFilter {
+            interfaces: false,
+            components: false,
+            labels: false,
+            junctions: false,
+            wires: false,
+            notes: false,
+            ..Default::default()
+        };
+        frame(&ctx, &mut app, vec![]);
+        let s = app.page().unwrap().clone();
+        assert!(s.graphics.is_empty());
+        let point = if tab == Tab::Schematic {
+            s.symbols[0].position
+        } else {
+            s.ports[0].position
+        };
+        let camera = app.schematic_camera.as_mut().unwrap();
+        camera.center_on(point);
+        camera.scale = 10.;
+        let at = Pos2::new(500., 400.);
+        let before = app.revision;
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(at), button(at, true), button(at, false)],
+        );
+        assert!(app.selection.ids.is_empty());
+        let a = at - Vec2::splat(150.);
+        let b = at + Vec2::splat(150.);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(a), button(a, true)],
+        );
+        frame(&ctx, &mut app, vec![Event::PointerMoved(b)]);
+        frame(&ctx, &mut app, vec![button(b, false)]);
+        assert!(app.selection.ids.is_empty());
+        app.select_all_on_sheet();
+        assert!(app.selection.ids.is_empty());
+        frame(&ctx, &mut app, vec![key(K::Delete)]);
+        assert_eq!(app.revision, before);
+        app.place_string();
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at), key(K::Enter)]);
+        frame(&ctx, &mut app, vec![key(K::Escape)]);
+        app.sch_filter.notes = true;
+        app.sch_filter.graphics = false;
+        app.select_all_on_sheet();
+        assert!(app.selection.ids.is_empty());
+        assert_eq!(app.drawing.selected.len(), s.notes.len() + 1);
+        frame(&ctx, &mut app, vec![key(K::Delete)]);
+        let after = app.page().unwrap();
+        assert!(after.notes.is_empty());
+        assert_eq!(after.ports, s.ports);
+        assert_eq!(after.symbols, s.symbols);
+    }
+}
+
+#[test]
+fn inline_child_click_away_distinguishes_tabs_from_canvas() {
+    let (_dir, mut app, ctx, child) = hierarchical();
+    app.select_tab(Tab::Child(child));
+    let at = Pos2::new(400., 320.);
+    frame(&ctx, &mut app, vec![]);
+    app.place_string();
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let original = app.page().unwrap().clone();
+    let i = original.notes.len() - 1;
+    let before = app.revision;
+    for (p, text) in [
+        (Pos2::new(500., 12.), "Discard"),
+        (Pos2::new(800., 420.), "Accept"),
+    ] {
+        app.select_drawings(&original, vec![Key::Text(i)]);
+        frame(&ctx, &mut app, vec![key(K::F2)]);
+        frame(&ctx, &mut app, vec![Event::Text(text.into())]);
+        assert!(matches!(&app.drawing.draft,Some(Item::Text(t)) if t.value==text));
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(p), button(p, true)],
+        );
+        frame(&ctx, &mut app, vec![button(p, false)]);
+        if text == "Discard" {
+            assert_eq!(app.revision, before, "outside canvas");
+        }
+        if text == "Discard" {
+            app.select_tab(Tab::Schematic);
+            app.select_tab(Tab::Child(child));
+            assert_eq!(app.revision, before);
+            assert_eq!(app.page().unwrap().notes, original.notes);
+        } else {
+            assert_eq!(app.page().unwrap().notes[i].value, text);
+        }
+    }
+}

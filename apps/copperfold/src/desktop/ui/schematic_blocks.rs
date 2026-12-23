@@ -39,7 +39,8 @@ pub(super) struct BlockEditor {
     previous: Option<(ProjectRevision, Translation, eda_model::Schematic)>,
     conflicts: HashSet<Id>,
     connected: Option<bool>,
-    clipboard: Option<(Id, Block, Option<Point>)>,
+    pub(super) clipboard: Option<(Id, Block, Option<Point>)>,
+    pub(super) art: Option<(Id, Vec<drawing::geometry::Item>)>,
     reference: Option<(Option<ProjectRevision>, Vec<Id>, bool)>,
     cursor: Option<Point>,
     duplicate_cursor: Option<Point>,
@@ -268,6 +269,7 @@ impl DesktopApp {
             self.component_draft = None;
         }
         ctx.copy_text(format!("Copperfold schematic selection\n{text}"));
+        self.block_editor.art = None;
         self.block_editor.clipboard = Some(data);
         if duplicate {
             self.begin_block(Action::Duplicate { sheet });
@@ -345,6 +347,13 @@ impl DesktopApp {
             self.capture_selection(ui.ctx(), Capture::Duplicate, None);
             ui.close();
         }
+        if self.block_editor.art.is_some() {
+            if ui.button("Paste").clicked() {
+                self.drawing_paste(ui.ctx());
+                ui.close();
+            }
+            return;
+        }
         let can_paste = self
             .block_editor
             .clipboard
@@ -382,6 +391,9 @@ impl DesktopApp {
         }
     }
     pub(super) fn schematic_edit_menu(&mut self, ui: &mut egui::Ui) {
+        if self.drawing_edit_menu(ui) {
+            return;
+        }
         self.block_menu(ui);
         if ui.button("Design Reuse…").clicked() {
             self.reveal(PanelTab::Reuse);
@@ -541,6 +553,9 @@ impl DesktopApp {
         }
     }
     pub(super) fn select_all_on_sheet(&mut self) {
+        if self.select_all_drawings() {
+            return;
+        }
         if self.documents.hierarchy.compiled.is_some() {
             return;
         }
@@ -611,6 +626,7 @@ impl DesktopApp {
                 if let Some(data) = data.filter(|(id, block, _)| {
                     !block.portable() && self.state.as_ref().is_some_and(|s| s.manifest.id == *id)
                 }) {
+                    self.block_editor.art = None;
                     self.block_editor.clipboard = Some(data);
                 } else {
                     self.status = "Clipboard contains no schematic objects for this project".into();

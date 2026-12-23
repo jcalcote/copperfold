@@ -82,7 +82,7 @@ impl PageFormat {
         *self = style;
     }
     pub fn valid(&self) -> bool {
-        self.style.fits(self.width, self.height)
+        self.defaults().valid()
     }
     fn paper(&self) -> &'static str {
         STANDARD_PAPER
@@ -106,48 +106,11 @@ impl PageFormat {
             ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()));
         }
     }
-    fn template_controls(&mut self, ui: &mut egui::Ui, status: &mut String) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Load Template…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Copperfold page template", &["edatemplate"])
-                    .pick_file()
-            {
-                match std::fs::read(path)
-                    .ok()
-                    .and_then(|b| PageFormat::decode(&b).ok())
-                    .filter(PageFormat::valid)
-                {
-                    Some(style) => {
-                        self.apply_template(style);
-                        *status = "Template loaded · review then Apply Page Options".into();
-                    }
-                    None => *status = "Cannot read a valid drawing sheet template".into(),
-                }
-            }
-            if ui
-                .add_enabled(self.valid(), egui::Button::new("Save Template…"))
-                .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("Sheet.edatemplate")
-                    .save_file()
-            {
-                let template = self.template();
-                *status = match serde_json::to_vec_pretty(&template)
-                    .map_err(std::io::Error::other)
-                    .and_then(|data| std::fs::write(path, data))
-                {
-                    Ok(()) => "Saved sheet template".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
-        });
-    }
-    fn format(&mut self, ui: &mut egui::Ui, document: Option<(&mut FormatMode, &mut String)>) {
+    fn format(&mut self, ui: &mut egui::Ui, document: Option<(&mut FormatMode, TemplateControls)>) {
         let defaults = document.is_none();
         let mut mode = FormatMode::Standard;
         ui.strong("Formatting and Size");
-        if let Some((selected, status)) = document {
+        if let Some((selected, controls)) = document {
             ui.columns(3, |cols| {
                 for (col, (option, label)) in cols.iter_mut().zip([
                     (FormatMode::Template, "Template"),
@@ -175,7 +138,17 @@ impl PageFormat {
             });
             mode = *selected;
             if mode == FormatMode::Template {
-                self.template_controls(ui, status);
+                ui.horizontal_wrapped(|ui| {
+                    ui.menu_button("Local", |ui| {
+                        choices(ui, controls.settings, controls.action)
+                    });
+                    if ui
+                        .add_enabled(self.valid(), egui::Button::new("Save Template…"))
+                        .clicked()
+                    {
+                        *controls.action = Some(TemplateAction::Save);
+                    }
+                });
             }
         }
         let portrait = self.height > self.width;
@@ -363,13 +336,14 @@ impl OptionsView {
 }
 pub(super) struct PageDraft {
     mode: FormatMode,
-    id: Id,
+    target: drawing::Target,
+    review: Option<Review>,
     original: PageFormat,
     edited: PageFormat,
 }
 impl PageDraft {
     pub(super) fn dirty(&self) -> bool {
-        self.original != self.edited
+        self.review.is_some() || self.original != self.edited
     }
 }
 impl DesktopApp {
@@ -393,7 +367,7 @@ impl DesktopApp {
         });
         ui.separator();
         let filter = view.matches(
-            "selection filter components wires junctions net labels captions",
+            "selection filter components wires junctions net labels captions ports sheet symbols texts drawing objects",
             false,
         );
         let general = view.matches("general snap grid visible text drawings", false);
@@ -411,39 +385,23 @@ impl DesktopApp {
         if !filter && !general && !page && !parameters {
             ui.label("No matches");
         }
+        let Some(target) = self.drawing_target() else {
+            return;
+        };
         let current = PageFormat::from(sheet);
-        let d = self.page_draft.get_or_insert_with(|| PageDraft {
-            mode: if current.paper() == "Custom" {
-                FormatMode::Custom
-            } else {
-                FormatMode::Standard
-            },
-            id: sheet.id,
-            original: current.clone(),
-            edited: current.clone(),
-        });
-        let conflict = d.id == sheet.id
-            && current != d.original
-            && d.edited != d.original
-            && current != d.edited;
-        if conflict {
-            ui.colored_label(Color32::YELLOW, "Page options changed in another client.");
+        let d = self
+            .page_draft
+            .get_or_insert_with(|| PageDraft::new(target, current.clone()));
+        if d.target != target || d.original != current {
+            if d.dirty() && d.original != d.edited && d.edited != current {
+                ui.colored_label(Color32::YELLOW, "Page draft is outdated · document changed");
+                if !ui.button("Reload Page Options").clicked() {
+                    return;
+                }
+            }
+            *d = PageDraft::new(target, current);
         }
-        if d.id != sheet.id
-            || (current != d.original && (!conflict || ui.button("Reload Page Options").clicked()))
-        {
-            *d = PageDraft {
-                mode: if current.paper() == "Custom" {
-                    FormatMode::Custom
-                } else {
-                    FormatMode::Standard
-                },
-                id: sheet.id,
-                original: current.clone(),
-                edited: current,
-            };
-        }
-
+        let mut action = None;
         if page {
             view.group(ui, "Page Options", true, |ui| {
                 egui::Frame::new()
@@ -451,7 +409,16 @@ impl DesktopApp {
                     .inner_margin(5)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        d.edited.format(ui, Some((&mut d.mode, &mut self.status)));
+                        d.edited.format(
+                            ui,
+                            Some((
+                                &mut d.mode,
+                                TemplateControls {
+                                    settings: &self.preferences.templates,
+                                    action: &mut action,
+                                },
+                            )),
+                        );
                     });
             });
         }
@@ -463,9 +430,14 @@ impl DesktopApp {
             ui.colored_label(Color32::LIGHT_RED, "Check Page Options margins and size.");
         }
         ui.data_mut(|data| data.insert_temp(id, view));
+        if let Some(a) = action {
+            self.page_action(ui.ctx(), a);
+            return;
+        }
+
         if ui
             .add_enabled(
-                !conflict && d.edited != d.original && d.edited.valid(),
+                d.edited != d.original && d.edited.valid(),
                 egui::Button::new("Apply Page Options"),
             )
             .clicked()
@@ -478,9 +450,280 @@ impl DesktopApp {
                 height_native: d.edited.height,
                 page: d.edited.style.clone(),
             };
-            if self.execute_result(cmd) && resized {
-                self.fit_view = Some(FitTarget::Document);
+            if self.execute_result(cmd) {
+                self.page_draft = None;
+                if resized {
+                    self.fit_view = Some(FitTarget::Document);
+                }
             }
+        }
+    }
+}
+
+struct Review {
+    name: std::path::PathBuf,
+    format: PageFormat,
+}
+struct TemplateControls<'a> {
+    settings: &'a templates::Settings,
+    action: &'a mut Option<TemplateAction>,
+}
+enum TemplateAction {
+    Load(std::path::PathBuf),
+    Save,
+}
+fn recent() -> egui::Id {
+    egui::Id::unique("saved page templates")
+}
+fn choices(ui: &mut egui::Ui, settings: &templates::Settings, action: &mut Option<TemplateAction>) {
+    let mut paths = settings.local_pages(ui);
+    if let Some(saved) = ui.data(|d| d.get_temp::<Vec<std::path::PathBuf>>(recent())) {
+        paths.extend(saved);
+    }
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        if ui
+            .button((
+                surface::gutter("Schematic"),
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+            ))
+            .on_hover_text(path.display().to_string())
+            .clicked()
+        {
+            *action = Some(TemplateAction::Load(path));
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button("Load From File…").clicked() {
+        ui.close();
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Copperfold page template", &["edatemplate"])
+            .pick_file()
+        {
+            *action = Some(TemplateAction::Load(path));
+        }
+    }
+}
+fn save_page(path: &std::path::Path, page: &PageFormat) -> anyhow::Result<()> {
+    use std::io::Write;
+    anyhow::ensure!(page.valid(), "Check page dimensions and parameters");
+    anyhow::ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate")),
+        "Choose a .edatemplate file"
+    );
+    let mut format = page.clone();
+    // Page Options copies formatting only, including when an identity
+    // field starts with '='. Defaults keep their separate expression rules.
+    format.style.title.clear();
+    format.style.document_number.clear();
+    format.style.drawn_by.clear();
+    format.style.revision.clear();
+    let bytes = serde_json::to_vec_pretty(&format)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)
+        .map_err(|err| anyhow::anyhow!("Choose a new template name · {}", err.error))?;
+    Ok(())
+}
+fn load_page(path: &std::path::Path) -> anyhow::Result<PageFormat> {
+    anyhow::ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate")),
+        "Choose a .edatemplate file"
+    );
+    let data = templates::storage::Snapshot::read(path, &mut (8 * 1024 * 1024))?;
+    PageFormat::decode(&data.bytes)
+}
+impl PageDraft {
+    fn new(target: drawing::Target, current: PageFormat) -> Self {
+        Self {
+            target,
+            review: None,
+            mode: if current.paper() == "Custom" {
+                FormatMode::Custom
+            } else {
+                FormatMode::Standard
+            },
+            original: current.clone(),
+            edited: current,
+        }
+    }
+}
+impl DesktopApp {
+    pub(super) fn template_menu(&mut self, ui: &mut egui::Ui) {
+        let mut action = None;
+        ui.menu_button("Sheet Templates", |ui| {
+            ui.menu_button("Local", |ui| {
+                choices(ui, &self.preferences.templates, &mut action)
+            });
+        });
+        if let Some(a) = action {
+            self.page_action(ui.ctx(), a);
+        }
+    }
+    fn page_action(&mut self, ctx: &egui::Context, action: TemplateAction) {
+        let Some(target) = self.drawing_target() else {
+            return;
+        };
+        let current = PageFormat::from(&self.state.as_ref().unwrap().schematic.sheets[0]);
+        let draft = self
+            .page_draft
+            .get_or_insert_with(|| PageDraft::new(target, current.clone()));
+        if !draft.dirty() && (draft.target != target || draft.original != current) {
+            *draft = PageDraft::new(target, current.clone());
+        }
+        if draft.target != target || draft.original != current || !draft.edited.valid() {
+            self.status = "Page draft invalid or outdated · reload Page Options".into();
+            return;
+        }
+        match action {
+            TemplateAction::Load(name) => match load_page(&name) {
+                Ok(format) => {
+                    let mut page = draft.original.clone();
+                    page.apply_template(format);
+                    draft.review = Some(Review { name, format: page });
+                }
+                Err(err) => self.status = format!("Cannot load template · {err}"),
+            },
+            TemplateAction::Save => {
+                let page = draft.edited.clone();
+                if let Some(mut path) = rfd::FileDialog::new()
+                    .set_file_name("Sheet.edatemplate")
+                    .add_filter("Copperfold page template", &["edatemplate"])
+                    .save_file()
+                {
+                    if path.extension().is_none() {
+                        path.set_extension("edatemplate");
+                    }
+                    if self.document_status() != self.revision {
+                        self.status = "Page changed · template save canceled".into();
+                        return;
+                    }
+                    self.status = match save_page(&path, &page) {
+                        Ok(()) => {
+                            ctx.data_mut(|data| {
+                                data.get_temp_mut_or_default::<Vec<std::path::PathBuf>>(recent())
+                                    .push(path.clone())
+                            });
+                            format!("Saved independent template · {}", path.display())
+                        }
+                        Err(err) => format!("Cannot save template · {err}"),
+                    };
+                }
+            }
+        }
+    }
+    pub(super) fn template_review(&mut self, ctx: &egui::Context) {
+        let target = self.drawing_target();
+        let Some(d) = self.page_draft.as_mut() else {
+            return;
+        };
+        let Some(review) = d.review.as_ref() else {
+            return;
+        };
+        if Some(d.target) != target {
+            d.review = None;
+            self.status = "Template canceled · sheet or revision changed".into();
+            return;
+        }
+        let f = &review.format;
+        let a = &f.style;
+        let mut apply = false;
+        let dialog = surface::dialog(ctx, "page template").show(ctx, |ui| {
+            surface::title(ui, "Update Template", surface::Size::Form);
+            ui.strong(
+                review
+                    .name
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+            );
+            ui.small(review.name.display().to_string());
+            ui.separator();
+            ui.label("This document only · independent page settings");
+            ui.label("Keep document parameters, text and drawings");
+            if d.edited!=d.original{
+                ui.colored_label(Color32::YELLOW,"Replace draft formatting. Pending parameter edits will remain unapplied in Page Options.");
+            }
+            ui.separator();
+            ui.label(format!(
+                "{} · {} · {:.2} × {:.2} mm",
+                f.paper(),
+                if f.width >= f.height {
+                    "Landscape"
+                } else {
+                    "Portrait"
+                },
+                mm(f.width),
+                mm(f.height)
+            ));
+            ui.label(format!(
+                "Margins L / T / R / B · {} mm",
+                a.margins.map(|v| format!("{:.3}", mm(v))).join(" / ")
+            ));
+            ui.label(format!(
+                "Zones {} × {} · {:?} · {}",
+                a.columns,
+                a.rows,
+                a.origin,
+                if a.show_zones { "Visible" } else { "Hidden" }
+            ));
+            let show = |b| if b { "Shown" } else { "Hidden" };
+            ui.label(format!(
+                "Border {} · Title block {} · Font {}%",
+                show(!a.appearance.hide_border),
+                show(a.title_block),
+                a.appearance.font_percent.unwrap_or(100)
+            ));
+            ui.label(format!(
+                "Sheet {:?} · Ink {:?}",
+                a.appearance.paper.unwrap_or([255; 3]),
+                a.appearance.ink.unwrap_or([55, 74, 89])
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Apply").clicked() {
+                    apply = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if apply {
+            let cmd = Command::SetSchematicPage {
+                sheet_id: d.target.sheet,
+                width_native: f.width,
+                height_native: f.height,
+                page: a.clone(),
+            };
+            let mut pending = d.edited.clone();
+            pending.apply_template(f.clone());
+            let applied = f.clone();
+            d.review = None;
+            if self.execute_result(cmd) {
+                self.page_draft = None;
+                if pending != applied
+                    && let Some(t) = self.drawing_target()
+                    && Some(t) == target.map(drawing::Target::next)
+                {
+                    let mut draft = PageDraft::new(t, applied);
+                    draft.edited = pending;
+                    self.page_draft = Some(draft);
+                }
+                self.fit_view = Some(FitTarget::Document);
+                self.status = "Applied page settings to this sheet · independent copy".into();
+            }
+        } else if dialog.should_close() {
+            d.review = None;
+            self.status = "Template canceled · prior page draft retained".into();
         }
     }
 }
@@ -775,4 +1018,37 @@ fn template_keeps_destination_title_number_and_revision() {
     assert_eq!(dst.style.title, "Target");
     assert_eq!(dst.style.revision, "B");
     assert_eq!(dst.style.document_number, "11");
+}
+
+#[test]
+fn independent_page_copy_preserves_identity_and_rejects_invalid_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("format.edatemplate");
+    let mut src = PageFormat::default();
+    src.style.title = "=Title".into();
+    src.style.drawn_by = "=Author".into();
+    src.style.origin = ZoneOrigin::BottomRight;
+    src.style.columns = 10;
+    src.style.margins = [5, 6, 7, 8];
+    src.style.appearance.hide_border = true;
+    save_page(&path, &src).unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let f = load_page(&path).unwrap();
+    assert!(f.style.title.is_empty() && f.style.drawn_by.is_empty());
+    assert_eq!(src.template().style.title, "=Title");
+    let mut dest = PageFormat::default();
+    dest.style.drawn_by = "Sam".into();
+    dest.style.title = "=Destination".into();
+    assert!(save_page(&path, &dest).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    dest.apply_template(f);
+    assert_eq!(dest.style.title, "=Destination");
+    assert_eq!(dest.style.drawn_by, "Sam");
+    assert_eq!(dest.style.margins, [5, 6, 7, 8]);
+    assert!(dest.style.appearance.hide_border);
+    let mut unknown = serde_json::to_value(&dest).unwrap();
+    unknown["style"]["bad"] = true.into();
+    assert!(PageFormat::decode(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    dest.style.title.push('\0');
+    assert!(save_page(&dir.path().join("bad.edatemplate"), &dest).is_err());
 }

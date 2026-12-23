@@ -3,6 +3,8 @@ use super::*;
 // Original editor glyphs on a 20-unit canvas.
 #[derive(Clone, Copy)]
 enum Icon {
+    String,
+    Figures,
     Save,
     Selection,
     Connection,
@@ -42,7 +44,9 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     let at = |x: f32, y: f32| origin + Vec2::new(x, y);
     let color = match kind {
         Icon::Part => Color32::from_rgb(248, 212, 120),
-        Icon::Filter | Icon::Wire | Icon::Label | Icon::Sheets => Color32::from_rgb(147, 205, 241),
+        Icon::String | Icon::Figures | Icon::Filter | Icon::Wire | Icon::Label | Icon::Sheets => {
+            Color32::from_rgb(147, 205, 241)
+        }
         Icon::Power | Icon::Ground | Icon::Cancel => Color32::from_rgb(240, 144, 147),
         _ => visuals.fg_stroke.color,
     };
@@ -55,6 +59,17 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     };
     let pad = |x, y| p.circle_stroke(at(x, y), 2.35, stroke);
     match kind {
+        Icon::String => {
+            line(&[(3., 17.), (10., 3.), (17., 17.)]);
+            line(&[(6., 12.), (14., 12.)]);
+        }
+        Icon::Figures => {
+            p.add(egui::Shape::ellipse_stroke(
+                at(10., 10.),
+                Vec2::new(8., 6.),
+                stroke,
+            ));
+        }
         Icon::Save => surface::document_icon(p, rect.center(), "Save", color),
         Icon::Connection => {
             line(&[(4., 14.), (10., 14.), (10., 5.), (16., 5.)]);
@@ -275,7 +290,7 @@ impl DesktopApp {
                 ui,
                 Icon::Pointer,
                 "Select",
-                self.tool == Tool::Select,
+                self.tool == Tool::Select && !self.drawing.busy(),
                 false,
             )
             .clicked()
@@ -398,6 +413,27 @@ impl DesktopApp {
                         }
                     }
                 });
+            if sheet && self.drawing_target().is_some() {
+                if icon(
+                    ui,
+                    Icon::String,
+                    "Text String",
+                    self.drawing.tool() == Some("Text String"),
+                    false,
+                )
+                .clicked()
+                {
+                    self.place_string();
+                }
+                egui::Popup::menu(&icon(
+                    ui,
+                    Icon::Figures,
+                    "Drawing Tools",
+                    self.drawing.tool().is_some_and(|t| t != "Text String"),
+                    true,
+                ))
+                .show(|ui| self.figure_menu(ui));
+            }
             if self.tab == Tab::Pcb {
                 if ui.small_button("ActiveRoute").clicked() {
                     self.open_guided(true)

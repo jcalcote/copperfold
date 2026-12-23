@@ -125,6 +125,17 @@ impl DesktopApp {
         let Some(mut next) = self.group.parked.remove(&id) else {
             return;
         };
+        if self.drawing.busy()
+            || self.drawing.selected()
+            || self
+                .page_draft
+                .as_ref()
+                .is_some_and(sheet_page::PageDraft::dirty)
+        {
+            self.drawing = Default::default();
+            self.page_draft = None;
+            self.status = "Drawing or page edit canceled · switched projects".into();
+        }
         next.remember_drop_origin(self);
         next.testpoints.clear_targets();
         self.cancel_foreign();

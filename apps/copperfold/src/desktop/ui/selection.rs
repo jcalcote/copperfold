@@ -196,6 +196,9 @@ impl Selection {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SchematicFilter {
+    pub interfaces: bool,
+    pub notes: bool,
+    pub graphics: bool,
     pub text: captions::Filter,
     pub components: bool,
     pub wires: bool,
@@ -205,6 +208,9 @@ pub(super) struct SchematicFilter {
 impl Default for SchematicFilter {
     fn default() -> Self {
         Self {
+            interfaces: true,
+            notes: true,
+            graphics: true,
             text: Default::default(),
             components: true,
             wires: true,
@@ -405,7 +411,7 @@ impl DesktopApp {
             if f.text.active() {
                 return geom;
             }
-            for page in &state.schematic.sheets {
+            for page in state.schematic.sheets.iter().filter(|_| f.interfaces) {
                 for port in &page.ports {
                     let bounds = hierarchy::port_rect(painter, view, state, port).union(
                         Rect::from_center_size(view.screen(port.position), Vec2::ZERO),
@@ -726,6 +732,17 @@ impl DesktopApp {
                     }
                 }
                 self.status = self.selection.selected_count();
+                if self.tab.is_schematic()
+                    && let Some(s) = state.schematic.sheets.first()
+                {
+                    self.drawing_box(
+                        s,
+                        painter,
+                        view,
+                        rect,
+                        (crossing, extend, explicit == Some(false)),
+                    );
+                }
             }
         }
         if !ui.input(|i| i.pointer.primary_down()) {
@@ -1255,6 +1272,9 @@ impl DesktopApp {
                 ("Wires", &mut s.wires),
                 ("Junctions", &mut s.junctions),
                 ("Net Labels", &mut s.labels),
+                ("Ports and Sheet Symbols", &mut s.interfaces),
+                ("Texts", &mut s.notes),
+                ("Drawing objects", &mut s.graphics),
             ]
         };
         ui.add_enabled_ui(pcb || !s.text.active(), |ui| {
@@ -1280,6 +1300,7 @@ impl DesktopApp {
             });
         });
         if !pcb && old != self.sch_filter {
+            self.drawing = Default::default();
             self.clear_caption_edit();
         }
         self.refresh_selection();
@@ -1290,6 +1311,7 @@ impl DesktopApp {
             .clicked()
         {
             if !select {
+                self.drawing = Default::default();
                 self.selection.replace(None);
             } else if self.tab.is_schematic() {
                 self.select_all_on_sheet();

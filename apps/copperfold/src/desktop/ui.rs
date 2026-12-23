@@ -2247,6 +2247,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("Design", |ui| {
+                if active&&self.drawing_target().is_some(){self.template_menu(ui);}
  if active&&self.tab==Tab::Pcb{self.timing_button(ui);self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
  if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{
  if ui.button("Create Rectangular Room from selected components").clicked(){self.create_room();ui.close();}
@@ -3427,6 +3428,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 ui.label(&physical.value);
                 self.probe_component_pins(ui, &state, &physical);
             }
+            return;
+        }
+        if self.tab.is_schematic() && self.drawing_properties(ui) {
             return;
         }
         if self.tab.is_schematic()
@@ -5089,7 +5093,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if self.documents.hierarchy.compiled.is_none()
                 && self.drawing_canvas(ui, &response, &view, &mut state)
             {
-                self.paint_sheet(&ui.painter_at(rect), &state, &view, &Selection::default());
+                let p = ui.painter_at(rect);
+                self.paint_sheet(&p, &state, &view, &Selection::default());
+                if let Some(s) = state.schematic.sheets.first() {
+                    self.drawing_overlay(&p, &view, s);
+                    self.inline_string(ui, &view, s, &response);
+                }
                 return;
             }
             if self.documents.hierarchy.compiled.is_some() {
@@ -5185,7 +5194,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 if response.secondary_clicked() {
                     self.selection.wire_context = response.interact_pointer_pos();
-                    if !self.sch_filter.text.active()
+                    if !self.drawing.selected()
+                        && !self.sch_filter.text.active()
                         && self.selection.captions.is_empty()
                         && let Some(point) = self.selection.wire_context
                         && let Some(id) = schematic_component_at(&state, &view, point, 8.)
@@ -5204,6 +5214,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.close();
                         }
                         ui.menu_button("Place", |ui| self.power_menu(ui));
+                        return;
+                    }
+                    if self.drawing.selected() {
+                        if ui.button("Properties").clicked() {
+                            self.reveal(PanelTab::Properties);
+                            ui.close();
+                        }
+                        self.drawing_edit_menu(ui);
+                        ui.menu_button("Place", |ui| self.drawing_menu(ui));
                         return;
                     }
                     self.selection_context(ui, &state, &view);
@@ -5228,7 +5247,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     }
                     ui.menu_button("Snippets", |ui| self.snippet_create_button(ui));
-                    self.hierarchy_context(ui, &state, &view);
+                    if self.sch_filter.interfaces {
+                        self.hierarchy_context(ui, &state, &view);
+                    }
                     self.refactor_menu(ui);
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
                     ui.menu_button("Place", |ui| {
@@ -6316,6 +6337,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
             return;
+        }
+        if self.tab.is_schematic()
+            && self.documents.hierarchy.compiled.is_none()
+            && let Some(s) = state.schematic.sheets.first()
+        {
+            self.drawing_overlay(&painter, &view, s);
         }
         self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
         if self.caption_inline(ui, &response, &state, &sheet_hits.captions)
@@ -7535,6 +7562,9 @@ impl DesktopApp {
             }
             return;
         }
+        if self.tab.is_schematic() && self.decoration_keys(ui) {
+            return;
+        }
         if self.guided_keys(ui) {
             return;
         }
@@ -8457,11 +8487,12 @@ impl eframe::App for DesktopApp {
 
         self.preferences_window(ui.ctx());
         self.sheet_recovery(ui.ctx());
+        self.template_review(ui.ctx());
         self.styles_dialog(ui.ctx());
         self.recovery_dialog(ui.ctx());
         self.drawing_frame(ui.ctx());
         self.publication_window(ui.ctx());
-        self.text_dialog(ui.ctx());
+
         self.harness_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
         self.snippet_dialog(ui.ctx());
@@ -9975,12 +10006,11 @@ fn draw_schematic(
     if let Some(sheet) = state.schematic.sheets.first() {
         drawing::paint(painter, view, sheet);
         for note in &sheet.notes {
-            super::symbol_art::draw_symbol_text(
+            super::symbol_art::draw_sheet_text(
                 painter,
                 note,
                 view.screen(note.position),
                 note.height as f32 / NATIVE_PER_MM * view.camera.scale,
-                (0, false),
                 rgb(palette.value),
             );
         }

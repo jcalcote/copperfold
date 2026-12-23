@@ -372,6 +372,15 @@ impl DesktopApp {
         if list.visibility != key {
             list.visibility = key;
             list.excluded.clear();
+            if self.tab.is_schematic() && !self.sch_filter.interfaces {
+                for page in &state.schematic.sheets {
+                    list.excluded.extend(page.ports.iter().map(|p| p.id));
+                    for sym in &page.symbols {
+                        list.excluded.insert(sym.id);
+                        list.excluded.extend(sym.entries.iter().map(|e| e.id));
+                    }
+                }
+            }
             list.excluded.extend(
                 list.rows
                     .iter()
