@@ -126,9 +126,7 @@ impl DesktopApp {
             self.member_actions(ui, EditorView::Document(tab));
             self.revert_menu(ui, tab);
             if ui.button("Remove from Project…").clicked() {
-                if let Some(id) = self.document_id(tab) {
-                    self.review_remove(vec![id]);
-                }
+                self.review_remove(vec![m.id]);
                 ui.close();
             }
 
@@ -865,23 +863,29 @@ impl DesktopApp {
             } else {
                 ""
             };
-            let extra = if matches!(tab, Tab::Drawing(_)) {
-                state
-                    .manifest
-                    .documents
-                    .iter()
-                    .filter(|d| {
-                        d.kind == DocumentKind::Drawing
-                            && d.id != document_id
-                            && self.documents.dirty.contains(&d.id)
-                    })
-                    .map(|d| format!("\nOther new drawings save together if unnamed · {}", d.path))
-                    .collect::<String>()
-            } else {
-                String::new()
-            };
+            let mut effect = "The original file stays on disk.".to_owned();
+            if matches!(tab, Tab::Drawing(_)) {
+                let files = self.desktop_files()?;
+                ensure!(
+                    files.current,
+                    "Project files changed. Reopen the project and review the drawing."
+                );
+                let saved = |path: &std::path::Path| files.members.iter().any(|(p, _)| p == path);
+                if !saved(&source) {
+                    effect = "First save. This draft has no prior saved file.".into();
+                    for d in &state.manifest.documents {
+                        let path = project.with_file_name(&d.path);
+                        if d.kind == DocumentKind::Drawing && d.id != document_id && !saved(&path) {
+                            effect.push_str(&format!(
+                                "\nAlso saving new drawing · {}",
+                                path.display()
+                            ));
+                        }
+                    }
+                }
+            }
             let message = format!(
-                "{note}Save {} as {} and immediately save its new link in {}? The original file stays on disk.{extra}",
+                "{note}Save {} as {} and immediately save its new link in {}?\n{effect}",
                 source.display(),
                 destination.display(),
                 project.display()

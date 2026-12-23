@@ -2791,7 +2791,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         (p.y - o.y) as f64 * f
                     ));
                 }
-                if self.tab == Tab::Pcb && self.pcb_grid_mils
+                if matches!(self.tab, Tab::Drawing(_)) {
+                    if let Some(editor) = self.active_drawing() {
+                        ui.label(format!("Grid: {} mm", editor.drawing_grid()));
+                    }
+                } else if self.tab == Tab::Pcb && self.pcb_grid_mils
                     || self.tab.is_schematic() && self.preferences.wiring.mils
                 {
                     ui.label(format!("Grid: {:.3} mil", self.grid / MM_PER_MIL));

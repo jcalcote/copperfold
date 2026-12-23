@@ -419,7 +419,13 @@ impl Editor {
             Some(path)
         };
         let range = self.range;
-        let (s, mode, book, doc) = (self.source.clone(), self.mode, self.book.clone(), self.doc);
+        let (s, mode, mut book, doc) =
+            (self.source.clone(), self.mode, self.book.clone(), self.doc);
+        // File → Export uses the editor's native page sizes. A print dialog
+        // already has its own private setup and range.
+        if self.editable {
+            book.drawing_output = Default::default();
+        }
         self.error.clear();
         self.output = Some(Job::start(move || {
             let pages = match mode {

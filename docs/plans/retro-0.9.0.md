@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Z01 | 90f9cb6d, 43d6e91f, 60472f61, d11c4772, 94a7cc2d, fc2e46c6, 8728fbd1, ce65dc00, 2deb885d. Direct schematic print, ranges, scales, preview and device handoff. DC-050, DC-058 and DC-062. | ef227e9a · reviewed 8995041b · b15563a0 · I1–2 retested · next Z02 · [contract](../specs/retro-z01-print.md) · [review](../verification/retro-z01-print.md) |
 | Z02 | 90f9cb6d, ce65dc00. PCB prints, layer composition, scale, holes and reflection. | 0d118387 · design approved 5f7a9458 · 054204a1 · I1–2 retested · next Z03 · [contract](../specs/retro-z02-board.md) · [review](../verification/retro-z02-board.md) |
-| Z03 | 106936c8, b3654948, ce65dc00. Create, rename, copy, undo and reopen drawing documents preserving project links, history and Git. | Queued |
+| Z03 | 106936c8, b3654948, ce65dc00. Create, rename, copy, undo and reopen drawing documents preserving project links, history and Git. | 25c40a6e · design approved 89084991 · 61c059c1 · I1 retested · next Z04 · [contract](../specs/retro-z03-files.md) · [review](../verification/retro-z03-files.md) |
 | Z04 | 90f9cb6d, eb9204ff, 1eced194, cbd20c5b. Place, title, refresh and revise source views, sections, details and captions. | Queued |
 | Z05 | c848f5ea, 73bf314b, 2dc80851, c4a283da, 9fee1f0c. Navigate, select, align, transform, copy and restore dependent objects. | Queued |
 | Z06 | 54258023, adbd1449, f847e640, b812379c, d0a3ed83, cef35008, 718c1d85. Place and repair linked measurements and tolerances, including projected dimensions and publication. | Queued |

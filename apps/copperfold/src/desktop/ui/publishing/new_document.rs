@@ -12,7 +12,9 @@ enum Choice {
 }
 type Catalog = (Settings, BTreeSet<PathBuf>, Option<PathBuf>);
 pub(in crate::desktop::ui) struct NewDocument {
-    revision: Option<ProjectRevision>,
+    revision: ProjectRevision,
+    project: PathBuf,
+    board: String,
     classes: [bool; 4],
     choice: Choice,
     explicit: bool,
@@ -79,6 +81,68 @@ impl NewDocument {
             }
         }
     }
+    fn layers(&mut self, ui: &mut Ui) {
+        ui.vertical(|ui| {
+            ui.strong("Layers");
+            for (flag, label) in
+                self.classes
+                    .iter_mut()
+                    .zip(["Signal/Plane", "Mask", "Paste", "Silk"])
+            {
+                ui.checkbox(flag, label)
+                    .on_hover_text("Applies to template views set to All");
+            }
+        });
+    }
+    fn catalog(&mut self, ui: &mut Ui, width: f32) {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.strong("Templates");
+            egui::Frame::group(ui.style())
+                .fill(ui.visuals().extreme_bg_color)
+                .show(ui, |ui| {
+                    let height = (ui.ctx().content_rect().height() * 0.34).clamp(114., 230.);
+                    egui::ScrollArea::vertical()
+                        .id_salt("template list")
+                        .auto_shrink([false, false])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            if self.scan.is_some() {
+                                rendering::loading(ui, "Loading templates…");
+                                return;
+                            }
+                            let mut pick = None;
+                            let mut row = |ui: &mut Ui, choice: Choice, label: &str| {
+                                let button =
+                                    egui::Button::selectable(self.choice == choice, label).wrap();
+                                if ui.add_sized([ui.available_width(), 22.], button).clicked() {
+                                    pick = Some(choice);
+                                }
+                            };
+                            row(ui, Choice::Blank, "[Default]   Blank A4");
+                            ui.strong("Local");
+                            row(
+                                ui,
+                                Choice::Standard,
+                                "Board documentation · Fabrication and assembly",
+                            );
+                            if self.settings.drawings_visible() {
+                                for path in &self.paths {
+                                    row(
+                                        ui,
+                                        Choice::Local(path.clone()),
+                                        &path.display().to_string(),
+                                    );
+                                }
+                            }
+                            if let Some(choice) = pick {
+                                self.explicit = true;
+                                self.select(choice);
+                            }
+                        });
+                });
+        });
+    }
     fn verify(&self) -> Result<()> {
         if let Some(r) = &self.reviewed {
             r.verify(&self.settings)?;
@@ -88,6 +152,9 @@ impl NewDocument {
 }
 impl DesktopApp {
     pub(in crate::desktop::ui) fn begin_draftsman(&mut self) {
+        // This command can run on a parked project. A nested menu's close
+        // event need not reach the Projects popup in the same frame.
+        self.show_owner();
         if self.state.as_ref().is_none_or(|s| s.pcb.id.is_nil()) {
             self.status = "Add a PCB before creating a Draftsman document.".into();
             return;
@@ -95,8 +162,13 @@ impl DesktopApp {
         if !self.flush_drawing() {
             return;
         }
+        let Some(revision) = self.revision else {
+            return;
+        };
         self.new_drawing = Some(NewDocument {
-            revision: self.revision,
+            revision,
+            project: self.client.record.manifest_path.clone(),
+            board: self.document_name(Tab::Pcb),
             classes: [true; 4],
             choice: Choice::Blank,
             explicit: false,
@@ -117,7 +189,10 @@ impl DesktopApp {
         let Some(mut form) = self.new_drawing.take() else {
             return;
         };
-        if self.revision != form.revision {
+        if self.revision != Some(form.revision)
+            || self.client.record.manifest_path != form.project
+            || self.document_name(Tab::Pcb) != form.board
+        {
             self.status = "Project changed. Reopen New Document.".into();
             return;
         }
@@ -138,6 +213,7 @@ impl DesktopApp {
             if let Some(result) = job.poll(ctx) {
                 form.preparing = None;
                 match result.and_then(|d| {
+                    self.verify_owner(form.revision)?;
                     form.verify()?;
                     Ok(d)
                 }) {
@@ -170,95 +246,64 @@ impl DesktopApp {
         let mut create = false;
         let mut cancel = false;
         let dialog = surface::dialog(ctx, "new_draftsman").show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 42.).clamp(100., 490.));
-            ui.heading("New Document");
-            if let Some(s) = &self.state {
-                ui.label(format!("Project   {}", s.manifest.name));
-            }
-            ui.label(format!("Source   {}", self.document_name(Tab::Pcb)));
+            let width = (ctx.content_rect().width() - 42.).clamp(100., 560.);
+            ui.set_width(width);
+            ui.vertical_centered(|ui| {ui.strong("New Document");});
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong("Document template");
-                if ui.button("Templates…").clicked() {
-                    form.loading = None;
-                    form.returning = true;
-                }
-            });
-            if form.scan.is_some() {
-                rendering::loading(ui, "Loading templates…");
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() * 0.46)
-                    .show(ui, |ui| {
-                        let mut pick = None;
-                        if ui
-                            .radio(form.choice == Choice::Blank, "[Default]   Blank A4")
-                            .clicked()
-                        {
-                            pick = Some(Choice::Blank);
+            egui::ScrollArea::vertical().id_salt("creation options")
+                .max_height((ctx.content_rect().height()-120.).max(60.))
+                .show(ui, |ui| {
+                    let w = ui.available_width();
+                    if w < 380. {
+                        form.catalog(ui, w);
+                        form.layers(ui);
+                    } else {
+                        ui.horizontal_top(|ui| {
+                            form.catalog(ui, w - 150.);
+                            form.layers(ui);
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Templates…").clicked() {
+                            form.loading = None;
+                            form.returning = true;
                         }
-                        if ui
-                            .radio(
-                                form.choice == Choice::Standard,
-                                "Board documentation   ·   Fabrication and assembly",
-                            )
-                            .clicked()
-                        {
-                            pick = Some(Choice::Standard);
-                        }
-                        if form.settings.drawings_visible() {
-                            if ui.button("Local template…").clicked()
-                                && let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("Drawing template", &["edadtemplate"])
-                                    .pick_file()
-                            {
-                                form.paths.insert(p.clone());
-                                pick = Some(Choice::Local(p));
-                            }
-                            for path in &form.paths {
-                                let choice = Choice::Local(path.clone());
-                                if ui
-                                    .radio(
-                                        form.choice == choice,
-                                        format!("Local · {}", path.display()),
-                                    )
-                                    .clicked()
-                                {
-                                    pick = Some(choice);
-                                }
-                            }
-                        }
-                        if let Some(choice) = pick {
+                        if form.settings.drawings_visible() && ui.button("Local template…").clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Drawing template", &["edadtemplate"]).pick_file() {
+                            form.paths.insert(path.clone());
                             form.explicit = true;
-                            form.select(choice);
-                        }
-                        if form.loading.is_some() {
-                            rendering::loading(ui, "Reviewing template…");
-                        }
-                        if let Some(r) = &form.reviewed {
-                            r.summary(ui);
-                        }
-                        if !form.error.is_empty() {
-                            ui.colored_label(ui.visuals().error_fg_color, &form.error);
+                            form.select(Choice::Local(path));
                         }
                     });
-            }
+                    if form.loading.is_some() {
+                        rendering::loading(ui, "Reviewing template…");
+                    }
+                    if let Some(r) = &form.reviewed { r.summary(ui); }
+                    if !form.error.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, &form.error);
+                    }
+                    ui.separator();
+                    let project = form.project.display().to_string();
+                    for (label, value) in [("Project", &project), ("Document", &form.board)] {
+                        ui.horizontal_top(|ui| {
+                            ui.add_sized([76.,20.],egui::Label::new(label));
+                            ui.add(egui::Label::new(egui::RichText::new(value).strong()).wrap());
+                        });
+                    }
+                    let guidance = "To change the source, cancel and start from the desired project in Projects.";
+                    ui.small(guidance);
+                });
             ui.separator();
-            ui.label("Layers for views set to All");
-            ui.horizontal_wrapped(|ui| {
-                for (flag, label) in
-                    form.classes
-                        .iter_mut()
-                        .zip(["Signal/Plane", "Mask", "Paste", "Silk"])
-                {
-                    ui.checkbox(flag, label);
-                }
-            });
-            ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
+                cancel = ui.add_sized([80.,24.],egui::Button::new("Cancel")).clicked();
                 let ready = form.choice != Choice::Unavailable
                     && form.scan.is_none()
                     && (!matches!(form.choice, Choice::Local(_)) || form.reviewed.is_some());
-                create = ui.add_enabled(ready, egui::Button::new("OK")).clicked()
+                let ok = egui::Button::new("OK")
+                    .min_size(egui::vec2(80.,24.))
+                    .stroke(egui::Stroke::new(1.,ui.visuals().selection.bg_fill));
+                create = ui.add_enabled(ready, ok).clicked()
                     || (ready
                         && !ui.input(|i| {
                             i.events.iter().any(|e| {
@@ -274,7 +319,7 @@ impl DesktopApp {
                         })
                         && ui
                             .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
-                cancel = ui.button("Cancel").clicked();
+
             });
         });
         if cancel || dialog.should_close() {

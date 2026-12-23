@@ -525,6 +525,11 @@ pub(super) fn dependencies(
             "Missing job variant"
         );
     }
+    if old.drawings.len() > s.drawings.len() {
+        crate::publishing::check_drawing_removal(s, |id| {
+            old.drawings.contains_key(id) && !s.drawings.contains_key(id)
+        })?;
+    }
     let book = crate::publishing::Book::read(s)?;
     if old.drawings.len() > s.drawings.len() {
         book.check()?;

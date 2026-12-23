@@ -669,7 +669,7 @@ impl DesktopApp {
             ui.close();
         }
         if let Document(tab) = v
-            && (tab.is_schematic() || tab == Tab::Pcb)
+            && (tab.is_schematic() || matches!(tab, Tab::Pcb | Tab::Drawing(_)))
         {
             for label in ["Print…", "Print Preview"] {
                 if ui.button(label).clicked() {

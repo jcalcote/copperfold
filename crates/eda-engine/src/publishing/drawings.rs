@@ -839,25 +839,6 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
             },
         );
     }
-    if !old.is_empty()
-        && let Some(layout) = &s.output_job.layout
-    {
-        for (_, job) in &layout.inactive {
-            if let Some(raw) = job.extensions.get(EXT).and_then(|e| e.get("book")) {
-                let other: Book = serde_json::from_str(&serde_json::from_str::<String>(raw)?)?;
-                ensure!(
-                    !(other.drawing_pdf && s.drawings.is_empty())
-                        && !other
-                            .drawing_output
-                            .selected
-                            .iter()
-                            .any(|id| old.contains_key(id)),
-                    "Change the drawing selection in Output Job {} before removing this drawing",
-                    job.name
-                );
-            }
-        }
-    }
     changed.extend(old.keys().copied());
     if prior != s.manifest.documents {
         s.manifest.addition_order = order;
@@ -872,7 +853,46 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
             changed.push(s.output_job.id);
         }
     }
+    if !old.is_empty() {
+        check_drawing_removal(s, |id| old.contains_key(id))?;
+    }
     Ok(changed)
+}
+
+/// Both the document PDF and the container print row can select a drawing.
+/// A deselected job still owns its references when another job is active.
+pub(crate) fn check_drawing_removal(s: &ProjectState, removed: impl Fn(&Id) -> bool) -> Result<()> {
+    use eda_model::outputs::Generator::Draftsman;
+    let check = |job: &eda_model::OutputJob| -> Result<()> {
+        if let Some(raw) = job.extensions.get(EXT).and_then(|e| e.get("book")) {
+            let book: Book = serde_json::from_str(&serde_json::from_str::<String>(raw)?)?;
+            ensure!(
+                !(book.drawing_pdf && s.drawings.is_empty())
+                    && !book.drawing_output.selected.iter().any(&removed),
+                "Change the drawing selection or disable the last drawing PDF in Output Job {} and save before removing this drawing",
+                job.name
+            );
+        }
+        Ok(())
+    };
+    check(&s.output_job)?;
+    if let Some(layout) = &s.output_job.layout {
+        for (_, job) in &layout.inactive {
+            check(job)?;
+        }
+        for (profile, name) in crate::release::jobs(s) {
+            if let PrintSettings::Drawing {
+                document: Some(id), ..
+            } = print_settings(&profile, Draftsman)?
+            {
+                ensure!(
+                    !removed(&id),
+                    "Change the Draftsman print source in Output Job {name} and save before removing this drawing"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 pub(crate) fn job_files(s: &ProjectState) -> Result<Vec<(String, Vec<u8>)>> {
     let b = Book::read(s)?;

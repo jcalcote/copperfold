@@ -1308,6 +1308,18 @@ mod tests {
         Ok((root, app, id))
     }
     #[test]
+    fn new_drawing_on_parked_twin_opens_on_that_owner() -> Result<()> {
+        let (_root, mut app, right) = pair()?;
+        let left = app.session();
+        assert_ne!(left, right);
+        app.owner_mut(right).unwrap().begin_draftsman();
+        app.dispatch_group(&egui::Context::default());
+        assert_eq!(app.session(), right);
+        assert!(app.new_drawing.is_some());
+        assert!(app.owner_mut(left).unwrap().new_drawing.is_none());
+        Ok(())
+    }
+    #[test]
     fn stackup_picker_blocks_save_close_and_activation() -> Result<()> {
         let (_root, mut a, _) = pair()?;
         a.select_tab(Tab::Pcb);

@@ -114,6 +114,9 @@ pub(super) struct Editor {
     features: Option<Vec<Feature>>,
     field: String,
     sheet_path: String,
+    page_options: bool,
+    format_mode: properties::FormatMode,
+    format_feedback: properties::FormatFeedback,
     bookmark_query: String,
     painting: bool,
     format_brush: Option<pubdoc::TitleFont>,
@@ -195,6 +198,9 @@ impl DesktopApp {
             placing: None,
             range: None,
             sheet_path: String::new(),
+            page_options: false,
+            format_mode: Default::default(),
+            format_feedback: Default::default(),
             bookmark_query: String::new(),
             painting: false,
             format_brush: None,
@@ -217,10 +223,10 @@ impl DesktopApp {
     }
     pub(super) fn print_document(&mut self, tab: Tab) {
         self.open_target(
-            if tab == Tab::Pcb {
-                Mode::Board
-            } else {
-                Mode::Schematic
+            match tab {
+                Tab::Pcb => Mode::Board,
+                Tab::Drawing(_) => Mode::Drawing,
+                _ => Mode::Schematic,
             },
             false,
             tab,
@@ -273,17 +279,19 @@ impl DesktopApp {
             }
             e.print = Some(printer::Printer::open());
         }
-        if let Tab::Drawing(id) = self.tab
-            && let Some(i) = self.drawing_index(id)
+        if let Tab::Drawing(id) = target
             && mode == Mode::Drawing
         {
-            let Some(d) = e.book.documents.get(i) else {
+            let Some(i) = e.book.documents.iter().position(|d| d.id == id) else {
+                self.status = "Drawing unavailable. Reopen the document.".into();
                 return;
             };
             e.doc = i;
+            let d = &e.book.documents[i];
             e.index = self
                 .draftsman
                 .as_ref()
+                .filter(|a| a.book.documents[a.doc].id == id)
                 .map_or(0, |a| a.index)
                 .min(d.sheets.len() - 1);
         }
@@ -720,7 +728,12 @@ impl Editor {
         let z = (size.x / w as f32).min(size.y / h as f32) * self.zoom;
         let paper_size = egui::vec2(w as f32 * z, h as f32 * z);
         let offset = if self.mode == Mode::Drawing {
-            self.zoom_offset.take()
+            if self.zoom == 1. {
+                self.zoom_offset = None;
+                Some(Vec2::ZERO)
+            } else {
+                self.zoom_offset.take()
+            }
         } else {
             self.print_view
                 .map_or(Some((paper_size - size).max(Vec2::ZERO) * 0.5), |view| {

@@ -208,6 +208,32 @@ impl Editor {
         self.sheets.controls(ui, &self.source, &mut p.sheets);
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
+        if self.selected.is_none() {
+            ui.strong("Document Options");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.page_options, false, "General");
+                ui.selectable_value(&mut self.page_options, true, "Page Options");
+            });
+            if self.page_options {
+                ui.separator();
+                ui.label("Current Page");
+                self.pager(ui);
+                sheet_format(
+                    ui,
+                    &mut self.book.documents[self.doc],
+                    self.index,
+                    &mut self.sheet_path,
+                    &mut self.format_mode,
+                    &mut self.format_feedback,
+                );
+                if !self.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                }
+                return;
+            }
+        } else {
+            self.page_options = false;
+        }
         ui.small("Drawing document · Project undo");
         self.bookmarks(ui);
         let d = &mut self.book.documents[self.doc];
@@ -292,9 +318,14 @@ impl Editor {
             }
         }
         ui.collapsing("Sheet properties", |ui| {
-            if let Err(err) = sheet_format(ui, d, self.index, &mut self.sheet_path) {
-                self.error = err.to_string();
-            }
+            sheet_format(
+                ui,
+                d,
+                self.index,
+                &mut self.sheet_path,
+                &mut self.format_mode,
+                &mut self.format_feedback,
+            );
         });
         let sh = &mut d.sheets[self.index];
         for (i, o) in sh.items.iter().enumerate() {
@@ -849,11 +880,89 @@ fn dimension_style(ui: &mut Ui, o: &mut Object) {
     });
 }
 
-fn sheet_format(ui: &mut Ui, d: &mut Drawing, index: usize, path: &mut String) -> Result<()> {
+#[derive(Default, PartialEq)]
+pub(super) enum FormatMode {
+    #[default]
+    Template,
+    Standard,
+    Custom,
+}
+
+pub(super) const ANSI_B: pubdoc::SheetFormat = pubdoc::SheetFormat {
+    size: [431.8, 279.4],
+    border: true,
+    heading: true,
+    title_block: true,
+};
+
+/// A failed file operation belongs to its sheet, not the pending design edit.
+/// Leave it visible on idle frames and clear it even on a no-op retry.
+#[derive(Default)]
+pub(super) struct FormatFeedback(Option<(Id, String)>);
+
+impl FormatFeedback {
+    fn update(&mut self, sheet: Id, result: Result<bool>) -> Option<&str> {
+        match result {
+            Err(error) => self.0 = Some((sheet, error.to_string())),
+            Ok(true) => self.0 = None,
+            Ok(false) => {}
+        }
+        self.0
+            .as_ref()
+            .filter(|(id, _)| *id == sheet)
+            .map(|(_, error)| error.as_str())
+    }
+}
+
+fn sheet_format(
+    ui: &mut Ui,
+    d: &mut Drawing,
+    index: usize,
+    path: &mut String,
+    mode: &mut FormatMode,
+    feedback: &mut FormatFeedback,
+) {
+    let result = edit_format(ui, d, index, path, mode);
+    if let Some(error) = feedback.update(d.sheets[index].id, result) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+}
+
+fn edit_format(
+    ui: &mut Ui,
+    d: &mut Drawing,
+    index: usize,
+    path: &mut String,
+    mode: &mut FormatMode,
+) -> Result<bool> {
+    let mut completed = false;
     let sh = &mut d.sheets[index];
     ui.text_edit_singleline(&mut sh.name);
     let mut f = sh.format();
-    paper(ui, &mut f.size);
+    ui.strong("Formatting and Size");
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(mode, FormatMode::Template, "Template");
+        ui.selectable_value(mode, FormatMode::Standard, "Standard");
+        ui.selectable_value(mode, FormatMode::Custom, "Custom");
+    });
+    match mode {
+        FormatMode::Template => {
+            egui::ComboBox::from_id_salt("sheet format")
+                .selected_text(if f == ANSI_B {
+                    "ANSI B Landscape"
+                } else {
+                    "Choose template…"
+                })
+                .show_ui(ui, |ui| {
+                    ui.strong("Local");
+                    ui.selectable_value(&mut f, ANSI_B, "ANSI B Landscape");
+                });
+            ui.small("Applies local formatting once. No template link.");
+            ui.label(format!("{} × {} mm", f.size[0], f.size[1]));
+        }
+        FormatMode::Standard => paper(ui, &mut f.size),
+        FormatMode::Custom => pair(ui, "Paper", &mut f.size, 110.),
+    }
     ui.checkbox(&mut f.border, "Border");
     ui.checkbox(&mut f.heading, "Sheet heading");
     ui.checkbox(&mut f.title_block, "Title block");
@@ -868,7 +977,9 @@ fn sheet_format(ui: &mut Ui, d: &mut Drawing, index: usize, path: &mut String) -
         }
     {
         f = serde_json::from_slice(&std::fs::read(p)?)?;
+        completed = true;
     }
+    completed |= f != sh.format();
     sh.apply_format(&f)?;
     if ui.button("Save Sheet Template…").clicked()
         && let Some(p) = if path.trim().is_empty() {
@@ -883,14 +994,30 @@ fn sheet_format(ui: &mut Ui, d: &mut Drawing, index: usize, path: &mut String) -
             &p.with_extension("edastemplate"),
             &serde_json::to_vec_pretty(&f)?,
         )?;
+        completed = true;
     }
     if ui.button("Apply format to all sheets").clicked() {
+        completed = true;
         for page in &mut d.sheets {
             page.apply_format(&f)?;
         }
     }
-    Ok(())
+    Ok(completed)
 }
+#[test]
+fn sheet_error_persists_until_retry_even_when_the_format_is_unchanged() {
+    let mut feedback = FormatFeedback::default();
+    let page = Id::new_v4();
+    assert_eq!(
+        feedback.update(page, Err(anyhow::anyhow!("missing file"))),
+        Some("missing file")
+    );
+    assert_eq!(feedback.update(Id::new_v4(), Ok(false)), None);
+    assert_eq!(feedback.update(page, Ok(false)), Some("missing file"));
+    assert_eq!(feedback.update(page, Ok(true)), None);
+    assert_eq!(feedback.update(page, Ok(false)), None);
+}
+
 impl Editor {
     pub(super) fn drawing_print_controls(&mut self, ui: &mut Ui) {
         let p = &mut self.book.drawing_output;

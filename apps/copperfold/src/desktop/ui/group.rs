@@ -393,7 +393,12 @@ impl DesktopApp {
         if let Some(scope) = close {
             self.begin_group_review(ctx, scope);
         }
-        if self.group.raise.is_some() && !self.can_activate() {
+        if let Some(id) = self.group.raise
+            && !self.can_activate()
+        {
+            if let Some(owner) = self.group.parked.get_mut(&id) {
+                owner.new_drawing = None;
+            }
             self.group.raise = None;
             self.open_feedback(self.status.clone());
         }

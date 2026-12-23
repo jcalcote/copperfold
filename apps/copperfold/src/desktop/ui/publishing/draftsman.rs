@@ -322,6 +322,9 @@ impl DesktopApp {
     }
 }
 impl Editor {
+    pub(in crate::desktop::ui) fn drawing_grid(&self) -> f64 {
+        self.book.documents[self.doc].grid.spacing()
+    }
     pub(in crate::desktop::ui) fn gesture(&self) -> bool {
         self.placing.is_some()
             || self.title_drag.is_some()
@@ -785,5 +788,110 @@ mod tests {
         assert_eq!(app.tab, second);
         assert_eq!(app.drawing_title(0), "Revised");
         assert!(app.documents.tabs.contains(&second));
+    }
+
+    #[test]
+    fn native_page_format_and_direct_print_are_independent_of_job() {
+        let (dir, mut app) = project();
+        let editor = app.active_drawing().unwrap();
+        editor.book.drawing_output.selected = vec![editor.book.documents[1].id];
+        editor.book.drawing_output.paper = Some([594., 420.]);
+        let job = editor.book.drawing_output.clone();
+        let first = &mut editor.book.documents[0];
+        let tab = Tab::Drawing(first.id);
+        first.sheets[0].hide_border = true;
+        first.sheets[0]
+            .items
+            .push(Object::new(Kind::Assembly, [20., 30.]));
+        first.sheets.push(DrawingSheet::blank("Other"));
+        let before = first.clone();
+        first.sheets[0].apply_format(&properties::ANSI_B).unwrap();
+        assert_eq!(first.title, before.title);
+        assert_eq!(first.sheets[0].items, before.sheets[0].items);
+        assert_eq!(first.sheets[1], before.sheets[1]);
+        assert!(app.flush_drawing());
+        for target in [tab, app.tab] {
+            app.print_document(target);
+            let preview = app.publisher.as_ref().unwrap();
+            let doc = &preview.book.documents[preview.doc];
+            assert_eq!(target, Tab::Drawing(doc.id));
+            assert_eq!(preview.book.drawing_output, Default::default());
+            assert_eq!(
+                preview
+                    .book
+                    .drawing_output
+                    .page(doc, &preview.source, 0)
+                    .unwrap()
+                    .size,
+                if target == tab {
+                    [431.8, 279.4]
+                } else {
+                    [297., 210.]
+                }
+            );
+        }
+        app.save_tab(app.tab);
+        app.confirm_linked_save();
+        let reopened =
+            eda_format::project_io::load_project(&dir.path().join("drawing.edaproj")).unwrap();
+        let book = Book::read(&reopened).unwrap();
+        assert_eq!(book.drawing_output, job);
+        assert_eq!(book.documents[0].sheets[0].format(), properties::ANSI_B);
+    }
+
+    #[test]
+    fn legacy_edit_and_linked_save_migrate_both_files_and_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Legacy.edaproj");
+        let mut s = eda_engine::fixture::power_io();
+        let mut original = Book {
+            documents: vec![Drawing::new(&s, "First"), Drawing::new(&s, "Second")],
+            drawing_pdf: true,
+            ..Default::default()
+        };
+        let a = original.documents[0].id;
+        let b = original.documents[1].id;
+        original.drawing_output.selected = vec![b];
+        let raw = serde_json::to_string(&serde_json::to_string(&original).unwrap()).unwrap();
+        s.output_job
+            .extensions
+            .entry("extension.documentation".into())
+            .or_default()
+            .insert("book".into(), raw);
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.select_tab(Tab::Drawing(a));
+        assert_eq!(app.document_id(app.tab), Some(s.output_job.id));
+        app.active_drawing().unwrap().book.documents[0].author = "Changed".into();
+        assert!(app.flush_drawing());
+        assert_eq!(app.document_id(app.tab), Some(a));
+        let deps = app.dependencies(vec![a], app.revision.unwrap()).unwrap();
+        assert_eq!(deps.len(), 4);
+        for id in [a, b, s.output_job.id, s.manifest.id] {
+            assert!(deps.contains(&id));
+        }
+        let snapshot = app
+            .client
+            .request(Operation::SaveSnapshot {
+                document_id: a,
+                destination: dir.path().join("Bad.edadwf"),
+                copy: false,
+                expected_revision: app.revision.unwrap(),
+            })
+            .unwrap();
+        assert!(snapshot.error_message.is_some());
+        assert!(!dir.path().join("Bad.edadwf").exists());
+        app.save_tab(app.tab);
+        app.dispatch_group(&egui::Context::default());
+        assert!(app.group.review.take().is_some());
+        let load = || eda_format::project_io::load_project(&path).unwrap();
+        assert!(load().drawings.is_empty());
+        assert_eq!(Book::read(&load()).unwrap(), original);
+        app.save_tab(app.tab);
+        app.confirm_linked_save();
+        original.documents[0].author = "Changed".into();
+        assert_eq!(load().drawings.len(), 2);
+        assert_eq!(Book::read(&load()).unwrap(), original);
     }
 }

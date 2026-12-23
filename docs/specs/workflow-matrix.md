@@ -2895,3 +2895,14 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Z02b | Four-layer selection retained unfiltered layers. Applied color and order survived undo, redo, save, reopen and discarded edits. | Filter, partial group, clear, move up/down, swatch, Reset, Configure PCB Prints, Apply to Job. |
 | Z02c | Measured five crossings in both orders, four reflected drill centers and controlled blind hole. Reimported Dual produced identical PDF. | Mirror, Show Holes, reorder, Gray, Mono, preview and simulated queue. Buried spans, slots and voids via engine tests. |
 | Z02d | A4 1:1 measured 50.1 × 30.1 mm with stroke. Empty and oversized output blocked. | Narrow settings, Fit, 4× zoom, delayed discovery on Pages, rejection and retry. |
+
+### Z03 · Drawing files
+
+[Contract and references](retro-z03-files.md) · [Review and verification](../verification/retro-z03-files.md) · 2026-12-23. Linux X11 and native Wayland. See DC-344–349, including narrow toolbar navigation in Z05. No Windows or macOS runtime result.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Z03a | B only in duplicate group. Local ANSI B Landscape restored border, saved dimensions retained. | Inactive project context, cancel, retry, [Default], Save As, project Save, Panels → Properties → Page Options, template load recovery, close and reopen. Project menu tested on baseline. Earlier [File route](../verification/retro-01-drawing-default.md) not rerun end to end. |
+| Z03b | First naming canceled without phantom files. Established A-only save preserved B disk bytes. | Native Save As confirmation, Ctrl+S, Save All, prior [R02](../verification/retro-02-save.md) targeting and copy controls. |
+| Z03c | Case then stem change preserved IDs and unstaged Git state. Prior format recovered under new name. | History submenu and direct Rename, Enter, undo, redo, Local History → Restore to Editor and explicit save. |
+| Z03d | Both embedded IDs retained on migration. B-only job unaffected by A and B direct output. Exclusion retained bytes, explicit deletion removed selected disposable file. | Coupled save review and cancel, direct print to fake queues, File PDF export, dependency refusal and recovery. |

@@ -151,7 +151,10 @@ impl DesktopApp {
             if self.free.focus.is_some() || self.documents.nav.constraint_focus {
                 return None;
             }
-            self.documents.focus.and_then(|t| self.document_id(t))
+            self.documents.focus.and_then(|t| match t {
+                Tab::Drawing(id) => Some(id),
+                _ => self.document_id(t),
+            })
         });
         if ui
             .add_enabled(focus.is_some(), egui::Button::new("Exclude from Project…"))
@@ -183,6 +186,10 @@ impl DesktopApp {
         let items = ids
             .into_iter()
             .map(|id| {
+                ensure!(
+                    !s.drawings.is_empty() || !navigation::drawings(s).contains(&id),
+                    "Embedded drawing. Edit and save it as a separate document before removing it."
+                );
                 ensure!(
                     !self.documents.pending.contains_key(&id)
                         && !self.documents.dirty.contains(&id),

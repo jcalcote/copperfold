@@ -1217,3 +1217,84 @@ fn child_only_edits_pin_each_physical_file_once_in_reports_and_manifest() {
     expected.insert(root.id.to_string(), root.revision);
     assert_eq!(inspect(&e, "reused"), expected);
 }
+
+#[test]
+fn membership_keeps_active_and_inactive_drawing_and_print_selections() {
+    use eda_engine::{
+        commands::attachments::{Change, Removal},
+        publishing::{Book, Drawing},
+    };
+    use serde_json::json;
+    for print in [false, true] {
+        let mut e = fixture();
+        let a = Drawing::new(e.snapshot(), "A");
+        let b = Drawing::new(e.snapshot(), "B");
+        let mut book = Book {
+            documents: vec![a.clone(), b.clone()],
+            ..Default::default()
+        };
+        if !print {
+            book.drawing_output.selected = vec![a.id];
+        }
+        e.execute(
+            e.revision(),
+            Command::SetDocumentation { book: json!(book) },
+        )
+        .unwrap();
+        if print {
+            apply(
+                &mut e,
+                Add {
+                    generator: Draftsman,
+                },
+            );
+            apply(
+                &mut e,
+                ConfigurePrint {
+                    generator: Draftsman,
+                    settings: json!({"drawing":{"document":a.id,"sheets":[],"margin":0.}}),
+                },
+            );
+        }
+        for inactive in [false, true] {
+            if inactive {
+                apply(
+                    &mut e,
+                    AddJob {
+                        name: "Other".into(),
+                    },
+                );
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Files.edaproj");
+            save_all(&path, e.snapshot()).unwrap();
+            let mut owner = Engine::new(load_project(&path).unwrap());
+            let remove = |id| Change::Remove {
+                items: vec![Removal::review(&path, e.snapshot(), id).unwrap()],
+                delete: false,
+            };
+            let before = fs::read(&path).unwrap();
+            for delete in [false, true] {
+                let mut change = remove(a.id);
+                if let Change::Remove { delete: flag, .. } = &mut change {
+                    *flag = delete;
+                }
+                let err = owner
+                    .save_membership(&path, change, |_| Ok(()))
+                    .unwrap_err();
+                assert!(err.to_string().contains("Fabrication"), "{err:#}");
+                assert_eq!(before, fs::read(&path).unwrap());
+                assert!(load_project(&path).unwrap().drawings.contains_key(&a.id));
+            }
+            owner
+                .save_membership(&path, remove(b.id), |_| Ok(()))
+                .unwrap();
+            let reopened = load_project(&path).unwrap();
+            assert_eq!(
+                Book::read(&reopened).unwrap().documents,
+                std::slice::from_ref(&a)
+            );
+            assert_eq!(reopened.output_job, e.snapshot().output_job);
+        }
+    }
+}

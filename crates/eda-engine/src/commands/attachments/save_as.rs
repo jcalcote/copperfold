@@ -366,6 +366,13 @@ impl Engine {
             );
         }
         copy_documents(&self.state, &mut saved, &ids);
+        if first {
+            // Save As publishes only new files and the manifest. A legacy
+            // split must also replace the inline copy in the job atomically.
+            crate::publishing::Book::read(&saved).context(
+                "Save the drawings and Output Job together with Save first, then retry Save As",
+            )?;
+        }
         self.check_terminals(&saved, &ids, false)
             .map_err(anyhow::Error::msg)?;
         let revision = self.next_membership_revision()?;
