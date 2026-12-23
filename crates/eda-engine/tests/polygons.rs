@@ -2042,3 +2042,404 @@ fn thermal_routed_tp2_counts_only_generated_arms() {
         check_arms(&s, object, count, 4);
     }
 }
+
+#[test]
+fn incomplete_connections_use_generated_copper_and_resolved_connect_style() {
+    use eda_model::{
+        pcb::SameNet,
+        primitive::{Face, Kind, Primitive},
+    };
+    let mut s = board();
+    s.pcb.board.routing.planning.check_incomplete = true;
+    s.pcb.vias.truncate(1);
+    let net = s.pcb.nets[0].id;
+    let via = s.pcb.vias[0].id;
+    let pad = Id::new_v4();
+    let track = Id::new_v4();
+    let arc = Id::new_v4();
+    for (id, kind, points, width) in [
+        (pad, Kind::Pad, vec![at(10, 10)], 400000),
+        (track, Kind::Line, vec![at(12, 10), at(15, 10)], 120000),
+        (arc, Kind::Arc, vec![at(20, 9), at(21, 9)], 120000),
+    ] {
+        s.pcb.board.primitives.push(Primitive {
+            id,
+            kind,
+            face: Face::Bottom,
+            points,
+            width,
+            height: width,
+            net_id: Some(net),
+            ..Default::default()
+        });
+    }
+    let poor = |s: &ProjectState| {
+        let z = s.pcb.board.pours.polygons[0].id;
+        let mut ids = vec![];
+        for f in eda_engine::checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_INCOMPLETE_CONNECTION")
+        {
+            assert_eq!(f.foil, Some(Layer::BottomCopper));
+            assert!(f.object_ids.contains(&z));
+            ids.push(*f.object_ids.iter().find(|&&id| id != z).unwrap());
+        }
+        ids.sort();
+        ids
+    };
+    let zone = &mut s.pcb.board.pours.polygons[0];
+    zone.pads = Connect::Direct;
+    zone.same_net = Some(SameNet::All);
+    zone.remove_dead = false;
+    zone.neck = 0;
+    zone.outline = rect(2, 10, 25, 16);
+    assert!(poor(&s).is_empty());
+    for p in &mut s.pcb.board.pours.polygons[0].outline {
+        p.y += 30000;
+    }
+    let mut expected = [via, pad, track, arc];
+    expected.sort();
+    assert_eq!(poor(&s), expected);
+    let zone = &mut s.pcb.board.pours.polygons[0];
+    zone.pads = Connect::Thermal;
+    zone.vias = Connect::Thermal;
+    let mut expected = [track, arc];
+    expected.sort();
+    assert_eq!(poor(&s), expected);
+    let zone = &mut s.pcb.board.pours.polygons[0];
+    zone.pads = Connect::Direct;
+    zone.vias = Connect::Direct;
+    zone.outline = rect(2, 4, 25, 16);
+    assert!(poor(&s).is_empty());
+    // A user void inside a via drill still excludes its center.
+    let c = at(5, 10);
+    let ring = |r: i64| {
+        [(-r, -r), (r, -r), (r, r), (-r, r)]
+            .map(|(x, y)| Point::new(c.x + x, c.y + y))
+            .to_vec()
+    };
+    s.pcb.board.pours.polygons[0].voids = vec![ring(50000_i64)];
+    assert_eq!(poor(&s), [via]);
+    s.pcb.board.pours.polygons[0].voids = vec![ring(240000)];
+    assert!(poor(&s).is_empty());
+    s.pcb.board.pours.polygons[0].voids.clear();
+    s.pcb.board.pours.polygons[0].outline = ring(50000);
+    assert!(poor(&s).is_empty());
+}
+
+#[test]
+fn incomplete_connections_test_centers_on_common_foil_without_splitting_the_net() {
+    use eda_model::primitive::{Kind, Primitive};
+    let mut s = board();
+    s.pcb.board.routing.planning.check_incomplete = true;
+    s.pcb.board.pours.polygons.clear();
+    s.pcb.vias.truncate(2);
+    let net = s.pcb.nets[0].id;
+    let poor = |s: &ProjectState| {
+        eda_engine::checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_INCOMPLETE_CONNECTION")
+            .count()
+    };
+    let c = at(5, 10);
+    let offset = |x, y| Point::new(c.x + x, c.y + y);
+    for (d, count) in [(200000, 0), (200001, 1), (399999, 1), (400001, 0)] {
+        s.pcb.vias[1].position = offset(d, 0);
+        assert_eq!(poor(&s), count);
+    }
+    s.pcb.vias.truncate(1);
+    let item = Primitive {
+        id: Id::new_v4(),
+        net_id: Some(net),
+        kind: Kind::Pad,
+        width: 600000,
+        height: 600000,
+        drill: 200000,
+        points: vec![c],
+        ..Default::default()
+    };
+    s.pcb.board.primitives.push(item);
+    for (d, count) in [(300000, 0), (300001, 1), (499999, 1), (500001, 0)] {
+        s.pcb.board.primitives[0].points[0] = offset(d, 0);
+        assert_eq!(poor(&s), count);
+    }
+    s.pcb.board.primitives[0].points[0] = offset(1000000, 0);
+    let mut track = eda_model::Track {
+        id: Id::new_v4(),
+        net_id: net,
+        layer: Layer::TopCopper,
+        locked: false,
+        width: 120000,
+        vertices: vec![offset(220000, 0), offset(680000, 0)],
+    };
+    s.pcb.tracks.push(track.clone());
+    assert_eq!(poor(&s), 2);
+    // A second, well terminated path changes neither poor contact.
+    track.id = Id::new_v4();
+    track.vertices = vec![c, offset(500000, 700000), offset(1000000, 0)];
+    s.pcb.tracks.push(track);
+    assert_eq!(poor(&s), 2);
+    s.pcb.tracks[0].vertices = vec![c, offset(1000000, 0)];
+    assert_eq!(poor(&s), 0);
+    s.pcb.vias.clear();
+    s.pcb.board.primitives.clear();
+    s.pcb.tracks[1].vertices = vec![offset(500000, 60000), offset(700000, 230000)];
+    assert_eq!(poor(&s), 1);
+    s.pcb.tracks[1].vertices[0] = offset(500000, 0);
+    assert_eq!(poor(&s), 0);
+    s.pcb.tracks[1].vertices[0] = offset(500000, 60000);
+    s.pcb.tracks[1].layer = Layer::BottomCopper;
+    assert_eq!(poor(&s), 0);
+    s.pcb.tracks[1].layer = Layer::TopCopper;
+    s.pcb.tracks[1].net_id = s.pcb.nets[1].id;
+    assert_eq!(poor(&s), 0);
+}
+
+#[test]
+fn incomplete_connections_exclude_empty_slot_but_accept_centered_termination() {
+    let mut s = dual();
+    s.pcb.board.routing.planning.check_incomplete = true;
+    let fp = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.pads.iter().any(|p| p.number == "A"))
+        .unwrap();
+    let pad = fp.pads.iter_mut().find(|p| p.number == "A").unwrap();
+    pad.layer_mask = 3;
+    pad.drill = mm(0.2);
+    pad.width = mm(0.5);
+    fp.details.slots.push(eda_model::schematic::PlatedSlot {
+        pad: pad.id,
+        width: pad.drill,
+        height: mm(1.2),
+    });
+    let net = s.pcb.nets[0].id;
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.pads = Connect::Direct;
+    z.neck = 0;
+    z.remove_dead = false;
+    z.outline = vec![
+        xy(9.95, 10.3),
+        xy(10.05, 10.3),
+        xy(10.05, 10.4),
+        xy(9.95, 10.4),
+    ];
+    let poor = |s: &ProjectState| {
+        eda_engine::checks::drc(s)
+            .iter()
+            .filter(|f| f.rule_id == "DRC_INCOMPLETE_CONNECTION")
+            .count()
+    };
+    assert!(contains(&s, xy(10., 10.35)));
+    assert_eq!(poor(&s), 0);
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.outline[1].x = mm(10.2);
+    z.outline[2].x = mm(10.2);
+    assert_eq!(poor(&s), 1);
+    s.pcb.board.pours.polygons.clear();
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        net_id: net,
+        layer: Layer::TopCopper,
+        width: mm(0.1),
+        vertices: vec![xy(8., 10.), xy(10., 10.)],
+        locked: false,
+    });
+    assert_eq!(poor(&s), 0);
+    s.pcb.tracks[0].vertices[1] = xy(9.73, 10.);
+    assert_eq!(poor(&s), 1);
+}
+
+#[test]
+fn incomplete_connections_use_true_arc_tangents_and_deduplicate_chords() {
+    use eda_model::primitive::{Kind, Primitive};
+    let mut s = board();
+    s.pcb.vias.clear();
+    s.pcb.board.pours.polygons.clear();
+    s.pcb.board.routing.planning.check_incomplete = true;
+    let net = s.pcb.nets[0].id;
+    let arc = Primitive {
+        id: Id::new_v4(),
+        net_id: Some(net),
+        kind: Kind::Arc,
+        points: vec![at(10, 10), at(15, 10), at(15, 10), at(5, 10)],
+        width: 100000,
+        ..Default::default()
+    };
+    s.pcb.board.primitives.push(arc.clone());
+    let mut second = arc.clone();
+    second.id = Id::new_v4();
+    second.points = vec![at(20, 10), at(25, 10), at(25, 10), at(15, 10)];
+    s.pcb.board.primitives.push(second);
+    let poor = |s: &ProjectState| {
+        eda_engine::checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "DRC_INCOMPLETE_CONNECTION")
+            .count()
+    };
+    assert_eq!(poor(&s), 0);
+    for p in &mut s.pcb.board.primitives[1].points {
+        p.x += 50000;
+    }
+    assert_eq!(poor(&s), 1);
+    s.pcb.board.primitives.pop();
+    // Three-point imports preserve an endpoint even if rounding the
+    // center shifts its projected position by a native unit.
+    s.pcb.board.primitives[0].points[2].x += 1;
+    let anchor = s.pcb.board.primitives[0].points[2];
+    // Exact 3:4:5 tangent at (13,14). A chord-only test misses it.
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        net_id: net,
+        layer: Layer::TopCopper,
+        width: 100000,
+        vertices: vec![at(9, 17), at(17, 11)],
+        locked: false,
+    });
+    assert_eq!(poor(&s), 0);
+    for p in &mut s.pcb.tracks[0].vertices {
+        p.y += 1;
+    }
+    assert_eq!(poor(&s), 1);
+    s.pcb.tracks[0].vertices = vec![anchor, at(17, 10)];
+    assert_eq!(poor(&s), 0);
+    s.pcb.tracks.clear();
+    let pad = Primitive {
+        id: Id::new_v4(),
+        net_id: Some(net),
+        kind: Kind::Pad,
+        points: vec![Point::new(at(10, 15).x, at(10, 15).y + 100000)],
+        width: 200000,
+        height: 200000,
+        ..Default::default()
+    };
+    s.pcb.board.primitives.push(pad);
+    assert_eq!(poor(&s), 0);
+    s.pcb.board.primitives[1].points[0].y += 1;
+    assert_eq!(poor(&s), 1);
+    s.pcb.board.primitives[1].points[0] = at(10, 5);
+    assert_eq!(poor(&s), 0);
+}
+
+fn stroke_fixture() -> ProjectState {
+    let mut s = board();
+    s.pcb.board.routing.planning.check_incomplete = true;
+    s.pcb.vias.clear();
+    s.pcb.board.pours.polygons.clear();
+    s
+}
+
+fn leg(s: &mut ProjectState, vertices: &[(i64, i64)]) -> Id {
+    let id = Id::new_v4();
+    s.pcb.tracks.push(eda_model::Track {
+        id,
+        layer: Layer::TopCopper,
+        net_id: s.pcb.nets[0].id,
+        width: 80000,
+        locked: false,
+        vertices: vertices
+            .iter()
+            .map(|(x, y)| Point::new(5000000 + x, 5000000 + y))
+            .collect(),
+    });
+    id
+}
+
+fn poor_pair(s: &ProjectState, a: Id, b: Id) -> Option<Point> {
+    let hits: Vec<_> = eda_engine::checks::drc(s)
+        .into_iter()
+        .filter(|f| {
+            f.rule_id == "DRC_INCOMPLETE_CONNECTION"
+                && f.object_ids.contains(&a)
+                && f.object_ids.contains(&b)
+        })
+        .collect();
+    assert!(hits.len() <= 1);
+    hits.first().map(|f| f.position.unwrap())
+}
+
+#[test]
+fn incomplete_connections_distinguish_short_strokes_from_branches() {
+    let mut s = stroke_fixture();
+    let a = leg(&mut s, &[(-300000, 0), (0, 0)]);
+    leg(&mut s, &[(80000, 0), (0, 0)]); // reversed native record, exactly one width
+    let b = leg(&mut s, &[(80000, 0), (400000, 0)]);
+    assert!(poor_pair(&s, a, b).is_none());
+    for x in [0, 40000] {
+        leg(&mut s, &[(x, 0), (x, 150000)]);
+        assert!(poor_pair(&s, a, b).is_some());
+        s.pcb.tracks.last_mut().unwrap().layer = Layer::BottomCopper;
+        assert!(poor_pair(&s, a, b).is_none());
+        s.pcb.tracks.pop();
+    }
+    s.pcb.tracks[1].width += 1;
+    assert!(poor_pair(&s, a, b).is_some());
+    s.pcb.tracks[1].width -= 1;
+    s.pcb.tracks[1].vertices[0].x -= 1;
+    assert!(poor_pair(&s, a, b).is_some());
+    s.pcb.tracks[1].vertices[0].x += 1;
+    let mut via = board().pcb.vias.remove(0);
+    via.position = Point::new(5040000, 5000000);
+    via.net_id = s.pcb.nets[0].id;
+    s.pcb.vias.push(via);
+    assert!(poor_pair(&s, a, b).is_some());
+}
+
+#[test]
+fn incomplete_connections_check_all_directions_in_a_faceted_turn() {
+    let mut s = stroke_fixture();
+    let a = leg(&mut s, &[(-400000, 0), (0, 0)]);
+    leg(&mut s, &[(0, 0), (10000, 10000)]);
+    leg(&mut s, &[(10000, 10000), (10000, 20000)]);
+    let b = leg(&mut s, &[(10000, 20000), (10000, 40000)]);
+    assert!(poor_pair(&s, a, b).is_none());
+    s.pcb.tracks.pop();
+    leg(&mut s, &[(10000, 20000), (0, 30000)]);
+    let b = leg(&mut s, &[(0, 30000), (-400000, 30000)]);
+    assert!(poor_pair(&s, a, b).is_some());
+    // Monotone direction and short chord, but the detour exceeds one width.
+    s.pcb.tracks.truncate(1);
+    leg(&mut s, &[(0, 0), (60000, 0)]);
+    leg(&mut s, &[(60000, 0), (60000, 50000)]);
+    let b = leg(&mut s, &[(60000, 50000), (60000, 200000)]);
+    assert!(poor_pair(&s, a, b).is_some());
+}
+
+#[test]
+fn incomplete_connections_do_not_merge_distant_joints_between_same_objects() {
+    let mut s = stroke_fixture();
+    let a = leg(&mut s, &[(0, 0), (2000000, 0)]);
+    let b = leg(
+        &mut s,
+        &[(0, 0), (0, 900000), (2000000, 900000), (2000000, 50000)],
+    );
+    for y in [5000000, 5200000] {
+        s.pcb.tracks[1].vertices[0].y = y;
+        assert!(poor_pair(&s, a, b).unwrap().x > 6900000);
+    }
+    s.pcb.tracks[1].vertices[3].y = 5000000;
+    assert!(poor_pair(&s, a, b).is_none());
+
+    // Repeat against one connected polygon. A sound entry at the left
+    // cannot bless the bare edge touched at the right.
+    s.pcb.tracks.remove(0);
+    s.pcb.tracks[0].vertices[0].y = 5000000;
+    s.pcb.tracks[0].vertices[3].y = 5020000;
+    let mut z = Polygon::new(
+        Layer::TopCopper,
+        Zone::Pour(s.pcb.nets[0].id),
+        vec![
+            Point::new(4000000, 4000000),
+            Point::new(7500000, 4000000),
+            Point::new(7500000, 5000000),
+            Point::new(4000000, 5000000),
+        ],
+    );
+    z.remove_dead = false;
+    z.same_net = Some(eda_model::pcb::SameNet::All);
+    z.neck = 0;
+    let id = z.id;
+    s.pcb.board.pours.polygons.push(z);
+    assert!(poor_pair(&s, b, id).unwrap().x > 6900000);
+}

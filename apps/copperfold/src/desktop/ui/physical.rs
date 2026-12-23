@@ -90,6 +90,7 @@ impl DesktopApp {
                 {
                     ed.tab_button(ui, i, title);
                 }
+                ed.tab_button(ui, 10, "Electrical");
             });
             ui.separator();
             egui::ScrollArea::both()
@@ -111,6 +112,7 @@ impl DesktopApp {
                             state.pcb.board.routing = p.clone();
                             ed.sheet(ui, &state, &mut p);
                         }
+                        10 => super::planning::unrouted(ui, &mut p.planning),
                         5 => ed.planning.intent(ui, &state, &mut p.planning),
                         6 => super::planning::escape(ui, &state, &mut p.planning),
                         7 => super::planning::weights(ui, &state, &mut p.planning),
@@ -865,7 +867,7 @@ impl Editor {
  6=>super::planning::escape(ui,&s,&mut p.planning),
  7=>super::planning::weights(ui,&s,&mut p.planning),
  8=>{s.pcb.board.routing=p.clone();self.sheet(ui,&s,p);}
- 10=>{ui.label("Applied source values · edit in the schematic and transfer by ECO");for c in &s.pcb.applied_constraints{ui.label(format!("{}  {} {}",c.rule_id,c.value,c.unit));}super::planning::escape(ui,&s,&mut p.planning)}
+ 10=>{super::planning::unrouted(ui,&mut p.planning);ui.label("Applied source values · edit in the schematic and transfer by ECO");for c in &s.pcb.applied_constraints{ui.label(format!("{}  {} {}",c.rule_id,c.value,c.unit));}super::planning::escape(ui,&s,&mut p.planning)}
  _=>{if self.tab==9{ui.label("All Nets · use an unscoped clearance rule. Object pairs are under Minimum Clearance Matrix.");}self.rules(ui,p,&s)}
  }
  });

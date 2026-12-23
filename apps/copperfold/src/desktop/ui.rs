@@ -2772,7 +2772,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 ui.label("Preparing PCB copper…");
                 ui.separator();
             }
-            ui.label(&self.status);
+            if !self.online_status(ui) {
+                ui.label(&self.status);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
                 ui.separator();

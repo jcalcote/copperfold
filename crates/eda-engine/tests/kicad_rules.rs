@@ -2324,3 +2324,92 @@ fn dual_explicit_unroute_still_protects_off_center_blind_via_branches() {
     let arc = s.pcb.board.primitives.iter().find(|o| o.routed).unwrap();
     assert!(eda_engine::unroute::connection(&s, arc.id, arc.path()[3], Layer::TopCopper).is_none());
 }
+
+#[test]
+fn incomplete_connections_are_optional_persistent_and_do_not_change_airwires() {
+    use eda_engine::{Command, Engine};
+    for (start, poor, gap) in [
+        ("50", false, false),
+        ("51.55", true, false),
+        ("51.75", false, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let pro = copy(dir.path());
+        let file = pro.with_extension("kicad_pcb");
+        let mut text = fs::read_to_string(&file).unwrap();
+        let from = text
+            .find("  (zone (net 1)(net_name VCC)(layer F.Cu)")
+            .unwrap();
+        let to = text
+            .find("  (zone (net 1)(net_name VCC)(layers F.Cu")
+            .unwrap();
+        text.replace_range(from..to, "");
+        fs::write(
+            &file,
+            text.replace(
+                "(segment (start 50 51)",
+                &format!("(segment (start {start} 51)"),
+            ),
+        )
+        .unwrap();
+        let (state, _) = convert_project(&pro).unwrap();
+        drop(dir);
+        let before = checks::drc(&state);
+        assert_eq!(before.iter().any(|f| f.rule_id == "DRC_UNROUTED"), gap);
+        let mut policy = state.pcb.board.routing.clone();
+        assert!(!policy.planning.check_incomplete);
+        policy.planning.check_incomplete = true;
+        let mut e = Engine::new(state.clone());
+        let rev = e.revision();
+        let command = Command::SetRoutingPolicy { policy };
+        e.execute(rev, command.clone()).unwrap();
+        assert!(e.execute(rev, command).is_err());
+        let mut after = checks::drc(e.snapshot());
+        let hits: Vec<_> = after
+            .iter()
+            .filter(|f| f.rule_id == "DRC_INCOMPLETE_CONNECTION")
+            .collect();
+        // D2.K also clips the hatch but its center is outside the poured area.
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.explanation.contains("direct pour"))
+                .count(),
+            1,
+            "{after:?}"
+        );
+        let hits: Vec<_> = hits
+            .into_iter()
+            .filter(|f| !f.explanation.contains("direct pour"))
+            .collect();
+        assert_eq!(hits.len(), usize::from(poor), "{start}: {after:?}");
+        if poor {
+            let f = hits[0];
+            assert_eq!(f.foil, Some(Layer::TopCopper));
+            assert!(f.explanation.contains("VCC"));
+            assert!(f.object_ids.contains(&state.pcb.tracks[0].id));
+            assert!(f.position.unwrap().x.abs_diff(native_um(11500)) <= native_um(51) as u64);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Dual.edaproj");
+        save_all(&path, e.snapshot()).unwrap();
+        assert_eq!(checks::drc(&load_project(&path).unwrap()), after);
+        after.retain(|f| f.rule_id != "DRC_INCOMPLETE_CONNECTION");
+        assert_eq!(after, before);
+        e.execute(
+            e.revision(),
+            Command::Undo {
+                transaction_id: e.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(!e.snapshot().pcb.board.routing.planning.check_incomplete);
+        e.execute(
+            e.revision(),
+            Command::Redo {
+                transaction_id: e.redo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(e.snapshot().pcb.board.routing.planning.check_incomplete);
+    }
+}

@@ -136,6 +136,7 @@ impl DesktopApp {
             self.page_draft = None;
             self.status = "Drawing or page edit canceled · switched projects".into();
         }
+        self.suspend_online();
         next.remember_drop_origin(self);
         next.testpoints.clear_targets();
         self.cancel_foreign();

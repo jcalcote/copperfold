@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: String) -> Finding {
     Finding {
+        foil: None,
         probe_rule: None,
         targets: vec![],
         rule_id: rule_id.into(),
@@ -840,6 +841,28 @@ pub fn route_preview_warning(
 }
 
 mod antennas;
+mod incomplete;
+
+/// Online Net Antennae uses the batch detector without running unrelated rules.
+pub fn net_antennae(state: &ProjectState) -> Vec<Finding> {
+    let shapes = copper(state);
+    let via_ids = state.pcb.via_ids().collect();
+    let tolerance = constraints(state).antenna_tolerance;
+    let mut findings = Vec::new();
+    let mut by_net = HashMap::new();
+    for c in &shapes {
+        if let Some(id) = c.net_id {
+            by_net.entry(id).or_insert_with(Vec::new).push(c);
+        }
+    }
+    for net in &state.pcb.nets {
+        if let Some(members) = by_net.get(&net.id) {
+            antennas::check(state, net, members, &via_ids, tolerance, &mut findings);
+        }
+    }
+    findings.sort_by(|a, b| a.object_ids.cmp(&b.object_ids));
+    findings
+}
 pub use antennas::antenna_delete_preserves_connections;
 mod board_rules;
 mod surface;
@@ -1670,6 +1693,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 }
             }
         }
+    }
+    if state.pcb.board.routing.planning.check_incomplete {
+        incomplete::check(state, &shapes, &via_ids, &mut findings);
     }
     let terminals: Vec<_> = crate::geometry::fixed_terminals(state).collect();
     for net in &state.pcb.nets {

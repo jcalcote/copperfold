@@ -219,6 +219,9 @@ impl DesktopApp {
         if tab == Tab::Bom {
             self.bom_editor = Default::default();
         }
+        if tab == Tab::Pcb {
+            self.suspend_online();
+        }
         self.documents.selections.remove(&tab);
         self.documents.nav.cameras.remove(&tab);
         if let Tab::Drawing(id) = tab {

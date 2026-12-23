@@ -21,6 +21,9 @@ pub struct FindingTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
+    /// Shared foil at the diagnostic position, when the objects span several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foil: Option<crate::Layer>,
     /// Stage-specific style or usage constraint. Keep the public diagnostic ID common.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_rule: Option<String>,

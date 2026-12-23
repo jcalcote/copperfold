@@ -219,6 +219,12 @@ fn kind(ui: &mut egui::Ui, label: &str, k: &mut Kind) {
             }
         });
 }
+pub(super) fn unrouted(ui: &mut egui::Ui, p: &mut Plan) {
+    ui.strong("Electrical · Un-Routed Net");
+    ui.checkbox(&mut p.check_incomplete, "Check for incomplete connections");
+    ui.small("This PCB · all nets · batch only. Flag touching copper where center paths miss or a direct pour misses the terminal center. Connectivity stays unchanged.");
+    ui.separator();
+}
 pub(super) fn escape(ui: &mut egui::Ui, s: &ProjectState, p: &mut Plan) {
     ui.strong("Clearance matrix · first matching row · minimum gaps in µm");
     ui.small("A room applies when either shape enters it. Same-net track contacts are exempt. Via to SMD gaps apply even on contact.");

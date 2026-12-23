@@ -22,12 +22,15 @@ type XY = [f64; 2];
 type Ring = Vec<XY>;
 type Area = Vec<Ring>;
 type Areas = Vec<Area>;
+#[derive(Clone)]
 pub struct Island {
     pub polygon: Id,
     pub bit: u64,
     pub net: Id,
     pub contours: Area,
     pub contacts: HashSet<Id>,
+    // Resolved per zone, including component and footprint overrides.
+    pub(crate) thermal: std::sync::Arc<HashSet<Id>>,
     pub triangles: Vec<usize>,
 }
 impl Island {
@@ -72,6 +75,22 @@ pub struct PreparedFill {
 }
 
 impl PreparedFill {
+    /// Copy only existing, matching copper to a background checker. A miss
+    /// must never initiate a synchronous pour on the requesting thread.
+    pub fn cached(state: &ProjectState) -> Option<Self> {
+        LAST.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let hit = slot.as_mut()?;
+            (same_pour_inputs(&mut hit.pcb, &state.pcb) && hit.parts == state.footprints).then(
+                || Self {
+                    pcb: hit.pcb.clone(),
+                    parts: hit.parts.clone(),
+                    islands: (*hit.result).clone(),
+                },
+            )
+        })
+    }
+
     pub fn compute(state: ProjectState) -> Self {
         let islands = build(&state, None);
         Self {
@@ -612,6 +631,7 @@ fn build_pass(
         } else {
             board.overlay(&hatch::metal(z), Intersect, FillRule::NonZero)
         };
+        let mut thermal_ids = HashSet::new();
         let mut smt = thermal::Reliefs::default();
         let mut cuts: Areas = zones
             .iter()
@@ -739,6 +759,7 @@ fn build_pass(
                 Connect::Direct => (),
                 Connect::None => cuts.push(vec![envelope(c.shape, gap.max(air))]),
                 Connect::Thermal => {
+                    thermal_ids.insert(c.object_id);
                     let mask = envelope(c.shape, air);
                     let p = c.shape.center();
                     let (x, y, w) = (
@@ -860,6 +881,7 @@ fn build_pass(
             }
             body = opened.overlay(&body, Intersect, FillRule::NonZero);
         }
+        let thermal = std::sync::Arc::new(thermal_ids);
         for contours in body {
             if sweep
                 && rejected
@@ -954,6 +976,7 @@ fn build_pass(
                 net,
                 contours,
                 contacts,
+                thermal: thermal.clone(),
                 triangles,
             });
         }

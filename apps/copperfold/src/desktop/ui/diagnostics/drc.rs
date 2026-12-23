@@ -1,3 +1,4 @@
+mod live;
 use super::*;
 use eda_engine::testpoints::Stage;
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
@@ -15,6 +16,9 @@ fn rules() -> impl Iterator<Item = &'static str> {
         ])
 }
 fn key(f: &Finding) -> &str {
+    if f.rule_id == "DRC_INCOMPLETE_CONNECTION" {
+        return "DRC_UNROUTED";
+    }
     f.probe_rule.as_deref().unwrap_or(&f.rule_id)
 }
 fn category(id: &str) -> &'static str {
@@ -41,6 +45,7 @@ pub(super) fn name(r: &str) -> String {
         "DRC_SMD_TO_PLANE" => "SMD To Plane".into(),
         "DRC_UNCONNECTED_PIN" => "Un-Connected Pin".into(),
         "DRC_UNROUTED" => "Un-Routed Net".into(),
+        "DRC_INCOMPLETE_CONNECTION" => "Un-Routed Net · poor contact".into(),
         "DRC_PLACEMENT" => "Placement · permitted layers and rooms".into(),
         "DRC_BOARD_EDGE" => "Board Outline Clearance".into(),
         "DRC_NET_ANTENNAE" => "Net Antennae".into(),
@@ -57,11 +62,7 @@ pub(super) fn name(r: &str) -> String {
 fn online_supported(id: &str) -> bool {
     !matches!(
         id,
-        "DRC_UNROUTED"
-            | "DRC_HIGH_SPEED"
-            | "DRC_ROUTING_PLAN"
-            | "DRC_DIFFERENTIAL_PAIR"
-            | "DRC_NET_ANTENNAE"
+        "DRC_UNROUTED" | "DRC_HIGH_SPEED" | "DRC_ROUTING_PLAN" | "DRC_DIFFERENTIAL_PAIR"
     )
 }
 #[derive(Clone, Default)]
@@ -111,11 +112,18 @@ impl Settings {
         let displayed: Vec<_> = rules()
             .filter(|r| self.category == "All" || self.category == category(r))
             .collect();
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
+            .id_salt(("check rows", self.category))
+            .auto_shrink([false, false])
             .max_height(height)
+            .min_scrolled_height(48.)
             .show(ui, |ui| {
                 egui::Grid::new("checks").striped(true).show(ui, |ui| {
-                    ui.strong("Rule type");
+                    // Reserve the widest catalog label even in a short class.
+                    ui.horizontal(|ui| {
+                        ui.set_min_width(232.);
+                        ui.strong("Rule type");
+                    });
                     ui.strong("Online");
                     ui.strong("Batch");
                     ui.end_row();
@@ -160,11 +168,17 @@ impl Settings {
                                 }
                             }
                         });
-                        if !online_supported(id) {
-                            ui.weak("Batch only");
-                        }
-                        if let Some(reason) = reason {
-                            ui.weak(reason);
+                        match (online_supported(id), reason) {
+                            (false, Some(why)) => {
+                                ui.weak(format!("Batch only · {why}"));
+                            }
+                            (false, None) => {
+                                ui.weak("Batch only");
+                            }
+                            (true, Some(why)) => {
+                                ui.weak(why);
+                            }
+                            (true, None) => {}
                         }
                         ui.end_row();
                     }
@@ -219,8 +233,9 @@ pub(super) struct BoardReview {
     coverage: Coverage,
     full: Option<(Report, Coverage)>,
     failure: String,
-    online: Option<Report>,
-    show_online: bool,
+    live: live::Live,
+    pub(super) online: Option<Report>,
+    pub(super) show_online: bool,
     files: Vec<Generated>,
     remove: Option<usize>,
     class: &'static str,
@@ -234,44 +249,20 @@ impl BoardReview {
         if !self.failure.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.failure);
         }
-        if !self.coverage.checks.is_empty() {
+        if self.show_online {
+            self.live_notice(ui);
+        } else if !self.coverage.checks.is_empty() {
             ui.label(self.coverage.label());
         }
     }
 }
 impl DesktopApp {
     pub(super) fn drc_windows(&mut self, ctx: &egui::Context) {
+        self.update_online(ctx);
         self.violation_details(ctx);
         self.remove_report(ctx);
         let b = &mut self.diagnostics.board;
         let Some(s) = &self.state else { return };
-        if !b.settings.master || b.settings.online.is_empty() || s.pcb.id.is_nil() {
-            b.online = None;
-            b.show_online = false;
-        } else if let Some(revision) = self.revision
-            && b.online
-                .as_ref()
-                .is_none_or(|r| !r.current(Some(revision), Some(s)))
-        {
-            let raw = eda_engine::checks::drc(s);
-            let review = reporting::WaiverReview::new(&s.manifest, &raw);
-            let findings = raw
-                .into_iter()
-                .filter(|f| b.settings.online.contains(key(f)))
-                .collect();
-            b.online = Some(Report {
-                document: s.pcb.id,
-                review,
-                findings,
-                revision,
-                omitted: 0,
-                selected: None,
-            });
-            b.show_online = self.diagnostics.reports[1]
-                .as_ref()
-                .is_none_or(|r| r.revision != revision)
-                || b.show_online;
-        }
         if !self.drc_dialog {
             b.draft = None;
             return;
@@ -281,23 +272,28 @@ impl DesktopApp {
         let mut ok = false;
         let modal = surface::dialog(ctx, "design_rule_checker").show(ctx, |ui| {
             let bounds = surface::title(ui, "Design Rule Checker", surface::Size::Review);
-            ui.strong("Report Options");
+            egui::ScrollArea::vertical()
+                .id_salt("DRC options")
+                .max_height((bounds.y - 86.).max(88.))
+                .show(ui, |ui| {
+                    ui.strong("Report Options");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut draft.file, "Create Report File");
+                        let mut markers = !draft.no_markers;
+                        if ui.checkbox(&mut markers, "Create Violations").changed() {
+                            draft.no_markers = !markers;
+                        }
+                        ui.label("Limit (0 unlimited)");
+                        ui.add(egui::DragValue::new(&mut draft.cap).range(0..=1000000));
+                    });
+                    ui.checkbox(
+                        &mut draft.master,
+                        "Online DRC · check on each project revision",
+                    );
+                    ui.strong("Rules to Check");
+                    draft.grid(ui, s, (bounds.y - 205.).clamp(60., 290.));
+                });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut draft.file, "Create Report File");
-                let mut markers = !draft.no_markers;
-                if ui.checkbox(&mut markers, "Create Violations").changed() {
-                    draft.no_markers = !markers;
-                }
-                ui.label("Limit (0 unlimited)");
-                ui.add(egui::DragValue::new(&mut draft.cap).range(0..=1000000));
-            });
-            ui.checkbox(
-                &mut draft.master,
-                "Online DRC · check on each project revision",
-            );
-            ui.strong("Rules to Check");
-            draft.grid(ui, s, (bounds.y - 205.).clamp(60., 290.));
-            ui.horizontal(|ui| {
                 run = ui
                     .add_enabled(
                         rules().any(|id| !draft.disabled.contains(id)),
@@ -314,12 +310,20 @@ impl DesktopApp {
             self.drc_dialog = false;
             if run || ok {
                 b.settings = draft.clone();
+                b.invalidate_live();
+                b.highlight = None;
+                b.details = None;
+                self.diagnostics.marker = None;
                 b.show_online = ok && b.settings.master && !b.settings.online.is_empty();
-                b.online = None;
+                ctx.request_repaint();
             }
             b.draft = None;
             if run {
                 self.drc_batch(None);
+            } else if ok && b.show_online {
+                self.diagnostics.active = Check::Drc;
+                self.diagnostics.eco_active = false;
+                self.reveal(PanelTab::Messages);
             }
         }
     }
@@ -756,10 +760,7 @@ impl DesktopApp {
                 self.physical_ui.tab = 4;
                 return self.open_electrical_rules();
             }
-            "DRC_UNROUTED" => {
-                self.drc_dialog = true;
-                return;
-            }
+            "DRC_UNROUTED" | "DRC_INCOMPLETE_CONNECTION" => return self.edit_report_owner(10, 0),
             _ => {}
         }
         if id.starts_with("TESTPOINT_")
@@ -784,7 +785,6 @@ impl DesktopApp {
                     | "DRC_SILK_MASK"
                     | "DRC_SILK_CLEARANCE"
                     | "DRC_SILK_TEXT_WIDTH"
-                    | "DRC_NET_ANTENNAE"
                     | "DRC_DRILL_COPPER"
             ) {
                 self.open_electrical_rules();
@@ -812,23 +812,19 @@ impl DesktopApp {
         if ui.button("Run Design Rule Check").clicked() {
             run = Some(None);
         }
-        if b.show_online {
-            ui.label(format!(
-                "Online only · {} enabled checks",
-                b.settings.online.len()
-            ));
-            if !b.failure.is_empty() {
-                ui.colored_label(Color32::LIGHT_RED, &b.failure);
-            }
-        } else {
-            b.notice(ui);
-        }
-        if b.online.is_some() {
-            ui.horizontal(|ui| {
+        if b.settings.master && !b.settings.online.is_empty() {
+            let old = b.show_online;
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut b.show_online, false, "Batch");
                 ui.selectable_value(&mut b.show_online, true, "Online · supported only");
             });
+            if old != b.show_online {
+                b.highlight = None;
+                b.details = None;
+                d.marker = None;
+            }
         }
+        b.notice(ui);
         if b.coverage.partial
             && let Some((full, c)) = &b.full
             && ui
@@ -943,7 +939,9 @@ impl DesktopApp {
         } else {
             d.reports[1].as_mut().filter(|_| b.coverage.markers)
         }) else {
-            ui.label("Run DRC with Create Violations on.");
+            if !b.show_online {
+                ui.label("Run DRC with Create Violations on.");
+            }
             return;
         };
         let fresh = report.current(self.revision, Some(s));
@@ -1436,7 +1434,13 @@ impl DesktopApp {
             if let Some(at) = f.position {
                 mark(at);
             }
-            if bright || f.position.is_none() {
+            if f.position.is_none()
+                || bright
+                    && !matches!(
+                        f.rule_id.as_str(),
+                        "DRC_NET_ANTENNAE" | "DRC_INCOMPLETE_CONNECTION"
+                    )
+            {
                 for &id in &f.object_ids {
                     if let Some(at) = object_position(s, Tab::Pcb, id) {
                         mark(at);

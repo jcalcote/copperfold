@@ -88,12 +88,11 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-205 | Extend object locking | PCB | Usability | Desirable | Medium | M02 · Routing continuity | - |
 | DC-092 | Distinguish physical keypad keys | Desktop | Verification | Undecided | Small | M02 · Routing continuity | - |
 | DC-094 | Extend unassigned copper routing | PCB | Advanced | Desirable | Medium | M02 · Routing continuity | - |
-| DC-207 | Reconcile live PCB checks | Rules | Verification | Required | Large | M03 · Live board checks | - |
-| DC-284 | Detect fragile partial contacts | Rules | Fundamental | Required | Large | M03 · Live board checks | - |
 | DC-282 | Check effective copper width | Rules | Advanced | Undecided | Large | M03 · Live board checks | - |
 | DC-209 | Scope dangling copper limits | Rules | Advanced | Desirable | Medium | M03 · Live board checks | - |
 | DC-286 | Inspect copper contour angles | Rules | Advanced | Desirable | Medium | M03 · Live board checks | - |
 | DC-291 | Customize violation markers | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
+| DC-382 | Separate patches on a nonconvex island | Rules | Advanced | Desirable | Large | M03 · Live board checks | - |
 | DC-290 | Review multiple waivers | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-295 | Explain winning binary rules | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-281 | Cross-probe from constraints | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
@@ -134,6 +133,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-086 | Qualify coupled and bundle routing | PCB | Verification | Required | Large | M07 · Interactive routing depth | - |
 | DC-093 | Follow curved obstacles | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-379 | Extend room traversal through protected junctions | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
+| DC-381 | Revise track endpoint coordinates | PCB | Usability | Required | Medium | M07 · Interactive routing depth | - |
 | DC-223 | Shrink tracks within rooms | PCB | Advanced | Desirable | Medium | M07 · Interactive routing depth | - |
 | DC-224 | Control gloss and retrace | PCB | Usability | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-225 | Extend teardrop geometry | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |

@@ -376,7 +376,11 @@ impl DesktopApp {
             }
             if check == Check::Drc
                 && !self.diagnostics.eco_active
-                && let Some(report) = self.diagnostics.reports[1].as_ref()
+                && let Some(report) = (if self.diagnostics.board.show_online {
+                    self.diagnostics.board.online.as_ref()
+                } else {
+                    self.diagnostics.reports[1].as_ref()
+                })
                 && let Some(state) = &self.state
             {
                 ui.label("Filter");
@@ -453,9 +457,16 @@ impl DesktopApp {
             return;
         }
         let check = self.diagnostics.active;
-        let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
+        let Some(report) = (if check == Check::Drc && self.diagnostics.board.show_online {
+            self.diagnostics.board.online.as_ref()
+        } else {
+            self.diagnostics.reports[check as usize].as_ref()
+        }) else {
             if check == Check::Drc {
                 self.diagnostics.board.notice(ui);
+                if self.diagnostics.board.show_online {
+                    return;
+                }
             }
             ui.label(format!("Run {} to check this project.", check.name()));
             return;
@@ -577,8 +588,7 @@ impl DesktopApp {
                     });
                 }
             });
-        report.selected = selected;
-        if let Some(i) = report.selected.filter(|i| order.contains(i)) {
+        if let Some(i) = selected.filter(|i| order.contains(i)) {
             let f = &report.findings[i];
             let k = finding_key(f);
             egui::ScrollArea::vertical()
@@ -633,6 +643,13 @@ impl DesktopApp {
                         }
                     }
                 });
+        }
+        if let Some(report) = if self.diagnostics.board.show_online {
+            self.diagnostics.board.online.as_mut()
+        } else {
+            self.diagnostics.reports[1].as_mut()
+        } {
+            report.selected = selected;
         }
         if let Some(key) = revoke {
             self.apply_waiver(key, String::new(), false, String::new());
@@ -1435,7 +1452,11 @@ impl DesktopApp {
         if self.diagnostics.eco_active {
             return;
         }
-        let Some(report) = self.diagnostics.reports[check as usize].as_mut() else {
+        let Some(report) = (if check == Check::Drc && self.diagnostics.board.show_online {
+            self.diagnostics.board.online.as_mut()
+        } else {
+            self.diagnostics.reports[check as usize].as_mut()
+        }) else {
             return;
         };
         if report.findings.is_empty() || Some(report.revision) != self.revision {
@@ -1765,6 +1786,7 @@ fn message_steps_follow_visible_rows_in_both_directions() {
     let row = |rule: &str, text: &str, name: &str| Finding {
         rule_id: rule.into(),
         explanation: text.into(),
+        foil: None,
         probe_rule: None,
         measured: None,
         required: None,
@@ -1857,6 +1879,9 @@ fn finding_position(state: &ProjectState, tab: Tab, finding: &Finding, id: Id) -
 }
 
 fn finding_layer(state: &ProjectState, finding: &Finding, target: Option<Id>) -> Option<Layer> {
+    if let Some(layer) = finding.foil {
+        return Some(layer);
+    }
     if finding.rule_id == "DRC_THERMAL_SPOKES" {
         // The first object is the pour. A via or through pad target alone
         // cannot identify which foil lost a connection.

@@ -31,6 +31,7 @@ The reference two-layer board uses millimeter values below. These are **fixture 
 | ID | Predicate | Fixture threshold | Default severity |
 | --- | --- | --- | --- |
 | `DRC_NET_ANTENNAE` | Free or via-ended stub length exceeds the applied tolerance. | 0 mm | error |
+| `DRC_INCOMPLETE_CONNECTION` | [Optional batch check](011-m03.md) for a poor same-net contact, grouped under Un-Routed Net. | off | error |
 | `DRC_UNROUTED` | For each net, conductive pads, tracks, vias and [assigned fixed copper](fixed-copper.md) on its allowed layers form more than one connected copper component. Report the shortest remaining connection between components. | Fully connected | error |
 | `DRC_CLEARANCE` | Minimum edge-to-edge distance between copper belonging to different nets on the same copper layer is below threshold. | 0.20 mm | error |
 | `DRC_TRACK_WIDTH` | A track's stored width is below the effective rule for its net/layer. | 0.25 mm default; 0.50 mm for `VIN12`, `VIN_FUSED`, and `+5V` | error |
@@ -120,7 +121,7 @@ Project constraints `VIA_DIAMETER_MIN`, `VIA_DIAMETER_PREFERRED`, `VIA_DIAMETER_
 
 Trace from an exposed end to the next pad, via, branch or connected end using native centerline length through bends and width changes. Round once to native units. Check actual same-net endpoint contacts and filled polygons on the relevant layers. Report an isolated chain once. The diagnostic includes the free tip, participating tracks, terminal via if present, measured length and limit. Probe it in Messages using Locate violation. Batch filtering only affects the interactive report. MCP and the fabrication check still use all applied rules.
 
-[V04](retro-v04-cleanup.md), 2026-12-22. Use Tools → Design Rule Check → Manufacturing → Net Antennae. Routed arcs use the same contact chords as the PCB connectivity test, with circular length for measurement. Exact junctions in arbitrary grazing overlaps and distances through a filled face remain open. Online checking for this rule and per-net overrides remain open (DC-207, DC-209).
+[V04](retro-v04-cleanup.md), 2026-12-22. Use Tools → Design Rule Check → Manufacturing → Net Antennae. Routed arcs use the same contact chords as the PCB connectivity test, with circular length for measurement. Exact junctions in arbitrary grazing overlaps and distances through a filled face remain open. [M03](011-m03.md), 2026-12-23 adds Online. Per-net overrides remain open (DC-209).
 
 Double-click a violation in Messages or choose Locate violation. A stub may share a track record with valid routing. Delete from that diagnostic selection refuses to erase a larger run. Use Route → Un-Route → Connection only if the preview isolates the free arm. Otherwise reroute between pads first. On a straight section passing through a land off center, measure to the projection of its center. Recheck after editing. See [W09-01](workflow-matrix.md#w09-01).
 
@@ -228,3 +229,14 @@ Probe findings retain `DRC_TESTPOINT_ACCESS` or `DRC_TESTPOINT_USAGE` and add `p
 Copperfold uses the batch result for its marker and hover. Altium also documents distinct online severity. Output × Open Collector appears as Error in the tutorial but inherits No Report here. Set Error explicitly to match that example. Hidden supply disagreement and visibility disagreement on a shared physical pin are independent findings. Review all contributing units. A correction to one may leave the other active.
 
 For schematic messages, **Ctrl+Shift+F3** goes to the next displayed result and **Ctrl+Shift+F4** goes to the previous one. These [shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys) follow the filtered list and wrap at either end in Copperfold. Run validation again after editing. Repeated instances keep their own markers and hover targets.
+
+
+## Live antenna checks and poor contacts
+
+[M03](011-m03.md) · [Public references and checks](../verification/011-m03.md) · 2026-12-23.
+
+On an open PCB use **Tools → Design Rule Check**. Enable Online DRC and the Online box for **Manufacturing → Net Antennae**, then OK. The online worker refreshes on committed edits and history changes. It checks only antennas when that is the sole selected rule. Pending and failed results cannot certify a clean board. Batch has separate selection and reporting. Run or OK accepts the dialog settings for the session. Cancel discards the draft.
+
+To investigate marginal contacts, use **Design → Rules** or **Design → Constraint Manager** according to project mode. In Electrical choose **Check for incomplete connections** under Un-Routed Net. Accept the PCB rules and save. This opt-in board value lives in `board.routing.planning.check_incomplete`. Agents read the current policy and preserve its other fields when submitting an edit. Run a batch with Electrical → Un-Routed Net checked. Disabling the interactive batch row does not disable the board setting for raw checks or output validation.
+
+A disconnection and poor contact have separate identities, markers and waiver decisions. The latter tests existing contacts using center paths, nominal land shapes and actual poured coverage. It leaves nets, percentages, routing and plots unchanged. Inspect the indicated foil and contact, repair the geometry, and rerun. Keep the distinction between a zero-finding filtered report and the full release checks.

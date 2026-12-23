@@ -103,6 +103,8 @@ pub struct Plan {
     pub max_plane_um: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub check_unassigned: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub check_incomplete: bool,
     pub nets: BTreeMap<Id, Intent>,
     /// Undirected preferred headings in degrees from +X.
     pub directions: Vec<(Layer, u16)>,
