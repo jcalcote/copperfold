@@ -285,6 +285,11 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-251 | Open | [V17 G1](../specs/retro-v17-portability.md) | Different physical data on repeated instances may require separate definitions. | Per-channel overrides | Edit one channel's supplier and mechanical transform, verify siblings, BOM, rendering and persistence after shared edits. |
 | DC-252 | Open | [V18 G6](../specs/retro-v18-terminals.md) | Template defaults cannot tailor visibility per instance across a project. | Placed pin presentation | Toggle names and designators independently across sheets. Check print, net identity and reopen. |
 | DC-253 | Verified | [DW5 Wayland retest](../verification/document-docking.md) | Previously a tab could detach without feedback and miss a visible drop region. Its type badge looked like a separate tab. | Native document docking | Drag from either part of a unified tab, check live indication, cancel, detach and redock over multiple offset regions on both backends. Retain document identity, edits, focus and Merge All recovery. |
+
+## Discovered during the 0.6.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
 | DC-254 | Open | [W02 observation 14](../verification/retro-w02-bodies.md) | Standalone generated export cannot collect embedded files from a whole library. | Library model extraction | Choose an output directory, export embedded models only, test collisions, cancellation and a count report. |
 | DC-255 | Open | [W02 chooser observation](../verification/retro-w02-bodies.md) | A repeated GTK chooser was behind the editor under private X11. Cause and frequency unverified. | Native file dialog ownership | Exercise repeated Save and Cancel after editor focus changes with and without the portal. Verify chooser stays visible and focus returns to its owner on all supported desktops. |
 | DC-256 | Open | [W03 §3–4](../verification/retro-w03-batches.md) | CSV requires spreadsheet conversion and local column names. | Spreadsheet package intake | Exercise workbook tables and legend mapping against the equivalent CSV, preserving units and optional cells. |
@@ -312,6 +317,11 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-278 | Open | [W08 §5–6](../verification/retro-w08-replace.md) | A replacement map cannot edit the terminals of a placed component. | Placed component pin editor | Unlock, add, rename, change type and remove a pin, then validate wiring and update from source without unintended losses. |
 | DC-279 | Open | [W08 §2–4,11](../verification/retro-w08-replace.md) | A device with models outside the project needs separate acquisition before substitution. | Acquire during replacement | From the chooser compare two external candidates, acquire one, verify linked models and reopen offline. |
 | DC-280 | Open | [W08 §12](../verification/retro-w08-replace.md) | Standalone simulation files key assignments by reference. After a replacement users must recheck old mappings in each saved setup. | Simulation setup reconciliation | Open two previously saved setups after a same-designator change, flag outdated model and probe terminals, review and save independently without touching other setups. |
+
+## Discovered during the 0.7.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
 | DC-281 | Open | [X01 §7](../verification/retro-x01-width.md) | Locating an existing violation cannot cross-probe an arbitrary clean net from constraints. | Constraint Manager navigation | Right-click a clean net → Cross Probe. Verify pads, copper, dimming, Shift+C and return to the same edit. |
 | DC-282 | Open | [X01 §8](../specs/retro-x01-width.md#required-design-corrections) | Primitive widths alone cannot qualify the combined physical copper profile. | Connected copper width DRC | Enable physical checking on adjoining tracks, arcs and fills. Verify minimum neck, combined maximum and a control after removal. |
 | DC-283 | Open | [X02 §5](../verification/retro-x02-sources.md) | Batch markers cannot independently indicate an online severity while editing. | Continuous schematic validation | Configure Output × Output Messages Warning with online Error. Make and repair the connection, verify live hover and separate batch result, then suppress both with matrix No Report. |
@@ -331,6 +341,11 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-297 | Open | [X08 §6](../verification/retro-x08-signals.md) | Same-layer exposure cannot evaluate broadside coupling. | Adjacent-layer Parallel Segment | Swap neighboring and separated layers, check stack order, pair exclusion and binary net scopes with equal and excessive summed overlap. |
 | DC-298 | Open | [X08 §4](../verification/retro-x08-signals.md) | Path via limits and pair symmetry cannot constrain all routed vias on each class member. | Net and class via budgets | Limit one. Pass one on each net, fail two on one net including off-path via, edit class and compare online and batch. |
 | DC-299 | Open | [X08 KiCad](../verification/retro-x08-signals.md) | Imported diff_pair_uncoupled settings need manual transfer. | KiCad pair constraints | Import uniquely identified pairs with matching layer, gap and uncoupled scopes. Verify projected length and warn on unresolved scope without widening. |
+
+## Discovered during the 0.8.0 review
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
 | DC-300 | Open | [Y01 §3](../verification/retro-y01-duplicate.md) | An older Shift-drag symbol copy and increment tip may conflict with current selection modifiers. | Schematic single-symbol duplication gestures | Check current shortcut and preference evidence, distinguish Shift selection and test prefix and number behavior with locked and unset references. No assumption about mixed selections. |
 | DC-301 | Open | [Y02 D5](../specs/retro-y02-annotation.md) | Numbering settings may need re-entry on project reopen. Custom sheet suffixes and lock-header sorting are outside the spatial review. | Extended Annotation | Reverse sheet order, append distinct sheet suffixes, reopen and verify order, names and sorting without changing allocation. |
 | DC-302 | Open | [Y02 discovery 5](../verification/retro-y02-annotation.md) | PartId matching cannot express arbitrary packing parameters. | Extended Annotation | Compare strict and missing QuadOrGate on two gate packages and eight resistors, retain supplies and independently reverse the packing. |

@@ -22,4 +22,4 @@ The full windows measure 1280 × 800 pixels. The two component dialogs are match
 
 ## 0.8.0 schematic reuse
 
-[Channel view](channel-demo.png) and [SPI harness](spi-harness.png) were captured on Linux on 2026-12-19 using the 0.8.0 debug build and the packaged Channel Demo design. Select BankB_Zone4 on IO.edasch or zoom in on the lower connector pair on Interfaces.edasch. The second screenshot crops the lower part of the window.
+[Channel view](channel-demo.png) and [SPI harness](spi-harness.png) were captured on Linux X11 on 2026-12-23 using local release build 6f86ce5b and the packaged Channel Demo. On IO.edasch select BankB_Zone4, fit and zoom twice near the driver. On Interfaces.edasch zoom into the lower connector pair. Both images show the full client area. See [Y07](../../verification/retro-y07-exit.md).

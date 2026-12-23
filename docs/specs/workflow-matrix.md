@@ -2863,3 +2863,13 @@ KWin X11 and native Wayland, Power IO Preview copies. RUL-002/004 partial. DC-22
 | Y06b | Six shapes and two notes reopened, no editing handles in PDF. Child replacement protected. Drawing-only excludes ports, text-only selects both notes. | Edge, handle resize, box, drag, copy/paste, undo/redo and concurrent MCP edit, F2, tab cancel and delayed click. |
 | Y06c | ANSI B landscape on one populated sheet. Source Drawn By excluded. | Design → Sheet Templates → Local, invalid file, cancel, review, apply and reopen. |
 | Y06d | A4 and Tabloid PDF inspected. | Reference states and open questions recorded separately in review. |
+
+### Y07 · Channel Demo
+
+[Contract](retro-y07-exit.md) · [Archive and guide checks](../verification/retro-y07-exit.md) · 2026-12-23 · Linux X11 and native Wayland.
+
+| ID | Design result | Interaction |
+| --- | --- | --- |
+| Y07a | Seven commits, 59 paths, all three added operations retained. | Local site, Atlas, wizard and progress pages exercised. |
+| Y07b | Shared U2 and TP4, eight physical drivers, eight separate interface nets. | Packaged Projects → IO → BankB_Zone4 → Editor, Interfaces and zoom. |
+| Y07c | All existing components and tracks retained. Reopened ERC and ECO clear. | Design → Update PCB Document, validate and execute 42, inspect, Save All and reopen. Shared edit and undo via MCP. |
