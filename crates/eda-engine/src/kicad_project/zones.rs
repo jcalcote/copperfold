@@ -25,18 +25,22 @@ fn layers(z: &Node, b: &eda_model::Board) -> Result<Vec<Layer>> {
         };
         for l in ls {
             ensure!(b.layers().contains(&l), "Zone outside layer stack");
-            if !out.contains(&l) {
-                out.push(l)
-            }
+            ensure!(!out.contains(&l), "Duplicate zone layer {key}");
+            out.push(l);
         }
         Ok(())
     };
-    if let Ok(ls) = z.one("layers") {
+    ensure!(
+        z.children("layer").count() + z.children("layers").count() == 1,
+        "Ambiguous zone layers"
+    );
+    if z.children("layers").next().is_some() {
+        let ls = z.one("layers")?;
         for i in 1..ls.items().len() {
             add(ls.atom(i)?)?
         }
     } else {
-        add(z.value("layer")?)?
+        add(z.scalar("layer")?)?
     }
     ensure!(!out.is_empty(), "Empty zone layer list");
     Ok(out)

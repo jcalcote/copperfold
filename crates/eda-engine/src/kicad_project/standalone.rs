@@ -80,7 +80,15 @@ fn validate_route(item: &Node, tag: &str) -> Result<()> {
                 let key = field.atom(0)?;
                 let arity = match key {
                     "uuid" | "tstamp" | "net" | "locked" => 2,
-                    "size" | "drill" if tag == "via" => 2,
+                    "size"
+                    | "drill"
+                    | "remove_unused_layers"
+                    | "keep_end_layers"
+                    | "start_end_only"
+                        if tag == "via" =>
+                    {
+                        2
+                    }
                     "at" | "layers" if tag == "via" => 3,
                     "layer" | "width" if tag != "via" => 2,
                     "start" | "end" if tag != "via" => 3,

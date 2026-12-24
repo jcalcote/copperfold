@@ -14,6 +14,8 @@
 
 [M4 library migration](../verification/013-m04.md) · [Acceptance](../specs/workflow-matrix.md#m4-library-migration) · 2026-12-24. IO-005. Project-owned independent symbol and footprint import.
 
+[M5 layer mapping](../verification/013-m05.md) · [Acceptance](../specs/workflow-matrix.md#m5-layer-mapping) · 2026-12-24. IO-001/002. Safe inner artwork exchange with fixed physical stack. DC-417 covers independent mechanical layers.
+
 ## Starting points
 
 [External board regression inventory](../verification/external-boards.md)

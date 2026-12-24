@@ -115,8 +115,8 @@ pub(super) fn angle(raw: &str) -> Result<u16> {
     ensure!(a % 90. == 0., "Unsupported rotation {raw}°");
     Ok(a as u16)
 }
-fn microns(l: &Node, key: &str) -> Result<u32> {
-    let x = l.value(key)?.parse::<f64>()? * 1000.;
+pub(super) fn microns(l: &Node, key: &str) -> Result<u32> {
+    let x = l.scalar(key)?.parse::<f64>()? * 1000.;
     ensure!((1.0..=100000.).contains(&x), "Invalid stack parameter");
     Ok(x.round() as u32)
 }
@@ -172,113 +172,12 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     }) {
         report.notices.insert("KiCad plot settings or drill origin are not imported. Review Gerber and NC registration, layers and file options before production.".into());
     }
-    let count = doc
-        .one("layers")?
-        .items()
-        .iter()
-        .filter_map(|n| n.atom(1).ok())
-        .filter(|s| s.ends_with(".Cu"))
-        .count();
-    ensure!(count <= 64, "Too many copper layers");
-    if count > 2 || (count == 2 && doc.one("setup").and_then(|s| s.one("stackup")).is_ok()) {
-        let mut rows = eda_model::stack::preset(count as u8);
-        for n in doc
-            .one("layers")?
-            .items()
-            .iter()
-            .filter_map(|n| n.atom(1).ok())
-            .filter(|s| s.ends_with(".Cu"))
-        {
-            ensure!(
-                rows.iter().any(|r| Some(r.layer) == copper_layer(n)),
-                "Unsupported copper layer {n}"
-            );
-        }
-        if let Ok(st) = doc.one("setup").and_then(|s| s.one("stackup")) {
-            let mut i = 0;
-            for l in st.children("layer") {
-                let name = l.atom(1)?;
-                if let Some(layer) = copper_layer(name) {
-                    ensure!(
-                        rows.get(i).is_some_and(|r| r.layer == layer),
-                        "Unexpected copper stack order"
-                    );
-                    if let Ok(m) = l.value("material")
-                        && !m.trim().is_empty()
-                    {
-                        state
-                            .pcb
-                            .board
-                            .stack_details
-                            .foils
-                            .insert(layer.key(), m.into());
-                    }
-                    rows[i].copper_um = microns(l, "thickness")?;
-                    rows[i].dielectric_um = 0;
-                    i += 1;
-                } else if matches!(name, "F.Mask" | "B.Mask") {
-                    let mask =
-                        &mut state.pcb.board.stack_details.masks[usize::from(name == "B.Mask")];
-                    if let Ok(m) = l.value("material") {
-                        mask.material = m.into()
-                    }
-                    if l.value("thickness").is_ok() {
-                        mask.thickness_um = Some(microns(l, "thickness")?)
-                    }
-                } else if name.ends_with(".Paste")
-                    || name.ends_with(".SilkS")
-                    || i == 0
-                    || i >= count
-                {
-                    report.notices.insert(format!(
-                        "Unsupported stack surface {name}. Material and thickness omitted."
-                    ));
-                } else {
-                    let row = &mut rows[i - 1];
-                    if row.dielectric_um > 0 {
-                        report.notices.insert("Multiple dielectrics combined into one gap. Review effective material and permittivity.".into());
-                    }
-                    row.dielectric_um = row
-                        .dielectric_um
-                        .checked_add(microns(l, "thickness")?)
-                        .context("Invalid dielectric")?;
-                    if let Ok(mat) = l.value("material") {
-                        row.material = mat.into()
-                    }
-                    if l.value("epsilon_r").is_ok() {
-                        row.dk_milli = microns(l, "epsilon_r")?;
-                    }
-                }
-            }
-            ensure!(i == count, "Incomplete copper stack");
-        } else {
-            report.notices.insert(
-                "Missing stackup. Review estimated dielectric and copper thicknesses.".into(),
-            );
-        }
-        state.pcb.board.stack = rows;
-        state.pcb.board.copper_layers = count as u8;
-    }
-    let mut copper = doc
-        .one("layers")?
-        .items()
-        .iter()
-        .filter_map(|n| n.atom(1).ok())
-        .filter(|s| s.ends_with(".Cu"))
-        .collect::<BTreeSet<_>>();
-    for row in state.pcb.board.stackup() {
-        let name = match row.layer {
-            Layer::TopCopper => "F.Cu".to_owned(),
-            Layer::BottomCopper => "B.Cu".to_owned(),
-            Layer::Inner(n) => format!("In{n}.Cu"),
-            _ => bail!("Invalid copper stack"),
-        };
-        ensure!(copper.remove(name.as_str()), "Missing copper layer {name}");
-        report
-            .copper_mapping
-            .push(format!("{name} to {}", row.name));
-    }
-    ensure!(copper.is_empty(), "Unexpected copper layers");
+    layers::analyze(&doc, &mut state.pcb.board, &mut report).with_context(|| {
+        format!(
+            "Check layer mapping in {}",
+            filename.with_extension("kicad_pcb").display()
+        )
+    })?;
     let (origin, outline, profiles) = edges::outline(&doc)?;
     review::inspect(&doc, origin, &outline, &mut report.notices)?;
     ensure!(
@@ -870,10 +769,21 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         loose || eco::propose(&state, rev).pending_count()? == 0,
         "Imported board still requires synchronization"
     );
-    let b = &state.pcb;
+    layers::describe(&state, &mut report);
     let findings = crate::checks::drc(&state);
+    summarize_board(&state, &mut report, &findings);
+    state.manifest.set_workflow(false);
+    Ok((state, report))
+}
+
+pub(super) fn summarize_board(
+    state: &ProjectState,
+    report: &mut Conversion,
+    findings: &[eda_model::rules::Finding],
+) {
+    let b = &state.pcb;
     report.drc_count = findings.len();
-    for f in &findings {
+    for f in findings {
         if f.rule_id == "DRC_CLEARANCE" && f.measured.is_some_and(|m| m <= 0) {
             report.notices.insert("DRC_CLEARANCE · different-net copper overlaps or touches. Check for a possible short before fabrication.".into());
         }
@@ -886,7 +796,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         b.tracks.len(),
         b.vias.len(),
         b.board.pours.polygons.len(),
-        crate::geometry::nonplated_holes(&state).len(),
+        crate::geometry::nonplated_holes(state).len(),
         b.board.primitives.iter().filter(|p| p.arc()).count(),
         b.board.primitives.iter().filter(|p| p.keepout()).count(),
         b.board.routing.classes.len(),
@@ -894,8 +804,6 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         b.board.routing.profiles.len(),
         findings.len()
     ));
-    state.manifest.set_workflow(false);
-    Ok((state, report))
 }
 
 use eda_model::{BoardComponent, pcb::DesignatorStyle, schematic::LegendLine};

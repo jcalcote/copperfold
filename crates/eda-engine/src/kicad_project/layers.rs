@@ -1,0 +1,693 @@
+//! Keep source declarations separate from physical foil order. A mapping
+//! permutes authored positive artwork, never the laminate or drill program.
+use super::*;
+use eda_model::{ProjectState, pcb::Board, primitive::Face, stack::preset};
+use layout::microns;
+
+#[derive(Clone, Default, Serialize)]
+pub struct LayerMapping {
+    pub rows: Vec<MappingRow>,
+    pub locks: BTreeSet<String>,
+    pub stack: Vec<String>,
+    pub changed: bool,
+}
+
+impl LayerMapping {
+    pub(super) fn empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct MappingRow {
+    pub key: Option<u16>,
+    pub name: String,
+    pub kind: String,
+    pub alias: Option<String>,
+    pub copper: Option<Layer>,
+    pub target: Option<Layer>,
+    pub destination: String,
+    pub artwork: String,
+    pub warning: Option<String>,
+}
+
+impl MappingRow {
+    fn new(name: &str, key: Option<u16>, kind: &str, alias: Option<&str>) -> Self {
+        let copper = copper_layer(name);
+        let destination = match name {
+            "F.SilkS" => "Top Overlay",
+            "B.SilkS" => "Bottom Overlay",
+            "F.Mask" => "Top Solder Mask",
+            "B.Mask" => "Bottom Solder Mask",
+            "F.Paste" => "Top Paste",
+            "B.Paste" => "Bottom Paste",
+            "Edge.Cuts" => "Board Outline",
+            _ => "",
+        };
+        let warning = if copper.is_none() && destination.is_empty() {
+            Some(format!(
+                "{name} has no native plot layer. Recreate required artwork before release."
+            ))
+        } else if kind == "power" {
+            Some(format!(
+                "{name} is marked power. Check plane intent. Only positive copper is imported."
+            ))
+        } else {
+            None
+        };
+        Self {
+            key,
+            name: name.into(),
+            kind: kind.into(),
+            alias: alias.map(String::from),
+            copper,
+            target: copper,
+            destination: destination.into(),
+            artwork: String::new(),
+            warning,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        let class = if self.copper.is_some() {
+            "Conductive"
+        } else {
+            "Nonconductive"
+        };
+        let alias = self
+            .alias
+            .as_ref()
+            .map(|a| format!(" · {a}"))
+            .unwrap_or_default();
+        let inferred = if self.key.is_none() {
+            " · inferred"
+        } else {
+            ""
+        };
+        format!("{class} '{}' ({}){alias}{inferred}", self.name, self.kind)
+    }
+}
+
+fn canonical(layer: Layer) -> String {
+    match layer {
+        Layer::TopCopper => "F.Cu".into(),
+        Layer::BottomCopper => "B.Cu".into(),
+        Layer::Inner(i) => format!("In{i}.Cu"),
+        _ => unreachable!("only copper has a stack position"),
+    }
+}
+
+fn declarations(doc: &Node) -> Result<Vec<MappingRow>> {
+    let mut rows = Vec::new();
+    let mut names = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    if doc.children("layers").next().is_some() {
+        for entry in doc.one("layers")?.items().iter().skip(1) {
+            let key = entry.atom(0)?.parse::<u16>().context("Invalid layer key")?;
+            let name = entry.atom(1)?;
+            let kind = entry.atom(2)?;
+            ensure!(keys.insert(key), "Duplicate layer key {key} at {name}");
+            ensure!(
+                !name.trim().is_empty() && names.insert(name),
+                "Missing or duplicate layer name '{name}'"
+            );
+            let alias = match entry.items().len() {
+                3 => None,
+                4 => Some(entry.atom(3)?),
+                5 if entry.atom(3)? == "hide" => Some(entry.atom(4)?),
+                _ => bail!("Ambiguous layer declaration for {name}"),
+            }
+            .filter(|a| !matches!(*a, "" | "hide"));
+            if name.ends_with(".Cu") || matches!(kind, "signal" | "power" | "mixed" | "jumper") {
+                let foil =
+                    copper_layer(name).with_context(|| format!("Unknown copper layer {name}"))?;
+                ensure!(
+                    foil.bit() != 0
+                        && canonical(foil) == name
+                        && matches!(kind, "signal" | "power" | "mixed" | "jumper"),
+                    "Ambiguous copper layer {name} ({kind})"
+                );
+            } else {
+                ensure!(kind == "user", "Unsupported layer class {kind} on {name}");
+            }
+            rows.push(MappingRow::new(name, Some(key), kind, alias));
+        }
+    }
+    let copper: Vec<_> = rows.iter().filter(|r| r.copper.is_some()).collect();
+    if copper.is_empty() {
+        ensure!(
+            !keys.contains(&0) && !keys.contains(&31) && !keys.contains(&2),
+            "Ambiguous default outer layer keys"
+        );
+        rows.splice(
+            0..0,
+            ["F.Cu", "B.Cu"].map(|n| MappingRow::new(n, None, "signal", None)),
+        );
+    } else {
+        ensure!(
+            (2..=64).contains(&copper.len()),
+            "Invalid copper layer count {}",
+            copper.len()
+        );
+        // KiCad uses both the legacy 0/1…/31 and newer even 0/4…/2 keys.
+        let modern = copper.last().is_some_and(|r| r.key == Some(2));
+        for (i, (r, foil)) in copper.iter().zip(preset(copper.len() as u8)).enumerate() {
+            let key = match foil.layer {
+                Layer::TopCopper => 0,
+                Layer::BottomCopper if modern => 2,
+                Layer::BottomCopper => 31,
+                _ if modern => 2 * i + 2,
+                _ => i,
+            };
+            ensure!(
+                r.copper == Some(foil.layer) && r.key == Some(key as u16),
+                "Ambiguous copper order or key for {}. Expected {} at {key}",
+                r.name,
+                canonical(foil.layer)
+            );
+        }
+    }
+    for r in &rows {
+        if let Some(alias) = &r.alias {
+            ensure!(
+                !rows.iter().any(|other| other.name != r.name
+                    && &other.name == alias
+                    && (r.copper.is_some() || other.copper.is_some())),
+                "Ambiguous copper alias {alias} on {}",
+                r.name
+            );
+        }
+    }
+    Ok(rows)
+}
+
+// Validate the whole scope before any object-specific reader can select
+// one spelling and silently ignore another. Applies to embedded zones too.
+fn validate_scope(n: &Node, tag: &str) -> Result<()> {
+    let single = n.children("layer").count();
+    let multi = n.children("layers").count();
+    ensure!(single + multi <= 1, "Ambiguous {tag} layers");
+    match tag {
+        "zone" => ensure!(single + multi == 1, "Missing zone layers"),
+        "via" | "pad" => {
+            ensure!(multi == 1, "Expected {tag} layer list");
+            for key in ["remove_unused_layers", "keep_end_layers", "start_end_only"] {
+                if n.children(key).next().is_some() {
+                    ensure!(
+                        matches!(n.scalar(key)?, "no" | "false"),
+                        "Unsupported {tag} {key}. Native lands must cover the full drill span."
+                    );
+                }
+            }
+            if tag == "via" {
+                for field in n.items().iter().skip(1).filter_map(|f| f.atom(0).ok()) {
+                    ensure!(
+                        matches!(
+                            field,
+                            "at" | "size"
+                                | "drill"
+                                | "layers"
+                                | "net"
+                                | "uuid"
+                                | "tstamp"
+                                | "locked"
+                                | "free"
+                                | "remove_unused_layers"
+                                | "keep_end_layers"
+                                | "start_end_only"
+                                | "tenting"
+                        ),
+                        "Unsupported via field {field}. Check via lands and drill span."
+                    );
+                }
+            }
+        }
+        "segment" | "arc" | "filled_polygon" | "footprint" => {
+            ensure!(multi == 0, "Unexpected {tag} layer list")
+        }
+        _ => (),
+    }
+    if single == 1
+        && matches!(
+            tag,
+            "segment" | "arc" | "zone" | "filled_polygon" | "footprint"
+        )
+    {
+        n.scalar("layer")?;
+    }
+    Ok(())
+}
+
+fn references(n: &Node, map: &mut LayerMapping) -> Result<()> {
+    let Ok(tag) = n.atom(0) else { return Ok(()) };
+    validate_scope(n, tag)?;
+    match tag {
+        "layers" | "layer" => {
+            let end = if tag == "layer" { 2 } else { n.items().len() };
+            for i in 1..end {
+                let name = n.atom(i)?;
+                if name == "*.Cu" || name == "F&B.Cu" {
+                    continue;
+                }
+                let pair = ["F.Mask", "B.Mask"];
+                let names = if name == "*.Mask" {
+                    &pair[..]
+                } else {
+                    std::slice::from_ref(&name)
+                };
+                for &s in names {
+                    if !map.rows.iter().any(|r| r.name == s) {
+                        ensure!(
+                            !s.ends_with(".Cu"),
+                            "Unknown copper {s} outside layer stack"
+                        );
+                        map.rows.push(MappingRow::new(s, None, "user", None));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        "padstack"
+        | "zone_layer_connections"
+        | "secondary_drill"
+        | "tertiary_drill"
+        | "front_post_machining"
+        | "back_post_machining" => bail!("Layer-dependent {tag} cannot be represented safely"),
+        "layer_properties" | "rule" => {
+            map.locks.insert(format!(
+                "Layer-dependent {tag} requires the original stack."
+            ));
+        }
+        "negative" | "plane" | "polarity" => bail!("Unsupported plane or polarity field {tag}"),
+        _ => (),
+    }
+    for child in n.items().iter().skip(1) {
+        references(child, map)?;
+    }
+    Ok(())
+}
+
+pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) -> Result<()> {
+    let map = &mut report.layers;
+    map.rows = declarations(doc)?;
+    ensure!(
+        doc.children("stackup").next().is_none(),
+        "Expected stackup inside setup"
+    );
+    for item in doc.items().iter().skip(1) {
+        if !matches!(item.atom(0), Ok("layers" | "setup")) {
+            references(item, map)?;
+        }
+    }
+    let count = map.rows.iter().filter(|r| r.copper.is_some()).count();
+    let setup = doc.one("setup")?;
+    for field in setup.items().iter().skip(1) {
+        if matches!(
+            field.atom(0),
+            Ok("plane" | "polarity" | "negative" | "rule" | "padstack")
+        ) {
+            references(field, map)?;
+        }
+    }
+    if setup.children("stackup").next().is_some() {
+        let stack = setup.one("stackup")?;
+        for field in stack.items().iter().skip(1) {
+            ensure!(
+                matches!(
+                    field.atom(0)?,
+                    "layer"
+                        | "copper_finish"
+                        | "dielectric_constraints"
+                        | "edge_connector"
+                        | "castellated_pads"
+                        | "edge_plating"
+                ),
+                "Unknown stack entry {}",
+                field.atom(0)?
+            );
+        }
+        let mut rows = preset(count as u8);
+        let mut i = 0;
+        let mut seen = BTreeSet::new();
+        for l in stack.children("layer") {
+            let name = l.atom(1)?;
+            ensure!(seen.insert(name), "Duplicate stack layer {name}");
+            for field in l.items().iter().skip(2) {
+                ensure!(
+                    matches!(
+                        field.atom(0)?,
+                        "type" | "thickness" | "material" | "epsilon_r" | "loss_tangent" | "color"
+                    ),
+                    "Unsupported field {} on stack layer {name}",
+                    field.atom(0)?
+                );
+            }
+            let optional = |key: &str| -> Result<Option<&str>> {
+                l.children(key).next().map(|_| l.scalar(key)).transpose()
+            };
+            for key in ["loss_tangent", "epsilon_r"] {
+                if let Some(raw) = optional(key)? {
+                    let value = raw.parse::<f64>()?;
+                    ensure!(
+                        value.is_finite() && (value > 0. || (key == "loss_tangent" && value == 0.)),
+                        "Invalid {key} on {name}"
+                    );
+                }
+            }
+            optional("color")?;
+            let material = optional("material")?.filter(|s| !s.trim().is_empty());
+            let kind = optional("type")?;
+            if let Some(layer) = copper_layer(name) {
+                ensure!(
+                    rows.get(i).is_some_and(|r| r.layer == layer)
+                        && canonical(layer) == name
+                        && kind.is_none_or(|k| k == "copper"),
+                    "Unexpected copper stack order or type at {name}"
+                );
+                if let Some(m) = material {
+                    board.stack_details.foils.insert(layer.key(), m.into());
+                }
+                rows[i].copper_um = microns(l, "thickness")
+                    .with_context(|| format!("Invalid thickness on {name}"))?;
+                rows[i].dielectric_um = 0;
+                i += 1;
+            } else if matches!(
+                name,
+                "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste" | "F.SilkS" | "B.SilkS"
+            ) {
+                let expected = match name {
+                    "F.SilkS" => "Top Silk Screen",
+                    "B.SilkS" => "Bottom Silk Screen",
+                    "F.Mask" => "Top Solder Mask",
+                    "B.Mask" => "Bottom Solder Mask",
+                    "F.Paste" => "Top Solder Paste",
+                    "B.Paste" => "Bottom Solder Paste",
+                    _ => unreachable!(),
+                };
+                ensure!(
+                    i == if name.starts_with('F') { 0 } else { count }
+                        && kind.is_none_or(|k| k == expected),
+                    "Unexpected stack surface {name}. Expected {expected} on its own side"
+                );
+                let thickness = optional("thickness")?
+                    .map(|_| microns(l, "thickness"))
+                    .transpose()
+                    .with_context(|| format!("Invalid thickness on {name}"))?;
+                if !map.rows.iter().any(|r| r.name == name) {
+                    map.rows.push(MappingRow::new(name, None, "user", None));
+                }
+                if name.ends_with(".Mask") {
+                    let mask = &mut board.stack_details.masks[usize::from(name == "B.Mask")];
+                    if let Some(m) = material {
+                        mask.material = m.into()
+                    }
+                    mask.thickness_um = thickness;
+                } else {
+                    report.notices.insert(format!(
+                        "Unsupported stack surface {name}. Material and thickness omitted."
+                    ));
+                }
+            } else {
+                ensure!(
+                    (1..count).contains(&i)
+                        && name
+                            .strip_prefix("dielectric ")
+                            .is_some_and(|s| s.parse::<u16>().is_ok())
+                        && kind.is_none_or(|k| matches!(k, "core" | "prepreg" | "dielectric")),
+                    "Unknown foil or dielectric {name}"
+                );
+                let row = &mut rows[i - 1];
+                if row.dielectric_um > 0 {
+                    report.notices.insert("Multiple dielectrics combined into one gap. Review effective material and permittivity.".into());
+                }
+                row.dielectric_um = row
+                    .dielectric_um
+                    .checked_add(microns(l, "thickness")?)
+                    .context("Invalid dielectric")?;
+                if let Some(m) = material {
+                    row.material = m.into()
+                }
+                if optional("epsilon_r")?.is_some() {
+                    row.dk_milli = microns(l, "epsilon_r")?;
+                }
+            }
+        }
+        ensure!(
+            i == count && rows[..count - 1].iter().all(|r| r.dielectric_um > 0),
+            "Incomplete copper stack or missing dielectric"
+        );
+        board.stack = rows;
+        board.copper_layers = count as u8;
+    } else {
+        if count > 2 {
+            board.stack = preset(count as u8);
+            board.copper_layers = count as u8;
+        }
+        report
+            .notices
+            .insert("Missing stackup. Review estimated dielectric and copper thicknesses.".into());
+    }
+    for row in &map.rows {
+        if let Some(warning) = &row.warning {
+            report.notices.insert(warning.clone());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_rules(doc: &Node, map: &mut LayerMapping) {
+    for rule in doc.children("rule") {
+        if rule.children("layer").next().is_some()
+            || rule.children("condition").any(|c| {
+                c.atom(1)
+                    .is_ok_and(|v| v.to_ascii_lowercase().contains("layer") || v.contains(".Cu"))
+            })
+        {
+            map.locks.insert(format!(
+                "Layer-scoped rule '{}' requires the original mapping.",
+                rule.atom(1).unwrap_or("?")
+            ));
+        }
+    }
+}
+
+pub(super) fn describe(state: &ProjectState, report: &mut Conversion) {
+    let pcb = &state.pcb;
+    let board = &pcb.board;
+    let map = &mut report.layers;
+    for via in &pcb.vias {
+        if via.layer_mask != 3 || via.micro == Some(true) {
+            let span = board
+                .layers()
+                .into_iter()
+                .filter(|l| board.expand(via.layer_mask) & l.bit() != 0)
+                .map(canonical)
+                .collect::<Vec<_>>();
+            map.locks.insert(format!(
+                "Partial or microvia span {} requires fixed contacts.",
+                span.join(" – ")
+            ));
+        }
+    }
+    let stack = board.stackup();
+    if stack.iter().any(|r| {
+        r.plane.is_some()
+            || r.via_types
+                .iter()
+                .any(|v| v.micro || !v.lands_um.is_empty())
+    }) {
+        map.locks
+            .insert("Plane or via construction depends on physical foil order.".into());
+    }
+    if board.routing.rules.iter().any(|r| r.layer.is_some()) {
+        map.locks
+            .insert("Layer-scoped routing rules require the original mapping.".into());
+    }
+    map.stack = stack
+        .iter()
+        .map(|r| {
+            let foil = board
+                .stack_details
+                .foils
+                .get(&r.layer.key())
+                .map(String::as_str)
+                .unwrap_or("copper");
+            let gap = if r.dielectric_um == 0 {
+                String::new()
+            } else {
+                format!(" · {} µm {} below", r.dielectric_um, r.material)
+            };
+            format!("{} · {} µm {foil}{gap}", r.name, r.copper_um)
+        })
+        .collect();
+    report.copper_mapping.clear();
+    for row in &mut map.rows {
+        let Some(layer) = row.target else { continue };
+        let dest = stack.iter().find(|s| Some(s.layer) == row.target).unwrap();
+        row.destination = dest.name.clone();
+        report
+            .copper_mapping
+            .push(format!("{} to {}", row.name, dest.name));
+        let face = zones::face(layer);
+        row.artwork = format!(
+            "{} tracks · {} arcs · {} polygons · {} fixed regions · {} keepouts",
+            pcb.tracks.iter().filter(|t| t.layer == layer).count(),
+            board
+                .primitives
+                .iter()
+                .filter(|p| p.face == face && p.arc())
+                .count(),
+            board
+                .pours
+                .polygons
+                .iter()
+                .filter(|p| p.layer == layer)
+                .count(),
+            board
+                .fixed_copper
+                .iter()
+                .filter(|p| p.layer == layer)
+                .count(),
+            board
+                .primitives
+                .iter()
+                .filter(|p| p.face == face && p.keepout())
+                .count()
+        );
+    }
+}
+
+// Compare the actual memberships of electrical islands, including regenerated
+// pours and fixed copper. Equal counts alone can hide a changed pad contact.
+fn islands(s: &ProjectState) -> Vec<Vec<Id>> {
+    let mut shapes = crate::geometry::copper(s);
+    shapes.extend(crate::geometry::fixed_terminals(s));
+    let mut by_net = BTreeMap::<_, Vec<_>>::new();
+    for shape in &shapes {
+        by_net.entry(shape.net_id).or_default().push(shape);
+    }
+    let mut result = Vec::new();
+    for members in by_net.values() {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (member, group) in members.iter().zip(crate::pours::groups(s, members)) {
+            groups.entry(group).or_default().push(member.object_id);
+        }
+        for mut ids in groups.into_values() {
+            ids.sort_unstable();
+            result.push(ids);
+        }
+    }
+    result.sort_unstable();
+    result
+}
+
+/// Apply destinations in source copper order to an unmodified analysis.
+/// Surface layers, all-layer through holes and the physical stack stay fixed.
+pub fn remap_layers(
+    state: &ProjectState,
+    original: &Conversion,
+    targets: &[Layer],
+) -> Result<(ProjectState, Conversion)> {
+    let layers = state.pcb.board.layers();
+    ensure!(
+        !original.layers.changed
+            && original
+                .layers
+                .rows
+                .iter()
+                .filter_map(|r| r.copper)
+                .eq(layers.iter().copied()),
+        "Use the original analyzed board"
+    );
+    ensure!(
+        targets.len() == layers.len(),
+        "Missing or extra copper destinations"
+    );
+    let mut seen = BTreeSet::new();
+    for (&from, &to) in layers.iter().zip(targets) {
+        ensure!(
+            layers.contains(&to) && seen.insert(to.bit()),
+            "Absent or duplicate destination {}",
+            to.key()
+        );
+        ensure!(
+            from == to || matches!((from, to), (Layer::Inner(_), Layer::Inner(_))),
+            "Surface sides cannot move"
+        );
+    }
+    if layers == targets {
+        return Ok((state.clone(), original.clone()));
+    }
+    ensure!(
+        original.layers.locks.is_empty(),
+        "Cannot swap artwork. {}",
+        original
+            .layers
+            .locks
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let mut mapped = state.clone();
+    let mut report = original.clone();
+    let pcb = &mut mapped.pcb;
+    let translate = |layer: Layer| -> Result<Layer> {
+        let i = layers
+            .iter()
+            .position(|l| *l == layer)
+            .context("Copper outside layer stack")?;
+        Ok(targets[i])
+    };
+    for t in &mut pcb.tracks {
+        t.layer = translate(t.layer)?;
+    }
+    for p in &mut pcb.board.primitives {
+        if let Face::Inner(i) = p.face {
+            ensure!(p.arc() || p.keepout(), "Unsupported inner primitive");
+            p.face = zones::face(translate(Layer::Inner(i))?);
+        }
+    }
+    for p in &mut pcb.board.pours.polygons {
+        p.layer = translate(p.layer)?;
+    }
+    for p in &mut pcb.board.fixed_copper {
+        p.layer = translate(p.layer)?;
+    }
+    for row in &mut report.layers.rows {
+        row.target = row.copper.map(translate).transpose()?;
+    }
+    report.layers.changed = true;
+    eda_format::project_io::validate_project(&mapped)?;
+    ensure!(
+        original.input != Input::Project
+            || crate::eco::propose(&mapped, eda_model::ProjectRevision::new_session())
+                .pending_count()?
+                == 0,
+        "Layer swap requires an unexpected ECO"
+    );
+    let groups = islands(state);
+    ensure!(
+        islands(&mapped) == groups,
+        "Layer swap changes copper connectivity. Restore source order."
+    );
+    let mut baseline = crate::checks::drc(state);
+    for finding in &mut baseline {
+        finding.foil = finding.foil.map(translate).transpose()?;
+    }
+    let findings = crate::checks::drc(&mapped);
+    for f in &findings {
+        let i = baseline.iter().position(|b| b == f).with_context(|| {
+            format!("Layer swap changes DRC · {} · {}", f.rule_id, f.explanation)
+        })?;
+        baseline.swap_remove(i);
+    }
+    ensure!(
+        baseline.is_empty(),
+        "Layer swap changes existing DRC findings"
+    );
+    describe(&mapped, &mut report);
+    layout::summarize_board(&mapped, &mut report, &findings);
+    report.notices.insert(format!("Inner artwork exchanged. Physical foils and drill spans unchanged. {} copper groups unchanged · {} preexisting DRC findings · no new findings. Review impedance, current capacity and return paths.",groups.len(),findings.len()));
+    Ok((mapped, report))
+}

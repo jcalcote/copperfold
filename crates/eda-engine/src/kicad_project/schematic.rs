@@ -7,8 +7,10 @@ use eda_model::{
     units::parse_length,
 };
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Conversion {
+    #[serde(skip_serializing_if = "LayerMapping::empty")]
+    pub layers: LayerMapping,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_summary: Option<String>,
     pub input: Input,
@@ -1469,6 +1471,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         comparison_available: report.board.is_some(),
         inputs,
         notice_sources,
+        layers: Default::default(),
         copper_mapping: vec![],
         microvias: 0,
         board_summary: None,

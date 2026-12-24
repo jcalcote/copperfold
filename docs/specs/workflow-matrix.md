@@ -3108,3 +3108,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design L2–3 | Independent library pair, inherited part and combined Dual project. Source retirement, explicit binding, ECO transfer and A/K physical pad verification on both Linux desktops. Native pair consolidates selected files. No installed library registration. |
 | Interaction L1–3 | [KiCad library list](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57, X11 and native Wayland. File → Import Wizard, empty or populated design page, library paths, analysis, destination, review, Finish. SCH Library → Place to free sheet. P,P → Details → preview and Place to paired sheet, Update PCB Document, Validate, Execute and Save All. |
+
+## M5 layer mapping
+
+2026-12-24 · IO-001/002 · DC-118 · [Contract](013-m05.md) · [Review](../verification/013-m05.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Evidence and gaps |
+| --- | --- |
+| Design K1–3 | Independently parsed asymmetric four-layer films and drill set. Offline paired and loose swaps, width edit, undo/redo, matching ECO and preserved findings. Locks for partial drills and scoped rules. DC-417 retains independent mechanical layer editing. |
+| Interaction K1–3 | [Guide p.12](https://files.resources.altium.com/sites/default/files/2022-11/Migration%20Guide%20KiCad%20Layout%20to%20Altium%20Designer-2.pdf#page=12), REF-57. X11 and native Wayland. File → Import Wizard, layer grid with pointer and keyboard, Escape, reset, Back, acknowledgement and completion. Destination editor and lock feedback are independent choices. No published alternate entry established. |

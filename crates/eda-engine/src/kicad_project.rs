@@ -1068,6 +1068,7 @@ fn read_pours(
                 rule.unit = "mm".into();
             }
         }
+        layers::inspect_rules(&doc, &mut report.layers);
         let mut project_notes = BTreeSet::new();
         let mut rule_notes = BTreeSet::new();
         if !loose {
@@ -1299,7 +1300,9 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
 }
 
 mod edges;
+mod layers;
 mod layout;
+pub use layers::{LayerMapping, MappingRow, remap_layers};
 mod policy;
 mod review;
 mod zones;

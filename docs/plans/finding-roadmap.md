@@ -100,6 +100,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-290 | Review multiple waivers | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-295 | Explain winning binary rules | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-281 | Cross-probe from constraints | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
+| DC-417 | Retain mechanical drawing layers and side pairs | PCB | Advanced | Desirable | Large | M04 · Board geometry | - |
 | DC-076 | Convert board boundaries | PCB | Fundamental | Desirable | Large | M04 · Board geometry | - |
 | DC-077 | Draw arbitrary curved edges | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
 | DC-079 | Define holes and plated slots | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
@@ -284,7 +285,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-116 | Read legacy KiCad designs | Project | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-117 | Migrate projects in batches | Project | Advanced | Desirable | Medium | M21 · Migration | - |
-| DC-118 | Review imported layer mappings | Project | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |

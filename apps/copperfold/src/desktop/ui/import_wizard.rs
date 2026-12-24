@@ -13,6 +13,8 @@ use std::{
     thread::JoinHandle,
 };
 
+mod mapping;
+
 const LOG: &str = "KiCad import.txt";
 struct Preview {
     state: ProjectState,
@@ -189,6 +191,7 @@ fn messages(r: &Conversion) -> String {
         };
         lines.push(format!("{role}{} · {description}", file.display()));
     }
+    mapping::append_log(&mut lines, &r.layers);
     // Default conservatively to review. Never demote a new loss notice by omission.
     let advisory = |n: &str| {
         n.starts_with("Check source grid origin")
@@ -254,6 +257,7 @@ enum Page {
     Libraries,
     Analysis,
     Output,
+    Mapping,
     Review,
     Publishing,
     Complete,
@@ -266,6 +270,7 @@ impl Page {
             Self::Libraries => "KiCad Library Files",
             Self::Analysis => "Log of Analyzing",
             Self::Output => "General Import Options",
+            Self::Mapping => "Current Board Layer Mapping",
             Self::Review => "Review Conversion",
             Self::Publishing => "Saving Project",
             Self::Complete => "Import Complete",
@@ -285,6 +290,7 @@ pub(super) struct ImportWizard {
     edited: Option<f64>,
     companions: Vec<(PathBuf, bool)>,
     schematic_only: bool,
+    mapping: mapping::Editor,
     repair: bool,
     accept_micro: bool,
     pending: Option<JoinHandle<Result<Preview>>>,
@@ -336,6 +342,7 @@ impl ImportWizard {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_mapping(ctx);
         if self.pending.as_ref().is_some_and(JoinHandle::is_finished) {
             ctx.request_repaint();
             match result(self.pending.take().unwrap()) {
@@ -404,7 +411,16 @@ impl ImportWizard {
                 self.page = Page::Analysis;
             }
             Page::Analysis if self.preview.is_some() => self.page = Page::Output,
+            Page::Output if self.has_board() => {
+                self.mapping
+                    .source
+                    .get_or_insert_with(|| self.preview.clone().unwrap());
+                self.page = Page::Mapping;
+            }
             Page::Output => self.page = Page::Review,
+            Page::Mapping if self.mapping.pending.is_none() && !self.mapping.choosing => {
+                self.page = Page::Review
+            }
             Page::Review => {
                 let preview = self.preview.clone().unwrap();
                 let folder = PathBuf::from(self.destination.trim());
@@ -420,6 +436,12 @@ impl ImportWizard {
         self.scroll_to_top = true;
         self.error.clear();
         self.page = match self.page {
+            Page::Review if self.has_board() => Page::Mapping,
+            Page::Mapping => {
+                self.mapping.pending = None;
+                self.mapping.choosing = false;
+                Page::Output
+            }
             Page::Review => Page::Output,
             Page::Output => Page::Analysis,
             Page::Analysis => {
@@ -427,6 +449,7 @@ impl ImportWizard {
                 self.session = uuid::Uuid::new_v4();
                 self.focused = false;
                 self.preview = None;
+                self.mapping = Default::default();
                 self.destination.clear();
                 self.repair = false;
                 self.accept_micro = false;
@@ -464,6 +487,12 @@ impl ImportWizard {
                 )
             })
         });
+        if self.mapping.choosing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.mapping.choosing = false;
+            self.mapping.refocus = true;
+        }
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         self.poll(ctx);
         let mut finish = false;
@@ -592,6 +621,7 @@ impl ImportWizard {
                 }
             }
             Page::Output => self.output_page(ui),
+            Page::Mapping => self.mapping_page(ui),
             Page::Review | Page::Complete => self.review(ui),
             Page::Publishing => {
                 ui.horizontal(|ui| {
@@ -952,6 +982,14 @@ impl ImportWizard {
             if let Some((label, _)) = &p.link {
                 ui.checkbox(&mut self.repair, label);
             }
+            if p.report.layers.changed {
+                mapping::changes(ui, &p.report.layers);
+                let review=ui.checkbox(&mut self.mapping.accepted, "I reviewed the changed artwork against the fixed stack, including impedance, return paths and current capacity");
+                if review.gained_focus() {
+                    review.scroll_to_me(None);
+                }
+                enabled &= self.mapping.accepted;
+            }
             if p.report.microvias > 0 {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -1253,6 +1291,10 @@ mod tests {
         }
         assert!(found);
         render(&mut wizard, Some((egui::Key::Enter, true)));
+        assert_eq!(wizard.page, Page::Mapping);
+        render(&mut wizard, Some((egui::Key::Enter, true)));
+        assert_eq!(wizard.page, Page::Mapping);
+        wizard.next();
         assert_eq!(wizard.page, Page::Review);
         render(&mut wizard, Some((egui::Key::Enter, true)));
         assert!(ctx.memory(|m| m.focused().is_none()));
