@@ -8,6 +8,8 @@
 
 [M1 audit](../verification/013-migration-audit.md) · [Acceptance](../specs/workflow-matrix.md#m1-migration-baseline) · 2026-12-24. IO-001–006 retain their status. DC-412–415 track preflight, conversion controls and two-net clearance. The later CM5 run supersedes the earlier import blocker. M8 still needs the full assembly comparison.
 
+[M2 wizard](../verification/013-m02.md) · [Acceptance](../specs/workflow-matrix.md#m2-migration-wizard) · 2026-12-24. IO-001/002. Single linked KiCad project, staged review and offline reopen.
+
 ## Starting points
 
 [External board regression inventory](../verification/external-boards.md)

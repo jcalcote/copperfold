@@ -185,7 +185,10 @@ On the current source build, **Tools → Update From Libraries** compares revisi
 
 ## Import a KiCad project
 
-Choose **File → Import Wizard** and select a modern `.kicad_pro` with its matching schematic and board. Review the proposed files, connectivity comparison, manufacturing notices and optional repairs. **Finish** creates a new Copperfold project. Select **Schematics only** to start with an empty board.
+1. Choose **File → Import Wizard**. Use **Add…** or paste a modern `.kicad_pro` path and check the matching schematic and board. **Schematics only** starts with an empty board. Placed parts still need linked footprints in the source PCB.
+2. Choose **Next** to analyze. Check the source files and notices. Return to **KiCad Design Files** and choose **Next** again to include any subsequent source edits.
+3. In **General Import Options**, enter a new folder under an existing parent. Check the project tree and choose **Next** to review connectivity, layer assignments and any optional repair.
+4. On **Review Conversion**, **Next** saves the analyzed snapshot and `KiCad import.txt`. **Finish** opens the saved project. If another project document is active, it stays active with its unsaved edits. Select the imported document tab to switch. Closing the wizard after saving leaves the new files in place.
 
 Repeated child sheets share an editor and retain their physical references. Inspect imported multilayer stackups in **Design → Layer Stack Manager**. Indexed buses are supported, while grouped buses and aliases remain outside the import profile. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 

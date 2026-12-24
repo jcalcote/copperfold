@@ -3081,3 +3081,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Linux CLI Dual reopened after source retirement, one exact multi-contact group, empty ERC, DRC and ECO. Missing child and equal-count contact swap rejected before publication. Inspection lacked a mismatch diagnostic (DC-412). |
 | Interaction | [KiCad chapter](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57 mapped to preexisting [Q01](../verification/retro-q01-wizard.md) and open choices DC-413/414. Audit only. No new desktop verification or new format claim. |
+
+## M2 migration wizard
+
+2026-12-24 · IO-001/002 · [Contract](013-m02.md) · [Checks and independent review](../verification/013-m02.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Evidence and gaps |
+| --- | --- |
+| Design W2–5 | Dual on Linux X11 and native Wayland. Full conversion and empty-board choice survived source removal, save and reopen. ERC/DRC empty, ECO zero vs three. Dirty Power IO remained available. Only full conversion carries the routing. |
+| Interaction W1–6 | [KiCad wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57. Startup and active File → Import Wizard, typed path, Remove, missing source recovery, analysis, proposed project, Back, review, Next to publish and Finish. Group ownership follows G1. No new keystroke or context entry identified. Library selection, mapping, log options and batches have separate milestones. |

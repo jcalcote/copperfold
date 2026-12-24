@@ -161,7 +161,12 @@ fn summary(r: &Conversion, repair: Option<&str>) -> String {
 fn messages(r: &Conversion) -> String {
     let mut lines = vec!["Source files".to_owned()];
     for (file, description) in &r.inputs {
-        lines.push(format!("{} · {description}", file.display()));
+        let role = match file.extension().and_then(|ext| ext.to_str()) {
+            Some("kicad_sch") => "Schematic · ",
+            Some("kicad_pcb") => "PCB · ",
+            _ => "",
+        };
+        lines.push(format!("{role}{} · {description}", file.display()));
     }
     // Default conservatively to review. Never demote a new loss notice by omission.
     let advisory = |n: &str| {
@@ -221,9 +226,41 @@ impl Preview {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Source,
+    Analysis,
+    Output,
+    Review,
+    Publishing,
+    Complete,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Source => "Importing KiCad Designs",
+            Self::Analysis => "Log of Analyzing",
+            Self::Output => "General Import Options",
+            Self::Review => "Review Conversion",
+            Self::Publishing => "Saving Project",
+            Self::Complete => "Import Complete",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ImportWizard {
     pub open: bool,
+    page: Page,
+    session: uuid::Uuid,
+    focused: bool,
+    scroll_to_top: bool,
+    review_issue: Option<String>,
+    selected: bool,
+    edited: Option<f64>,
+    companions: Vec<(PathBuf, bool)>,
     schematic_only: bool,
     repair: bool,
     accept_micro: bool,
@@ -244,44 +281,35 @@ fn result<T>(job: JoinHandle<Result<T>>) -> Result<T> {
     })
 }
 
-fn path_field(ui: &mut egui::Ui, value: &mut String, folder: Option<&str>) {
-    ui.horizontal_wrapped(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(value).desired_width((ui.available_width() - 150.).max(80.)),
-        );
-        if ui.button("Browse…").clicked() {
-            let dialog = rfd::FileDialog::new();
-            let selected = if let Some(name) = folder {
-                dialog
-                    .set_title("Choose parent folder")
-                    .pick_folder()
-                    .map(|dir| dir.join(name))
-            } else {
-                dialog
-                    .add_filter("KiCad project", &["kicad_pro"])
-                    .pick_file()
-            };
-            if let Some(file) = selected {
-                *value = file.display().to_string();
-            }
+fn log(ui: &mut egui::Ui, report: &Conversion) {
+    ui.strong("Messages");
+    ui.separator();
+    for line in messages(report).lines() {
+        if line.starts_with("Manual review") {
+            ui.colored_label(ui.visuals().warn_fg_color, line);
+        } else if line.starts_with("Advisories") || line == "Source files" {
+            ui.strong(line);
+        } else {
+            ui.label(line);
         }
-        if ui.button("Clear").clicked() {
-            value.clear();
-        }
-    });
+    }
+}
+
+fn project_path(source: &str) -> Option<&Path> {
+    let path = Path::new(source.trim());
+    (path.extension()? == "kicad_pro").then_some(path)
 }
 
 impl ImportWizard {
     pub fn menu(&mut self, ui: &mut egui::Ui) {
         if ui.button((surface::gutter(""), "Import Wizard…")).clicked() {
             self.open = true;
+            self.session = uuid::Uuid::new_v4();
             ui.close();
         }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        // The centered modal positions itself using the previous frame's size.
-        // Give each result page a second layout even when the mouse is idle.
         if self.pending.as_ref().is_some_and(JoinHandle::is_finished) {
             ctx.request_repaint();
             match result(self.pending.take().unwrap()) {
@@ -298,26 +326,69 @@ impl ImportWizard {
         if self.saving.as_ref().is_some_and(JoinHandle::is_finished) {
             ctx.request_repaint();
             match result(self.saving.take().unwrap()) {
-                Ok(path) => self.saved = Some(path),
-                Err(e) => self.error = format!("Cannot publish · {e:#}"),
+                Ok(path) => {
+                    self.saved = Some(path);
+                    self.page = Page::Complete;
+                }
+                Err(e) => {
+                    self.error = format!(
+                        "Cannot publish · {e:#}. Retry or use Back to change Output Directory."
+                    );
+                    self.scroll_to_top = true;
+                    self.page = Page::Review;
+                }
             }
         }
     }
 
-    // Each centered area caches its own previous size. A progress indicator
-    // must never supply the available height for the next scrollable page.
-    fn page(&self) -> &'static str {
-        if self.pending.is_some() {
-            "KiCad analysis"
-        } else if self.saving.is_some() {
-            "KiCad publication"
-        } else if self.saved.is_some() {
-            "KiCad completion"
-        } else if self.preview.is_some() {
-            "KiCad review"
-        } else {
-            "KiCad source"
+    fn next(&mut self) {
+        self.scroll_to_top = true;
+        self.error.clear();
+        match self.page {
+            Page::Source => {
+                let Some(project) = project_path(&self.source).map(Path::to_owned) else {
+                    return;
+                };
+                let only = self.schematic_only;
+                self.pending = Some(std::thread::spawn(move || Preview::analyze(&project, only)));
+                self.page = Page::Analysis;
+            }
+            Page::Analysis if self.preview.is_some() => self.page = Page::Output,
+            Page::Output => self.page = Page::Review,
+            Page::Review => {
+                let preview = self.preview.clone().unwrap();
+                let folder = PathBuf::from(self.destination.trim());
+                let repair = self.repair;
+                self.saving = Some(std::thread::spawn(move || preview.save(&folder, repair)));
+                self.page = Page::Publishing;
+            }
+            _ => (),
         }
+    }
+
+    fn back(&mut self) {
+        self.scroll_to_top = true;
+        self.error.clear();
+        self.page = match self.page {
+            Page::Review => Page::Output,
+            Page::Output => Page::Analysis,
+            Page::Analysis => {
+                // A rescan also starts a fresh scroll, tree and text undo history.
+                self.session = uuid::Uuid::new_v4();
+                self.focused = false;
+                self.preview = None;
+                self.destination.clear();
+                self.repair = false;
+                self.accept_micro = false;
+                self.companions.clear();
+                self.edited = None;
+                // Dropping the handle detaches a read-only worker. Only this
+                // wizard's current handle can ever supply a review snapshot.
+                self.pending = None;
+                Page::Source
+            }
+            page => page,
+        };
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Destination> {
@@ -342,62 +413,83 @@ impl ImportWizard {
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         self.poll(ctx);
         let mut finish = false;
-        let dialog = surface::dialog(ctx, self.page()).show(ctx, |ui| {
-            if self.pending.is_some() || self.saving.is_some() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    if self.saving.is_some() {
-                        ui.label("Saving and checking project…");
-                    } else {
-                        ui.label("Reading design and checking connectivity…");
-                        if ui.button("Cancel").clicked() {
-                            ui.close_kind(egui::UiKind::Modal);
-                        }
+        let page = self.page;
+        if page == Page::Review {
+            let issue = destination(Path::new(self.destination.trim()))
+                .err()
+                .map(|e| format!("{e} Use Back to change Output Directory."));
+            if self.review_issue != issue {
+                self.review_issue = issue;
+                self.scroll_to_top = true;
+            }
+        }
+        let dialog = surface::dialog(ctx, "KiCad Import Wizard").show(ctx, |ui| {
+            let size = ui.ctx().content_rect().size();
+            // Don’t let the centered area’s previous content limit this page.
+            ui.set_max_height((size.y - 52.).max(100.));
+            ui.set_width((size.x - 52.).clamp(200., 1080.));
+            ui.horizontal(|ui| {
+                ui.heading("KiCad Import Wizard");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!publishing, egui::Button::new("×"))
+                        .on_hover_text("Close (Esc)")
+                        .clicked()
+                    {
+                        ui.close_kind(egui::UiKind::Modal);
                     }
                 });
-                return;
-            }
-            // Changing the parent's height resets the layout cursor in egui.
-            // Size it before allocating the heading and separator.
-            const MAX_HEIGHT: f32 = 680.;
-            ui.set_max_height(MAX_HEIGHT);
-            let bounds = surface::title(ui, "Import Wizard", surface::Size::Review);
-            let height = bounds.y.min(MAX_HEIGHT);
-            let enabled = egui::ScrollArea::vertical()
-                .auto_shrink([false, self.preview.is_none()])
-                .max_height((height - 80.).max(50.))
-                .show(ui, |ui| self.details(ui))
+            });
+            ui.separator();
+            ui.strong(page.title());
+            ui.add_space(4.);
+            let enabled = egui::Frame::group(ui.style())
+                .fill(if matches!(page, Page::Source | Page::Output) {
+                    ui.visuals().panel_fill
+                } else {
+                    ui.visuals().extreme_bg_color
+                })
+                .show(ui, |ui| {
+                    let mut area = egui::ScrollArea::vertical();
+                    if std::mem::take(&mut self.scroll_to_top) {
+                        area = area.vertical_scroll_offset(0.);
+                    }
+                    area.id_salt((self.session, page.title(), self.preview.is_some()))
+                        .auto_shrink([false, false])
+                        .max_height((size.y - 176.).clamp(50., 536.))
+                        .show(ui, |ui| {
+                            ui.push_id((self.session, page.title()), |ui| self.details(ui))
+                                .inner
+                        })
+                        .inner
+                })
                 .inner;
             ui.separator();
+            let complete = page == Page::Complete;
+            let active = !publishing && !complete;
+            let width = ((ui.available_width() - 3. * ui.spacing().item_spacing.x) / 4.).min(82.);
+            let space =
+                (ui.available_width() - 4. * width - 3. * ui.spacing().item_spacing.x).max(0.);
             ui.horizontal(|ui| {
-                if self.saved.is_some() {
-                    finish = ui.button("Finish").clicked() && !publishing;
-                    return;
-                }
-                if self.preview.is_some() && ui.button("Back").clicked() {
-                    self.back();
-                    return;
-                }
-                if ui.add_enabled(enabled, egui::Button::new("Next")).clicked() && !close && !escape
-                {
-                    self.error.clear();
-                    if let Some(preview) = self.preview.clone() {
-                        let folder = PathBuf::from(self.destination.trim());
-                        let repair = self.repair;
-                        self.saving =
-                            Some(std::thread::spawn(move || preview.save(&folder, repair)));
-                    } else {
-                        let project = PathBuf::from(self.source.trim());
-                        let only = self.schematic_only;
-                        self.pending =
-                            Some(std::thread::spawn(move || Preview::analyze(&project, only)));
-                    }
-                    ctx.request_repaint();
-                }
-                if ui.button("Cancel").clicked() {
+                ui.add_space(space);
+                let button = |ui: &mut egui::Ui, enabled, text: &str| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(text).min_size(egui::vec2(width, 24.)),
+                    )
+                    .clicked()
+                };
+                if button(ui, active, "Cancel") {
                     ui.close_kind(egui::UiKind::Modal);
                 }
+                if button(ui, active && page != Page::Source, "< Back") {
+                    self.back();
+                }
+                if button(ui, active && enabled, "Next >") && !close && !escape && self.page == page
+                {
+                    self.next();
+                }
+                finish = button(ui, complete && !publishing, "Finish");
             });
         });
         if finish
@@ -408,102 +500,283 @@ impl ImportWizard {
             ctx.request_repaint();
             return path;
         }
+        if page != self.page || publishing != self.saving.is_some() {
+            // Some backends send separate press/release pairs on auto-repeat.
+            // The next page must require fresh keyboard focus or a click.
+            ctx.memory_mut(|m| m.stop_text_input());
+            ctx.request_repaint();
+        }
         None
     }
 
     fn details(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut enabled = true;
         if !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
-        if let Some(p) = &self.preview {
-            if let Some(path) = &self.saved {
-                ui.strong(format!("Saved {}", path.path.display()));
-                ui.label(format!("Finish opens this project. If opening fails or is cancelled, the files and {LOG} remain saved."));
-            } else {
-                ui.strong("New project folder");
-                path_field(ui, &mut self.destination, Some(&p.state.manifest.name));
-                if let Err(e) = destination(Path::new(self.destination.trim())) {
-                    ui.colored_label(ui.visuals().warn_fg_color, e.to_string());
-                    enabled = false;
-                }
-                ui.label(concat!(
-                    "Next saves the reviewed snapshot. Later source changes are ignored. ",
-                    "Use Back to analyze again."
-                ));
-                if let Some((label, _)) = &p.link {
-                    ui.checkbox(&mut self.repair, label);
-                }
-                if p.report.microvias > 0 {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("{} microvias · separate drill program", p.report.microvias),
-                    );
-                    ui.checkbox(
-                        &mut self.accept_micro,
-                        "I will review microvia stack and drill dimensions before fabrication",
-                    );
-                    enabled &= self.accept_micro;
-                }
+        match self.page {
+            Page::Source => self.source_page(ui),
+            Page::Analysis if self.pending.is_some() => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Reading design and checking connectivity…");
+                });
+                ui.label(&self.source);
+                false
             }
-            ui.separator();
-            ui.label(summary(
-                &p.report,
-                p.link
-                    .as_ref()
-                    .filter(|_| self.repair)
-                    .map(|l| l.0.as_str()),
-            ));
-            if p.report.matching_groups != p.report.schematic_groups
-                || p.report.matching_groups != p.report.pcb_groups
-            {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Group memberships differ. Review connectivity before updating the PCB.",
-                );
-            }
-            if self.saved.is_none() {
-                ui.strong("Proposed project structure");
-                let folder = Path::new(self.destination.trim());
-                ui.label(
-                    folder
-                        .join(crate::imported_manifest_filename(&p.state.manifest.name).unwrap())
-                        .display()
-                        .to_string(),
-                );
-                for doc in &p.state.manifest.documents {
-                    ui.label(&doc.path);
-                }
-                ui.label(LOG);
-            }
-            ui.separator();
-            for line in messages(&p.report).lines() {
-                if line.starts_with("Manual review") {
-                    ui.colored_label(ui.visuals().warn_fg_color, line);
+            Page::Analysis => {
+                ui.label(&self.source);
+                if let Some(p) = &self.preview {
+                    ui.label("Analysis complete. Use Back and then Next to rescan changed files.");
+                    log(ui, &p.report);
+                    true
                 } else {
-                    ui.label(line);
+                    ui.label("Use Back to correct the project selection or retry after repairing the source files.");
+                    false
                 }
             }
-        } else {
-            ui.strong("KiCad Design Files");
-            ui.label("KiCad project (.kicad_pro) with matching schematic and PCB");
-            path_field(ui, &mut self.source, None);
-            ui.checkbox(
-                &mut self.schematic_only,
-                "Schematics only (start with an empty PCB)",
-            );
-            ui.label("Both modes need linked footprints for placed parts and compare source PCB connectivity.");
-            enabled = !self.source.trim().is_empty();
+            Page::Output => self.output_page(ui),
+            Page::Review | Page::Complete => self.review(ui),
+            Page::Publishing => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Writing native documents and import report, then publishing the project folder…");
+                });
+                ui.label(&self.destination);
+                false
+            }
         }
-
-        enabled
     }
 
-    fn back(&mut self) {
-        self.preview = None;
-        self.repair = false;
-        self.accept_micro = false;
-        self.error.clear();
+    fn source_page(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.label(
+            "Add one modern KiCad project (.kicad_pro) or paste its path. Add again to replace it.",
+        );
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.source)
+                .desired_width(f32::INFINITY)
+                .hint_text("Project path"),
+        );
+        if !self.focused {
+            field.request_focus();
+            self.focused = true;
+        }
+        if field.changed() {
+            self.edited = Some(ui.input(|i| i.time));
+            self.companions.clear();
+            self.selected = true;
+        }
+        ui.strong("KiCad Design Files");
+        ui.separator();
+        if !self.source.trim().is_empty() {
+            if ui
+                .add(
+                    egui::Button::selectable(self.selected, &self.source)
+                        .wrap()
+                        .min_size(egui::vec2(ui.available_width(), 22.)),
+                )
+                .clicked()
+            {
+                self.selected = !self.selected || !ui.input(|i| i.modifiers.command);
+            }
+        } else {
+            ui.weak("No project selected");
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add…").clicked()
+                && let Some(file) = rfd::FileDialog::new()
+                    .add_filter("KiCad project", &["kicad_pro"])
+                    .pick_file()
+            {
+                self.source = file.display().to_string();
+                self.selected = true;
+                self.companions.clear();
+                self.edited = None;
+            }
+            if ui
+                .add_enabled(
+                    self.selected && !self.source.is_empty(),
+                    egui::Button::new("Remove"),
+                )
+                .clicked()
+            {
+                self.source.clear();
+                self.companions.clear();
+                self.selected = false;
+                field.request_focus();
+            }
+        });
+        ui.separator();
+        ui.label("By default, import schematics and PCB with the source layout.");
+        ui.checkbox(
+            &mut self.schematic_only,
+            "Schematics only (start with an empty PCB)",
+        );
+        ui.label("Both modes compare source PCB connectivity and need linked footprints for placed parts.");
+        let Some(project) = project_path(&self.source) else {
+            if !self.source.trim().is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, "Choose a .kicad_pro project. Loose documents and legacy formats are unsupported.");
+            }
+            return false;
+        };
+        if self.companions.is_empty() {
+            if self
+                .edited
+                .is_some_and(|edited| ui.input(|i| i.time) - edited < 0.25)
+            {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(260));
+                return false;
+            }
+            let resolved = project
+                .canonicalize()
+                .unwrap_or_else(|_| project.to_owned());
+            for ext in ["kicad_pro", "kicad_sch", "kicad_pcb"] {
+                let file = resolved.with_extension(ext);
+                let found = file.is_file();
+                self.companions.push((file, found));
+            }
+        }
+        for ((file, found), role) in
+            self.companions
+                .iter()
+                .zip(["Project", "Root schematic", "PCB"])
+        {
+            if *found {
+                ui.label(format!("{role} · Found · {}", file.display()));
+            } else {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("{role} · Unavailable · {}", file.display()),
+                );
+            }
+        }
+        true
+    }
+
+    fn output_page(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = self.preview.as_ref().unwrap();
+        ui.strong("Output Directory");
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.destination)
+                        .desired_width((ui.available_width() - 126.).max(60.)),
+                )
+                .changed()
+            {
+                self.edited = Some(ui.input(|i| i.time));
+            }
+            if ui.button((surface::gutter("Folder"), "Browse…")).clicked()
+                && let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Choose parent folder")
+                    .pick_folder()
+            {
+                let name = Path::new(self.destination.trim())
+                    .file_name()
+                    .unwrap_or(p.state.manifest.name.as_ref());
+                self.destination = dir.join(name).display().to_string();
+            }
+        });
+        ui.label("Enter a new folder. Browse chooses its parent. Existing folders are never overwritten.");
+        let folder = Path::new(self.destination.trim());
+        let valid = if self
+            .edited
+            .is_some_and(|edited| ui.input(|i| i.time) - edited < 0.25)
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(260));
+            false
+        } else {
+            match destination(folder) {
+                Ok(()) => true,
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                    false
+                }
+            }
+        };
+        ui.separator();
+        ui.strong("Proposed project structure");
+        ui.label(self.destination.trim());
+        egui::CollapsingHeader::new(format!(
+            "Project · {}",
+            crate::imported_manifest_filename(&p.state.manifest.name).unwrap()
+        ))
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::CollapsingHeader::new("Documents")
+                .default_open(true)
+                .show(ui, |ui| {
+                    for doc in &p.state.manifest.documents {
+                        ui.label(&doc.path);
+                    }
+                });
+            ui.label(format!("Report · {LOG}"));
+        });
+        valid
+    }
+
+    fn review(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = self.preview.as_ref().unwrap();
+        let mut enabled = true;
+        if let Some(path) = &self.saved {
+            ui.strong(format!("Saved {}", path.path.display()));
+            ui.label(format!("Finish opens this project. If opening fails or is cancelled, the files and {LOG} remain saved."));
+        } else {
+            if let Some(issue) = &self.review_issue {
+                ui.colored_label(ui.visuals().error_fg_color, issue);
+                enabled = false;
+            }
+            ui.strong(format!(
+                "Next saves the reviewed snapshot in {}",
+                self.destination.trim()
+            ));
+            ui.label("Later source changes are ignored. Return to KiCad Design Files to rescan.");
+            if let Some((label, _)) = &p.link {
+                ui.checkbox(&mut self.repair, label);
+            }
+            if p.report.microvias > 0 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("{} microvias · separate drill program", p.report.microvias),
+                );
+                ui.checkbox(
+                    &mut self.accept_micro,
+                    "I will review microvia stack and drill dimensions before fabrication",
+                );
+                enabled &= self.accept_micro;
+            }
+        }
+        ui.separator();
+        ui.label(summary(
+            &p.report,
+            p.link
+                .as_ref()
+                .filter(|_| self.repair)
+                .map(|l| l.0.as_str()),
+        ));
+        if p.report.matching_groups != p.report.schematic_groups
+            || p.report.matching_groups != p.report.pcb_groups
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Group memberships differ. Review connectivity before updating the PCB.",
+            );
+        }
+        egui::CollapsingHeader::new("Schematic pin groups").show(ui, |ui| {
+            for group in &p.report.nets {
+                ui.label(
+                    group
+                        .iter()
+                        .map(|(reference, pin)| format!("{reference}.{pin}"))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+            }
+        });
+        ui.separator();
+        log(ui, &p.report);
+        enabled
     }
 }
 
@@ -520,6 +793,201 @@ mod tests {
             fs::copy(f.path(), dir.join(f.file_name())).unwrap();
         }
         dir.join("Dual.kicad_pro")
+    }
+
+    #[test]
+    fn navigation_preserves_output_until_rescan_and_discards_stale_analysis() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = fixture(dir.path());
+        let ctx = egui::Context::default();
+        let mut wizard = ImportWizard {
+            source: project.display().to_string(),
+            schematic_only: true,
+            ..Default::default()
+        };
+        for loose in ["Dual.kicad_sch", "Dual.kicad_pcb", "Dual.pro", "file"] {
+            assert!(project_path(loose).is_none());
+        }
+        wizard.next();
+        while !wizard.pending.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        wizard.poll(&ctx);
+        assert_eq!(wizard.page, Page::Analysis);
+        let report = &wizard.preview.as_ref().unwrap().report;
+        assert!(report.board_summary.is_none());
+        assert_eq!(
+            (report.documents, report.occurrences, report.components),
+            (2, 3, 2)
+        );
+        wizard.next();
+        let edited = dir.path().join("my project");
+        wizard.destination = edited.display().to_string();
+        wizard.next();
+        assert_eq!(wizard.page, Page::Review);
+        wizard.back();
+        assert_eq!(wizard.page, Page::Output);
+        wizard.back();
+        wizard.next();
+        assert_eq!(wizard.destination, edited.display().to_string());
+        assert!(!edited.exists());
+        wizard.back();
+        wizard.back();
+        assert_eq!(wizard.page, Page::Source);
+        assert!(wizard.destination.is_empty() && wizard.schematic_only);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wizard.page = Page::Analysis;
+        wizard.pending = Some(std::thread::spawn(move || rx.recv().unwrap()));
+        wizard.back();
+        wizard.source = dir.path().join("missing.kicad_pro").display().to_string();
+        wizard.next();
+        tx.send(Preview::analyze(&project, true)).unwrap();
+        while !wizard.pending.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        wizard.poll(&ctx);
+        assert!(wizard.preview.is_none() && wizard.error.contains("missing.kicad_pro"));
+    }
+
+    #[test]
+    fn narrow_keyboard_review_does_not_publish_on_repeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = fixture(dir.path());
+        let ctx = egui::Context::default();
+        let mut wizard = ImportWizard {
+            open: true,
+            source: project.display().to_string(),
+            ..Default::default()
+        };
+        let render = |wizard: &mut ImportWizard, key| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(430., 340.),
+                )),
+                ..Default::default()
+            };
+            if let Some((key, pressed)) = key {
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+            ctx.run_pass(input, |ctx| {
+                wizard.show(ctx);
+            })
+            .textures_delta
+            .clear();
+            let area = ctx
+                .memory(|m| m.area_rect(egui::Id::unique("KiCad Import Wizard")))
+                .unwrap();
+            assert!(area.width() <= 430. && area.height() <= 340., "{area:?}");
+        };
+        render(&mut wizard, None);
+        render(&mut wizard, None);
+        assert!(ctx.memory(|m| m.focused().is_some()));
+        wizard.preview = Some(Arc::new(Preview::analyze(&project, false).unwrap()));
+        wizard.page = Page::Output;
+        wizard.destination = dir
+            .path()
+            .join("long folder ".repeat(12))
+            .display()
+            .to_string();
+        render(&mut wizard, None);
+        render(&mut wizard, None);
+        let mut found = false;
+        for _ in 0..16 {
+            render(&mut wizard, Some((egui::Key::Tab, true)));
+            render(&mut wizard, Some((egui::Key::Tab, false)));
+            if let Some(id) = ctx.memory(|m| m.focused())
+                && let Some(button) = ctx.read_response(id)
+                && button.rect.center().x > 250.
+                && button.rect.center().y > 260.
+            {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+        render(&mut wizard, Some((egui::Key::Enter, true)));
+        assert_eq!(wizard.page, Page::Review);
+        render(&mut wizard, Some((egui::Key::Enter, true)));
+        assert!(ctx.memory(|m| m.focused().is_none()));
+        // A held key on Wayland may also arrive as fresh presses.
+        for _ in 0..3 {
+            render(&mut wizard, Some((egui::Key::Enter, false)));
+            render(&mut wizard, Some((egui::Key::Enter, true)));
+        }
+        assert!(wizard.saving.is_none());
+        assert_eq!(wizard.page, Page::Review);
+        render(&mut wizard, Some((egui::Key::Escape, true)));
+        assert!(!wizard.open);
+    }
+
+    #[test]
+    fn scrolled_review_reveals_save_failure_changed_path_and_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut wizard = ImportWizard {
+            open: true,
+            page: Page::Review,
+            preview: Some(Arc::new(
+                Preview::analyze(&fixture(dir.path()), false).unwrap(),
+            )),
+            destination: dir.path().join("first").display().to_string(),
+            ..Default::default()
+        };
+        let visible = |wizard: &mut ImportWizard, scroll: bool, prefix: &str| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 600.),
+                )),
+                events: vec![egui::Event::PointerMoved(egui::pos2(450., 300.))],
+                ..Default::default()
+            };
+            let mut out = ctx.run_pass(input, |ctx| {
+                if scroll {
+                    ctx.input_mut(|i| i.smooth_scroll_delta.y = -1000.);
+                }
+                wizard.show(ctx);
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().any(|shape| {
+                matches!(&shape.shape,
+                egui::Shape::Text(t) if t.galley.text().starts_with(prefix)
+                    && shape.clip_rect.contains(t.visual_bounding_rect().center()))
+            })
+        };
+        let scroll_down = |wizard: &mut ImportWizard| {
+            assert!(visible(wizard, true, "Next saves"));
+            assert!(!visible(wizard, false, "Next saves"));
+        };
+        visible(&mut wizard, false, "");
+        visible(&mut wizard, false, "");
+        scroll_down(&mut wizard);
+        wizard.page = Page::Publishing;
+        wizard.saving = Some(std::thread::spawn(|| anyhow::bail!("permission denied")));
+        while !wizard.saving.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(visible(&mut wizard, false, "Cannot publish"));
+        scroll_down(&mut wizard);
+        wizard.back();
+        let changed = dir.path().join("second");
+        wizard.destination = changed.display().to_string();
+        wizard.next();
+        assert!(visible(
+            &mut wizard,
+            false,
+            &format!("Next saves the reviewed snapshot in {}", changed.display())
+        ));
+        scroll_down(&mut wizard);
+        fs::create_dir(changed).unwrap();
+        assert!(visible(&mut wizard, false, "Choose a new folder"));
     }
 
     #[test]
@@ -607,7 +1075,7 @@ mod tests {
             open: true,
             ..Default::default()
         };
-        for label in ["KiCad Design Files", "New project folder", "Saved "] {
+        for label in ["KiCad Design Files", "Output Directory", "Saved "] {
             let render = |wizard: &mut ImportWizard| {
                 let mut out = ctx.run_pass(Default::default(), |ctx| {
                     wizard.show(ctx);
@@ -628,7 +1096,7 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("Missing {prefix}"))
             };
-            let title = rect("Import Wizard");
+            let title = rect("KiCad Import Wizard");
             let first = rect(label);
             assert!(
                 first.top() > title.bottom(),
@@ -636,9 +1104,11 @@ mod tests {
             );
             if let Some(preview) = &wizard.preview {
                 if wizard.saved.is_none() {
+                    wizard.page = Page::Complete;
                     wizard.saved = Some(preview.save(&dir.path().join("new"), false).unwrap());
                 }
             } else {
+                wizard.page = Page::Output;
                 wizard.preview = Some(Arc::new(
                     Preview::analyze(&fixture(dir.path()), false).unwrap(),
                 ));
@@ -670,7 +1140,7 @@ mod tests {
             })
             .textures_delta
             .clear();
-            ctx.memory(|m| m.area_rect(egui::Id::unique(wizard.page())))
+            ctx.memory(|m| m.area_rect(egui::Id::unique("KiCad Import Wizard")))
                 .unwrap()
         };
         for name in ["first", "q"] {
@@ -682,6 +1152,7 @@ mod tests {
             wizard.preview = Some(preview.clone());
             frame(&mut wizard, false);
             let (tx, rx) = std::sync::mpsc::channel();
+            wizard.page = Page::Publishing;
             wizard.saving = Some(std::thread::spawn(move || rx.recv().unwrap()));
             for _ in 0..3 {
                 frame(&mut wizard, false);
@@ -841,6 +1312,7 @@ mod tests {
         assert!(messages(&p.report).contains("no exact match"));
         assert!(Preview::analyze(&project, false).is_err());
         let mut wizard = ImportWizard {
+            page: Page::Analysis,
             preview: Some(Arc::new(p)),
             accept_micro: true,
             repair: true,
