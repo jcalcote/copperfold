@@ -1,6 +1,16 @@
 use super::*;
 use egui::{ViewportCommand as Cmd, pos2, vec2};
 type Body<'a> = dyn FnMut(&mut egui::Ui, PanelTab, bool) + 'a;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Zone {
+    Edge,
+    Frame,
+    Rail,
+    Popup,
+    // Prevent a drop through a standalone panel onto the frame behind it.
+    Occluded,
+}
+
 pub(super) struct Target {
     host: usize,
     viewport: egui::ViewportId,
@@ -8,11 +18,11 @@ pub(super) struct Target {
     rect: Rect,
     content: Option<Rect>,
     tabs: Vec<(PanelTab, Rect)>,
-    rail: bool,
+    zone: Zone,
 }
 impl Target {
     fn perimeter(&self, d: &Drag) -> bool {
-        if !self.tabs.is_empty() {
+        if self.zone != Zone::Edge {
             return false;
         }
         let p = d.position - self.offset;
@@ -29,7 +39,10 @@ impl Target {
         if !self.rect.contains(p) {
             return None;
         }
-        if self.tabs.is_empty() {
+        if self.zone == Zone::Occluded {
+            return None;
+        }
+        if self.zone == Zone::Edge {
             return Some((Goal::Edge(self.host), None));
         }
         let mut eligible = self.tabs.iter().filter(|(t, _)| !d.moving.contains(*t));
@@ -44,21 +57,28 @@ impl Target {
                 return Some((Goal::Split(eligible.next()?.0, side), None));
             }
         }
-        let vertical = self.rail && self.host < 2;
+        let vertical = matches!(self.zone, Zone::Rail | Zone::Popup) && self.host < 2;
         let axis = usize::from(vertical);
         let ((tab, r), after) = if let Some(hit) = self.tabs.iter().find(|(_, r)| r.contains(p)) {
             if d.moving.contains(hit.0) {
                 return None;
             }
             (hit, p[axis] >= hit.1.center()[axis])
-        } else if self.rail {
+        } else if self.zone == Zone::Rail {
             (eligible.next()?, false)
         } else {
             (eligible.next_back()?, true)
         };
         let mut mark = r.center();
         mark[axis] = if after { r.max[axis] } else { r.min[axis] };
-        Some((Goal::Join(*tab, after), Some(self.rect.clamp(mark))))
+        Some((
+            Goal::Join(*tab, after),
+            Some(if self.zone == Zone::Popup {
+                mark
+            } else {
+                self.rect.clamp(mark)
+            }),
+        ))
     }
 }
 
@@ -246,7 +266,7 @@ impl DockState {
             } else {
                 edge.min[a] = edge.max[a] - 24.
             }
-            self.target(ui, i, edge, None, vec![], false);
+            self.target(ui, i, edge, None, vec![], Zone::Edge);
             self.dock(ui, i, bounds, &mut body);
         }
         for i in 0..4 {
@@ -499,7 +519,7 @@ impl DockState {
         rect: Rect,
         content: Option<Rect>,
         tabs: Vec<(PanelTab, Rect)>,
-        rail: bool,
+        zone: Zone,
     ) {
         if self.drag.is_some()
             && ui.is_enabled()
@@ -512,7 +532,7 @@ impl DockState {
                 rect,
                 content,
                 tabs,
-                rail,
+                zone,
             });
         }
     }
@@ -580,17 +600,32 @@ impl DockState {
         screen: Vec2,
         targets: &[Target],
     ) -> (Goal, Rect, egui::ViewportId, Option<Pos2>) {
+        let tabs = d.moving.tabs();
+        let from = self.layout.index(tabs[0]);
         if !d.ctrl {
-            let tabs = d.moving.tabs();
             // A narrow perimeter belongs to the workspace even when a
             // panel already occupies that edge. Inner bands tile the panel.
-            for t in targets
-                .iter()
-                .rev()
-                .filter(|t| t.perimeter(d))
-                .chain(targets.iter().rev().filter(|t| !t.tabs.is_empty()))
-                .chain(targets.iter().rev().filter(|t| t.tabs.is_empty()))
-            {
+            // Test floating surfaces before workspace edges, including
+            // occupied corners. Ignore the source when moving it as a unit.
+            for t in targets.iter().rev().filter(|t| t.host >= 4).chain(
+                targets
+                    .iter()
+                    .rev()
+                    .filter(|t| t.perimeter(d))
+                    .chain(
+                        targets
+                            .iter()
+                            .rev()
+                            .filter(|t| t.host < 4 && t.zone != Zone::Edge),
+                    )
+                    .chain(targets.iter().rev().filter(|t| t.zone == Zone::Edge)),
+            ) {
+                if t.zone == Zone::Occluded
+                    && t.rect.contains(d.position - t.offset)
+                    && t.host != from
+                {
+                    break;
+                }
                 if self.layout.allows(t.host, &tabs)
                     && let Some((goal, mark)) = t.goal(d)
                 {
@@ -598,7 +633,7 @@ impl DockState {
                 }
             }
         }
-        let from = self.layout.index(d.moving.tabs()[0]);
+
         let host = &self.layout.hosts[from];
         let size = if from >= 4 && host.tabs() == d.moving.tabs() {
             rect(host.bounds).size()
@@ -654,7 +689,7 @@ impl DockState {
             let tabs = d.moving.tabs();
             for edge in targets
                 .iter()
-                .filter(|t| t.tabs.is_empty() && self.layout.allows(t.host, &tabs))
+                .filter(|t| t.zone == Zone::Edge && self.layout.allows(t.host, &tabs))
             {
                 let size = if edge.host < 2 {
                     vec2(10., 74.)
@@ -1082,7 +1117,16 @@ impl DockState {
         self.caption(&mut head, i, t, original, &tabs);
         let mut content = r;
         content.min.y += 25.;
-        content.max.y -= STRIP_EXTENT + 2.;
+        let zone = if self.layout.standalone(i) {
+            Zone::Occluded
+        } else if i < 4 && !self.layout.hosts[i].pinned {
+            Zone::Popup
+        } else {
+            Zone::Frame
+        };
+        if zone == Zone::Frame {
+            content.max.y -= STRIP_EXTENT + 2.;
+        }
         if content.is_positive() {
             let mut region = ui.new_child(
                 egui::UiBuilder::new()
@@ -1107,6 +1151,41 @@ impl DockState {
                     body(ui, t, refresh);
                 });
         }
+        if zone == Zone::Occluded {
+            let bounds = self.layout.hosts[i]
+                .local
+                .unwrap_or_else(|| ui.input(|v| v.content_rect()));
+            self.target(ui, i, bounds, None, vec![], zone);
+            return;
+        }
+        let split = (!self.settings.disable_fractal).then_some(content);
+        if zone == Zone::Popup {
+            // The edge rail already rendered the frame's only tab strip.
+            // Anchor the grouping marker to its actual visible buttons.
+            if let Some(rail) = self
+                .targets
+                .iter()
+                .find(|target| target.host == i && target.zone == Zone::Rail)
+            {
+                let buttons = rail
+                    .tabs
+                    .iter()
+                    .copied()
+                    .filter(|(tab, _)| tabs.contains(tab))
+                    .map(|(tab, button)| {
+                        (
+                            tab,
+                            Rect::from_min_max(
+                                rail.rect.clamp(button.min),
+                                rail.rect.clamp(button.max),
+                            ),
+                        )
+                    })
+                    .collect();
+                self.target(ui, i, r, split, buttons, zone);
+            }
+            return;
+        }
         let mut foot = r;
         foot.min.y = foot.max.y - STRIP_EXTENT;
         let mut footer = region(ui, "tabs", foot);
@@ -1127,14 +1206,7 @@ impl DockState {
             }
         });
         if !buttons.is_empty() {
-            self.target(
-                ui,
-                i,
-                r,
-                (!self.settings.disable_fractal).then_some(content),
-                buttons,
-                false,
-            )
+            self.target(ui, i, r, split, buttons, zone)
         }
     }
     fn dock(&mut self, ui: &mut egui::Ui, i: usize, bounds: Rect, body: &mut Body) {
@@ -1194,7 +1266,7 @@ impl DockState {
                     }
                 });
                 if !buttons.is_empty() {
-                    self.target(ui, i, r, None, buttons, true);
+                    self.target(ui, i, r, None, buttons, Zone::Rail);
                 }
                 let popup = &mut self.popups[i];
                 if let Some(t) = hover
@@ -1306,6 +1378,95 @@ impl DockState {
 mod tests {
     use super::*;
     #[test]
+    fn frame_owns_the_tab_strip_and_standalone_float_blocks_drops() {
+        let ctx = egui::Context::default();
+        surface::install(&ctx);
+        let mut d = DockState {
+            editor: Editor::Project(Some(Tab::Pcb)),
+            ..Default::default()
+        };
+        d.reveal(Messages);
+        let area = rect([0., 0., 400., 300.]);
+        d.drag = Some(Drag {
+            moving: Tree::stack(vec![Projects]),
+            source: egui::ViewportId::ROOT,
+            position: area.center(),
+            ctrl: false,
+            released: false,
+            offset: Vec2::ZERO,
+        });
+        let render = |d: &mut DockState| {
+            let i = d.layout.index(Messages);
+            let tree = d.visible(i).unwrap();
+            let mut height = 0.;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                d.node(ui, area, i, &tree, &mut |ui, _, _| {
+                    height = ui.max_rect().height()
+                });
+            });
+            output.textures_delta.clear();
+            height
+        };
+        let pinned = render(&mut d);
+        let frame = d.targets.last().unwrap();
+        assert_eq!(frame.zone, Zone::Frame);
+        assert_eq!(frame.tabs.len(), 1);
+        assert!(frame.tabs[0].1.is_positive());
+        d.targets.clear();
+        d.layout.hosts[3].pinned = false;
+        let button = rect([2., 302., 80., 24.]);
+        d.targets.push(Target {
+            host: 3,
+            viewport: egui::ViewportId::ROOT,
+            offset: Vec2::ZERO,
+            rect: button,
+            content: None,
+            tabs: vec![(Messages, button)],
+            zone: Zone::Rail,
+        });
+        let popup = render(&mut d);
+        assert_eq!(popup - pinned, STRIP_EXTENT + 2.);
+        let target = d.targets.last().unwrap();
+        assert_eq!(target.zone, Zone::Popup);
+        assert!(
+            matches!(target.goal(d.drag.as_ref().unwrap()),Some((Goal::Join(Messages,true),Some(p))) if button.contains(p))
+        );
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Messages]), Goal::Float([0., 0.]))
+        );
+        assert_eq!(render(&mut d), popup);
+        assert_eq!(d.targets.last().unwrap().zone, Zone::Occluded);
+        assert!(matches!(
+            d.landing(d.drag.as_ref().unwrap(), area.size(), &d.targets)
+                .0,
+            Goal::Float(_)
+        ));
+        for goal in [Goal::Join(Messages, true), Goal::Split(Messages, 2)] {
+            assert!(!d.layout.relocate(Tree::stack(vec![Projects]), goal));
+        }
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Messages]), Goal::Edge(3))
+        );
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Projects]), Goal::Join(Messages, true))
+        );
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Messages, Projects]), Goal::Float([0., 0.]))
+        );
+        d.targets.clear();
+        assert_eq!(render(&mut d), pinned);
+        assert_eq!(d.targets.last().unwrap().tabs.len(), 2);
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Navigator]), Goal::Split(Messages, 2))
+        );
+        d.layout.validate().unwrap();
+    }
+    #[test]
     fn workspace_handles_win_over_occupied_edges_but_leave_tabs_reachable() {
         let docks = DockState::default();
         let root = egui::ViewportId::ROOT;
@@ -1325,7 +1486,7 @@ mod tests {
                 rect: rect([0., 0., 24., 600.]),
                 tabs: vec![],
                 content: None,
-                rail: false,
+                zone: Zone::Edge,
             },
             Target {
                 host: 0,
@@ -1334,7 +1495,7 @@ mod tests {
                 rect: rect([6., 2., 218., 596.]),
                 tabs: vec![(Projects, rect([7., 575., 80., 20.]))],
                 content: Some(rect([6., 27., 218., 545.])),
-                rail: false,
+                zone: Zone::Frame,
             },
         ];
         let resolve = |d: &Drag| docks.landing(d, vec2(900., 600.), &targets).0;
@@ -1381,7 +1542,7 @@ mod tests {
             rect: bounds,
             content: None,
             tabs: vec![(Projects, rect([20., 90., 80., 20.]))],
-            rail: false,
+            zone: Zone::Frame,
         }];
         let (goal, _, _, mark) = docks.landing(&drag, bounds.size(), &targets);
         assert!(matches!(goal, Goal::Join(Projects, false)));

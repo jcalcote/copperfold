@@ -102,3 +102,16 @@ On Linux without global window coordinates, float inside the main workspace by d
 A destination panel ID locates the containing frame. Resolve it after extracting the source and collapsing empty branches. A center drop inserts peer tabs. A tab-strip drop sets their order. A directional drop replaces the target frame with a split whose children are the intact frame and the incoming group. Activating a different tab leaves adjacent frames visible. The preview names the frame for splits and the neighboring tab for insertion. Drag the caption background to move a group or its name or tab to extract one member. Preserve existing layout files.
 
 Acceptance on routed Power IO under X11 and native Wayland: after batch DRC, add Projects as a peer in the bottom Messages frame, switch tabs, split that frame, then put Messages beside the left group and switch its tabs. Check all four split sides, latent tabs and JSON layout restoration in regression tests. [Results](../verification/visual.md#frame-ownership).
+
+### Tab ownership by display mode
+
+PA2–4 · 2026-12-23
+
+[Working with Panels][panels] and the linked [popup](https://files.doc.altium.com/sites/default/files/wiki_attachments/323175/PopUp_Mode.gif), [floating](https://files.doc.altium.com/sites/default/files/wiki_attachments/323175/Floating.gif) and [docked](https://files.doc.altium.com/sites/default/files/wiki_attachments/323175/Verticallydocked_Horizontallydocked_panels1.webp) illustrations informed this correction. The duplicate was an expanded popup drawing an inner strip as well as its edge rail. There was no second persisted frame.
+
+- A pinned application frame owns a bottom tab for every visible member, even when alone. This single-tab convention is an explicit project choice. In a split, each pinned tile retains its own strip.
+- An unpinned frame owns a single edge rail. Expanded tiles reuse its buttons for switching, dragging and insertion feedback. They reserve no second tab row.
+- A single detached panel has only its caption. It can dock into a frame but does not accept tabs or splits, including through its body to obscured targets. A detached group retains its frames across temporary visibility changes. Group tools before floating them together. The restriction on standalone receivers follows the author's decision. The reference does not establish a universal restriction on grouping floats.
+- Existing serialized membership identifies detached groups. When upgrading an old layout with standalone Components, add the missing closed Manufacturer Part Search to the right dock instead of creating a group around Components.
+
+Repeat the bottom Messages example pinned, auto-hidden, floating and re-docked. Check the insertion marker on the edge, hover retraction, click dismissal, rejected receiver and successful sibling insertion. [Results](../verification/visual.md#tab-ownership-by-display-mode).

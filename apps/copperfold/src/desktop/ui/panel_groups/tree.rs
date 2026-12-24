@@ -316,6 +316,12 @@ impl Layout {
             .position(|h| h.tree.as_ref().is_some_and(|n| n.contains(t)))
             .expect("validated membership")
     }
+    // The four edge hosts are frames even with a single panel. A detached
+    // group retains its frame across editor changes and temporarily closed tabs.
+    pub(super) fn standalone(&self, index: usize) -> bool {
+        index >= 4
+            && matches!(&self.hosts[index].tree, Some(Tree::Tabs { tabs, .. }) if tabs.len() == 1)
+    }
     pub(super) fn allows(&self, index: usize, tabs: &[PanelTab]) -> bool {
         index >= 4 || tabs.iter().all(|t| !self.blocked[index / 2].contains(t))
     }
@@ -336,7 +342,8 @@ impl Layout {
             Goal::Join(t, _) | Goal::Split(t, _) => self.index(t),
             Goal::Float(_) => self.hosts.len(),
         };
-        if !self.allows(dest, &members)
+        if (!matches!(goal, Goal::Float(_)) && self.standalone(dest))
+            || !self.allows(dest, &members)
             || matches!(goal,Goal::Join(t,_)|Goal::Split(t,_) if members.contains(&t))
         {
             return false;
@@ -395,13 +402,43 @@ pub(super) enum Goal {
 fn load_hosts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Host>, D::Error> {
     let mut hosts = Vec::<Host>::deserialize(d)?;
     if !hosts.iter().flat_map(Host::tabs).any(|t| t == Manufacturer)
-        && let Some(tree) = hosts
-            .iter_mut()
-            .filter_map(|h| h.tree.as_mut())
-            .find(|t| t.contains(Components))
-        && let Tree::Tabs { tabs, .. } = tree.stack_mut(Components)
+        && let Some(i) = hosts.iter().position(|h| h.tabs().contains(&Components))
     {
-        tabs.push(Manufacturer);
+        // Adding a hidden sibling to a detached Components panel would
+        // silently convert it to a floating group on upgrade.
+        let standalone = i >= 4 && hosts[i].tabs().len() == 1;
+        let dest = if standalone { 1 } else { i };
+        let tree = hosts[dest]
+            .tree
+            .get_or_insert_with(|| Tree::stack(vec![Manufacturer]));
+        if !tree.contains(Manufacturer) {
+            let anchor = if standalone {
+                tree.active()
+            } else {
+                Components
+            };
+            if let Tree::Tabs { tabs, .. } = tree.stack_mut(anchor) {
+                tabs.push(Manufacturer);
+            }
+        }
     }
     Ok(hosts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_standalone_components_stays_standalone() {
+        let mut layout = Layout::default();
+        assert!(layout.relocate(Tree::stack(vec![Components]), Goal::Float([20., 30.])));
+        if let Some(Tree::Tabs { tabs, .. }) = &mut layout.hosts[1].tree {
+            tabs.retain(|&t| t != Manufacturer);
+        }
+        let restored: Layout =
+            serde_json::from_slice(&serde_json::to_vec(&layout).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert!(restored.standalone(restored.index(Components)));
+        assert_eq!(restored.index(Manufacturer), 1);
+    }
 }

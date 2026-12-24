@@ -219,3 +219,17 @@ The existing layout already stored only panel IDs as tabs. The old split badge n
 | Close, reopen, switch from schematic to PCB | Split restored, PCB tab returned | Split restored, PCB tab returned |
 
 Disposable copies and isolated profiles only. Evidence under target/retro/visual/{x,w}/frame1. Regression tests cover all four sides, tab order, retained hidden members, reverse insertion and layout serialization. Existing caption-group, floating and popup paths use the same receiving code. Their alternate gestures, Windows and macOS were not repeated here.
+
+## Tab ownership by display mode
+
+2026-12-23 · ENV-001 · W11 · [PA2–4 and public examples](../specs/retro-03-panels.md#tab-ownership-by-display-mode). The prior frame audit verified group membership, but did not check whether both the rail and expanded tile painted tabs. The author's two screenshots identified that gap. Expected outcomes below were exercised with separate Power IO copies and isolated KWin profiles.
+
+| Gesture and expected result | X11 | Native Wayland |
+| --- | --- | --- |
+| Run batch DRC. Pinned bottom frame shows one Messages tab. Unpin and hover. Only the edge button remains below the expanded content. | Passed | Passed |
+| Move away, then click the button, leave and click in the editor. Hover retracts, click holds until dismissal. | Passed | Passed |
+| Float Messages from its edge button. Drag Projects over its center and side, then Escape. No tab strip or grouping or split target on Messages. | Passed | Passed |
+| Redock by the caption. Drop Projects on the bottom rail. Check the insertion marker and switch to Messages. One rail with two peers. | Passed | Passed |
+| Drag the caption background of the group into the workspace. One floating frame with both tabs. | Passed | Passed |
+
+Regression tests exercise tab-row height, rail marker anchoring, blocking an obscured frame, rejected direct joins and splits, restoring a group and upgrading a legacy standalone Components layout. Independent static review prompted fixes for legacy membership and marker clipping. Physical multi-monitor, macOS, Windows and alternate context-menu paths were not repeated. Local captures under target/retro/visual/{x,w}/owner1.
