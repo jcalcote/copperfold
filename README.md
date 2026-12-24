@@ -34,11 +34,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.11.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.11.0) adds live checks for open track stubs, room-based unrouting and optional checks for marginal copper connections. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.11.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.12.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.12.0) adds circuit simulation examples, schematic sources and probes, model checks and saved waveform comparisons.
 
-Open a writable copy of **Power IO/power_io.cfproj** and double-click the PCB in Projects. Choose **Tools → Design Rule Check**, enable **Online DRC**, then enable **Online** for **Manufacturing → Net Antennae**. Follow the [Power IO exercise](docs/releases/0.11.0.md#try-live-checking-on-power-io) to see a live warning appear and clear.
-
-The [0.12.0 candidate](docs/releases/0.12.0.md) adds two simulation examples. Until publication, [generate the examples locally](docs/verification/012-replay.md).
+Open a writable copy of **Filter/Filter.cfproj** and press **F9**. Follow the [filter exercise](docs/releases/0.12.0.md#find-the-filter-cutoff) to measure its cutoff frequency. Try **Relay/Relay.cfproj** for two repeated channels.
 
 ## Get started
 
@@ -57,6 +55,8 @@ Choose **New Project…** to start from scratch. The location you select is the 
 | Following signals across Sheet1 and Receiver | **Hierarchical Bus/bus.cfproj** |
 | A completed two-layer board | **Power IO/power_io.cfproj** |
 | A small LED circuit | **Catalog Power IO/design.cfproj** |
+| Filter response and waveform cursors | **Filter/Filter.cfproj** |
+| Relay supply sweep | **Relay/Relay.cfproj** |
 | An AC simulation | **Generic RC/rc.cfproj** |
 | The offline library catalog | **Generic Components.html** |
 
