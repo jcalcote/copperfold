@@ -5526,9 +5526,16 @@ fn apply_reporting(
                             .symbols
                             .iter()
                             .find(|s| s.id == component.symbol_id)
-                        && symbol.import.as_ref().is_some_and(|o| {
+                        && (symbol.import.as_ref().is_some_and(|o| {
                             o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
-                        })
+                        }) || state
+                            .manifest
+                            .extensions
+                            .get("extension.kicad_libraries")
+                            .is_some_and(|sources| {
+                                sources.contains_key(&id.to_string())
+                                    || sources.contains_key(&symbol.id.to_string())
+                            }))
                     {
                         let fp = state
                             .footprints

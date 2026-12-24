@@ -403,6 +403,21 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
     use std::fmt::Write;
     let mut text = String::new();
     let mut models = HashSet::new();
+    for (key, label) in [
+        ("extension.kicad_libraries", "KiCad source"),
+        ("extension.kicad_footprint_hints", "Unbound footprint hint"),
+    ] {
+        if let Some(value) = s
+            .manifest
+            .extensions
+            .get(key)
+            .and_then(|m| m.get(&id.to_string()))
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+            .filter(|v| !v.is_empty())
+        {
+            let _ = writeln!(text, "{label} · {value}");
+        }
+    }
     if pcb {
         models.insert(id);
     }

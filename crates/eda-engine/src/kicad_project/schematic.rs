@@ -9,6 +9,8 @@ use eda_model::{
 
 #[derive(Default, Serialize)]
 pub struct Conversion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_summary: Option<String>,
     pub input: Input,
     pub generated: Vec<String>,
     pub comparison_available: bool,
@@ -1456,6 +1458,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
     let result = Conversion {
+        library_summary: None,
         input: source.kind,
         generated: state
             .manifest

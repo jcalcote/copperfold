@@ -1,6 +1,7 @@
 //! Local modern KiCad symbol and footprint packages.
 mod footprint;
 mod geometry;
+pub(crate) mod selection;
 mod silk;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
 use crate::simulation::spice;

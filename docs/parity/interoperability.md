@@ -12,6 +12,8 @@
 
 [M3 standalone files](../verification/013-m03.md) · [Acceptance](../specs/workflow-matrix.md#m3-standalone-migration) · 2026-12-24. IO-001/002. Independent modern documents with explicit missing counterpart restrictions.
 
+[M4 library migration](../verification/013-m04.md) · [Acceptance](../specs/workflow-matrix.md#m4-library-migration) · 2026-12-24. IO-005. Project-owned independent symbol and footprint import.
+
 ## Starting points
 
 [External board regression inventory](../verification/external-boards.md)

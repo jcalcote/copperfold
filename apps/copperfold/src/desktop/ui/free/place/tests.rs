@@ -334,3 +334,84 @@ fn hidden_no_connect_rejects_named_net_before_placement_and_on_reopen() -> Resul
     assert!(decode(&base, &doc).is_err());
     Ok(())
 }
+
+#[test]
+fn import_wizard_from_free_sheet_preserves_unsaved_placement() -> Result<()> {
+    let mut files = Files::default();
+    let mut nav = Navigation::default();
+    let mut tab = page()?;
+    let id = tab.key;
+    let d = tab.draft.as_mut().unwrap();
+    let mut placement = start(&gates(), d.current());
+    placement.place(d, &mut tab.lease, Point::new(10_000_000, 10_000_000))?;
+    let generation = d.generation();
+    files.tabs.push(tab);
+    files.select(&mut nav, id);
+    let mut wizard = import_wizard::ImportWizard::default();
+    let ctx = egui::Context::default();
+    let mut draw = |events: Vec<egui::Event>, label: &str| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 820.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            if wizard.open {
+                assert!(wizard.show(ui.ctx()).is_none());
+                ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
+                ui.disable();
+            }
+            files.standalone(
+                ui,
+                &mut nav,
+                &Preferences::default(),
+                &mut false,
+                "",
+                &mut wizard,
+            );
+        });
+        output.textures_delta.clear();
+        let pos = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text) if text.galley.text().ends_with(label) => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        (pos, wizard.open)
+    };
+    let press = |pos: Pos2, pressed: bool| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+    for label in ["File", "Import Wizard…"] {
+        draw(vec![], "");
+        let pos = draw(vec![], label)
+            .0
+            .unwrap_or_else(|| panic!("missing {label}"));
+        draw(press(pos, true), "");
+        draw(press(pos, false), "");
+    }
+    assert!(draw(vec![], "").1);
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    assert!(!draw(vec![key(Key::Escape)], "").1);
+    assert_eq!(files.active, Some(id));
+    assert!(files.tabs[0].dirty());
+    assert_eq!(
+        files.tabs[0].draft.as_ref().unwrap().generation(),
+        generation
+    );
+    Ok(())
+}

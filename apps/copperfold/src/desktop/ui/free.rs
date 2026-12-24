@@ -1181,6 +1181,7 @@ impl DesktopApp {
                             )));
                             ui.close();
                         }
+                        self.import_wizard.menu(ui);
                         if ui
                             .button((surface::gutter(""), "Close Document    Ctrl+F4"))
                             .clicked()
@@ -1422,6 +1423,7 @@ impl Files {
         prefs: &Preferences,
         open: &mut bool,
         error: &str,
+        wizard: &mut import_wizard::ImportWizard,
     ) {
         self.docks.load_layouts(prefs.panels.autosave);
         self.docks.keys(ui, panel_groups::Editor::Free);
@@ -1459,6 +1461,7 @@ impl Files {
                             *open = true;
                             ui.close();
                         }
+                        wizard.menu(ui);
                         if ui
                             .button((surface::gutter(""), "Close Document    Ctrl+F4"))
                             .clicked()
@@ -1899,7 +1902,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(input, |ui| {
-                files.standalone(ui, nav, &prefs, &mut false, "")
+                files.standalone(ui, nav, &prefs, &mut false, "", &mut Default::default())
             })
             .textures_delta
             .clear();
@@ -1973,7 +1976,14 @@ mod tests {
             let Free(id) = item else { unreachable!() };
             files.select(&mut nav, id);
             ctx.run_ui(Default::default(), |ui| {
-                files.standalone(ui, &mut nav, &prefs, &mut false, "")
+                files.standalone(
+                    ui,
+                    &mut nav,
+                    &prefs,
+                    &mut false,
+                    "",
+                    &mut Default::default(),
+                )
             })
             .textures_delta
             .clear();

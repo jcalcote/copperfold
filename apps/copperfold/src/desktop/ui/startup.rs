@@ -1427,6 +1427,7 @@ impl Startup {
                     .get_or_insert_with(|| Preferences::load().unwrap_or_default()),
                 &mut open,
                 &self.error,
+                &mut self.import_wizard,
             );
             if self.files.new_project {
                 self.files.new_project = false;

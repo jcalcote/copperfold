@@ -8957,6 +8957,16 @@ fn next_designator(state: &ProjectState, sheet: &eda_model::Schematic, symbol_id
                 .map(|o| o.prefix.clone())
                 .filter(|p| !p.is_empty())
         })
+        .or_else(|| {
+            serde_json::from_str(
+                state
+                    .manifest
+                    .extensions
+                    .get("extension.kicad_prefixes")?
+                    .get(&symbol_id.to_string())?,
+            )
+            .ok()
+        })
         .unwrap_or_else(|| "U".into());
     designator_with_prefix(sheet, prefix)
 }

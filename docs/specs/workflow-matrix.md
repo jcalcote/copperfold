@@ -3099,3 +3099,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design D2–4 | Independent root sheet and PCB, offline edits, paired library requirement disclosed. Repeated sheet, unbound symbol, disconnected, singleton and repeated pads and independent copper. Missing counterpart prevents ECO. No project rules inferred. Directly attached labels can block rotation (DC-416). |
 | Interaction D1–4 | Linux X11 and native Wayland. [KiCad wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import), REF-57, File → Import Wizard from startup and dirty workspace, typed path, review, Finish, switch via tab and try Design synchronization. Ctrl+Z, Ctrl+Y, Ctrl+S and offline reopen. Alternate picker and other OS coverage limited. Legacy reader DC-116 open. |
+
+## M4 library migration
+
+2026-12-24 · IO-005 · DC-115 · [Contract](013-m04.md) · [Review and controls](../verification/013-m04.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Evidence and gaps |
+| --- | --- |
+| Design L2–3 | Independent library pair, inherited part and combined Dual project. Source retirement, explicit binding, ECO transfer and A/K physical pad verification on both Linux desktops. Native pair consolidates selected files. No installed library registration. |
+| Interaction L1–3 | [KiCad library list](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57, X11 and native Wayland. File → Import Wizard, empty or populated design page, library paths, analysis, destination, review, Finish. SCH Library → Place to free sheet. P,P → Details → preview and Place to paired sheet, Update PCB Document, Validate, Execute and Save All. |

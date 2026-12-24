@@ -282,7 +282,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-406 | SimData WDF interchange | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-407 | Simulation chart printing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
-| DC-115 | Convert independent KiCad libraries | Project | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-116 | Read legacy KiCad designs | Project | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-117 | Migrate projects in batches | Project | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-118 | Review imported layer mappings | Project | Advanced | Desirable | Large | M21 · Migration | - |

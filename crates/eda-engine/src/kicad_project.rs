@@ -428,6 +428,7 @@ fn board(pcb: &Node) -> Result<Board> {
 }
 
 mod standalone;
+pub use kicad::selection::{convert_selection, library_kind};
 pub use standalone::Input;
 
 pub fn inspect(project: &Path) -> Result<Inspection> {

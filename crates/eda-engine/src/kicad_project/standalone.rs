@@ -8,6 +8,7 @@ pub enum Input {
     Project,
     Schematic,
     Board,
+    Libraries,
 }
 
 impl Input {
@@ -25,6 +26,9 @@ impl Input {
     pub fn limitation(self) -> Option<&'static str> {
         match self {
             Self::Project => None,
+            Self::Libraries => Some(
+                "Libraries only · Open Libraries in the Projects panel. Focus the destination schematic before Place. With no sheet open, Place creates a free schematic.",
+            ),
             Self::Schematic => {
                 Some("Standalone schematic · No PCB. Connectivity comparison and ECO unavailable.")
             }

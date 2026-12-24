@@ -644,6 +644,11 @@ impl Browser {
             max = min;
         }
         let mut camera = Camera::fit(rect, (min, max));
+        // Footprint Y increases upwards, as on the PCB canvas. Keep the
+        // transform on the camera so paint, hits, pan and zoom agree.
+        if sym.is_none() {
+            camera.vertical = -1.;
+        }
         camera.scale *= if self.zoom_to { 0.45 } else { 0.82 };
         camera
     }
@@ -848,6 +853,59 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pcb_library_uses_board_projection_for_hits_and_navigation() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/libraries/copperfold-kicad-sample/CF-AXIAL.kicad_mod");
+        let (s, _) = eda_engine::kicad_project::convert_selection(None, false, &[source]).unwrap();
+        let fp = &s.footprints.footprints[0];
+        let items = items(&s, fp.id, true);
+        let browser = Browser::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(640., 480.));
+        let mut view = View {
+            pcb_origin: None,
+            rect,
+            camera: browser.fit(rect, None, &items),
+        };
+        let pad = |name: &str| {
+            items
+                .iter()
+                .position(|p| p.kind == "Pad" && p.name == name)
+                .unwrap()
+        };
+        let (a, k) = (pad("A"), pad("K"));
+        let center = |v: &View, i: usize| v.screen(items[i].points[0]);
+        let (left, right) = (center(&view, a), center(&view, k));
+        assert!(left.x < right.x && left.y < right.y);
+        let rotated = view.screen(eda_engine::geometry::rotate(items[k].points[0], 90, false));
+        assert!(rotated.x > view.screen(Point::default()).x && rotated.y < left.y);
+        let delta = vec2(21., -17.);
+        view.camera.pan(delta);
+        view.camera.zoom_at(rect, left + delta, 1.25);
+        assert!(center(&view, a).distance(left + delta) < 0.01);
+        let native = view.world_mm(left + delta);
+        assert!((native - vec2(-2., 1.)).length() < 0.001);
+        assert!(items[a].inspect().contains("-2.00000, 1.00000"));
+        egui::Context::default()
+            .run_ui(Default::default(), |ui| {
+                for i in [a, k] {
+                    assert_eq!(
+                        browser.paint(ui.painter(), &view, None, &items, Some(center(&view, i))),
+                        Some(i)
+                    );
+                }
+            })
+            .textures_delta
+            .clear();
+        let sch = eda_engine::fixture::empty_project("Sheet");
+        assert_eq!(
+            browser
+                .fit(rect, Some(&sch.symbols.symbols[0]), &[])
+                .vertical,
+            1.
+        );
+    }
+
     #[test]
     fn project_browser_retains_slot_dimensions_and_omissions() {
         use eda_engine::library::packages::{self, Family};
