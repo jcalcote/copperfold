@@ -516,7 +516,7 @@ impl Draft {
             let doc = cfb::read_bytes(&self.bytes)?;
             native = Some((archive(&path, doc.id, &self.bytes)?, doc));
             self.authorize(lease)?;
-            temp.persist(&path)?;
+            replace_saved(temp, &path)?;
         }
         let published = Handle::from_path(&path).ok().as_ref() == next.identity.as_deref()
             && fs::read(&path).is_ok_and(|disk| disk == bytes);
@@ -1019,6 +1019,9 @@ impl Files {
                 false
             }
             Err(e) => {
+                #[cfg(test)]
+                eprintln!("{}: {e:#}", s.label());
+                #[cfg(not(test))]
                 rfd::MessageDialog::new()
                     .set_title("Free Documents")
                     .set_description(format!(

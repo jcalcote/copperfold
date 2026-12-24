@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn rename_parked_with_pending_group_and_stale_client() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let root = temp.path();
+        let root = temp.path().canonicalize()?;
         let [p, b, c] = ["a", "b", "c"].map(|n| root.join(n).join("Original.edaproj"));
         for path in [&p, &b, &c] {
             save_all(path, &fixture::power_io())?;
@@ -577,6 +577,7 @@ mod tests {
         Ok(())
     }
     fn exercise(path: PathBuf) -> Result<()> {
+        let path = path.canonicalize()?;
         let mut a = open(&path)?;
         for (i, d) in load_project(&path)?.manifest.documents.iter().enumerate() {
             let old = path.with_file_name(&d.path);

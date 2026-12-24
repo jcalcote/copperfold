@@ -95,13 +95,35 @@ fn stage_import(
             Ok(files)
         },
         |manifest| {
-            file = Some(same_file::Handle::from_path(manifest)?);
+            let handle = same_file::Handle::from_path(manifest)?;
+            // An open child prevents Windows from publishing the directory.
+            #[cfg(windows)]
+            {
+                file = Some((
+                    eda_session::ipc::file_identity(&handle),
+                    std::fs::read(manifest)?,
+                ));
+            }
+            #[cfg(not(windows))]
+            {
+                file = Some(handle);
+            }
             Ok(())
         },
     )?;
+    let file = file.context("Missing staged manifest")?;
+    #[cfg(windows)]
+    let file = {
+        let handle = same_file::Handle::from_path(&path)?;
+        ensure!(
+            eda_session::ipc::file_identity(&handle) == file.0 && std::fs::read(&path)? == file.1,
+            "Imported manifest changed during publication. Inspect the destination before opening."
+        );
+        handle
+    };
     Ok(Destination {
         path,
-        file: file.expect("publication checked manifest"),
+        file,
         imported: Some(state.manifest.id),
     })
 }
@@ -735,11 +757,15 @@ mod tests {
         let folder = dir.path().join("saved");
         let saved = original.save(&folder, false).unwrap();
         saved.check().unwrap();
+        // Windows forbids moving a folder with an open child. Keep
+        // the original file handle live while replacing its old path.
+        let prior = dir.path().join("original.cfproj");
+        fs::rename(&saved.path, &prior).unwrap();
         fs::rename(&folder, dir.path().join("moved")).unwrap();
         let replacement = other.save(&folder, false).unwrap();
         assert!(saved.check().is_err());
         replacement.check().unwrap();
-        let bytes = fs::read(dir.path().join("moved/Dual.cfproj")).unwrap();
+        let bytes = fs::read(prior).unwrap();
         fs::write(&replacement.path, bytes).unwrap();
         assert_eq!(
             same_file::Handle::from_path(&replacement.path).unwrap(),
@@ -785,7 +811,10 @@ mod tests {
         assert_eq!(fs::read_to_string(target.join("other")).unwrap(), "keep");
         assert!(!path.exists());
         fs::rename(&target, dir.join("competitor")).unwrap();
-        assert_eq!(p.save(&target, false).unwrap().path, path);
+        assert_eq!(
+            p.save(&target, false).unwrap().path,
+            path.canonicalize().unwrap()
+        );
     }
 
     #[test]

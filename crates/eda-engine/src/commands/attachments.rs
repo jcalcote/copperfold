@@ -239,6 +239,23 @@ fn dependency(s: &ProjectState, name: &str) -> Result<()> {
 }
 impl Addition {
     pub fn review(project: &Path, source: PathBuf) -> Result<Self> {
+        // A Windows picker returns a drive path while a running owner
+        // uses a verbatim path. Check the original spelling before resolving
+        // it so canonicalization cannot silently accept links or traversal.
+        #[cfg(windows)]
+        let source = if project == project.canonicalize()? {
+            ensure!(
+                source.is_absolute()
+                    && !source
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir)),
+                "Choose an absolute source without traversal"
+            );
+            ordinary(&source)?;
+            source.canonicalize()?
+        } else {
+            source
+        };
         let path = if independent(&source, project)? {
             source
                 .strip_prefix(project.parent().unwrap())?

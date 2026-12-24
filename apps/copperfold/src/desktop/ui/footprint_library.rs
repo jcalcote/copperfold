@@ -53,7 +53,7 @@ impl LocalFile {
             old.snapshot
                 .verify(path)
                 .context("Library changed or unavailable. Reopen it or Save As another name.")?;
-            staged.persist(path)?;
+            free::replace_saved(staged, path)?;
         } else {
             eda_engine::commands::attachments::fresh_destination(path)?;
             staged

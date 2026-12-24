@@ -9,6 +9,25 @@ use egui::Key;
 use same_file::Handle;
 use std::path::{Path, PathBuf};
 
+// Keep file identity handles and writer reservations through replacement.
+// On Windows tempfile uses MoveFileEx alone. Rust's rename also supports
+// FileRenameInfoEx for an open destination that permits delete sharing.
+pub(super) fn replace_saved(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let mut staged = temp.into_temp_path();
+        winsafe::SetFileAttributes(
+            staged.to_str().context("Invalid staging path")?,
+            winsafe::co::FILE_ATTRIBUTE::NORMAL,
+        )?;
+        std::fs::rename(&staged, path)?;
+        staged.disable_cleanup(true);
+    }
+    #[cfg(not(windows))]
+    temp.persist(path)?;
+    Ok(())
+}
+
 pub(super) const TYPES: [(eda_format::native::Suffix, &str); 8] = [
     (eda_format::native::SHEET, "Schematic"),
     (eda_format::native::BOARD, "PCB"),
@@ -1763,8 +1782,8 @@ mod tests {
             .finish(None, &mut files, &mut nav);
         assert!(errors.contains("missing.edasch"));
         assert_eq!(files.tabs.len(), 2);
-        assert_eq!(files.tabs[0].lease.path, first);
-        assert_eq!(files.tabs[1].lease.path, last);
+        assert_eq!(files.tabs[0].lease.path, first.canonicalize()?);
+        assert_eq!(files.tabs[1].lease.path, last.canonicalize()?);
         assert_ne!(files.existing(&first), files.existing(&last));
         assert_eq!(files.active, files.existing(&last));
         fs::copy(&first, &middle)?;

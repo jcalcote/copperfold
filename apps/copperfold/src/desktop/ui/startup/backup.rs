@@ -335,6 +335,7 @@ mod tests {
         assert_eq!(after.result, dirty.result);
         assert_eq!(after.project_revision, changed.project_revision);
         assert_eq!(fs::read(sheet.canonicalize()?)?, original);
+        let sheet = sheet.canonicalize()?;
         let copy = recovery::catalog()?
             .into_iter()
             .find(|s| s.original == sheet)

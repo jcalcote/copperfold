@@ -163,7 +163,7 @@ impl Saved {
         let identity = same_file::Handle::from_path(temp.path())?;
         check()?;
         if previous.is_some() {
-            temp.persist(&path)?;
+            free::replace_saved(temp, &path)?;
         } else {
             temp.persist_noclobber(&path)?;
         }

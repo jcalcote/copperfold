@@ -1012,7 +1012,11 @@ mod tests {
         app.activate_free(id);
         app.sync_navigation();
         let rev = app.revision.unwrap();
+        // The file picker supplies an ordinary path, while the owner
+        // supplies a canonical (verbatim on Windows) manifest.
+        let project = app.client.record.manifest_path.clone();
         let add = Addition::review(&project, file.clone())?;
+        assert_eq!(add.source, file.canonicalize()?);
         assert!(
             app.save_membership(rev.next(), Change::Add(vec![add.clone()]))
                 .is_err()

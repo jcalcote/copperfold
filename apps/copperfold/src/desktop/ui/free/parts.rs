@@ -486,7 +486,7 @@ mod tests {
             assert!(Lease::acquire(&old, true).is_err());
             d.publish(l, Some(&new), false)?;
             assert!(!d.dirty());
-            assert_eq!(l.path, new);
+            assert_eq!(l.path, new.canonicalize()?);
             assert!(Lease::acquire(&old, true).is_ok());
             assert!(Lease::acquire(&new, true).is_err());
             d.travel(false, l)?;

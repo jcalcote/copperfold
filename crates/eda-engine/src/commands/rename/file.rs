@@ -190,8 +190,20 @@ pub fn intent(project: &Path, details: &str) -> Result<Source> {
     let mut f = fs::File::create_new(&p)?;
     f.write_all(details.as_bytes())?;
     f.sync_all()?;
+    // Keep a shared reader across closure of the writer. Windows'
+    // link-count check requires the writable handle to be closed.
+    let held = Handle::from_path(&p)?;
+    ensure!(held == Handle::from_file(f)?, "Rename marker replaced");
     sync(&p)?;
-    Source::read(&p)
+    reviewed_marker(&p, held, details)
+}
+fn reviewed_marker(path: &Path, held: Handle, details: &str) -> Result<Source> {
+    let source = Source::read(path)?;
+    ensure!(
+        *source.identity == held && source.bytes.as_slice() == details.as_bytes(),
+        "Rename marker replaced"
+    );
+    Ok(source)
 }
 impl Source {
     pub fn clear(self) -> Result<()> {
@@ -199,4 +211,20 @@ impl Source {
         fs::remove_file(&self.path)?;
         sync(&self.path)
     }
+}
+
+#[test]
+fn recovery_marker_cannot_adopt_a_replacement_or_edited_details() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rename.intent");
+    fs::write(&path, "reviewed")?;
+    let held = Handle::from_path(&path)?;
+    fs::rename(&path, dir.path().join("original"))?;
+    fs::write(&path, "reviewed")?;
+    assert!(reviewed_marker(&path, held, "reviewed").is_err());
+    let held = Handle::from_path(&path)?;
+    fs::write(&path, "edited")?;
+    assert!(reviewed_marker(&path, held, "reviewed").is_err());
+    assert_eq!(fs::read_to_string(&path)?, "edited");
+    Ok(())
 }

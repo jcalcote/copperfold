@@ -572,7 +572,8 @@ mod tests {
     #[test]
     fn scoped_save_then_replace_parked_owner_keeps_unsaved_group_and_peer() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let paths = ["a", "b", "c"].map(|n| root.path().join(n).join("Original.edaproj"));
+        let base = root.path().canonicalize()?;
+        let paths = ["a", "b", "c"].map(|n| base.join(n).join("Original.edaproj"));
         for path in &paths {
             save_all(path, &fixture::power_io())?;
         }
