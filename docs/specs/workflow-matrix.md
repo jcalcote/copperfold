@@ -1193,7 +1193,7 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 
 ## Integrated simulation replay · 2026-12-24
 
-SIM-001–005 · [ordered checks and public filter tutorial](../verification/012-s01-audit.md#acceptance-scripts) · [reproduction](../verification/012-replay.md) · [results](../verification/012-s12.md#architect-replay)
+SIM-001–005 · [ordered checks and public filter tutorial](../verification/012-s01-audit.md#acceptance-scripts) · [reproduction](../verification/012-replay.md) · [results](../verification/012-s12.md#architect-replay) · [Packaged replay](../verification/0.12.0-readiness.md#extracted-linux-package)
 
 - **Design.** Generate, reopen and inspect the powered filter and two-channel relay. Check mapping, bias, transients, AC, corner after revision, occurrence isolation, retained data, undo and Power IO limits against independent controls. Treat the agent divider and relay as local scenarios.
 - **Interaction.** On X11 and native Wayland follow creation, first save, Panels access with a long status, component placement, verification, setup, separate runs, F9, legend cursors, save and reopen. Check the failed relay model and repair. See the step record for prepared transitions and alternate entries still unverified. DC-410 tracks focus when adding a sheet to another project.
