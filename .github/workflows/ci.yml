@@ -45,7 +45,7 @@ jobs:
       - name: Run Windows tests
         if: runner.os == 'Windows'
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: python scripts/windows_test_runner.py
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: python ${{ github.workspace }}/scripts/windows_test_runner.py
           RUST_TEST_NOCAPTURE: "1"
         run: cargo test --locked --workspace --no-fail-fast
       - name: Run Clippy
