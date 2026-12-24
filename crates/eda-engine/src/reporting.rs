@@ -2,6 +2,8 @@ use eda_model::{Manifest, Severity};
 use serde::{Deserialize, Serialize};
 
 pub const MATRIX_FINDING: &str = "ERC_PIN_CONFLICT";
+/// Fixed Validate Project diagnostics, independent of reporting preferences.
+pub const VALIDATION_RULES: &[&str] = &["ERC_COMPILE_MASK", "ERC_MASK_SCOPE"];
 pub const ERC_RULES: &[(&str, &str)] = &[
     ("ERC_SHEET_REFERENCE", "Missing or recursive child sheet"),
     (

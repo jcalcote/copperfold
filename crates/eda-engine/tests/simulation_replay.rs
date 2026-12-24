@@ -918,3 +918,22 @@ fn missing_solver() {
     assert!(format!("{error:#}").contains("COPPERFOLD_NGSPICE"));
     t.prepare(&parts, &s).unwrap();
 }
+
+#[test]
+fn release_erc_identifies_virtual_placements() {
+    let mut engine = Engine::new(fixture::empty_project("Virtual"));
+    let sheet = engine.snapshot().schematic.sheets[0].id;
+    let flagged = |s: &ProjectState| {
+        eda_engine::checks::erc(s)
+            .into_iter()
+            .filter(|f| f.rule_id == "ERC_VIRTUAL_COMPONENT")
+            .flat_map(|f| f.object_ids)
+            .collect::<Vec<_>>()
+    };
+    assert!(flagged(engine.snapshot()).is_empty());
+    place(&mut engine, sheet, &[("Resistor", "R1", "100k", 28, 35, 0)]);
+    assert_eq!(
+        flagged(engine.snapshot()),
+        vec![engine.snapshot().schematic.components[0].id]
+    );
+}

@@ -234,6 +234,9 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `ERC_OFF_GRID` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
 | `ERC_FLOATING_NET_LABEL` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_FLOATING_NET_LABEL` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
+| `ERC_COMPILE_MASK` | `simulation_scope::mask_validation_preserves_automatic_hierarchy` |
+| `ERC_MASK_SCOPE` | `simulation_scope::mask_validation_preserves_automatic_hierarchy` |
+| `ERC_VIRTUAL_COMPONENT` | `simulation_replay::release_erc_identifies_virtual_placements` |
 | `ERC_FLOATING_WIRE` | `rule_coverage::pin_wire_and_mode_recovery` |
 | `ERC_MISSING_FOOTPRINT` | `reference_board::missing_footprint_stays_editable_and_ecos_partial_valid_rows` |
 | `ERC_MULTIPLE_NET_NAMES` | `reference_board::explicit_junction_connects_crossing_wires` |
@@ -352,3 +355,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 - `PcbPad.faces` changes mask and paste geometry. [Local face resolution](../../crates/eda-engine/src/solder_mask.rs) accounts for a flipped component, inherited margins, tenting and disabled paste. [Process controls](../../crates/eda-engine/tests/fabrication_rules.rs) verify that intentional closure clears the corresponding aperture finding while the other process is still checked.
 - `FootprintDetails.view` holds editor display settings. `step_before_override` keeps the previous 3D body for restoration. Neither field changes the placed electrical or fabrication geometry. A clean board check gives no assurance of 3D fit.
 - [Preview controls](../../crates/eda-engine/tests/preview_board.rs) compare the two Power IO copies, including designator offsets, coincident vias, drill coordinates, tenting and effective project limits. The fixtures intentionally share a project ID. The preview is a separate regression scenario outside the paired observation table.
+
+### Explicit project validation · 2026-12-24
+
+Validate Project always warns about each active or disabled compile mask. Masking the last sheet entries under automatic scope blocks validation if it changes the connectivity mode. These two diagnostics have no reporting override. The audit observes them separately from ordinary ERC, which still checks the full design for manufacturing.

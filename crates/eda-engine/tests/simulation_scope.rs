@@ -482,3 +482,42 @@ fn locked_masks_are_filtered_copied_and_edited_by_identity() {
     assert_eq!(e.snapshot().schematic.wires, s.schematic.wires);
     assert_eq!(e.snapshot().schematic.components, s.schematic.components);
 }
+
+#[test]
+fn mask_validation_preserves_automatic_hierarchy() {
+    let (mut state, ..) = bench();
+    let root = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|p| p.file.is_none())
+        .unwrap()
+        .id;
+    state.manifest.set_automatic(Some(root));
+    let flags = |s: &ProjectState| {
+        let notes = checks::validate_circuit(s);
+        let has = |key: &str| notes.iter().any(|f| f.rule_id == key);
+        (has("ERC_COMPILE_MASK"), has("ERC_MASK_SCOPE"))
+    };
+    let full = checks::erc(&state);
+    assert_eq!(flags(&state), (false, false));
+    let mut directive = mask(
+        root,
+        Point::new(-1, -1),
+        Point::new(600_000_000, 600_000_000),
+    );
+    directive.id = Id::new_v4();
+    let sheet = state
+        .schematic
+        .sheets
+        .iter()
+        .position(|p| p.id == root)
+        .unwrap();
+    state.schematic.sheets[sheet].masks.push(directive);
+    assert_eq!(flags(&state), (true, true));
+    assert_eq!(checks::erc(&state), full);
+    state.schematic.sheets[sheet].masks[0].collapsed = true;
+    assert_eq!(flags(&state), (true, false));
+    state.schematic.sheets[sheet].masks.clear();
+    assert_eq!(flags(&state), (false, false));
+}

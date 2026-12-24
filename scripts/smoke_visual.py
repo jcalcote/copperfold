@@ -328,16 +328,22 @@ def panel(im, name):
         bright(im, (977, 395, 1060, 560), 560, 'project components')
         bright(im, (978, 570, 1080, 664), 320, 'lower project component rows')
     elif name == 'offline':
-        bright(im, (1072, 80, 1139, 97), 85, 'offline provider suffix')
-        bright(im, (998, 100, 1181, 117), 180, 'local part number field')
-        bright(im, (1046, 120, 1155, 138), 180, 'Exact part number')
-        bright(im, (979, 139, 1032, 158), 65, 'Filters')
+        bright(im, (1072, 108, 1139, 125), 85, 'offline provider suffix')
+        bright(im, (998, 128, 1181, 145), 180, 'local part number field')
+        bright(im, (1046, 148, 1155, 166), 180, 'Exact part number')
+        bright(im, (979, 167, 1032, 186), 65, 'Filters')
+        bright(im, (980, 240, 1185, 269), 140, 'offline coverage disclaimer')
+        require(sum(im.crop((980, 277, 1230, 610)).convert('L').histogram()[120:]) < 50,
+                'expected initial empty offline panel')
     else:
-        bright(im, (978, 80, 1162, 97), 110, 'provider')
-        bright(im, (1172, 80, 1215, 97), 35, 'Clear')
-        bright(im, (977, 100, 1165, 117), 120, 'manufacturer search field')
-        bright(im, (977, 120, 1025, 139), 35, 'Search')
-        require(sum(im.crop((980, 140, 1230, 610)).convert('L').histogram()[120:]) < 50,
+        bright(im, (995, 80, 1160, 98), 120, 'Acquired simulation models')
+        bright(im, (978, 108, 1162, 125), 110, 'provider')
+        bright(im, (1172, 108, 1215, 125), 35, 'Clear')
+        bright(im, (977, 128, 1165, 145), 120, 'manufacturer search field')
+        bright(im, (977, 148, 1025, 167), 35, 'Search')
+        bright(im, (995, 162, 1135, 185), 100, 'Has Simulation')
+        bright(im, (980, 206, 1185, 239), 140, 'supplier coverage disclaimer')
+        require(sum(im.crop((980, 245, 1230, 610)).convert('L').histogram()[120:]) < 50,
                 'expected initial empty manufacturer panel')
 
 
@@ -359,8 +365,9 @@ def project(ui):
     ui.click(1249, 787)
     ui.click(1188, 664)
     panel(ui.grab('manufacturer'), 'manufacturer')
-    ui.click(1150, 87)
-    ui.click(1051, 131)  # Project + examples (offline)
+    ui.click(1150, 115)
+    ui.click(1051, 159)  # Project + examples (offline)
+    ui.click(1100, 136)  # Return focus from the provider popup to the search field.
     panel(ui.grab('offline'), 'offline')
 
 

@@ -72,6 +72,8 @@ pub fn validate_circuit(state: &ProjectState) -> Vec<Finding> {
     } else {
         notes.extend(erc(state));
     }
+    #[cfg(feature = "rule-audit")]
+    audit_results(state, "ERC", &notes, true);
     notes
 }
 
@@ -631,7 +633,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .then(a.explanation.cmp(&b.explanation))
     });
     #[cfg(feature = "rule-audit")]
-    audit_results(state, "ERC", &findings);
+    audit_results(state, "ERC", &findings, false);
     findings
 }
 
@@ -1906,16 +1908,21 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .then(a.object_ids.cmp(&b.object_ids))
     });
     #[cfg(feature = "rule-audit")]
-    audit_results(state, "DRC", &findings);
+    audit_results(state, "DRC", &findings, false);
     findings
 }
 
 #[cfg(feature = "rule-audit")]
-fn audit_results(state: &ProjectState, domain: &str, findings: &[Finding]) {
+fn audit_results(state: &ProjectState, domain: &str, findings: &[Finding], validation: bool) {
     use crate::reporting;
     let mut active = Vec::new();
     let mut matrix = Vec::new();
-    let doc = if domain == "ERC" {
+    let doc = if validation {
+        // Normal ERC predicates are observed separately on the projected
+        // circuit, and may not run at all on an invalid scope.
+        active.extend_from_slice(reporting::VALIDATION_RULES);
+        state.schematic.id
+    } else if domain == "ERC" {
         for &(key, _) in reporting::ERC_RULES {
             if reporting::mode(&state.manifest, key).severity().is_some() {
                 active.push(key);
