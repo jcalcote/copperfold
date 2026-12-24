@@ -507,7 +507,7 @@ impl Targets {
             }
         }
         if !s.sources.iter().any(|src| src.enabled) && s.buses.is_empty() {
-            lines.push("No stimulus · add an enabled drive before running".into());
+            lines.push("No stimulus · zero bias (AC needs excitation)".into());
         }
         for (i, n) in nodes.into_iter().enumerate() {
             lines.push(format!(

@@ -69,6 +69,12 @@ pub(super) fn dependency(setup: &Setup, i: usize) -> Option<&'static str> {
             return Some("Source in use · change the current controller first.");
         }
     }
+    if setup.dc.iter().any(|r| r.target == sweep(i)) {
+        return Some("Source in use · change the DC Sweep target first.");
+    }
+    if references_source(setup, i) {
+        return Some("Source in use · change its output expression first.");
+    }
     if setup.dc_checks.iter().any(|c| c.trace == label) {
         Some("Source in use · remove its DC reference check first.")
     } else if setup.limits.iter().any(|l| l.trace == label) {
@@ -82,6 +88,16 @@ pub(super) fn dependency(setup: &Setup, i: usize) -> Option<&'static str> {
     }
 }
 
+fn references_source(setup: &Setup, i: usize) -> bool {
+    let key = format!("i(v{})", i + 1);
+    setup.outputs.values().flatten().any(|o| {
+        [&o.x, &o.y].iter().any(|expr| {
+            expr.to_ascii_lowercase()
+                .replace(char::is_whitespace, "")
+                .contains(&key)
+        })
+    })
+}
 // Digital buses expand after the independent sources, one drive per bit.
 fn source_count(setup: &Setup) -> usize {
     setup.sources.len() + setup.buses.iter().map(|b| b.nets.len()).sum::<usize>()
@@ -89,6 +105,11 @@ fn source_count(setup: &Setup) -> usize {
 
 fn remap(setup: &mut Setup, old: usize, new: usize) {
     let key = trace(old);
+    for r in &mut setup.dc {
+        if r.target == sweep(old) {
+            r.target = sweep(new);
+        }
+    }
     for name in setup
         .waveforms
         .iter_mut()
@@ -111,6 +132,11 @@ impl Dashboard {
     // subsequent labels in collision-free order, including disabled slots.
     pub(super) fn resize_drives(&mut self, start: usize, old: usize, new: usize) -> bool {
         let count = source_count(&self.setup);
+        if new != old && (start + old..count).any(|i| references_source(&self.setup, i)) {
+            self.message =
+                "Source renumbering would change an output expression · edit it first".into();
+            return false;
+        }
         if new > old {
             // A saved reference beyond the previous end has no known owner.
             for i in count..count + (new - old) {

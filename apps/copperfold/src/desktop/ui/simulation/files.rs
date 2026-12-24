@@ -42,6 +42,7 @@ impl Dashboard {
                 self.load_error = None;
                 self.saved_setup = s.clone();
                 self.setup = s;
+                self.studies = Default::default();
                 self.circuit.mismatch = true;
                 if self.targets.circuit.scope != self.setup.scope {
                     self.targets = Default::default();
@@ -73,6 +74,14 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn check_saved_studies(&self) -> anyhow::Result<()> {
+        if self.setup.sweep.is_some() || !self.setup.limits.is_empty() {
+            for (a, result) in self.prepare_studies(self.setup.analyses()) {
+                result.map_err(|e| anyhow::anyhow!("{} · {e:#}", a.title()))?;
+            }
+        }
+        Ok(())
+    }
     pub(super) fn save_as(&mut self) -> bool {
         if self.circuit.mismatch
             || self.setup.scope != self.targets.circuit.scope
@@ -85,9 +94,7 @@ impl Dashboard {
             self.message = "Apply or Cancel model drafts before saving".into();
         } else if let Some(msg) = self.fields.error() {
             self.message = msg;
-        } else if (self.setup.sweep.is_some() || !self.setup.limits.is_empty())
-            && let Err(error) = self.targets.prepare(&self.parts, &self.setup)
-        {
+        } else if let Err(error) = self.check_saved_studies() {
             self.message = format!("{error:#}");
         } else if let Some(p) = rfd::FileDialog::new()
             .set_directory(

@@ -131,6 +131,13 @@ fn style_ui(ui: &mut egui::Ui, style: &mut ProbeStyle, label: &str, value: &str)
 }
 
 impl Dashboard {
+    fn shows_operating(&self) -> bool {
+        self.setup.analyses().contains(&Analysis::OperatingPoint)
+            || self
+                .plot
+                .as_ref()
+                .is_some_and(|p| p.analysis == Analysis::OperatingPoint)
+    }
     pub(super) fn probe_rows(&self) -> Vec<(ProbeTool, String)> {
         let mut rows = vec![];
         for n in &self.setup.probes {
@@ -142,7 +149,7 @@ impl Dashboard {
                 rows.push((ProbeTool::Current, pin.label()))
             }
             if matches!(mode, Some(PinMode::Both | PinMode::Power))
-                || (mode.is_none() && self.setup.analysis == Analysis::OperatingPoint)
+                || (mode.is_none() && self.shows_operating())
             {
                 rows.push((ProbeTool::Power, pin.power_label()))
             }
@@ -154,11 +161,14 @@ impl Dashboard {
     }
     pub(super) fn disabled(&self, label: &str) -> bool {
         self.setup.disabled_probes.contains(label)
-            || self
-                .setup
-                .currents
-                .iter()
-                .any(|p| p.power_label() == label && !self.setup.measures_power(p))
+            || self.setup.currents.iter().any(|p| {
+                p.power_label() == label
+                    && if self.setup.pin_modes.contains_key(&p.label()) {
+                        !self.setup.measures_power(p)
+                    } else {
+                        !self.shows_operating() || !self.setup.measures_current(p)
+                    }
+            })
     }
     pub(super) fn set_enabled(&mut self, label: &str, on: bool) {
         if let Some(p) = self
@@ -167,7 +177,7 @@ impl Dashboard {
             .iter()
             .find(|p| p.label() == label || p.power_label() == label)
             && !self.setup.pin_modes.contains_key(&p.label())
-            && self.setup.analysis == Analysis::OperatingPoint
+            && self.shows_operating()
         {
             if self.disabled(&p.power_label()) {
                 self.setup.disabled_probes.insert(p.power_label());
@@ -344,7 +354,7 @@ impl Dashboard {
                         ui.label(format!("Probe follows anchor to {now}"));
                     }
                     if kind == ProbeTool::Power
-                        && self.setup.analysis == Analysis::Ac
+                        && self.setup.analyses().contains(&Analysis::Ac)
                         && !self.disabled(&label)
                     {
                         ui.colored_label(
@@ -522,7 +532,9 @@ impl Dashboard {
                             (lo.min(v), hi.max(v))
                         });
                     let x = |i: usize| {
-                        if p.analysis == Analysis::Ac {
+                        if p.analysis == Analysis::Ac
+                            && self.setup.spacing != sim::studies::Spacing::Linear
+                        {
                             p.axis[i].log10()
                         } else {
                             p.axis[i]

@@ -111,7 +111,7 @@ pub(super) fn prepare_sweep(parts: &Catalog, s: &Setup, w: &Sweep) -> Result<Dec
             nominal * (1. + w.tolerance_pct * 0.01 * ((rng >> 11) as f64 / 4503599627370496. - 1.))
         };
         let mut varied = BTreeMap::new();
-        let mut temp = 27.;
+        let mut temp = s.advanced.temp()?;
         if w.target == "Temperature" {
             temp = sample(27.);
             varied.insert("°C".to_owned(), temp);
@@ -173,6 +173,9 @@ impl Plot {
 }
 impl Deck {
     pub fn run(&self) -> Result<Plot> {
+        if !self.dc_axis.is_empty() {
+            return self.run_dc();
+        }
         let start = Instant::now();
         let mut first = self.single()?;
         let mut samples = first.axis.len() * first.traces.len();
@@ -191,6 +194,10 @@ impl Deck {
     fn single(&self) -> Result<Plot> {
         let mut p = self.solve()?;
         p.varied.clone_from(&self.varied);
+        self.read_limits(&mut p)?;
+        Ok(p)
+    }
+    pub(super) fn read_limits(&self, p: &mut Plot) -> Result<()> {
         for l in &self.limits {
             let v = &p
                 .traces
@@ -207,6 +214,6 @@ impl Deck {
                 passed: minimum >= l.min && maximum <= l.max,
             });
         }
-        Ok(p)
+        Ok(())
     }
 }

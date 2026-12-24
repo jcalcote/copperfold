@@ -81,8 +81,17 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 eprintln!("{line}");
             }
             if action == "simulate" {
-                let deck = targets.prepare(&parts, &setup)?;
-                println!("{}", serde_json::to_string(&deck.run()?)?);
+                println!("{}", targets.simulate(&parts, &setup)?);
+            } else if setup.enabled.is_some() {
+                let selected = setup.analyses();
+                anyhow::ensure!(!selected.is_empty(), "Enable at least one analysis");
+                for a in selected {
+                    println!(
+                        "* {}\n{}",
+                        a.title(),
+                        targets.study(&parts, &setup, a)?.text
+                    );
+                }
             } else if let Some(deck) = targets.verify(&parts, &setup)? {
                 println!("{}", deck.text);
             }

@@ -181,7 +181,26 @@ impl Dashboard {
             self.targets.circuit.skipped.len()
         ));
     }
-    pub(super) fn verify_now(&mut self) -> anyhow::Result<Option<sim::Deck>> {
+    pub(super) fn prepare_studies(
+        &self,
+        selected: BTreeSet<Analysis>,
+    ) -> Vec<(Analysis, anyhow::Result<sim::Deck>)> {
+        selected
+            .into_iter()
+            .map(|a| {
+                let result = if let Some(error) = self.fields.study_error(a) {
+                    Err(anyhow::anyhow!(error))
+                } else {
+                    self.targets.study(&self.parts, &self.setup, a)
+                };
+                (a, result)
+            })
+            .collect()
+    }
+    pub(super) fn verify_now(
+        &mut self,
+        selected: BTreeSet<Analysis>,
+    ) -> Vec<(Analysis, anyhow::Result<sim::Deck>)> {
         let mut lines = self.targets.summary(&self.parts, &self.setup);
         let mut models = !self.parts.is_empty();
         for (name, p) in &self.parts {
@@ -195,36 +214,40 @@ impl Dashboard {
             }
             models &= included;
         }
-        let prepared = self.targets.verify(&self.parts, &self.setup);
+        let prepared = self.prepare_studies(selected);
+        let mut failures = Vec::new();
+        if prepared.is_empty() {
+            failures.push("Enable at least one analysis for F9".into());
+        }
         let c = &mut self.circuit;
         c.stale = false;
-        c.ready = matches!(prepared, Ok(Some(_)));
+        c.ready = !prepared.is_empty() && prepared.iter().all(|(_, result)| result.is_ok());
         c.electrical = c.ready && self.targets.circuit.electrical.is_empty();
         c.models = models && c.ready;
         c.checked = Some(self.setup.clone());
         c.deck.clear();
-        match &prepared {
-            Ok(None) => {
-                self.message =
-                    "No stimulus · reviewed passive circuit · enable a source before running"
-                        .into();
-            }
-            Ok(Some(deck)) => {
-                c.deck = deck.text.clone();
-                self.message = if !c.electrical {
-                    "Electrical findings · check coverage and boundaries in Details"
-                } else if models {
-                    "Verified · Details for node aliases and deck"
-                } else {
-                    "Partial experiment · unmodeled loads skipped · Details"
+        for (a, result) in &prepared {
+            match result {
+                Ok(deck) => {
+                    c.deck += &format!("* {}\n{}", a.title(), deck.text);
+                    lines.push(format!("{} · verified", a.title()));
+                    lines.extend(self.setup.warnings(*a));
                 }
-                .into();
-            }
-            Err(error) => {
-                self.message = format!("{error:#}");
-                lines.insert(0, self.message.clone());
+                Err(error) => failures.push(format!("{} · {error:#}", a.title())),
             }
         }
+        self.message = if !failures.is_empty() {
+            failures.join(" · ")
+        } else if !self.setup.excited() {
+            "No stimulus · zero bias (AC needs excitation)".into()
+        } else if !c.electrical {
+            "Electrical findings · check coverage and boundaries in Details".into()
+        } else if models {
+            "Verified · Details for node aliases and deck".into()
+        } else {
+            "Partial experiment · unmodeled loads skipped · Details".into()
+        };
+        lines.splice(0..0, failures);
         c.details = lines;
         prepared
     }

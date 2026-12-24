@@ -1556,8 +1556,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 }
                 let setup:eda_engine::simulation::Setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
                 let (parts,targets)=eda_engine::simulation::scoped_targets(&project,&setup.scope);
-                let result=targets.prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
-                let mut result=json!(result);
+                let mut result=targets.simulate(&parts,&setup).map_err(|e|format!("{e:#}"))?;
                 result["circuit"]=json!(targets.summary(&parts,&setup));
                 return Ok(CallToolResult::structured(result));
             }

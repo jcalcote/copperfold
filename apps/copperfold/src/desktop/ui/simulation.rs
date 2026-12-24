@@ -1,9 +1,12 @@
 use super::*;
 
 mod analysis;
+mod charts;
 mod circuit;
 mod fields;
 mod generators;
+mod outputs;
+mod studies;
 pub(super) use generators::GENERICS;
 mod files;
 mod libraries;
@@ -58,6 +61,9 @@ pub(super) struct Dashboard {
     message: String,
     load_error: Option<String>,
     worker: Option<std::thread::JoinHandle<anyhow::Result<Plot>>>,
+    studies: studies::Studies,
+    invalid_studies: Vec<String>,
+    charts: charts::Views,
     plot: Option<Plot>,
     pass: usize,
     stacked: BTreeSet<String>,
@@ -81,7 +87,6 @@ impl DesktopApp {
             && self.preferences_dialog.draft.is_none()
             && self.component_editor.is_none()
             && !self.library_busy()
-            && !ui.ctx().text_edit_focused()
             && ui.memory(|m| m.top_modal_layer().is_none())
             && !egui::Popup::is_any_open(ui.ctx())
             && free::exact_key(ui, egui::Key::F9, |m| m.is_none())
@@ -423,6 +428,8 @@ impl Dashboard {
         result
     }
     fn invalidate(&mut self) {
+        self.studies.reset();
+        self.charts = Default::default();
         self.plot = None;
         self.pass = 0;
         self.worker = None;
@@ -457,66 +464,7 @@ impl Dashboard {
         if self.source_pending() {
             self.invalidate();
         }
-        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
-            let result = self
-                .worker
-                .take()
-                .unwrap()
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Simulation stopped")));
-            match result {
-                Ok(plot) => {
-                    self.message.clear();
-                    self.trace = plot
-                        .traces
-                        .iter()
-                        .position(|t| {
-                            self.setup
-                                .probes
-                                .iter()
-                                .any(|net| t.label == format!("{net} [V]"))
-                        })
-                        .or_else(|| {
-                            plot.traces.iter().position(|t| {
-                                self.setup
-                                    .differential
-                                    .iter()
-                                    .any(|[a, b]| t.label == format!("{a} − {b} [V]"))
-                            })
-                        })
-                        .or_else(|| {
-                            plot.traces.iter().position(|t| {
-                                self.setup.currents.iter().any(|p| t.label == p.label())
-                            })
-                        })
-                        .unwrap_or(0);
-                    self.empty = plot.traces.is_empty();
-                    self.default_trace = self.trace;
-                    if let Some(name) = self.setup.waveforms.first()
-                        && let Some(i) = plot.traces.iter().position(|t| &t.label == name)
-                    {
-                        self.trace = i;
-                    }
-                    self.stacked = self
-                        .setup
-                        .waveforms
-                        .iter()
-                        .filter(|name| {
-                            plot.traces.iter().any(|t| t.label == name.as_str())
-                                && plot.traces[self.trace].label != name.as_str()
-                        })
-                        .cloned()
-                        .collect();
-                    self.plot = Some(plot);
-                    if self.placing.is_some() {
-                        self.cancel_probe();
-                    }
-                    self.page = 2;
-                }
-                Err(e) => self.message = format!("{e:#}"),
-            }
-        }
-
+        self.poll_study();
         self.affect(ui);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Project setups", |ui| {
@@ -580,14 +528,12 @@ impl Dashboard {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (i, name) in [
-                "1  Models",
-                "2  Preparation · Sources & probes",
-                "4  Results",
-            ]
-            .iter()
-            .enumerate()
-            {
-                ui.selectable_value(&mut self.page, i, *name);
+                (0, "1  Models"),
+                (1, "2  Preparation · Sources & probes"),
+                (3, "3  Analysis Setup & Run"),
+                (2, "4  Results"),
+            ] {
+                ui.selectable_value(&mut self.page, i, name);
             }
         });
         let old = self.setup.clone();
@@ -606,47 +552,39 @@ impl Dashboard {
         }
         ui.separator();
         egui::ScrollArea::vertical()
-            .id_salt("simulation_body")
-            .max_height((ui.available_height() - 172.).max(120.))
+            .id_salt(("simulation_body", self.page))
+            .max_height((ui.available_height() - 97.).max(120.))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 match self.page {
                     0 => self.models(ui),
                     1 => self.prepare_ui(ui),
+                    3 => self.studies_ui(ui),
                     _ => self.results(ui),
                 }
             });
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("3. Analysis Setup & Run");
-            for (a, label) in [
-                (Analysis::OperatingPoint, "Operating Point"),
-                (Analysis::Transient, "Transient"),
-                (Analysis::Ac, "AC Sweep"),
-            ] {
-                ui.selectable_value(&mut self.setup.analysis, a, label);
-            }
-        });
-        ui.horizontal_wrapped(|ui| match self.setup.analysis {
-            Analysis::Transient => {
-                self.fields.number(ui, 0, "Step (s)", &mut self.setup.step);
-                self.fields.number(ui, 0, "Stop (s)", &mut self.setup.stop);
-            }
-            Analysis::Ac => {
-                self.fields
-                    .number(ui, 0, "Start (Hz)", &mut self.setup.start_hz);
-                self.fields
-                    .number(ui, 0, "End (Hz)", &mut self.setup.end_hz);
-                let mut points = f64::from(self.setup.per_decade);
-                self.fields.number(ui, 0, "Points / decade", &mut points);
-                self.setup.per_decade = points as u16;
-            }
-            _ => {}
-        });
-        if self.setup.analysis == Analysis::OperatingPoint {
-            self.op_controls(ui);
-        } else {
-            ui.weak("SPICE numbers · m/M = milli, meg = mega · e.g. 60u or 6e-5");
+        self.study_dialogs(ui);
+        if self.page != 3 && ui.link("3. Analysis Setup & Run").clicked() {
+            self.page = 3;
+        }
+        let invalid = Analysis::ALL
+            .into_iter()
+            .filter_map(|a| self.fields.study_error(a))
+            .collect::<Vec<_>>();
+        if self.invalid_studies != invalid {
+            self.invalid_studies = invalid;
+            self.invalidate();
+        }
+        if let Some(msg) = self.invalid_studies.first() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(Color32::ORANGE, msg);
+                if ui.small_button("Revert analysis fields").clicked() {
+                    self.fields.ac = Default::default();
+                    self.fields.tran = Default::default();
+                    self.fields.dc.clear();
+                }
+            });
         }
         if let Some(msg) = self.fields.invalid_fields() {
             self.invalidate();
@@ -688,10 +626,17 @@ impl Dashboard {
 
             if self.worker.is_some() {
                 ui.spinner();
-                ui.label("Running ngspice…");
+                ui.label(format!(
+                    "Running {}…",
+                    self.studies.running.unwrap_or_default().title()
+                ));
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
             }
-            let requested = std::mem::take(&mut self.run);
+            if ui.link("Messages").clicked() {
+                self.review.messages = true;
+            }
+            let one = self.studies.one.take();
+            let requested = std::mem::take(&mut self.run) || one.is_some();
             let run = ui
                 .add_enabled(
                     self.worker.is_none() && !self.circuit.mismatch,
@@ -709,26 +654,13 @@ impl Dashboard {
                 self.message = "Out of date · Update verification before running".into();
             } else if self.review.pending() && (verify || run) {
                 self.message = "Pending model review · Apply or Cancel before Verify or Run".into();
-            } else if let Some(msg) = self.fields.error() {
+            } else if let Some(msg) = self.fields.common_error() {
                 self.message = msg;
-            } else if verify || run || automatic {
-                match self.verify_now() {
-                    Ok(None) if run => {
-                        self.message =
-                            "No stimulus · enable a source before running ngspice".into();
-                    }
-                    Ok(Some(deck)) if run => {
-                        self.invalidate();
-                        self.message.clear();
-                        self.worker = Some(std::thread::spawn(move || deck.run()));
-                        ui.ctx().request_repaint();
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        self.invalidate();
-                        self.message = format!("{e:#}");
-                    }
-                }
+            } else if run {
+                self.start_studies(one);
+                ui.ctx().request_repaint();
+            } else if verify || automatic {
+                self.verify_now(self.setup.analyses());
             }
             if self.message.is_empty()
                 && let Some(p) = self
@@ -969,14 +901,17 @@ impl Dashboard {
         if self.setup.sources.iter().any(|s| s.enabled) || !self.setup.buses.is_empty() {
             ui.weak("Stimulus configured · verify connections");
         } else {
-            ui.colored_label(Color32::ORANGE, "No stimulus · add a source before Run");
+            ui.colored_label(
+                Color32::ORANGE,
+                "No stimulus · zero bias (AC needs excitation)",
+            );
         }
         self.source_list(ui);
         self.probe_list(ui);
         analysis::settings(ui, &mut self.setup, &mut self.fields);
         if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
-            if self.setup.analysis != Analysis::OperatingPoint {
+            if !self.setup.analyses().contains(&Analysis::OperatingPoint) {
                 ui.label("Inactive · select DC Operating Point to compare these traces.");
             }
             self.setup.dc_checks.retain_mut(|check| {
@@ -1130,6 +1065,7 @@ impl Dashboard {
         }
     }
     fn results(&mut self, ui: &mut egui::Ui) {
+        self.result_tabs(ui);
         let Some(p) = &self.plot else {
             ui.label("Run a simulation to see results.");
             return;
@@ -1143,8 +1079,8 @@ impl Dashboard {
             &mut self.measured,
         );
         self.wave_menu(ui);
+        self.sim_data(ui);
         let p = self.plot.as_ref().unwrap().passes().nth(self.pass).unwrap();
-        let mut add = None;
         if p.analysis != Analysis::OperatingPoint && !self.setup.dc_checks.is_empty() {
             ui.weak("DC reference checks inactive during this analysis.");
         }
@@ -1176,109 +1112,11 @@ impl Dashboard {
             self.locate = Some(label);
         }
         let v = if self.phase { &t.phase_deg } else { &t.values };
-        if p.axis.len() > 1 {
-            let (rect, r) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 208.),
-                Sense::click_and_drag(),
-            );
-            let paint = ui.painter_at(rect);
-            let trace_color = self.trace_color(&t.label);
-            let background = probes::graph_background(trace_color);
-            paint.rect_filled(rect, 4., background);
-            let x = |i: usize| {
-                if p.analysis == Analysis::Ac {
-                    p.axis[i].log10()
-                } else {
-                    p.axis[i]
-                }
-            };
-            let last = v.len() - 1;
-            let min = v.iter().copied().fold(f64::INFINITY, f64::min);
-            let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let pos = |i| {
-                Pos2::new(
-                    rect.left() + rect.width() * ((x(i) - x(0)) / (x(last) - x(0))) as f32,
-                    rect.bottom()
-                        - 10.
-                        - (rect.height() - 20.)
-                            * if min == max {
-                                0.5
-                            } else {
-                                ((v[i] - min) / (max - min)) as f32
-                            },
-                )
-            };
-            for i in 1..10 {
-                paint.vline(
-                    rect.left() + rect.width() * i as f32 / 10.,
-                    rect.y_range(),
-                    Stroke::new(
-                        1.,
-                        Color32::from_gray(if background.intensity() > 0.5 {
-                            212
-                        } else {
-                            49
-                        }),
-                    ),
-                );
-            }
-            paint.add(egui::Shape::line(
-                (0..v.len()).map(pos).collect(),
-                Stroke::new(1.8, trace_color),
-            ));
-            waves::plot_menu(&r, p, &mut add, self.probe_for(&t.label), &mut self.locate);
-            if (r.clicked() || r.dragged())
-                && let Some(mouse) = r.interact_pointer_pos()
-            {
-                self.sample = (0..v.len())
-                    .min_by(|&i, &j| {
-                        (pos(i).x - mouse.x)
-                            .abs()
-                            .total_cmp(&(pos(j).x - mouse.x).abs())
-                    })
-                    .unwrap();
-                self.measured.clear();
-            }
-            paint.vline(
-                pos(self.sample).x,
-                rect.y_range(),
-                Stroke::new(1., probes::graph_cursor(background)),
-            );
-            ui.label(format!(
-                "{:.4e} – {:.4e} {}     min {min:.5e}    max {max:.5e}",
-                p.axis[0],
-                p.axis[last],
-                if p.analysis == Analysis::Ac {
-                    "Hz (log)"
-                } else {
-                    "s"
-                }
-            ));
-            if ui
-                .add(egui::Slider::new(&mut self.sample, 0..=last).text("Sample"))
+        if p.axis.len() > 1
+            && ui
+                .add(egui::Slider::new(&mut self.sample, 0..=p.axis.len() - 1).text("Sample"))
                 .changed()
-            {
-                self.measured.clear();
-            }
-        }
-        let before = self.sample;
-        let styles = p
-            .traces
-            .iter()
-            .map(|t| (self.trace_color(&t.label), self.probe_for(&t.label)))
-            .collect::<Vec<_>>();
-        analysis::strips(
-            ui,
-            p,
-            self.trace,
-            &self.waveforms().unwrap_or_default(),
-            self.phase,
-            &mut self.sample,
-            &mut add,
-            (&styles, &mut self.locate),
-        );
-        if self.sample != before {
-            ui.ctx().request_repaint();
+        {
             self.measured.clear();
         }
         analysis::add_limit(ui, t, &mut self.setup, &mut self.page);
@@ -1287,6 +1125,11 @@ impl Dashboard {
             Analysis::OperatingPoint => "DC".into(),
             Analysis::Ac => format!("{:.5e} Hz", p.axis[self.sample]),
             Analysis::Transient => format!("{:.5e} s", p.axis[self.sample]),
+            Analysis::DcSweep => format!(
+                "{:.5e} {}",
+                p.axis[self.sample],
+                self.setup.axis_unit(p.analysis)
+            ),
         };
         let unit = if self.phase {
             "°"
@@ -1326,12 +1169,6 @@ impl Dashboard {
                 ui.label(format!("Measured − simulated   {:.5e}", m - y));
             }
         });
-        if let Some(i) = add
-            && i != self.trace
-        {
-            self.stacked.insert(p.traces[i].label.clone());
-            self.record_waveforms();
-        }
     }
 }
 fn empty_diode() -> Model {

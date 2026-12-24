@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Analysis and measurements · 2026-12-24
+
+[A1–7, amendments and reference links](012-s09.md) · [review and acceptance](../verification/012-s09.md#acceptance) · SIM-003/004/005
+
+- **Design check.** CLI and MCP matched on native active filter, combined RC and two-axis DC. Compared complex gain and phase against independent equations, RMS and pulse timings against waveform definitions, integrated current against capacitor charge, passive overrides and zero bias against the divider. See replay for invalid settings and solver tests.
+- **Interaction check.** X11 and native Wayland. F9 on the wired filter, switched between transient and AC, right-click legend, Wave menu, drag both cursors across calculated corner, verify signed difference, return to chart and Cursor Off. See linked acceptance for measurement editing, Settings, persistence and limitations. Remaining DC-134 saved documents in S10, DC-135 specialist analyses and DC-399–402 in M20.
+
 ## Schematic measurements · 2026-12-24
 
 [P1–4 and public references](012-s08.md) · [review and replay](../verification/012-s08.md#acceptance) · SIM-003/004

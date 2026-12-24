@@ -96,10 +96,14 @@ pub(super) fn passes(
         let count = root.more.len() + 1;
         let failed = root.passes().filter(|p| !p.passed()).count();
         ui.horizontal_wrapped(|ui| {
-            let kind = match &setup.sweep {
-                Some(w) if w.monte_carlo => "Monte Carlo",
-                Some(w) if w.target == "Temperature" => "Temperature",
-                _ => "Parameter sweep",
+            let kind = if root.analysis == Analysis::DcSweep {
+                "DC family"
+            } else {
+                match &setup.sweep {
+                    Some(w) if w.monte_carlo => "Monte Carlo",
+                    Some(w) if w.target == "Temperature" => "Temperature",
+                    _ => "Parameter sweep",
+                }
             };
             ui.label(format!("{kind} · {count} passes · {failed} failing passes"));
             if let Some(last) = root.more.last()
@@ -179,93 +183,6 @@ pub(super) fn add_limit(ui: &mut egui::Ui, t: &sim::Trace, s: &mut Setup, page: 
         *page = 1;
     }
 }
-pub(super) type StripStyle = (Color32, Option<String>);
-#[allow(clippy::too_many_arguments)]
-pub(super) fn strips(
-    ui: &mut egui::Ui,
-    plot: &Plot,
-    active: usize,
-    shown: &[String],
-    phase: bool,
-    sample: &mut usize,
-    add: &mut Option<usize>,
-    probes: (&[StripStyle], &mut Option<String>),
-) {
-    for name in shown {
-        let Some((i, t)) = plot
-            .traces
-            .iter()
-            .enumerate()
-            .find(|(_, t)| &t.label == name)
-        else {
-            continue;
-        };
-        if i == active {
-            continue;
-        }
-        let values = if phase { &t.phase_deg } else { &t.values };
-        let (lo, hi) = values
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-                (lo.min(v), hi.max(v))
-            });
-        ui.label(format!(
-            "{}    {:.4e}{}     [{lo:.3e}, {hi:.3e}]",
-            t.label,
-            values[*sample],
-            if phase { "°" } else { "" }
-        ));
-        if plot.axis.len() == 1 {
-            continue;
-        }
-        let (r, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 78.),
-            Sense::click_and_drag(),
-        );
-        waves::plot_menu(&response, plot, add, probes.0[i].1.clone(), probes.1);
-        let paint = ui.painter_at(r);
-        let background = probes::graph_background(probes.0[i].0);
-        paint.rect_filled(r, 4., background);
-        let axis = |i: usize| {
-            if plot.analysis == Analysis::Ac {
-                plot.axis[i].log10()
-            } else {
-                plot.axis[i]
-            }
-        };
-        let x = |i: usize| {
-            r.left() + r.width() * ((axis(i) - axis(0)) / (axis(values.len() - 1) - axis(0))) as f32
-        };
-        let y = |v: f64| {
-            if hi == lo {
-                r.center().y
-            } else {
-                r.bottom() - 5. - (r.height() - 10.) * ((v - lo) / (hi - lo)) as f32
-            }
-        };
-        paint.add(egui::Shape::line(
-            values
-                .iter()
-                .enumerate()
-                .map(|(k, &v)| Pos2::new(x(k), y(v)))
-                .collect(),
-            Stroke::new(1.5, probes.0[i].0),
-        ));
-        if (response.clicked() || response.dragged())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            *sample = (0..values.len())
-                .min_by(|&a, &b| (x(a) - pos.x).abs().total_cmp(&(x(b) - pos.x).abs()))
-                .unwrap();
-        }
-        paint.vline(
-            x(*sample),
-            r.y_range(),
-            Stroke::new(1., probes::graph_cursor(background)),
-        );
-    }
-}
-
 pub(super) fn buses(ui: &mut egui::Ui, d: &mut Dashboard, nets: &BTreeSet<String>) {
     let count = d.bus_start(d.setup.buses.len());
     ui.weak(format!(

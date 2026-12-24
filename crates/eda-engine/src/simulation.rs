@@ -1,6 +1,10 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
 pub mod analysis;
+pub mod expressions;
+pub mod measurements;
+pub mod studies;
+use studies::{Advanced, DcRow, Spacing};
 pub mod digital;
 pub mod drives;
 use drives::*;
@@ -140,7 +144,13 @@ impl Targets {
     /// Verification can inspect a passive circuit without inventing a drive.
     /// Only the solver dispatch path requires a prepared deck.
     pub fn verify(&self, parts: &Catalog, setup: &Setup) -> Result<Option<Deck>> {
-        let active = self.active_setup(setup)?;
+        let deck = self.study(parts, setup, setup.analysis)?;
+        Ok((setup.excited()).then_some(deck))
+    }
+    pub fn study(&self, parts: &Catalog, setup: &Setup, analysis: Analysis) -> Result<Deck> {
+        let mut selected = setup.clone();
+        selected.analysis = analysis;
+        let active = self.active_setup(&selected)?;
         let setup = &active;
         let mut issues = Vec::new();
         for b in &setup.parts {
@@ -193,11 +203,7 @@ impl Targets {
                 );
             }
         }
-        let deck = compile_deck(parts, setup)?;
-        Ok(
-            (setup.sources.iter().any(|src| src.enabled) || !setup.buses.is_empty())
-                .then_some(deck),
-        )
+        compile_deck(parts, setup)
     }
 }
 
@@ -506,10 +512,11 @@ impl Default for Source {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Analysis {
     #[default]
     OperatingPoint,
+    DcSweep,
     Transient,
     Ac,
 }
@@ -546,6 +553,20 @@ pub struct Comparison {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    /// None retains the single-analysis behavior of earlier setups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<BTreeSet<Analysis>>,
+    pub dc: Vec<DcRow>,
+    pub from: f64,
+    pub period_mode: bool,
+    pub frequency: String,
+    pub periods: u16,
+    pub points: u16,
+    pub use_ic: bool,
+    pub initial: BTreeMap<String, String>,
+    pub spacing: Spacing,
+    pub advanced: Advanced,
+    pub outputs: BTreeMap<Analysis, Vec<expressions::Output>>,
     #[serde(skip_serializing_if = "Scope::base")]
     pub scope: Scope,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -589,6 +610,18 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            enabled: None,
+            dc: vec![],
+            from: 0.,
+            period_mode: false,
+            frequency: String::new(),
+            periods: 1,
+            points: 100,
+            use_ic: false,
+            initial: Default::default(),
+            spacing: Spacing::Decade,
+            advanced: Default::default(),
+            outputs: Default::default(),
             scope: Default::default(),
             endpoints: Default::default(),
             dc_checks: vec![],
@@ -699,6 +732,10 @@ fn passive_value(raw: &str, model: Option<&Model>) -> Result<f64> {
 #[derive(Debug)]
 pub struct Deck {
     more: Vec<Deck>,
+    dc_axis: Vec<f64>,
+    linear: bool,
+    from: f64,
+    uic: bool,
     limits: Vec<analysis::Limit>,
     varied: BTreeMap<String, f64>,
     dc_checks: Vec<DcCheck>,
@@ -721,7 +758,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
 }
 
 // Verification lowers even passive circuits to catch shorts inside expanded
-// models and sensor conflicts. Only excited decks can leave this module.
+// models and sensor conflicts.
 fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
     s.check_drives()?;
     check_channels(&s.parts)?;
@@ -731,6 +768,8 @@ fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
         return compile_deck(parts, &active)
             .context("Check excluded parts · remove or disable disconnected probes");
     }
+    let resolved = s.advanced.catalog(parts, s)?;
+    let parts = &resolved;
     if !s.buses.is_empty() {
         let mut expanded = s.clone();
         ensure!(s.buses.len() <= 8, "Use at most eight buses");
@@ -745,10 +784,13 @@ fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
     finish_deck(parts, s)
 }
 fn finish_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    if s.analysis == Analysis::DcSweep {
+        return studies::dc(parts, s);
+    }
     if let Some(w) = &s.sweep {
         return analysis::prepare_sweep(parts, s, w);
     }
-    prepare_one(parts, s, 27.)
+    prepare_one(parts, s, s.advanced.temp()?)
 }
 fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
     ensure!(
@@ -863,6 +905,17 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         })
         .collect();
     let mut text = format!("Copperfold simulation\n.options filetype=ascii\n.temp {temp}\n");
+    text += &s.advanced.options()?;
+    let uic = s.analysis == Analysis::Transient && s.use_ic;
+    if uic {
+        for key in s.initial.keys() {
+            ensure!(
+                s.parts.iter().any(|b| &b.reference == key
+                    && matches!(b.model, Model::Capacitor | Model::Inductor)),
+                "Missing initial-condition device {key}"
+            );
+        }
+    }
     let mut labels = BTreeMap::new();
     let mut pin_power = Vec::new();
     let mut pending: BTreeSet<_> = s.currents.iter().cloned().collect();
@@ -958,11 +1011,22 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             passive_value(raw, Some(&b.model))
                 .with_context(|| format!("{} value {raw}", b.reference))
         };
+        let ic = if uic && matches!(b.model, Model::Capacitor | Model::Inductor) {
+            let x = s
+                .initial
+                .get(&b.reference)
+                .map_or(Ok(0.), |v| spice::analysis_number(v))
+                .with_context(|| format!("{} initial condition", b.reference))?;
+            ensure!(x.abs() <= 1e30, "Initial condition exceeds ±1e30");
+            format!(" IC={x:e}")
+        } else {
+            String::new()
+        };
         text += &match &b.model {
             Model::Spice(_) => unreachable!("handled above"),
             Model::Resistor => format!("R{i} {a} {z} {:e}\n", v()?),
-            Model::Capacitor => format!("C{i} {a} {z} {:e}\n", v()?),
-            Model::Inductor => format!("L{i} {a} {z} {:e}\n", v()?),
+            Model::Capacitor => format!("C{i} {a} {z} {:e}{ic}\n", v()?),
+            Model::Inductor => format!("L{i} {a} {z} {:e}{ic}\n", v()?),
             Model::Diode(f) => {
                 let (sat, n) = f.parameters()?;
                 ensure!(
@@ -974,7 +1038,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             }
         };
     }
-    if s.analysis == Analysis::Transient && (text.contains(" SW(") || text.contains(" CSW(")) {
+    if s.advanced.method == studies::Method::Default
+        && s.analysis == Analysis::Transient
+        && (text.contains(" SW(") || text.contains(" CSW("))
+    {
         text += ".options method=gear maxord=2\n";
     }
     if let Some(pin) = pending.first() {
@@ -1073,7 +1140,8 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
     }
     ensure!(
         seen.len() == nodes.len(),
-        "Missing DC path to the reference node. Capacitors and current sources cannot set DC potential."
+        "Missing DC path to the reference node at {}. Add a return resistance. Capacitors and current sources cannot set DC potential.",
+        nodes.difference(&seen).next().unwrap()
     );
     ensure!(s.differential.len() <= 16, "Too many differential probes");
     let mut pairs = BTreeSet::new();
@@ -1138,41 +1206,34 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             text += ".op\n";
             0.
         }
+        Analysis::DcSweep => unreachable!("lowered to operating points"),
         Analysis::Transient => {
-            ensure!(
-                s.step > 0. && s.stop >= s.step && s.stop.is_finite() && s.stop / s.step <= 50000.,
-                "Choose a positive step and stop time (maximum 50,000 steps)"
-            );
-            text += &format!(".tran {:e} {:e}\n", s.step, s.stop);
-            s.stop
+            let (step, stop) = s.transient()?;
+            text += &format!(".tran {step:e} {stop:e}");
+            if let Some(max) = s.advanced.max_step()? {
+                ensure!(
+                    stop / max <= 1e6,
+                    "Maximum step needs over a million solver steps"
+                );
+                text += &format!(" 0 {max:e}");
+            }
+            if uic {
+                text += " uic";
+            }
+            text.push('\n');
+            stop
         }
         Analysis::Ac => {
             ensure!(
-                passive
-                    || s.sources
-                        .iter()
-                        .any(|v| v.enabled && v.drive.control.is_none() && v.ac != 0.),
+                s.sources
+                    .iter()
+                    .any(|v| v.enabled && v.drive.control.is_none() && v.ac != 0.),
                 "AC requires non-zero excitation"
             );
-            ensure!(
-                s.start_hz > 0.
-                    && s.end_hz > s.start_hz
-                    && s.per_decade > 0
-                    && (s.end_hz / s.start_hz).log10() * f64::from(s.per_decade) <= 50000.,
-                "Invalid frequency range or too many samples"
-            );
-            intervals = (s.end_hz / s.start_hz).log10() * f64::from(s.per_decade);
-            ensure!(
-                intervals >= 1.,
-                "Increase frequency span or points per decade"
-            );
-            text += &format!(".ac dec {} {:e} {:e}\n", s.per_decade, s.start_hz, s.end_hz);
-            // ngspice keeps the nominal ratio below one decade.
-            if s.end_hz / s.start_hz < 10. {
-                s.start_hz * 10f64.powf(intervals.floor() / f64::from(s.per_decade))
-            } else {
-                s.end_hz
-            }
+            let (directive, count, end) = s.ac_grid()?;
+            intervals = count;
+            text += &directive;
+            end
         }
     };
     text += ".end\n";
@@ -1215,6 +1276,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
     }
     scope::check_ideal_branches(&text)?;
     Ok(Deck {
+        dc_axis: vec![],
+        linear: s.spacing == Spacing::Linear,
+        from: s.from,
+        uic: s.use_ic,
         more: vec![],
         varied: Default::default(),
         limits: s.limits.clone(),
@@ -1306,7 +1371,7 @@ impl Deck {
             status.success()
                 && !errors.to_lowercase().contains("singular matrix")
                 && !errors.contains("aborted"),
-            "ngspice could not solve this circuit. Check the DC path to ground. {}",
+            "ngspice could not solve this circuit. Check the DC path to ground. For convergence failures review initial conditions, reduce maximum step or increase iteration limits. {}",
             errors.chars().take(512).collect::<String>()
         );
         ensure!(
@@ -1334,7 +1399,7 @@ Variables:",
         let (plot, flags, scale) = match self.analysis {
             Analysis::Ac => ("AC Analysis", "complex", "frequency"),
             Analysis::Transient => ("Transient Analysis", "real", "time"),
-            Analysis::OperatingPoint => ("Operating Point", "real", ""),
+            Analysis::OperatingPoint | Analysis::DcSweep => ("Operating Point", "real", ""),
         };
         ensure!(
             field("Plotname:")? == plot && field("Flags:")? == flags,
@@ -1342,7 +1407,9 @@ Variables:",
         );
         let count = field("No. Points:")?.parse::<usize>()?;
         match self.analysis {
-            Analysis::OperatingPoint => ensure!(count == 1, "Expected one operating point"),
+            Analysis::OperatingPoint | Analysis::DcSweep => {
+                ensure!(count == 1, "Expected one operating point")
+            }
             Analysis::Transient => ensure!(count >= 2, "Missing transient samples"),
             Analysis::Ac => {
                 // ngspice truncates the number of intervals and spans the requested endpoints.
@@ -1423,23 +1490,53 @@ Variables:",
                 if i < skip {
                     if self.analysis == Analysis::Ac {
                         // ngspice 47's frequency imaginary slot is unused.
-                        let expected = self.start.ln()
-                            + (self.end / self.start).ln() * axis.len() as f64 / (count - 1) as f64;
-                        ensure!(
-                            x > 0. && (x.ln() - expected).abs() < 1e-7,
-                            "Incorrect AC frequency"
-                        );
+                        if self.linear {
+                            let target = self.start
+                                + (self.end - self.start) * axis.len() as f64 / (count - 1) as f64;
+                            ensure!(
+                                (x - target).abs() <= 1e-7 * target,
+                                "Incorrect linear AC frequency"
+                            );
+                        } else {
+                            let expected = self.start.ln()
+                                + (self.end / self.start).ln() * axis.len() as f64
+                                    / (count - 1) as f64;
+                            ensure!(
+                                x > 0. && (x.ln() - expected).abs() < 1e-7,
+                                "Incorrect AC frequency"
+                            );
+                        }
                     } else {
                         ensure!(
                             if axis.is_empty() {
-                                x == 0.
+                                if self.uic {
+                                    x >= 0. && x < self.end
+                                } else {
+                                    x == 0.
+                                }
                             } else {
                                 x <= self.end * 1.000001
                             },
                             "Invalid time axis"
                         );
                     }
-                    axis.push(x);
+                    // Multiplicative frequency stepping accumulates roundoff.
+                    // Restore only the known grid endpoints within an error
+                    // budget proportional to the number of operations.
+                    let expected = if axis.is_empty() {
+                        self.start
+                    } else {
+                        self.end
+                    };
+                    let error = (axis.len() as f64 + 8.) * f64::EPSILON * expected;
+                    if self.analysis == Analysis::Ac
+                        && (axis.is_empty() || axis.len() + 1 == count)
+                        && (x - expected).abs() <= error
+                    {
+                        axis.push(expected);
+                    } else {
+                        axis.push(x);
+                    }
                     continue;
                 }
                 let t = &mut traces[i - skip];
@@ -1461,6 +1558,25 @@ Variables:",
             count == axis.len() && axis.windows(2).all(|w| w[1] > w[0]),
             "Missing or unordered samples"
         );
+        if self.analysis == Analysis::Transient && self.from > 0. {
+            let first = axis.partition_point(|x| *x < self.from);
+            ensure!(
+                first + 1 < axis.len(),
+                "Not enough samples after From · reduce the maximum step"
+            );
+            if first > 0 {
+                let k = first - 1;
+                let frac = (self.from - axis[k]) / (axis[first] - axis[k]);
+                let cut = if axis[first] == self.from { first } else { k };
+                for t in &mut traces {
+                    t.values[k] = t.values[k] * (1. - frac) + t.values[first] * frac;
+                    ensure!(t.values[k].is_finite(), "Transient interpolation overflow");
+                    t.values.drain(..cut);
+                }
+                axis[k] = self.from;
+                axis.drain(..cut);
+            }
+        }
         let operating = self
             .operating
             .as_ref()
@@ -1547,6 +1663,10 @@ pub fn save(path: &Path, setup: &Setup) -> Result<()> {
 #[test]
 fn raw_plot_requires_exact_channels_scale_and_finite_data() {
     let deck = Deck {
+        dc_axis: vec![],
+        linear: false,
+        from: 0.,
+        uic: false,
         more: vec![],
         limits: vec![],
         varied: Default::default(),

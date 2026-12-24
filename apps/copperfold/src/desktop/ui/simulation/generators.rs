@@ -722,6 +722,8 @@ impl Dashboard {
         let mut before = old.clone();
         before.display.clone_from(&self.setup.display);
         before.waveforms.clone_from(&self.setup.waveforms);
+        before.outputs.clone_from(&self.setup.outputs);
+        before.enabled.clone_from(&self.setup.enabled);
         // Moving on the same compiled net only changes a drawing anchor.
         // A split island or missing attachment must still invalidate the solve.
         let valid = |s: &Setup| {

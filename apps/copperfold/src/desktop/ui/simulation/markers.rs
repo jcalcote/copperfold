@@ -130,7 +130,7 @@ impl Dashboard {
                 } else if self.setup.pin_modes.get(&pin.label()) != Some(&mode) {
                     if current && !self.setup.pin_modes.contains_key(&pin.label()) {
                         mode = PinMode::Both;
-                        if self.setup.analysis != Analysis::OperatingPoint {
+                        if !self.setup.analyses().contains(&Analysis::OperatingPoint) {
                             mode = PinMode::Current;
                         }
                     } else {
@@ -534,8 +534,13 @@ impl DesktopApp {
             }
         }
         d.probe.omitted = 0;
-        if let Some(plot) = d.plot.as_ref().and_then(|p| p.passes().nth(d.pass))
-            && let Some(op) = &plot.operating
+        if let Some(plot) = d.plot.as_ref().and_then(|p| {
+            if p.analysis == Analysis::OperatingPoint {
+                p.passes().nth(d.pass)
+            } else {
+                d.studies.results.get(&Analysis::OperatingPoint)
+            }
+        }) && let Some(op) = &plot.operating
         {
             // Use the solved branch, including the actual sweep pass. A current
             // generator does not have a saved voltage-source branch.

@@ -3,6 +3,18 @@
 use super::*;
 use crate::desktop::surface;
 
+// Floating panels on compositors without native window coordinates live
+// in main-viewport areas. Remember which one draws a panel-owned modal so
+// its body remains mounted while all underlying input is suspended.
+pub(super) fn own_dialog(ui: &egui::Ui, modal: &egui::Response) {
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            modal.layer_id.id.with("panel dialog owner"),
+            ui.layer_id().id,
+        )
+    });
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum PanelTab {
     Projects,

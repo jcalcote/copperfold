@@ -7,8 +7,10 @@ pub(super) struct Fields {
     pub(super) models: HashMap<usize, models::Draft>,
     pub(super) sweep: Numbers,
     pub(super) buses: Vec<Numbers>,
+    pub(super) dc: Vec<Numbers>,
+    pub(super) ac: Numbers,
+    pub(super) tran: Numbers,
     pub(super) limits: Vec<Numbers>,
-    numbers: Numbers,
 }
 
 #[derive(Default)]
@@ -34,6 +36,21 @@ impl Fields {
     }
 
     pub(super) fn error(&self) -> Option<String> {
+        self.common_error()
+            .or_else(|| self.study_error(Analysis::Ac))
+            .or_else(|| self.study_error(Analysis::Transient))
+            .or_else(|| self.study_error(Analysis::DcSweep))
+    }
+    pub(super) fn study_error(&self, a: Analysis) -> Option<String> {
+        let field = match a {
+            Analysis::OperatingPoint => None,
+            Analysis::DcSweep => self.dc.iter().find_map(|r| r.invalid.first()),
+            Analysis::Transient => self.tran.invalid.first(),
+            Analysis::Ac => self.ac.invalid.first(),
+        };
+        field.map(|(_, name)| format!("{} · invalid {name}", a.title()))
+    }
+    pub(super) fn common_error(&self) -> Option<String> {
         self.models
             .values()
             .find_map(models::Draft::blocked)
@@ -52,26 +69,10 @@ impl Fields {
         {
             return Some(format!("Invalid {name} · check Sources & probes"));
         }
-        self.numbers.invalid.first().map(|(i, k)| {
-            if *i == 0 {
-                format!("Invalid {k} · check the analysis fields")
-            } else {
-                format!("Invalid {k} on source {i} · check Sources & probes")
-            }
-        })
+        None
     }
-
     pub(super) fn remove_source(&mut self, row: usize) {
-        self.numbers.remove_source(row);
-    }
-    pub(super) fn number(
-        &mut self,
-        ui: &mut egui::Ui,
-        row: usize,
-        name: &'static str,
-        value: &mut f64,
-    ) {
-        self.numbers.number(ui, row, name, value);
+        self.ac.remove_source(row);
     }
 }
 
@@ -116,7 +117,8 @@ impl Numbers {
             let valid = sim::spice::analysis_number(text)
                 .ok()
                 .filter(|v| match name {
-                    "Points / decade" => v.fract() == 0. && (1.0..=65535.).contains(v),
+                    "Points / decade" | "Points / octave" | "Total points" | "Periods"
+                    | "Points / period" => v.fract() == 0. && (1.0..=65535.).contains(v),
                     "Frequency (Hz)" => (1e-15..=1e18).contains(v),
                     "Period (s)" => (1e-18..=1e15).contains(v),
                     "Runs" => v.fract() == 0. && (2.0..=64.).contains(v),

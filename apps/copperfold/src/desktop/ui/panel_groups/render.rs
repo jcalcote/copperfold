@@ -287,16 +287,27 @@ impl DockState {
         let focused =
             ui.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
         self.hidden = self.source_interaction.is_some() || settings.hide && !focused;
-        let modal = !ui.is_enabled()
-            || ui.memory(|m| m.top_modal_layer().is_some())
-            || self.library.editing;
+        let dialog = ui.memory(|m| m.top_modal_layer());
+        let owner = dialog.and_then(|layer| {
+            ctx.data(|d| d.get_temp::<egui::Id>(layer.id.with("panel dialog owner")))
+        });
+        let modal = !ui.is_enabled() || dialog.is_some() || self.library.editing;
         if self.hidden || modal {
             for h in self.layout.hosts.iter_mut().skip(4) {
                 h.launch = None
             }
             self.drag = None;
-        } else {
-            let mut floats: Vec<_> = (4..self.layout.hosts.len()).collect();
+        }
+        if !self.hidden && (!modal || owner.is_some()) {
+            let mut floats: Vec<_> = (4..self.layout.hosts.len())
+                .filter(|&i| {
+                    let host = &self.layout.hosts[i];
+                    !modal
+                        || (local_only(ui)
+                            && !host.separate
+                            && owner == Some(egui::Id::unique(("floating panel", host.id))))
+                })
+                .collect();
             if local_only(ui) && floats.len() > 1 {
                 ui.memory(|m| {
                     floats.sort_by_key(|&i| {
@@ -336,7 +347,8 @@ impl DockState {
                 };
                 h.local = local.then_some(frame);
                 let floating = h.local.unwrap_or(floating);
-                let opacity = if interactive
+                let opacity = if !modal
+                    && interactive
                     && settings.fade
                     && !focus
                     && !editing
@@ -427,11 +439,11 @@ impl DockState {
                         .default_size(frame.size())
                         .interactable(opacity >= 1.)
                         .show(&ctx, |ui| {
-                            if focus {
+                            if focus && !modal {
                                 ctx.move_to_top(ui.layer_id())
                             }
                             ui.set_opacity(opacity);
-                            if opacity < 1. {
+                            if modal || opacity < 1. {
                                 ui.disable()
                             }
                             ui.set_min_size(frame.size());
@@ -1384,6 +1396,57 @@ impl DockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_dashboard_keeps_its_modal_alive_without_activating_siblings() {
+        let ctx = egui::Context::default();
+        surface::install(&ctx);
+        let mut docks = DockState::default();
+        for (t, x) in [(Messages, 500.), (Simulation, 10.)] {
+            docks.reveal(t);
+            assert!(
+                docks
+                    .layout
+                    .relocate(Tree::stack(vec![t]), Goal::Float([x, 50.]))
+            );
+        }
+        for frame in 0..7 {
+            let mut modal_enabled = false;
+            let mut other = false;
+            let mut output =
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(rect([0., 0., 1200., 800.])),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        docks.show(
+                            ui,
+                            &PanelSettings::default(),
+                            Editor::Project(Some(Tab::Schematic)),
+                            false,
+                            |ui, t, _| {
+                                if t == Simulation {
+                                    let modal = surface::dialog(ui.ctx(), "test floating modal")
+                                        .show(ui.ctx(), |dialog| {
+                                            modal_enabled = dialog.is_enabled();
+                                            dialog.label("Advanced Analysis Settings");
+                                        });
+                                    own_dialog(ui, &modal.response);
+                                } else if t == Messages && ui.is_enabled() {
+                                    other = true;
+                                }
+                            },
+                        );
+                    },
+                );
+            output.textures_delta.clear();
+            if frame > 1 {
+                assert!(modal_enabled, "modal absent on frame {frame}");
+                assert!(!other, "sibling remained active on frame {frame}");
+            }
+        }
+    }
     #[test]
     fn auto_hidden_components_owns_column_dialog_until_dismissal() {
         let ctx = egui::Context::default();

@@ -60,11 +60,14 @@ impl Dashboard {
     }
 
     pub(super) fn wave_menu(&mut self, ui: &mut egui::Ui) {
+        self.cache_charts();
+        let mut cursor = None;
         let p = self.plot.as_ref().unwrap();
         let mut action = None;
         let targets: Vec<_> = p.traces.iter().map(|t| self.probe_for(&t.label)).collect();
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Wave", |ui| {
+                self.charts.wave_menu(ui, self.sample);
                 ui.menu_button("Add Wave", |ui| add_menu(ui, p, &mut action));
                 if ui
                     .add_enabled(!self.empty, egui::Button::new("Remove Wave"))
@@ -112,6 +115,7 @@ impl Dashboard {
                 if r.clicked() {
                     r.request_focus();
                     action = Some(Action::Select(i));
+                    cursor = Some((t.label.clone(), charts::Action::Select));
                 }
                 if selected
                     && r.has_focus()
@@ -127,6 +131,14 @@ impl Dashboard {
                     action = Some(Action::Remove(i));
                 }
                 r.context_menu(|ui| {
+                    if p.analysis != Analysis::OperatingPoint
+                        && let Some(a) = charts::commands(ui, [false; 2])
+                    {
+                        if !shown {
+                            action = Some(Action::Add(i));
+                        }
+                        cursor = Some((t.label.clone(), a));
+                    }
                     if ui
                         .button(if shown { "Remove Wave" } else { "Add Wave" })
                         .clicked()
@@ -153,6 +165,10 @@ impl Dashboard {
         });
         if let Some(a) = action {
             self.apply_wave(a);
+        }
+        if let Some((label, cmd)) = cursor {
+            self.cache_charts();
+            self.charts.raw_action(&label, cmd, self.sample);
         }
     }
 }

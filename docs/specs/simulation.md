@@ -164,3 +164,11 @@ File uses UTF-8 CSV up to 128 KiB, 2–1024 rows of seconds,value without a head
 [Probe workflow](012-s08.md) · [measurement identity](../adr/0156-probe-identity.md). Use Simulate → Place Probe, Sim on the Active Bar or Dashboard → Preparation → Probes → + Add. For Voltage Difference pick the positive then negative node. Tab pauses placement. Escape or right-click ends repeat. Select a needle to inspect it, drag the reading to move the label, or use Retarget to change the measurement. Click a captured reading to return to Results. Save the setup to keep the choices.
 
 Pin current is positive inward. DC and transient pin power use the selected reference. For device dissipation sum all pin powers. Operating Point display controls instead show outward current and total device power. These toggles do not affect acquisition. Measurements use the last sample on the schematic, so a transient ending at zero can still have a nonzero peak in Plot. AC instantaneous power is unavailable.
+
+## S9 · Analysis Setup & Run
+
+[Analysis and measurement workflow](012-s09.md) · [data policies](../adr/0157-study-measurements.md). Expand a study to configure it. Run on its right executes only that study. Check the studies to include in F9. A legacy setup without an explicit selection runs its original study. In a saved setup each selected study has its own outcome. Check failures and missing measurements before interpreting a partial run.
+
+DC Sweep uses the first two enabled parameters. The first controls X, the second gives one curve per value. The inclusive grid stops on its last full step. Transient initial conditions start at ngspice's first actual sample. Advanced Settings can override passive values for this experiment using global names such as {3*base}. SPICE entry uses m or M for milli and meg for mega. Physical values and the BOM are unchanged.
+
+In Output Expressions enable probes for the waves you need. For example db(v(OUT)/v(IN)) measures AC transfer and phase(v(OUT)/v(IN)) gives degrees. Select the desired legend, choose Wave → Cursor A, or right-click a wave name. Repeat for B. Drag the tabs, inspect the signed difference in Sim Data and use Cursor Off on a tab to clear it. Add persistent rules on Measurements. Extrapolation outside acquired data is unavailable. Preserve the setup separately from captures.
