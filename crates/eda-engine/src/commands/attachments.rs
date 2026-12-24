@@ -44,10 +44,17 @@ pub enum Change {
 pub fn key(s: &str) -> String {
     s.nfc().collect::<String>().to_lowercase()
 }
+/// Compare proposed project members only. Stored references always resolve
+/// literally, even when both spellings already exist in an older project.
+pub(crate) fn member_conflict(a: &str, b: &str) -> bool {
+    key(a) == key(b)
+        || eda_format::native::suffix(a)
+            .is_some_and(|s| s.accepts(b) && key(s.stem(a)) == key(s.stem(b)))
+}
 fn native(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.to_ascii_lowercase().starts_with("eda"))
+    path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+        s.to_ascii_lowercase().starts_with("eda") || eda_format::native::suffix(path).is_some()
+    })
 }
 pub fn reserved(part: &str) -> bool {
     let s = key(part);
@@ -166,7 +173,7 @@ fn independent(path: &Path, project: &Path) -> Result<bool> {
             let owner = entry?.path();
             if !owner
                 .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("edaproj"))
+                .is_some_and(|s| eda_format::native::PROJECT.matches(s))
             {
                 continue;
             }
@@ -400,7 +407,7 @@ impl Engine {
                             .iter()
                             .map(|d| &d.path)
                             .chain(m.attachments.values())
-                            .any(|p| key(p) == key(&item.path)),
+                            .any(|p| member_conflict(p, &item.path)),
                         "Already a member · {}",
                         item.path
                     );

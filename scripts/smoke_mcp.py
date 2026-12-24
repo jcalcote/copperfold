@@ -677,7 +677,7 @@ def main():
         # dependencies as calls that run directly inside the owner.
         empty = pathlib.Path(temporary) / "Filter"
         empty.mkdir()
-        manifest = empty / "Filter.edaproj"
+        manifest = empty / "Filter.cfproj"
         manifest.write_text(
             '[project]\nformat_version = 1\nname = "Filter"\n'
             'id = "23d96890-2341-47c5-86d9-3b9a7263488b"\ndocument_revision = 0\n'
@@ -721,7 +721,7 @@ def main():
         failure = failed_cli("export", str(output))
         assert failure["error_code"] == "MissingDocument"
         assert "Add an Output Job File" in failure["error_message"] and not output.exists()
-        args = dict(expected_revision=rev, kind="schematic", name="Filter")
+        args = dict(expected_revision=rev, kind="schematic", name="Filter.RevA.EdASch")
         addition = call("eda.document_add", args)
         assert not addition["error_code"], addition
         assert call("eda.document_add", args)["error_code"] == "StaleRevision"
@@ -733,8 +733,14 @@ def main():
         assert process.returncode == 0, process.stderr.read()
         assert failed_cli("drc")["error_code"] == "MissingDocument"
         assert not json.loads(subprocess.check_output(cli + ["erc"]))["error_code"]
+        original = manifest.read_bytes()
+        for alias in ("Filter.RevA", "Filter.RevA.CfSch"):
+            assert failed_cli("add-document", "schematic", alias)["error_code"] == "AddFailed"
+            assert manifest.read_bytes() == original
+        assert not (empty / "Filter.RevA.cfsch").exists()
         assert not json.loads(subprocess.check_output(cli + ["add-document", "pcb", "Filter"]))["error_code"]
         docs = json.loads(subprocess.check_output(cli + ["project"]))["result"]["documents"]
+        assert {d["path"] for d in docs} == {"Filter.RevA.EdASch", "Filter.cfpcb", "symbols.cfschlib", "footprints.cfpcblib"}
         assert {d["kind"] for d in docs} == {"schematic", "pcb", "symbol_library", "footprint_library"}
         assert not json.loads(subprocess.check_output(cli + ["eco"]))["error_code"]
         assert not json.loads(subprocess.check_output(cli + ["add-document", "output_job", "Fabrication"]))["error_code"]

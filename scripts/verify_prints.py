@@ -23,7 +23,7 @@ def main():
         run("cargo", "run", "--locked", "--quiet", "-p", "eda-engine",
             "--example", "controller", "--", demo)
         doc = tmp / "schematic.pdf"
-        result = run(BIN, "cli", demo / "controller.edaproj", "pdf", "schematics", doc)
+        result = run(BIN, "cli", demo / "controller.cfproj", "pdf", "schematics", doc)
         assert json.loads(result)["pages"] == 4
         raw = doc.read_bytes()
         assert b"/Outlines" in raw and raw.count(b"/GoTo") >= 3

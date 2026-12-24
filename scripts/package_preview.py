@@ -13,7 +13,7 @@ import tempfile
 import tomllib
 import zipfile
 
-from package_windows import example_documents, package as package_windows
+from package_windows import examples, package as package_windows
 from smoke_package import verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,24 +158,6 @@ def main():
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)
-        # Generate outside staging so session metadata cannot enter the archive.
-        for demo, example, flags in (("Bus Demo", "bus_reference", []),
-                                     ("Hierarchical Bus", "bus_reference", ["--hierarchical"]),
-                                     ("Channel Demo", "controller", [])):
-            with tempfile.TemporaryDirectory() as tmp_bus:
-                source = Path(tmp_bus) / "demo"
-                subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
-                                "--example", example, "--", source, *flags], cwd=ROOT, check=True)
-                dest = stage / demo
-                dest.mkdir()
-                for document in source.glob("*.eda*"):
-                    if document.is_file():
-                        shutil.copyfile(document, dest / document.name)
-        rc = stage / "Generic RC"
-        rc.mkdir()
-        for name_rc in ("rc.edaproj", "rc.edasim", "Sheet1.edasch", "PCB1.edapcb",
-                        "symbols.edaschlib", "footprints.edapcblib", "fabrication.edaoutjob"):
-            shutil.copyfile(ROOT / "fixtures/generic_rc" / name_rc, rc / name_rc)
         notices = stage / "Third-party notices.txt"
         write_notices(notices, target)
         write_toolchain_notices(notices, target, args.mingw_licenses)
@@ -190,11 +172,9 @@ def main():
         if args.solver_sha256 and hashlib.sha256((runtime / solver).read_bytes()).hexdigest() != args.solver_sha256.lower():
             parser.error("Staged solver does not match --solver-sha256")
         (runtime / solver).chmod(0o755)
-        example = ROOT / "fixtures/simulation/power-io-bypass.edasim"
         if platform == "windows":
             package_windows(exe, archive, report=False)
             with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED) as bundle:
-                bundle.write(example, "Power IO/power_io.edasim")
                 for item in sorted(stage.rglob("*")):
                     if item.is_file():
                         bundle.write(item, item.relative_to(stage))
@@ -211,11 +191,10 @@ def main():
                                        CFBundleShortVersionString=version), f)
             shutil.copyfile(exe, install)
             install.chmod(0o755)
-            for fixture, folder in [("power_io_preview", "Power IO"), ("catalog_power_io", "Catalog Power IO")]:
-                (stage / folder).mkdir()
-                for path in example_documents(fixture):
-                    shutil.copyfile(path, stage / folder / path.name)
-            shutil.copyfile(example, stage / "Power IO/power_io.edasim")
+            for filename, content in examples():
+                target_file = stage / filename
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                target_file.write_bytes(content)
             with tarfile.open(archive, "w:gz", compresslevel=6) as bundle:
                 for item in sorted(stage.iterdir()):
                     bundle.add(item, item.name)

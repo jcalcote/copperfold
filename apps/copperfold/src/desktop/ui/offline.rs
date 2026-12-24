@@ -894,7 +894,7 @@ impl Browser {
         owner: Owner,
     ) -> anyhow::Result<()> {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Component revision", &["edarev"])
+            .add_filter("Component revision", &eda_format::native::REVISION.0)
             .pick_file()
         else {
             return Ok(());
@@ -918,8 +918,8 @@ impl Browser {
             self.entry.as_ref(),
         )?;
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Component revision", &["edarev"])
-            .set_file_name(format!("{}-r{}.edarev", spec.family, entry.identity.number))
+            .add_filter("Component revision", &eda_format::native::REVISION.0)
+            .set_file_name(format!("{}-r{}.cfrev", spec.family, entry.identity.number))
             .save_file()
         else {
             return Ok(());
@@ -974,14 +974,12 @@ impl Selected {
     }
 }
 fn revision_path(path: &std::path::Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "edarev")
+    path.extension()
+        .is_some_and(|ext| eda_format::native::REVISION.matches(ext))
 }
 fn write_entry(path: &std::path::Path, entry: &Entry) -> anyhow::Result<()> {
     use std::io::Write;
-    anyhow::ensure!(
-        revision_path(path),
-        "Use a new file with the .edarev suffix"
-    );
+    anyhow::ensure!(revision_path(path), "Use a new file with the .cfrev suffix");
     let bytes = serde_json::to_vec_pretty(entry)?;
     anyhow::ensure!(bytes.len() <= 4_000_000, "Revision exceeds 4 MB");
     let mut staged =
@@ -999,8 +997,8 @@ fn write_entry(path: &std::path::Path, entry: &Entry) -> anyhow::Result<()> {
 }
 pub(super) fn read_entry(path: &std::path::Path) -> anyhow::Result<Entry> {
     use std::io::Read;
-    anyhow::ensure!(revision_path(path), "Choose a .edarev file");
-    anyhow::ensure!(path.is_file(), "Choose a regular .edarev file");
+    anyhow::ensure!(revision_path(path), "Choose a .cfrev file");
+    anyhow::ensure!(path.is_file(), "Choose a regular .cfrev file");
     let mut text = String::new();
     let f = std::fs::File::open(path)?;
     anyhow::ensure!(f.metadata()?.len() <= 4_000_000, "Revision exceeds 4 MB");

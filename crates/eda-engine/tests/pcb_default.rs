@@ -301,7 +301,7 @@ fn saved_jobs_migrate_once_and_rollback_with_draft() -> anyhow::Result<()> {
     assert_ne!(profile(e.snapshot()).id, id);
     e.resolve_pending(&path, &[id], &[], &Default::default())?;
     let before = load_project(&path)?;
-    let original = fs::read(tmp.path().join("Fab.edaoutjob"))?;
+    let original = fs::read(tmp.path().join("Fab.cfoutjob"))?;
     let mut e = Engine::new(before.clone());
     let b = shape();
     let pcb = e.add_pcb(&path, &b)?.id;
@@ -318,10 +318,10 @@ fn saved_jobs_migrate_once_and_rollback_with_draft() -> anyhow::Result<()> {
     assert!(!e.dirty_documents().contains(&id));
     let pcb = e.add_pcb(&path, &b)?.id;
     let name = [(pcb, "Board".into())].into();
-    let occupied = tmp.path().join("Board.edapcb");
+    let occupied = tmp.path().join("Board.cfpcb");
     fs::write(&occupied, b"foreign")?;
     assert!(e.resolve_pending(&path, &[id], &[], &name).is_err());
-    assert_eq!(fs::read(tmp.path().join("Fab.edaoutjob"))?, original);
+    assert_eq!(fs::read(tmp.path().join("Fab.cfoutjob"))?, original);
     fs::remove_file(occupied)?;
     e.resolve_pending(&path, &[pcb], &[], &name)?;
     let s = load_project(&path)?;

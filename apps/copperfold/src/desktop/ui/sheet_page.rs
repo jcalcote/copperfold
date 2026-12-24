@@ -502,7 +502,10 @@ fn choices(ui: &mut egui::Ui, settings: &templates::Settings, action: &mut Optio
     if ui.button("Load From File…").clicked() {
         ui.close();
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Copperfold page template", &["edatemplate"])
+            .add_filter(
+                "Copperfold page template",
+                &eda_format::native::PAGE_TEMPLATE.0,
+            )
             .pick_file()
         {
             *action = Some(TemplateAction::Load(path));
@@ -514,8 +517,8 @@ fn save_page(path: &std::path::Path, page: &PageFormat) -> anyhow::Result<()> {
     anyhow::ensure!(page.valid(), "Check page dimensions and parameters");
     anyhow::ensure!(
         path.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate")),
-        "Choose a .edatemplate file"
+            .is_some_and(|e| eda_format::native::PAGE_TEMPLATE.matches(e)),
+        "Choose a .cftemplate file"
     );
     let mut format = page.clone();
     // Page Options copies formatting only, including when an identity
@@ -536,8 +539,8 @@ fn save_page(path: &std::path::Path, page: &PageFormat) -> anyhow::Result<()> {
 fn load_page(path: &std::path::Path) -> anyhow::Result<PageFormat> {
     anyhow::ensure!(
         path.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate")),
-        "Choose a .edatemplate file"
+            .is_some_and(|e| eda_format::native::PAGE_TEMPLATE.matches(e)),
+        "Choose a .cftemplate file"
     );
     let data = templates::storage::Snapshot::read(path, &mut (8 * 1024 * 1024))?;
     PageFormat::decode(&data.bytes)
@@ -596,12 +599,15 @@ impl DesktopApp {
             TemplateAction::Save => {
                 let page = draft.edited.clone();
                 if let Some(mut path) = rfd::FileDialog::new()
-                    .set_file_name("Sheet.edatemplate")
-                    .add_filter("Copperfold page template", &["edatemplate"])
+                    .set_file_name("Sheet.cftemplate")
+                    .add_filter(
+                        "Copperfold page template",
+                        &eda_format::native::PAGE_TEMPLATE.0,
+                    )
                     .save_file()
                 {
                     if path.extension().is_none() {
-                        path.set_extension("edatemplate");
+                        path.set_extension(eda_format::native::PAGE_TEMPLATE.primary());
                     }
                     if self.document_status() != self.revision {
                         self.status = "Page changed · template save canceled".into();

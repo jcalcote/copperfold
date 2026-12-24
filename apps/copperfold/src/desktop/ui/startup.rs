@@ -301,7 +301,7 @@ impl NewProject {
         );
         ensure!(
             filename.len() <= 255,
-            "Shorten the project name to 247 UTF-8 bytes or fewer"
+            "Shorten the project filename to 255 UTF-8 bytes or fewer, including the extension"
         );
         ensure!(!self.location.trim().is_empty(), "Choose a parent folder");
         let folder = Path::new(&self.location).join(name);
@@ -1922,7 +1922,7 @@ mod tests {
             "lPt9.txt",
             "prn .txt",
             "aUx",
-            &"é".repeat(124),
+            &"é".repeat(125),
         ] {
             assert!(form(parent, bad).destination().is_err(), "{bad:?}");
         }
@@ -1930,7 +1930,7 @@ mod tests {
         let project = form(parent, "  Rev.A 50% β  ");
         assert_eq!(
             project.destination().unwrap(),
-            parent.join("Rev.A 50% β/Rev.A 50% β.edaproj")
+            parent.join("Rev.A 50% β/Rev.A 50% β.cfproj")
         );
         let dest = parent.join("Rev.A 50% β");
         fs::create_dir(&dest).unwrap();
@@ -1959,7 +1959,7 @@ mod tests {
         assert!(
             project
                 .create_with(&format, |path| {
-                    sentinel = path.with_file_name("PCB1.edapcb");
+                    sentinel = path.with_file_name("PCB1.cfpcb");
                     fs::write(&sentinel, b"foreign")?;
                     anyhow::bail!("failed save")
                 })
@@ -1997,7 +1997,7 @@ mod tests {
                     if swap {
                         fs::rename(staging, root.path().join("moved"))?;
                         fs::create_dir(staging)?;
-                        sentinel = staging.join("PCB1.edapcb");
+                        sentinel = staging.join("PCB1.cfpcb");
                     } else {
                         sentinel = staging.join("foreign");
                     }
@@ -2028,9 +2028,9 @@ mod tests {
         assert_eq!(state.manifest.name, "Multivibrator");
         assert_eq!(state.schematic.sheets[0].width, format.width);
         assert!(state.pcb.components.is_empty() && state.schematic.components.is_empty());
-        assert!(path.with_file_name("Sheet1.edasch").exists());
-        assert!(path.with_file_name("PCB1.edapcb").exists());
-        assert!(path.with_file_name("fabrication.edaoutjob").exists());
+        assert!(path.with_file_name("Sheet1.cfsch").exists());
+        assert!(path.with_file_name("PCB1.cfpcb").exists());
+        assert!(path.with_file_name("fabrication.cfoutjob").exists());
         let (client, _host) = Opening::start(path)
             .worker
             .join()
@@ -2060,7 +2060,7 @@ mod tests {
     #[test]
     fn maximum_manifest_leaf_saves_and_opens() {
         let root = tempfile::tempdir().unwrap();
-        let name = "a".repeat(247);
+        let name = "a".repeat(248);
         let path = form(root.path(), &name)
             .create(&PageFormat::default())
             .unwrap();
@@ -2167,7 +2167,7 @@ mod tests {
         );
         assert!(app.documents.dirty.is_empty());
         // Force host startup to fail after the new manifest has been saved.
-        let sheet = next.with_file_name("Sheet1.edasch");
+        let sheet = next.with_file_name("Sheet1.cfsch");
         let original = fs::read(&sheet).unwrap();
         fs::write(&sheet, b"invalid schematic").unwrap();
         let mut startup = Startup::opening(app.open_requested.take().unwrap());

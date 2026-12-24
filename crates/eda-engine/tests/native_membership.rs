@@ -582,3 +582,151 @@ fn automatic_first_link_partitions_sibling_ports_until_wired() -> Result<()> {
     assert!(!joined(&load_project(&path)?));
     Ok(())
 }
+
+#[test]
+fn mixed_native_names_survive_save_reopen_and_rename() -> Result<()> {
+    let (_dir, project, mut e) = setup()?;
+    let before = fs::read(&project)?;
+    for bad in ["Alpha.cfpcb", "Alpha.EDABOM", "Alpha.CFPROJ"] {
+        assert!(
+            e.add_document(&project, DocumentKind::Schematic, Some(bad), None)
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read(&project)?, before);
+    let sheet = e.add_document(
+        &project,
+        DocumentKind::Schematic,
+        Some("Alpha.2.EdASch"),
+        None,
+    )?;
+    let board = e.add_document(&project, DocumentKind::Pcb, Some("Alpha.2"), None)?;
+    assert_eq!(sheet.path, "Alpha.2.EdASch");
+    assert_eq!(board.path, "Alpha.2.cfpcb");
+    e.resolve_pending(&project, &[sheet.id, board.id], &[], &Default::default())?;
+    e.rename_document(&project, sheet.id, "Next.Version")?;
+    let current = load_project(&project)?;
+    assert!(
+        current
+            .manifest
+            .documents
+            .iter()
+            .any(|d| d.id == sheet.id && d.path == "Next.Version.EdASch")
+    );
+    assert!(project.with_file_name("Alpha.2.cfpcb").is_file());
+    assert!(!project.with_file_name("Next.Version.cfsch").exists());
+    assert_eq!(
+        e.member_destination(&project, sheet.id, "New")?,
+        project.with_file_name("New.cfsch")
+    );
+    assert_eq!(
+        e.member_destination(&project, sheet.id, "New.EdASch")?,
+        project.with_file_name("New.EdASch")
+    );
+    assert!(
+        e.member_destination(&project, sheet.id, "New.cfpcb")
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn simulation_default_requires_a_unique_same_stem_setup() -> Result<()> {
+    let (_dir, project, _) = setup()?;
+    let project = project.with_file_name("Rev.2.cfproj");
+    let fresh = project.with_extension("cfsim");
+    let old = project.with_extension("eDaSim");
+    use eda_format::native::default_setup;
+    assert_eq!(default_setup(&project)?, fresh);
+    fs::write(&old, b"old")?;
+    assert_eq!(default_setup(&project)?, old);
+    fs::write(&fresh, b"new")?;
+    assert!(default_setup(&project).is_err());
+    assert_eq!(fs::read(&old)?, b"old");
+    assert_eq!(fs::read(&fresh)?, b"new");
+    Ok(())
+}
+
+#[test]
+fn alias_collision_on_creation_and_first_save_leaves_the_project_unchanged() -> Result<()> {
+    for (existing, proposed) in [
+        ("Sheet1.cfsch", "sheet1.eDaSCH"),
+        ("Sheet1.edasch", "Sheet1"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("Rev.A.cfproj");
+        let mut state = fixture::empty_project("Rev.A");
+        state
+            .manifest
+            .documents
+            .iter_mut()
+            .find(|doc| doc.kind == DocumentKind::Schematic)
+            .unwrap()
+            .path = existing.into();
+        save_all(&project, &state)?;
+        let original = fs::read(&project)?;
+        let source = fs::read(dir.path().join(existing))?;
+        let mut e = Engine::new(state);
+        let rev = e.revision();
+        assert!(
+            e.add_document(&project, DocumentKind::Schematic, Some(proposed), None)
+                .is_err()
+        );
+        assert_eq!(e.revision(), rev);
+        let draft = e.add_document(&project, DocumentKind::Schematic, None, None)?;
+        let snapshot = e.snapshot().clone();
+        assert!(
+            e.resolve_pending(
+                &project,
+                &[draft.id],
+                &[],
+                &[(draft.id, proposed.to_string())].into()
+            )
+            .is_err()
+        );
+        assert_eq!(e.snapshot(), &snapshot);
+        assert_eq!(fs::read(&project)?, original);
+        assert_eq!(fs::read(dir.path().join(existing))?, source);
+        e.resolve_pending(
+            &project,
+            &[draft.id],
+            &[],
+            &[(draft.id, "PCB1".into())].into(),
+        )?;
+        assert!(dir.path().join("PCB1.cfsch").exists());
+        assert!(dir.path().join("PCB1.cfpcb").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn child_cannot_shadow_a_legacy_sheet_with_the_same_stem() {
+    let mut state = fixture::empty_project("Root");
+    state
+        .manifest
+        .documents
+        .iter_mut()
+        .find(|doc| doc.kind == DocumentKind::Schematic)
+        .unwrap()
+        .path = "Power.eDaScH".into();
+    let parent = state.schematic.sheets[0].id;
+    let mut e = Engine::new(state.clone());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::AddChildSheet {
+                parent,
+                name: "Power".into(),
+                position: Coordinate {
+                    x: "10".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter
+                },
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("already uses")
+    );
+    assert_eq!(e.snapshot(), &state);
+}

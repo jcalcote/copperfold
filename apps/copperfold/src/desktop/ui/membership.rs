@@ -121,15 +121,10 @@ impl DesktopApp {
                 )
                 .add_filter(
                     "Copperfold design documents",
-                    &[
-                        "edasch",
-                        "edapcb",
-                        "edaschlib",
-                        "edapcblib",
-                        "edaoutjob",
-                        "edadwf",
-                        "edabom",
-                    ],
+                    &free::TYPES[..7]
+                        .iter()
+                        .flat_map(|(suffix, _)| suffix.0)
+                        .collect::<Vec<_>>(),
                 )
                 .pick_files();
             if let Some(files) = picked {
@@ -1236,7 +1231,7 @@ mod tests {
         b.confirm_linked_save();
         assert!(b.documents.dirty.is_empty(), "{:?}", b.open_notice);
         assert!(
-            b.status.contains(".edaschlib") && b.status.contains(".edaproj"),
+            b.status.contains(".cfschlib") && b.status.contains(".edaproj"),
             "{}",
             b.status
         );

@@ -934,7 +934,7 @@ fn properties(
 }
 pub(super) fn template_save(d: &Drawing) -> Result<String> {
     let Some(path) = rfd::FileDialog::new()
-        .set_file_name("Drawing.edadtemplate")
+        .set_file_name("Drawing.cfdtemplate")
         .save_file()
     else {
         return Ok("Canceled".into());
@@ -952,7 +952,10 @@ pub(super) fn template_save(d: &Drawing) -> Result<String> {
 // The platform chooser may confirm a different extension. Publish only
 // to a new final path, just as for PDF export.
 pub(super) fn write_template(path: &std::path::Path, d: &Drawing) -> Result<()> {
-    write_new(&path.with_extension("edadtemplate"), &d.template()?)
+    write_new(
+        &eda_format::native::DRAWING_TEMPLATE.normalize(path),
+        &d.template()?,
+    )
 }
 pub(super) fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -1222,10 +1225,10 @@ fn edit_format(
     if ui.button("Load Sheet Template…").clicked()
         && let Some(p) = if path.trim().is_empty() {
             rfd::FileDialog::new()
-                .add_filter("Sheet template", &["edastemplate"])
+                .add_filter("Sheet template", &eda_format::native::SHEET_TEMPLATE.0)
                 .pick_file()
         } else {
-            Some(std::path::Path::new(path.trim()).with_extension("edastemplate"))
+            Some(eda_format::native::SHEET_TEMPLATE.normalize(std::path::Path::new(path.trim())))
         }
     {
         f = serde_json::from_slice(&std::fs::read(p)?)?;
@@ -1236,14 +1239,14 @@ fn edit_format(
     if ui.button("Save Sheet Template…").clicked()
         && let Some(p) = if path.trim().is_empty() {
             rfd::FileDialog::new()
-                .set_file_name("Sheet.edastemplate")
+                .set_file_name("Sheet.cfstemplate")
                 .save_file()
         } else {
             Some(std::path::PathBuf::from(path.trim()))
         }
     {
         write_new(
-            &p.with_extension("edastemplate"),
+            &eda_format::native::SHEET_TEMPLATE.normalize(&p),
             &serde_json::to_vec_pretty(&f)?,
         )?;
         completed = true;

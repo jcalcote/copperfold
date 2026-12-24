@@ -1679,7 +1679,7 @@ mod tests {
                 .find(|m| {
                     m.name
                         == if external {
-                            "Transient.edasch"
+                            "Transient.cfsch"
                         } else {
                             "IO.edasch"
                         }

@@ -175,7 +175,7 @@ impl Tree {
 
 fn project(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("edaproj"))
+        .is_some_and(|x| eda_format::native::PROJECT.matches(x))
 }
 
 #[derive(Clone)]
@@ -186,7 +186,7 @@ pub struct Entry {
 }
 impl Entry {
     pub fn read(path: PathBuf, budget: &mut u64) -> Result<Self> {
-        ensure!(project(&path), "Choose a saved .edaproj");
+        ensure!(project(&path), "Choose a saved .cfproj");
         let manifest = Arc::new(Snapshot::read(&path, budget)?);
         let name = manifest::parse_project(std::str::from_utf8(&manifest.bytes)?)?.name;
         Ok(Self {
@@ -498,7 +498,9 @@ impl Preview {
         if live {
             for setup in fs::read_dir(root)? {
                 let p = setup?.path();
-                if p.extension().is_some_and(|x| x == "edasim") {
+                if p.extension()
+                    .is_some_and(|x| eda_format::native::SIMULATION.matches(x))
+                {
                     required.insert(relative(root, &p)?);
                 }
             }
@@ -515,7 +517,7 @@ impl Preview {
         ensure!(state.manifest == manifest, "Source changed. Refresh.");
         for n in listed
             .iter()
-            .filter(|n| n.ends_with(".edasim") && !n.contains('/'))
+            .filter(|n| eda_format::native::SIMULATION.accepts(n) && !n.contains('/'))
         {
             required.insert(n.clone());
         }
@@ -562,7 +564,7 @@ impl Preview {
             &state,
             files
                 .iter()
-                .filter(|(n, _)| n.ends_with(".edasim"))
+                .filter(|(n, _)| eda_format::native::SIMULATION.accepts(n))
                 .map(|(n, s)| (n.as_str(), s.bytes.as_slice())),
         )?;
         let mut directories = BTreeMap::new();
@@ -752,13 +754,23 @@ impl Preview {
         name: &str,
     ) -> Result<BTreeMap<String, String>> {
         let mut names = self.targets(None);
-        let default = relative(self.entry.root(), &self.entry.path.with_extension("edasim"))?;
-        let new = format!("{name}.edasim");
+        let setup = eda_format::native::default_setup(&self.entry.path)?;
+        let default = relative(self.entry.root(), &setup)?;
+        let new = format!(
+            "{}.{}",
+            eda_format::native::PROJECT.stem(name),
+            setup.extension().unwrap().to_string_lossy()
+        );
         if new != default {
             ensure!(
                 !names
                     .keys()
-                    .any(|n| n.eq_ignore_ascii_case(&new) && n != &default),
+                    .any(|n| eda_format::native::SIMULATION.accepts(n)
+                        && !n.contains('/')
+                        && eda_format::native::SIMULATION
+                            .stem(n)
+                            .eq_ignore_ascii_case(eda_format::native::PROJECT.stem(name))
+                        && n != &default),
                 "Secondary setup would become the default · {new}"
             );
         }

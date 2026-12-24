@@ -155,7 +155,7 @@ fn blank(name: String, page: eda_model::schematic::SheetDefaults) -> Result<Snap
     s.schematic.id = Id::new_v4();
     let sheet = &mut s.schematic.sheets[0];
     sheet.id = Id::new_v4();
-    sheet.name = name.trim_end_matches(".edasch").into();
+    sheet.name = eda_format::native::SHEET.stem(&name).into();
     page.install(sheet).map_err(anyhow::Error::msg)?;
     Draft::unnamed(name, s)
 }
@@ -186,7 +186,7 @@ impl Files {
             }
         };
         let name = (1..)
-            .map(|i| format!("Sheet{i}.edasch"))
+            .map(|i| format!("Sheet{i}.cfsch"))
             .find(|n| {
                 !self
                     .tabs

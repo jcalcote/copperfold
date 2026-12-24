@@ -59,7 +59,7 @@ fn independent(path: &Path, existing: bool) -> Result<()> {
             let p = entry?.path();
             if !p
                 .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("edaproj"))
+                .is_some_and(|x| eda_format::native::PROJECT.matches(x))
             {
                 continue;
             }
@@ -860,7 +860,7 @@ impl Snapshot {
         }
         ensure!(
             path.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(TYPES[self.kind].0)),
+                .is_some_and(|e| TYPES[self.kind].0.matches(e)),
             "Keep the native extension"
         );
         eda_engine::commands::attachments::fresh_destination(path)?;
@@ -948,18 +948,18 @@ fn choose(kind: usize, parent: &Path, copy: bool) -> Result<Option<PathBuf>> {
     let Some(mut path) = rfd::FileDialog::new()
         .set_title(if copy { "Save Copy As" } else { "Save As" })
         .set_directory(parent)
-        .add_filter(name, &[ext])
+        .add_filter(name, &ext.0)
         .save_file()
     else {
         return Ok(None);
     };
     if path.extension().is_none() {
-        path.set_extension(ext);
+        path.set_extension(ext.primary());
     }
     ensure!(
-        path.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case(ext)),
-        "Choose a .{ext} file"
+        path.extension().is_some_and(|e| ext.matches(e)),
+        "Choose a .{} file",
+        ext.primary()
     );
     if (copy || kind >= 4) && !super::super::documents::confirm_copy(&path, kind, false) {
         return Ok(None);
@@ -1126,11 +1126,11 @@ impl Files {
         }
     }
     pub(super) fn edit_menu(&mut self, ui: &mut egui::Ui) {
-        if self
-            .active
-            .and_then(|id| self.named(id))
-            .is_some_and(|f| f.path.extension().is_some_and(|x| x == "edapcb"))
-        {
+        if self.active.and_then(|id| self.named(id)).is_some_and(|f| {
+            f.path
+                .extension()
+                .is_some_and(|x| eda_format::native::BOARD.matches(x))
+        }) {
             ui.menu_button("Design", |ui| {
                 ui.add_enabled(false, egui::Button::new("Layer Stack Manager"));
                 ui.label("Attach the PCB to a writable project first.");

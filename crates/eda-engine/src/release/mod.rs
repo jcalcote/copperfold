@@ -62,7 +62,10 @@ pub fn source_names(s: &ProjectState, path: &Path) -> Result<BTreeSet<String>> {
     let mut names = vcs::files(s, path)?;
     for e in fs::read_dir(path.parent().context("Missing project directory")?)? {
         let e = e?;
-        if e.path().extension().is_some_and(|x| x == "edasim") {
+        if e.path()
+            .extension()
+            .is_some_and(|x| eda_format::native::SIMULATION.matches(x))
+        {
             names.insert(
                 e.file_name()
                     .into_string()
@@ -344,7 +347,7 @@ pub fn prepare(
         inputs
             .sources
             .iter()
-            .filter(|n| n.ends_with(".edasim"))
+            .filter(|n| eda_format::native::SIMULATION.accepts(n))
             .map(|n| (n.as_str(), inputs.files[n].as_slice())),
     )?;
     let recheck = || -> Result<()> {

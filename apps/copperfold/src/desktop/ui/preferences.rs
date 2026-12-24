@@ -1028,7 +1028,7 @@ fn copy_details(slot: &eda_format::recovery::Slot) -> String {
     if slot
         .original
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("edasch"))
+        .is_some_and(|ext| eda_format::native::SHEET.matches(ext))
     {
         let embedded = slot
             .read()

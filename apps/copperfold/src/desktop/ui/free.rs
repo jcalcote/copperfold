@@ -9,27 +9,31 @@ use egui::Key;
 use same_file::Handle;
 use std::path::{Path, PathBuf};
 
-pub(super) const TYPES: [(&str, &str); 8] = [
-    ("edasch", "Schematic"),
-    ("edapcb", "PCB"),
-    ("edaschlib", "Schematic Library"),
-    ("edapcblib", "PCB Library"),
-    ("edabom", "ActiveBOM"),
-    ("edadwf", "Draftsman Drawing"),
-    ("edaoutjob", "Output Job"),
-    ("edadrc", "Design Rule Verification Report"),
+pub(super) const TYPES: [(eda_format::native::Suffix, &str); 8] = [
+    (eda_format::native::SHEET, "Schematic"),
+    (eda_format::native::BOARD, "PCB"),
+    (eda_format::native::SYMBOLS, "Schematic Library"),
+    (eda_format::native::FOOTPRINTS, "PCB Library"),
+    (eda_format::native::BOM, "ActiveBOM"),
+    (eda_format::native::DRAWING, "Draftsman Drawing"),
+    (eda_format::native::JOB, "Output Job"),
+    (
+        eda_format::native::REPORT,
+        "Design Rule Verification Report",
+    ),
 ];
 
 pub(super) fn pick() -> Vec<PathBuf> {
-    let mut extensions = vec!["edaproj", "edagroup"];
-    extensions.extend(TYPES.map(|t| t.0));
+    let mut extensions = eda_format::native::PROJECT.0.to_vec();
+    extensions.extend(eda_format::native::GROUP.0);
+    extensions.extend(TYPES.into_iter().flat_map(|(suffix, _)| suffix.0));
     let mut picker = rfd::FileDialog::new()
         .set_title("Open")
         .add_filter("Supported files", &extensions)
-        .add_filter("Project group", &["edagroup"])
-        .add_filter("Copperfold project", &["edaproj"]);
+        .add_filter("Project group", &eda_format::native::GROUP.0)
+        .add_filter("Copperfold project", &eda_format::native::PROJECT.0);
     for (ext, name) in TYPES {
-        picker = picker.add_filter(name, &[ext]);
+        picker = picker.add_filter(name, &ext.0);
     }
     picker
         .add_filter("All files", &["*"])
@@ -113,10 +117,7 @@ impl Snapshot {
     pub(super) fn read_reserved(path: &Path, held: Option<Lease>) -> Result<Self> {
         let kind = TYPES
             .iter()
-            .position(|(ext, _)| {
-                path.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case(ext))
-            })
+            .position(|(ext, _)| path.extension().is_some_and(|x| ext.matches(x)))
             .context("Unsupported type. Choose a native Copperfold file.")?;
         let lease = if let Some(l) = held {
             l

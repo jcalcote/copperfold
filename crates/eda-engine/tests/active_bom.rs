@@ -665,7 +665,7 @@ fn active_document_orders_independently_of_manufacturing_and_library() {
     e.remove_bom(&path).unwrap();
     let reopened = load_project(&path).unwrap();
     assert!(reopened.active_bom.is_none());
-    assert!(dir.path().join("Order.edabom").exists());
+    assert!(dir.path().join("Order.cfbom").exists());
     assert_eq!(assembly::bom_csv(&reopened), report);
 }
 
@@ -679,7 +679,7 @@ fn membership_overflow_is_rejected_before_publication() {
     let mut e = Engine::new(s.clone());
     assert!(e.add_bom(&path, "New", Default::default()).is_err());
     assert_eq!(load_project(&path).unwrap(), s);
-    assert!(!dir.path().join("New.edabom").exists());
+    assert!(!dir.path().join("New.cfbom").exists());
     s.manifest.revision -= 1;
     let mut e = Engine::new(s);
     let doc = e.add_bom(&path, "Present", Default::default()).unwrap();
@@ -688,7 +688,7 @@ fn membership_overflow_is_rejected_before_publication() {
     assert!(e.remove_bom(&path).is_err());
     assert_eq!(load_project(&path).unwrap(), before);
     assert_eq!(e.snapshot(), &before);
-    assert!(!dir.path().join("New.edabom").exists());
+    assert!(!dir.path().join("New.cfbom").exists());
 }
 
 #[test]

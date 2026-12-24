@@ -73,7 +73,7 @@ impl Dashboard {
                     .parent()
                     .unwrap_or_else(|| std::path::Path::new(".")),
             )
-            .add_filter("Simulation", &["edasim"])
+            .add_filter("Simulation", &eda_format::native::SIMULATION.0)
             .set_file_name(self.file.file_name().unwrap_or_default().to_string_lossy())
             .save_file()
         {

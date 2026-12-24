@@ -10,7 +10,7 @@ use serde_json::json;
 use std::{env, path::PathBuf};
 fn main() -> anyhow::Result<()> {
     let mut args = env::args_os().skip(1);
-    let source = PathBuf::from(args.next().expect("routed power_io.edaproj"));
+    let source = PathBuf::from(args.next().expect("routed power_io.cfproj"));
     let root = std::path::absolute(args.next().expect("new directory"))?;
     let mut e = Engine::new(load_project(&source)?);
     let mut book = Book::read(e.snapshot())?;

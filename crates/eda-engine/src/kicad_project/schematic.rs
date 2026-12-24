@@ -529,7 +529,7 @@ fn document_name(sheet: &SheetInstance) -> Result<String> {
         !stem.contains(['/', char::from(92), ':']),
         "Invalid sheet name"
     );
-    Ok(format!("{stem}.edasch"))
+    Ok(format!("{stem}.cfsch"))
 }
 
 fn flag(node: &Node, key: &str, default: bool) -> Result<bool> {

@@ -5,6 +5,13 @@
 *.toml text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+*.cfproj text eol=lf
+*.cfoutjob text eol=lf
+*.cfsim text eol=lf
+*.cfsch binary
+*.cfpcb binary
+*.cfschlib binary
+*.cfpcblib binary
 *.edaproj text eol=lf
 *.edaoutjob text eol=lf
 *.edasim text eol=lf

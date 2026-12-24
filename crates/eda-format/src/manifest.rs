@@ -326,7 +326,7 @@ fn validate_panel(m: &Manifest) -> Result<(), FormatError> {
                     || s.trim() != s
                     || s.chars().any(char::is_control)
             })
-            || path.to_lowercase().ends_with(".edaproj")
+            || crate::native::PROJECT.accepts(path)
         {
             return Err(FormatError::Invalid(format!("Invalid attachment {path}")));
         }

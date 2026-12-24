@@ -81,7 +81,7 @@ def verify(archive):
         if check.returncode:
             raise RuntimeError(f"Bundled ngspice failed to start (0x{check.returncode & 0xffffffff:08x})")
         data = json.loads(subprocess.check_output(
-            [exe, "cli", "Power IO/power_io.edaproj", "simulate"],
+            [exe, "cli", "Power IO/power_io.cfproj", "simulate"],
             cwd=folder, env=env, timeout=45))
         volts = next(t for t in data["traces"] if t["label"] == "+5V [V]")
         assert abs(volts["values"][30] - 0.84673) < 0.00001
@@ -96,14 +96,14 @@ def verify(archive):
         assert {"SOT23-5", "Row12"} <= catalog.options
         assert catalog.options <= catalog.links, catalog.options - catalog.links
         assert catalog.links <= catalog.ids, catalog.links - catalog.ids
-        rc = "Generic RC/rc.edaproj"
+        rc = "Generic RC/rc.cfproj"
         data = json.loads(subprocess.check_output(
             [exe, "cli", rc, "simulate"], cwd=folder, env=env, timeout=45))
         volts = next(t for t in data["traces"] if t["label"] == "OUT [V]")
         i = min(range(len(data["axis"])), key=lambda j: abs(data["axis"][j] - 1000))
         assert abs(data["axis"][i] - 1000) < 0.01
         assert abs(volts["values"][i] - 0.84673) < 0.00001
-        for design in ("Power IO/power_io.edaproj", "Catalog Power IO/design.edaproj", rc):
+        for design in ("Power IO/power_io.cfproj", "Catalog Power IO/design.cfproj", rc):
             for action in ("erc", "drc", "save", "eco"):
                 raw = subprocess.check_output([exe, "cli", design, action], cwd=folder, timeout=45)
                 reply = json.loads(raw)
@@ -113,9 +113,9 @@ def verify(archive):
                 if action == "eco":
                     assert reply["result"]["rows"] == [], (design, reply)
         # The channel exercise starts before its first PCB update.
-        controller = "Channel Demo/controller.edaproj"
+        controller = "Channel Demo/controller.cfproj"
         for sheet in ("Bank", "IO", "Interfaces"):
-            assert (folder / "Channel Demo" / f"{sheet}.edasch").is_file()
+            assert (folder / "Channel Demo" / f"{sheet}.cfsch").is_file()
         for action in ("save", "erc", "eco"):
             reply = json.loads(subprocess.check_output(
                 [exe, "cli", controller, action], cwd=folder, timeout=45))
@@ -128,10 +128,10 @@ def verify(archive):
         print("Channel Demo reopened with clean ERC and 42 valid ECO rows.")
         # Both bus projects intentionally start with four open connections.
         for demo in ("Bus Demo", "Hierarchical Bus"):
-            assert (folder / demo / "Receiver.edasch").is_file() == (demo == "Hierarchical Bus")
+            assert (folder / demo / "Receiver.cfsch").is_file() == (demo == "Hierarchical Bus")
             for action in ("erc", "save", "eco", "drc"):
                 raw = subprocess.check_output(
-                    [exe, "cli", f"{demo}/bus.edaproj", action], cwd=folder, timeout=45)
+                    [exe, "cli", f"{demo}/bus.cfproj", action], cwd=folder, timeout=45)
                 reply = json.loads(raw)
                 assert reply["error_code"] is None, reply
                 if action == "drc":

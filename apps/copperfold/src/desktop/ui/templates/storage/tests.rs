@@ -105,7 +105,7 @@ fn add_and_reuse_expand_only_document_basenames_and_bind_rules() -> Result<()> {
     });
     fs::write(&path, manifest::write_project(&state.manifest)?)?;
     fs::write(
-        dir.join("fabrication.edaoutjob"),
+        dir.join("fabrication.cfoutjob"),
         manifest::write_output_job(&state.output_job)?,
     )?;
     for n in [
@@ -420,7 +420,7 @@ fn project_template_keeps_constituent_active_bom() -> Result<()> {
     )?;
     let target = temp.path().join("New/New.edaproj");
     preview(&path).copy(&target, Some(("New", &[])), |_| Ok(()))?;
-    assert!(target.with_file_name("New-BOM.edabom").is_file());
+    assert!(target.with_file_name("New-BOM.cfbom").is_file());
     let copy = load_project(&target)?.active_bom.unwrap();
     assert_eq!(copy.id, doc.id);
     assert_eq!(copy.settings.quantity, 125);

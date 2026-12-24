@@ -2,6 +2,7 @@ use super::*;
 use crate::lease::Lease;
 use anyhow::{Context, Result, ensure};
 use eda_engine::commands::rename::{Source, intent};
+use eda_format::native::{SIMULATION, default_setup};
 use std::fs;
 
 #[derive(Clone)]
@@ -11,7 +12,7 @@ pub struct Reviewed {
 }
 impl Reviewed {
     pub fn read(path: &Path) -> Result<Self> {
-        let setup = path.with_extension("edasim");
+        let setup = default_setup(path)?;
         Ok(Self {
             manifest: Source::read(path)?,
             setup: setup
@@ -63,8 +64,8 @@ impl Host {
             repo.check_rename(name(a)?, name(b)?)
         };
         check(path, target)?;
-        let old_setup = path.with_extension("edasim");
-        let new_setup = target.with_extension("edasim");
+        let old_setup = default_setup(path)?;
+        let new_setup = target.with_extension(old_setup.extension().unwrap());
         ensure!(
             old_setup.try_exists()? == reviewed.setup.is_some() && !old_setup.is_symlink(),
             "Default simulation setup changed"
@@ -72,17 +73,26 @@ impl Host {
         let setup = reviewed.setup.map(|s| s.plan(stem)).transpose()?;
         if setup.is_some() {
             check(&old_setup, &new_setup)?;
-        } else {
-            // The new stem claims a default even when no setup moves.
-            // A missing tracked or referenced file may later be restored.
-            let reserved = name(&new_setup)?;
+        }
+        // Reserve both spellings, even for a missing tracked or referenced
+        // setup. A later restore must not create a second implicit default.
+        for ext in SIMULATION.0 {
+            let candidate = target.with_extension(ext);
+            if setup.is_some()
+                && candidate
+                    .as_os_str()
+                    .eq_ignore_ascii_case(new_setup.as_os_str())
+            {
+                continue;
+            }
+            let reserved = name(&candidate)?;
             engine.check_rename_dependencies(reserved, reserved)?;
             repo.check_destination(reserved, None)?;
             for entry in fs::read_dir(path.parent().unwrap())? {
                 ensure!(
                     !entry?
                         .file_name()
-                        .eq_ignore_ascii_case(new_setup.file_name().unwrap()),
+                        .eq_ignore_ascii_case(candidate.file_name().unwrap()),
                     "Rename would adopt another simulation setup"
                 );
             }
@@ -122,6 +132,10 @@ impl Host {
             ensure!(
                 self.disk.current(path, saved),
                 "Project changed during rename"
+            );
+            ensure!(
+                default_setup(path)? == old_setup && default_setup(target)? == new_setup,
+                "Setup changed"
             );
             if setup.is_none() {
                 ensure!(

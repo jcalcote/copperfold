@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let setup_time = setup.elapsed();
     let folder = std::env::temp_dir().join(format!("eda-bench-{}", Id::new_v4()));
-    let path = folder.join("bench.edaproj");
+    let path = folder.join("bench.cfproj");
     let save_start = Instant::now();
     save_all(&path, &state)?;
     let save_time = save_start.elapsed();

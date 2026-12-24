@@ -13,7 +13,7 @@ struct List {
 
 pub(in crate::desktop::ui) fn group_path(p: &Path) -> bool {
     p.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("edagroup"))
+        .is_some_and(|e| eda_format::native::GROUP.matches(e))
 }
 pub(in crate::desktop::ui) fn local(p: &Path) -> bool {
     p.to_str().is_some_and(|s| {
@@ -63,7 +63,7 @@ impl Saved {
     pub(in crate::desktop::ui) fn read(path: &Path) -> Result<Self> {
         ensure!(
             local(path) && group_path(path),
-            "Choose a local .edagroup file"
+            "Choose a local .cfgroup file"
         );
         let path = path.canonicalize()?;
         eda_engine::commands::rename::check_group(&path)?;
@@ -80,7 +80,7 @@ impl Saved {
         for p in list.projects {
             ensure!(
                 local(&p) && project_picker::manifest(&p),
-                "Expected a local .edaproj reference"
+                "Expected a local .cfproj reference"
             );
             let source = parent.join(p);
             let member = source.canonicalize().with_context(|| {
@@ -112,7 +112,7 @@ impl Saved {
     ) -> Result<Self> {
         ensure!(
             local(path) && group_path(path) && !path.is_symlink(),
-            "Choose a local .edagroup file"
+            "Choose a local .cfgroup file"
         );
         let parent = path.parent().context("Missing parent")?.canonicalize()?;
         let path = parent.join(path.file_name().context("Missing filename")?);
@@ -233,7 +233,7 @@ impl Workspace {
         {
             if let Some(p) = rfd::FileDialog::new()
                 .set_title("Open Project Group")
-                .add_filter("Project group", &["edagroup"])
+                .add_filter("Project group", &eda_format::native::GROUP.0)
                 .pick_file()
             {
                 requests.push(p)
@@ -261,12 +261,12 @@ impl Workspace {
         } else {
             let mut path = rfd::FileDialog::new()
                 .set_title("Save Project Group As · choose a new filename")
-                .set_file_name("Project Group 1.edagroup")
-                .add_filter("Project group", &["edagroup"])
+                .set_file_name("Project Group 1.cfgroup")
+                .add_filter("Project group", &eda_format::native::GROUP.0)
                 .save_file()
                 .context("Save cancelled")?;
             if path.extension().is_none() {
-                path.set_extension("edagroup");
+                path.set_extension(eda_format::native::GROUP.primary());
             }
             Saved::write(&path, paths, None)?
         };
@@ -512,6 +512,21 @@ impl Replacement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_group_preserves_explicit_names() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let group = root.path().join("Design.A.CfGroup");
+        let mut members = Vec::new();
+        for name in ["Old.A.eDaPROJ", "New.B.cfproj"] {
+            let path = root.path().join(name);
+            eda_format::project_io::save_all(&path, &eda_engine::fixture::project_only(name))?;
+            members.push(path.canonicalize()?);
+        }
+        Saved::write(&group, &members, None)?;
+        assert_eq!(Saved::read(&group)?.members, members);
+        Ok(())
+    }
+
     #[test]
     fn empty_portable_group_and_writer_conflicts() -> Result<()> {
         let root = tempfile::tempdir()?;

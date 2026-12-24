@@ -973,7 +973,7 @@ impl Manager {
                         return Ok(());
                     };
                     ensure!(
-                        destination.extension() == source.extension(),
+                        eda_format::native::same_type(&destination, source),
                         "Keep the document extension"
                     );
                     attachments::fresh_destination(&destination)?;

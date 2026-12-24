@@ -325,7 +325,7 @@ pub(super) fn add(
         seed.manifest.sync_display_order();
         seed.manifest.update_membership();
         let tmp = tempfile::tempdir()?;
-        for (p, b) in project_io::render_starter(&tmp.path().join("seed.edaproj"), &seed)? {
+        for (p, b) in project_io::render_starter(&tmp.path().join("seed.cfproj"), &seed)? {
             if kind(&p).is_some() {
                 let name = p.file_name().unwrap().to_str().unwrap().to_string();
                 notes.push(format!("Create local library · {name}"));

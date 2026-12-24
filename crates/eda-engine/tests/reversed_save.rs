@@ -240,7 +240,7 @@ fn mixed_save_all_records_and_restores_the_existing_sheet() {
             add(&mut e);
         }
         save_all(&mut e);
-        assert!(dir.path().join("More.edasch").is_file());
+        assert!(dir.path().join("More.cfsch").is_file());
         assert_eq!(fs::read(&root).unwrap(), first);
         assert!(
             e.snapshot().schematic.document(id).unwrap().revision

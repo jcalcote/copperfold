@@ -175,8 +175,8 @@ impl Editor {
     pub fn open(path: PathBuf) -> Result<Self> {
         ensure!(
             path.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("edaschlib")),
-            "Select an .edaschlib"
+                .is_some_and(|e| eda_format::native::SYMBOLS.matches(e)),
+            "Select a .cfschlib"
         );
         let snapshot = Snapshot::read(&path, &mut (128 * 1024 * 1024))?;
         let lib = model_codec::editable_symbols(&cfb::read_bytes(&snapshot.bytes)?)?;
@@ -198,18 +198,18 @@ impl Editor {
             file.path.clone()
         } else {
             let Some(mut path) = rfd::FileDialog::new()
-                .add_filter("Schematic Library", &["edaschlib"])
+                .add_filter("Schematic Library", &eda_format::native::SYMBOLS.0)
                 .save_file()
             else {
                 return Ok(());
             };
             if path.extension().is_none() {
-                path.set_extension("edaschlib");
+                path.set_extension(eda_format::native::SYMBOLS.primary());
             }
             ensure!(
                 path.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("edaschlib")),
-                "Choose a .edaschlib file"
+                    .is_some_and(|e| eda_format::native::SYMBOLS.matches(e)),
+                "Choose a .cfschlib file"
             );
             if copy {
                 ensure!(

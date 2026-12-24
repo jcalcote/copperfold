@@ -70,9 +70,9 @@ pub fn run(arguments: &[String]) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&parts)?);
         } else {
             let setup = match rest {
-                [] => path.with_extension("edasim"),
+                [] => eda_format::native::default_setup(path)?,
                 [file] => file.into(),
-                _ => bail!("Expected one .edasim setup"),
+                _ => bail!("Expected one .cfsim setup"),
             };
             let deck = targets.prepare(&parts, &simulation::load(&setup)?)?;
             if action == "simulate" {

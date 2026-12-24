@@ -140,7 +140,7 @@ impl Lease {
         if write
             && !path
                 .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("edagroup"))
+                .is_some_and(|s| eda_format::native::GROUP.matches(s))
         {
             for dir in path.ancestors().skip(1) {
                 eda_engine::commands::rename::check_folder(dir)?;

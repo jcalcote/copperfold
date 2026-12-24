@@ -274,7 +274,7 @@ impl Choice {
         let _ = attachments::Addition::review(project, source.into())?;
         let path = project.with_file_name(name);
         ensure!(
-            path.extension() == source.extension(),
+            eda_format::native::same_type(&path, source),
             "Choose a file of the same type"
         );
         let verb = if path == source {
@@ -994,6 +994,29 @@ mod review_tests {
     }
 
     #[test]
+    fn missing_member_never_adopts_same_stem_alias() -> Result<()> {
+        let p = project()?;
+        let missing = p.with_file_name("power_io.cfpcb");
+        let alias = p.with_file_name("power_io.eDaPcB");
+        fs::rename(&missing, &alias)?;
+        let original = fs::read(&alias)?;
+        let manifest = fs::read(&p)?;
+        assert!(project_io::load_project(&p).is_err());
+        let h = Host::prepare_repairable(&p)?;
+        h.activate();
+        assert_eq!(
+            h.missing_files(),
+            BTreeSet::from(["power_io.cfpcb".to_string()])
+        );
+        drop(h);
+        assert!(!missing.exists());
+        assert_eq!(fs::read(&alias)?, original);
+        assert_eq!(fs::read(&p)?, manifest);
+        fs::remove_dir_all(p.parent().unwrap())?;
+        Ok(())
+    }
+
+    #[test]
     fn missing_library_review_names_same_identity_pin_changes_and_uncertainty() -> Result<()> {
         let p = project()?;
         let mut s = project_io::load_project(&p)?;
@@ -1046,7 +1069,7 @@ mod review_tests {
         let p = project()?;
         let h = Host::start(&p, SessionMode::Visible)?;
         let c = Client::attach(&p)?;
-        let f = p.with_file_name("symbols.edaschlib");
+        let f = p.with_file_name("symbols.cfschlib");
         let metadata = f.metadata()?;
         std::thread::sleep(std::time::Duration::from_millis(10));
         fs::write(&f, vec![0; metadata.len() as usize])?;
@@ -1083,9 +1106,9 @@ mod review_tests {
         let p = project()?;
         let h = Host::start(&p, SessionMode::Visible)?;
         let rev = h.engine.lock().unwrap().revision();
-        let name = "power_io.edapcb";
+        let name = "power_io.cfpcb";
         let f = p.with_file_name(name);
-        let clash = p.with_file_name("POWER_IO.edapcb");
+        let clash = p.with_file_name("POWER_IO.cfpcb");
         let copy = p.with_file_name("copy.edapcb");
         fs::copy(&f, &copy)?;
         fs::rename(&f, &clash)?;

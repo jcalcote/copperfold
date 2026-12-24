@@ -943,7 +943,7 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
                 id,
                 kind: DocumentKind::Drawing,
                 format_version: 1,
-                path: format!("Drawing-{}.edadwf", &id.to_string()[..8]),
+                path: format!("Drawing-{}.cfdwf", &id.to_string()[..8]),
             });
         s.manifest.documents.push(reference);
         let content = serde_json::to_value(d)?;

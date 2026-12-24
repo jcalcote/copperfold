@@ -27,7 +27,13 @@ pub(crate) fn add_child(
     name: &str,
     position: Point,
 ) -> Result<Id, EngineError> {
-    add_child_document(s, parent, name, position, format!("{}.edasch", name.trim()))
+    add_child_document(
+        s,
+        parent,
+        name,
+        position,
+        eda_format::native::SHEET.filename(name.trim()),
+    )
 }
 
 pub(crate) fn add_child_document(
@@ -46,7 +52,7 @@ pub(crate) fn add_child_document(
     if s.manifest
         .documents
         .iter()
-        .any(|d| d.path.eq_ignore_ascii_case(&path))
+        .any(|d| crate::commands::attachments::member_conflict(&d.path, &path))
     {
         return Err(invalid("A document already uses that name"));
     }

@@ -91,7 +91,17 @@ impl DesktopApp {
             return;
         }
         if !d.initialized {
-            d.file = self.client.record.manifest_path.with_extension("edasim");
+            let project = &self.client.record.manifest_path;
+            d.file = match eda_format::native::default_setup(project) {
+                Ok(path) => path,
+                Err(error) => {
+                    d.file = project.with_extension("cfsim");
+                    d.load_error = Some(error.to_string());
+                    d.run = false;
+                    d.initialized = true;
+                    return;
+                }
+            };
             d.setup.sources.clear();
             d.saved_setup = d.setup.clone();
             if d.file.try_exists().unwrap_or(true) {
@@ -361,7 +371,11 @@ impl Dashboard {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "edasim") && p.is_file())
+                .filter(|p| {
+                    p.extension()
+                        .is_some_and(|x| eda_format::native::SIMULATION.matches(x))
+                        && p.is_file()
+                })
                 .collect::<Vec<_>>();
                 paths.sort();
                 if paths.is_empty() {
@@ -369,7 +383,7 @@ impl Dashboard {
                 }
                 for path in paths {
                     if ui
-                        .button(path.file_stem().unwrap_or_default().to_string_lossy())
+                        .button(path.file_name().unwrap_or_default().to_string_lossy())
                         .clicked()
                     {
                         self.open_setup(path);
@@ -379,7 +393,7 @@ impl Dashboard {
             });
             if ui.button("Open setup…").clicked()
                 && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Simulation", &["edasim"])
+                    .add_filter("Simulation", &eda_format::native::SIMULATION.0)
                     .set_directory(
                         self.file
                             .parent()
@@ -1153,8 +1167,10 @@ fn project_copy_checks_plotted_waveforms_before_saving() {
 
 impl Dashboard {
     pub(super) fn renamed_project(&mut self, old: &std::path::Path, new: &std::path::Path) {
-        if self.file == old.with_extension("edasim") {
-            self.file = new.with_extension("edasim");
+        if eda_format::native::SIMULATION.accepts(&self.file)
+            && self.file.with_extension("") == old.with_extension("")
+        {
+            self.file = new.with_extension(self.file.extension().unwrap());
         }
     }
 }

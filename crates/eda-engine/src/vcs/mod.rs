@@ -12,7 +12,7 @@ use std::{
 pub mod compare;
 mod revisions;
 const IGNORE: &str = ".eda/\n/History/*~(*).*.Zip\n/History/**/*~(*).*.Zip\n/outputs/\n/releases/\n.eda-output-*/\n*.swp\n*~\n";
-const ATTR: &str = "*.edasch binary\n*.edapcb binary\n*.edaschlib binary\n*.edapcblib binary\n*.edaproj text eol=lf\n*.edaoutjob text eol=lf\n*.edasim text eol=lf\n";
+const ATTR: &str = "*.cfsch binary\n*.cfpcb binary\n*.cfschlib binary\n*.cfpcblib binary\n*.cfproj text eol=lf\n*.cfoutjob text eol=lf\n*.cfsim text eol=lf\n*.edasch binary\n*.edapcb binary\n*.edaschlib binary\n*.edapcblib binary\n*.edaproj text eol=lf\n*.edaoutjob text eol=lf\n*.edasim text eol=lf\n";
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Status {
     pub root: String,
@@ -350,7 +350,7 @@ impl<'a> Repo<'a> {
         for name in self
             .git(&["ls-tree", "--name-only", "-z", commit, "--", "."])?
             .split_terminator('\0')
-            .filter(|n| n.to_ascii_lowercase().ends_with(".edaproj") && !n.contains('/'))
+            .filter(|n| eda_format::native::PROJECT.accepts(n) && !n.contains('/'))
         {
             safe(name)?;
             let Ok(text) = self
@@ -407,7 +407,11 @@ impl<'a> Repo<'a> {
         }
         for p in fs::read_dir(self.dir)? {
             let p = p?;
-            if p.path().extension().is_some_and(|e| e == "edasim") && p.file_type()?.is_file() {
+            if p.path()
+                .extension()
+                .is_some_and(|e| eda_format::native::SIMULATION.matches(e))
+                && p.file_type()?.is_file()
+            {
                 paths.insert(
                     p.file_name()
                         .into_string()
@@ -420,7 +424,7 @@ impl<'a> Repo<'a> {
                 .git(&["ls-tree", "--name-only", "-z", "HEAD", "--", "."])?
                 .split_terminator('\0')
             {
-                if !name.contains('/') && name.ends_with(".edasim") {
+                if !name.contains('/') && eda_format::native::SIMULATION.accepts(name) {
                     paths.insert(name.into());
                 }
             }
@@ -431,14 +435,14 @@ impl<'a> Repo<'a> {
             .git(&["ls-files", "-z", "--", "."])?
             .split_terminator('\0')
         {
-            if !p.contains('/') && p.ends_with(".edasim") {
+            if !p.contains('/') && eda_format::native::SIMULATION.accepts(p) {
                 paths.insert(p.into());
             }
             if paths.contains(p) {
                 tracked.insert(p.to_owned());
             }
         }
-        paths.retain(|n| !n.to_ascii_lowercase().ends_with(".edagroup"));
+        paths.retain(|n| !eda_format::native::GROUP.accepts(n));
         for name in &paths {
             safe(name)?;
         }
@@ -680,10 +684,10 @@ impl Repo<'_> {
             self.raw(&["ls-tree", "-z", "--name-only", &head, "--", "."])?,
             self.raw(&["ls-files", "-z", "--", "."])?,
         ] {
-            for name in listing
-                .split(|b| *b == 0)
-                .filter(|n| !n.contains(&b'/') && n.ends_with(b".edasim"))
-            {
+            for name in listing.split(|b| *b == 0).filter(|n| {
+                !n.contains(&b'/')
+                    && eda_format::native::SIMULATION.accepts(String::from_utf8_lossy(n).as_ref())
+            }) {
                 let name =
                     std::str::from_utf8(name).context("Invalid simulation setup filename")?;
                 ensure!(

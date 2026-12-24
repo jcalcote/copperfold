@@ -220,7 +220,7 @@ fn track_snap_obstacle_and_lock() -> Result<()> {
 #[test]
 fn owner_order_and_external_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("Sheet1.edasch");
+    let path = dir.path().join("Sheet1.cfsch");
     let manifest = dir.path().join("Owner.edaproj");
     eda_format::project_io::save_all(&manifest, &fixture())?;
     let owner = ProjectOwner::acquire(&manifest, SessionMode::Background)?;

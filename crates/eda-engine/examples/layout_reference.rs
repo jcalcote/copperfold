@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     ] {
         let dir = root.join(name);
         std::fs::create_dir(&dir)?;
-        let path = dir.join("sample.edaproj");
+        let path = dir.join("sample.cfproj");
         save_all(&path, &s)?;
         let s = load_project(&path)?;
         let action = match name {
@@ -69,7 +69,7 @@ fn main() -> anyhow::Result<()> {
         ];
         let dest = dir.join("completed");
         std::fs::create_dir(&dest)?;
-        let file = dest.join("sample.edaproj");
+        let file = dest.join("sample.cfproj");
         save_all(&file, &next)?;
         let engine = Engine::new(load_project(&file)?);
         export::generate(engine.snapshot(), engine.revision(), &dir.join("cam"))?;

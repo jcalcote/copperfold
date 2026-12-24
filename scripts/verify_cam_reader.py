@@ -80,7 +80,7 @@ def main(tmp):
     native = tmp / "native"
     subprocess.run([BIN, "project", "import-kicad", source / "Dual.kicad_pro", native],
                    check=True, capture_output=True)
-    export(native / "Dual.edaproj", tmp / "dual")
+    export(native / "Dual.cfproj", tmp / "dual")
     count += check(tmp / "dual", unresolved=True)
     power = shutil.copytree("fixtures/power_io_routed", tmp / "power")
     films = tmp / "films"

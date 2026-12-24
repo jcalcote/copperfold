@@ -266,11 +266,23 @@ impl DesktopApp {
     }
 }
 
+fn first_save_name(name: &str, suffix: eda_format::native::Suffix) -> (String, Option<String>) {
+    let hint = eda_format::native::suffix(name)
+        .is_none()
+        .then(|| format!(".{}", suffix.primary()));
+    let seed = if hint.is_some() {
+        suffix.filename(name)
+    } else {
+        name.to_string()
+    };
+    (seed, hint)
+}
+
 struct Naming {
     activate: Option<Tab>,
     revision: ProjectRevision,
     save: Vec<Id>,
-    fields: Vec<(Id, String, String)>,
+    fields: Vec<(Id, String, eda_format::native::Suffix)>,
     error: String,
     focus: bool,
 }
@@ -605,8 +617,8 @@ impl DesktopApp {
             .iter()
             .filter(|d| self.documents.pending.get(&d.id) == Some(&true))
             .filter_map(|d| {
-                let (name, ext) = d.path.rsplit_once('.')?;
-                Some((d.id, name.to_string(), format!(".{ext}")))
+                let suffix = eda_format::native::suffix(&d.path)?;
+                Some((d.id, suffix.stem(&d.path).to_string(), suffix))
             })
             .collect();
         if fields.is_empty() {
@@ -660,10 +672,11 @@ impl DesktopApp {
                         }
                         form.focus=false;
                     }
-                    ui.label(suffix.as_str());
-                    if ui.button("Browse…").clicked() && let Some(p)=rfd::FileDialog::new().set_directory(root).set_file_name(format!("{name}{suffix}")).add_filter(suffix.as_str(),&[&suffix[1..]]).save_file(){
+                    let (seed, hint) = first_save_name(name, *suffix);
+                    if let Some(label) = hint { ui.label(label); }
+                    if ui.button("Browse…").clicked() && let Some(p)=rfd::FileDialog::new().set_directory(root).set_file_name(seed).add_filter(suffix.primary(),&suffix.0).save_file(){
                         if let Some(relative)=p.strip_prefix(root).ok().and_then(|p|p.to_str()){
-                            *name=relative.strip_suffix(suffix.as_str()).unwrap_or(relative).replace('\\',"/");
+                            *name=relative.replace('\\',"/");
                             form.error.clear();
                         }else{form.error="Choose a file inside this project.".into();}
                     }
@@ -823,29 +836,24 @@ impl DesktopApp {
         let source = project.with_file_name(&doc.path);
         let kind = free::TYPES
             .iter()
-            .position(|(ext, _)| {
-                source
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(ext))
-            })
+            .position(|(ext, _)| source.extension().is_some_and(|s| ext.matches(s)))
             .context("Unsupported native document")?;
         let (ext, description) = free::TYPES[kind];
         let Some(mut destination) = rfd::FileDialog::new()
             .set_title(if copy { "Save Copy As" } else { "Save As" })
             .set_directory(source.parent().unwrap())
-            .add_filter(description, &[ext])
+            .add_filter(description, &ext.0)
             .save_file()
         else {
             return Ok(());
         };
         if destination.extension().is_none() {
-            destination.set_extension(ext);
+            destination.set_extension(ext.primary());
         }
         ensure!(
-            destination
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case(ext)),
-            "Choose a .{ext} filename"
+            destination.extension().is_some_and(|s| ext.matches(s)),
+            "Choose a .{} filename",
+            ext.primary()
         );
         if !copy && destination.as_os_str() == source.as_os_str() {
             ensure!(
@@ -940,6 +948,17 @@ mod tests {
     use super::*;
     use eda_format::project_io::{load_project, save_all};
     use eda_session::owner::SessionMode;
+    #[test]
+    fn browse_preserves_explicit_first_save_suffix() {
+        use eda_format::native::SHEET;
+        for name in ["X.EdASch", "X.CFSCH", "rev/B.1.edasch", "X.cfpcb"] {
+            assert_eq!(first_save_name(name, SHEET), (name.into(), None));
+        }
+        assert_eq!(
+            first_save_name("rev/B.1", SHEET),
+            ("rev/B.1.cfsch".into(), Some(".cfsch".into()))
+        );
+    }
     #[test]
     fn leaving_secondary_with_unnamed_documents_keeps_primary_dirty() {
         let root = tempfile::tempdir().unwrap();

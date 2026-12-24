@@ -1003,21 +1003,16 @@ impl Selection {
     }
 }
 fn category(path: &str) -> &'static str {
-    match Path::new(path)
-        .extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "edaproj" => "PCB Projects",
-        "edapcb" => "PCB Documents",
-        "edasch" => "Schematic Documents",
-        "edaschlib" => "Schematic Libraries",
-        "edapcblib" => "PCB Libraries",
-        "edaoutjob" => "Output Job Files",
-        "edabom" => "BOM Documents",
-        "edadwf" => "Draftsman Documents",
+    use eda_format::native::*;
+    match suffix(path) {
+        Some(PROJECT) => "PCB Projects",
+        Some(BOARD) => "PCB Documents",
+        Some(SHEET) => "Schematic Documents",
+        Some(SYMBOLS) => "Schematic Libraries",
+        Some(FOOTPRINTS) => "PCB Libraries",
+        Some(JOB) => "Output Job Files",
+        Some(BOM) => "BOM Documents",
+        Some(DRAWING) => "Draftsman Documents",
         _ => "Documents",
     }
 }
@@ -1147,7 +1142,9 @@ impl Choice {
                         egui::TextEdit::singleline(name)
                             .desired_width((ui.available_width() - 90.).max(42.)),
                     );
-                    if let Some(ext) = Path::new(&self.label).extension() {
+                    if eda_format::native::suffix(&*name).is_none()
+                        && let Some(ext) = Path::new(&self.label).extension()
+                    {
                         ui.label(format!(".{}", ext.to_string_lossy()));
                     }
                 });
@@ -1745,7 +1742,7 @@ mod tests {
             a.dispatch_group(&ctx);
             assert!(a.group.parked[&id].documents.tabs.is_empty());
             assert_eq!(a.active_view(), Some(Document(Tab::Schematic)));
-            assert_eq!(path.with_file_name("Custom.edasch").exists(), save);
+            assert_eq!(path.with_file_name("Custom.cfsch").exists(), save);
             assert_eq!(
                 load_project(&path)?.manifest.has(DocumentKind::Schematic),
                 save
@@ -2226,7 +2223,7 @@ mod tests {
         let labels = frame(&mut review, vec![]);
         let name = labels
             .iter()
-            .find(|(s, _)| s.ends_with(".edasch"))
+            .find(|(s, _)| eda_format::native::SHEET.accepts(s))
             .unwrap()
             .1;
         let path = labels

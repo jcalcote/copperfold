@@ -47,7 +47,7 @@ def inspect(cam):
 def verify(root):
     subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
                     "--example", "copper_reference", "--", root], check=True)
-    project = root / "sample.edaproj"
+    project = root / "sample.cfproj"
     binary = Path("target/debug") / ("copperfold.exe" if os.name == "nt" else "copperfold")
     with subprocess.Popen([binary, "mcp", project], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as server:

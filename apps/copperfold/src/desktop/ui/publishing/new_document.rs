@@ -270,7 +270,7 @@ impl DesktopApp {
                         }
                         if form.settings.drawings_visible() && ui.button("Local template…").clicked()
                             && let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Drawing template", &["edadtemplate"]).pick_file() {
+                                .add_filter("Drawing template", &eda_format::native::DRAWING_TEMPLATE.0).pick_file() {
                             form.paths.insert(path.clone());
                             form.explicit = true;
                             form.select(Choice::Local(path));

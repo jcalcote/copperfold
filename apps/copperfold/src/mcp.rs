@@ -695,7 +695,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         if tool == "eda.library_apply_updates" {
             properties.insert("review".into(), json!({"type":"string","format":"uuid"}));
         }
-        let entries = json!({"type":"array","items":{"type":"object"},"description":"Validated .edarev JSON entries. Successor indices are zero-based."});
+        let entries = json!({"type":"array","items":{"type":"object"},"description":"Validated .cfrev JSON entries. Successor indices are zero-based."});
         if tool == "eda.library_scan" {
             properties.insert("entries".into(), entries);
         } else {
@@ -988,7 +988,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_set_symbol_mode","Change only the display mode of a supported generic instance. Use inherit, ansi or iec.",vec!["expected_revision","component_id","mode"]),
         ("eda.footprint_batch_preview","Omit tables for CSV templates. Otherwise supply one CSV string per table in integer micrometres. Set calculation.density to all, most, nominal or least. Blank below_face_um disables generated solids. Reports create, reuse, linked STEP and error per output.",vec![]),
         ("eda.footprint_batch_generate","Generate previewed CSV tables in the project footprint library as one transaction. Existing variants are preserved. Errors block all changes.",vec!["expected_revision","tables"]),
-        ("eda.library_scan","Scan logical instances and physical channel references against .edarev entries. Missing originals, edits and conflicts require review.",vec!["entries"]),
+        ("eda.library_scan","Scan logical instances and physical channel references against .cfrev entries. Missing originals, edits and conflicts require review.",vec!["entries"]),
         ("eda.library_preview_updates","Preview explicit individual updates, restore local edits from the exact linked entry, or review replacements. Returns a single-use review for this plan. A new preview invalidates the last review. Map every old pin number to a new one. Reports before/after, ERC and project-wide PCB ECO impact without applying.",vec!["plan"]),
         ("eda.library_apply_updates","All clients including replacements must return review and project_revision as expected_revision from library_preview_updates in this process with the unchanged plan. Preview again after any failed attempt. PCB ECO separate.",vec!["expected_revision","plan","review"]),
         ("eda.library_capture_revision","Return a portable generic revision from a spec or placed component_id. Supply both to derive an updated draft.",vec![]),

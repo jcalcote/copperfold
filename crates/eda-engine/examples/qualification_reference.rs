@@ -18,7 +18,7 @@ use std::{env, fs, path::Path};
 fn save(root: &Path, name: &str, s: &ProjectState) -> anyhow::Result<()> {
     let dir = root.join(name);
     fs::create_dir(&dir)?;
-    let file = dir.join("power_io.edaproj");
+    let file = dir.join("power_io.cfproj");
     save_all(&file, s)?;
     assert_eq!(load_project(&file)?, *s);
     Ok(())

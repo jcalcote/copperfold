@@ -12,11 +12,11 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir(&root)?;
     let mut crossed = fixture::build(4, false);
     crossed.pcb.components[0].rotation = 180;
-    save_all(&root.join("crossed.edaproj"), &crossed)?;
+    save_all(&root.join("crossed.cfproj"), &crossed)?;
     for (case, n) in [("usb", 2), ("quad", 4), ("bus", 8)] {
         let dir = root.join(case);
         std::fs::create_dir(&dir)?;
-        let path = dir.join("sample.edaproj");
+        let path = dir.join("sample.cfproj");
         let mut s = fixture::build(n, n != 8);
         s.output_job.gerber_layers = [
             "top_copper",
@@ -42,7 +42,7 @@ fn main() -> anyhow::Result<()> {
         }
         let dir2 = dir.join("completed");
         std::fs::create_dir(&dir2)?;
-        let path = dir2.join("sample.edaproj");
+        let path = dir2.join("sample.cfproj");
         save_all(&path, engine.snapshot())?;
         let engine = Engine::new(load_project(&path)?);
         export::generate(engine.snapshot(), engine.revision(), &dir.join("cam"))?;

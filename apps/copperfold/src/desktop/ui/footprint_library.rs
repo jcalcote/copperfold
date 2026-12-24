@@ -18,8 +18,8 @@ impl LocalFile {
     fn read(path: PathBuf) -> Result<Self> {
         ensure!(
             path.extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("edapcblib")),
-            "Select an .edapcblib"
+                .is_some_and(|x| eda_format::native::FOOTPRINTS.matches(x)),
+            "Select a .cfpcblib"
         );
         let snapshot = Snapshot::read(&path, &mut (128 * 1024 * 1024))?;
         Ok(Self {
@@ -187,18 +187,18 @@ impl Editor {
             file.path.clone()
         } else {
             let Some(mut path) = rfd::FileDialog::new()
-                .add_filter("PCB Library", &["edapcblib"])
+                .add_filter("PCB Library", &eda_format::native::FOOTPRINTS.0)
                 .save_file()
             else {
                 return Ok(());
             };
             if path.extension().is_none() {
-                path.set_extension("edapcblib");
+                path.set_extension(eda_format::native::FOOTPRINTS.primary());
             }
             ensure!(
                 path.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("edapcblib")),
-                "Choose a .edapcblib file"
+                    .is_some_and(|e| eda_format::native::FOOTPRINTS.matches(e)),
+                "Choose a .cfpcblib file"
             );
             if copy {
                 ensure!(
@@ -347,7 +347,7 @@ impl DesktopApp {
         {
             ui.close();
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Schematic Library", &["edaschlib"])
+                .add_filter("Schematic Library", &eda_format::native::SYMBOLS.0)
                 .pick_file()
             {
                 if let Some(tab) = self.project_member(&path) {
@@ -370,7 +370,7 @@ impl DesktopApp {
         {
             ui.close();
             if let Some(p) = rfd::FileDialog::new()
-                .add_filter("PCB Library", &["edapcblib"])
+                .add_filter("PCB Library", &eda_format::native::FOOTPRINTS.0)
                 .pick_file()
             {
                 if let Some(tab) = self.project_member(&p) {

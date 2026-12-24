@@ -7,7 +7,9 @@ Altium uses a text project file that references separate binary design documents
 
 ## Directory and names
 
-The reference project lives in one directory. The first release uses `*.edaproj` (manifest), `*.edasch` (schematic), `*.edapcb` (board), `*.edaschlib` (symbols), `*.edapcblib` (footprints), and `*.edaoutjob` (output settings). Paths in the manifest are relative to its directory, use `/` as separator, and may not escape through `..` or a symlink. The working directory also contains `.eda/history/` and, during grouped saves, `.eda/save-all.intent`. These are local recovery files, not design documents. A project may move as a directory without rewriting references.
+[N1](011-names.md) lists all native extensions and [ADR 0152](../adr/0152-native-names.md) explains compatibility. Older eda-prefixed filenames remain valid. Save keeps their paths unchanged.
+
+The reference project lives in one directory. Starting with 0.11.0, new files use `*.cfproj` (manifest), `*.cfsch` (schematic), `*.cfpcb` (board), `*.cfschlib` (symbols), `*.cfpcblib` (footprints), and `*.cfoutjob` (output settings). Paths in the manifest are relative to its directory, use `/` as separator, and may not escape through `..` or a symlink. The working directory also contains `.eda/history/` and, during grouped saves, `.eda/save-all.intent`. These are local recovery files, not design documents. A project may move as a directory without rewriting references.
 
 ## Intentional absence and first publication
 
@@ -36,12 +38,12 @@ document_revision = 0
 
 [document.00000000-0000-0000-0000-000000000101]
 kind = "schematic"
-path = "power_io.edasch"
+path = "power_io.cfsch"
 format_version = 1
 
 [document.00000000-0000-0000-0000-000000000102]
 kind = "pcb"
-path = "power_io.edapcb"
+path = "power_io.cfpcb"
 format_version = 1
 ```
 
@@ -316,7 +318,7 @@ Footprint record 30 field 7 optionally includes `physical.recipe.calculation` wi
 
 2026-12-18 · Optional Symbols/Data record 24 stores one project solution group per design UUID as JSON in field 1. The record ID must match the group ID and be unique. Empty libraries write no extra records. Existing record 23 and schematic ratings keep their legacy meaning. See [component management](component-management.md).
 
-2026-12-18 · Optional schematic PartOptions.library_revision stores the originating family ID, sequence and digest. The external .edarev exchange file is independent of the saved project. Missing references need no online resolution. See [portable revisions](component-management.md#p7--portable-generic-revisions).
+2026-12-18 · Optional schematic PartOptions.library_revision stores the originating family ID, sequence and digest. The external .cfrev (formerly .edarev) exchange file is independent of the saved project. Missing references need no online resolution. See [portable revisions](component-management.md#p7--portable-generic-revisions).
 
 2026-12-20 · [CM5 C2](cm5-c2.md). Footprint record 30 field 3 contains the optional JSON array of nonplated holes. Each hole may carry a nonnegative `clearance` in native units independent of diameter and mask expansion. Absence uses the board minimum. Footprint pad record 31 field 18 optionally stores package travel as an i64 count of micrometres in the u32 range. Initial placement seeds nonzero lengths into the PCB timing plan by placed pad ID. Subsequent timing edits belong to the board. A STEP model may include an ordered `additional_placements` array after its first placement, sharing one embedded asset. Omission means a single instance. Repeated models allow up to 64 placements and 500,000 triangles total per footprint. Older readers may reject field 18 or omit additional placements and local hole overrides.
 

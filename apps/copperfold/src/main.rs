@@ -5,40 +5,55 @@ mod desktop;
 mod mcp;
 
 const USAGE: &str = "\
-Usage: copperfold [project.edaproj|group.edagroup]
-       copperfold --background <project.edaproj>
+Usage: copperfold [project.cfproj|group.cfgroup]
+       copperfold --background <project.cfproj>
        copperfold cam <folder>
        copperfold cam check <folder>
-       copperfold desktop [project.edaproj|group.edagroup]
-       copperfold background <project.edaproj>
-       copperfold mcp <project.edaproj> [attach|background|visible]
-       copperfold cli <project.edaproj> add-document <schematic|pcb|output_job|active_bom> <relative-name>
-       copperfold cli <project.edaproj> constraints
-       copperfold cli <project.edaproj> set-constraints <expected-revision-json> <rows-json>
-       copperfold cli <project.edaproj> active-bom
-       copperfold cli <project.edaproj> set-active-bom <expected-revision-json> <settings-json>
-       copperfold cli <project.edaproj> ipc2581 <new.cvg> [mm|inch PRECISION [REVISION_JSON]]
-       copperfold cli <project.edaproj> pdf <schematics|pcb|drawings> <new.pdf> [profile-json]
-       copperfold cli <project.edaproj> <project|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|local-release|library-refresh|library-search|library-preview|library-import> [arguments]
+       copperfold desktop [project.cfproj|group.cfgroup]
+       copperfold background <project.cfproj>
+       copperfold mcp <project.cfproj> [attach|background|visible]
+       copperfold cli <project.cfproj> add-document <schematic|pcb|output_job|active_bom> <relative-name>
+       copperfold cli <project.cfproj> constraints
+       copperfold cli <project.cfproj> set-constraints <expected-revision-json> <rows-json>
+       copperfold cli <project.cfproj> active-bom
+       copperfold cli <project.cfproj> set-active-bom <expected-revision-json> <settings-json>
+       copperfold cli <project.cfproj> ipc2581 <new.cvg> [mm|inch PRECISION [REVISION_JSON]]
+       copperfold cli <project.cfproj> pdf <schematics|pcb|drawings> <new.pdf> [profile-json]
+       copperfold cli <project.cfproj> <project|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|local-release|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name> [managed|rules]
        copperfold project import-kicad <project.kicad_pro> <new-directory>
        copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>
-       copperfold project import-kicad-masks <project.edaproj> <project.kicad_pro> <new-directory>
-       copperfold project import-kicad-pours <project.edaproj> <project.kicad_pro> <new-directory>
+       copperfold project import-kicad-masks <project.cfproj> <project.kicad_pro> <new-directory>
+       copperfold project import-kicad-pours <project.cfproj> <project.kicad_pro> <new-directory>
        copperfold project inspect-kicad <project.kicad_pro>
        copperfold fixture create <directory>
-       copperfold recover inspect <project.edaproj>
-       copperfold recover candidates <project.edaproj>
-       copperfold recover extract <project.edaproj> <token> <new-directory>
-       copperfold recover prior-copy <project.edaproj> <new-directory>";
+       copperfold recover inspect <project.cfproj>
+       copperfold recover candidates <project.cfproj>
+       copperfold recover extract <project.cfproj> <token> <new-directory>
+       copperfold recover prior-copy <project.cfproj> <new-directory>";
 
-fn manifest_filename(name: &str) -> anyhow::Result<String> {
-    let name = name.trim();
+fn validate_project_name(name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', ':']),
         "Enter a project name without path separators"
     );
-    Ok(format!("{name}.edaproj"))
+    Ok(())
+}
+
+// A KiCad source stem is data, never an explicit native file extension.
+fn imported_manifest_filename(stem: &str) -> anyhow::Result<String> {
+    validate_project_name(stem)?;
+    Ok(format!("{stem}.cfproj"))
+}
+
+fn manifest_filename(name: &str) -> anyhow::Result<String> {
+    let name = name.trim();
+    validate_project_name(name)?;
+    anyhow::ensure!(
+        eda_format::native::suffix(name).is_none_or(|s| s == eda_format::native::PROJECT),
+        "Expected a .cfproj project name"
+    );
+    Ok(eda_format::native::PROJECT.filename(name))
 }
 
 fn save_import(
@@ -46,7 +61,7 @@ fn save_import(
     state: &eda_model::ProjectState,
 ) -> anyhow::Result<std::path::PathBuf> {
     use anyhow::Context;
-    let path = folder.join(manifest_filename(&state.manifest.name)?);
+    let path = folder.join(imported_manifest_filename(&state.manifest.name)?);
     std::fs::create_dir(folder)
         .with_context(|| format!("Create a new folder at {}", folder.display()))?;
     eda_format::project_io::save_all(&path, state)?;
@@ -77,7 +92,8 @@ async fn run() -> anyhow::Result<()> {
             if std::path::Path::new(project)
                 .extension()
                 .is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("edaproj") || ext.eq_ignore_ascii_case("edagroup")
+                    eda_format::native::PROJECT.matches(ext)
+                        || eda_format::native::GROUP.matches(ext)
                 }) =>
         {
             Some(desktop::run(std::path::Path::new(project)))
@@ -255,7 +271,7 @@ async fn run() -> anyhow::Result<()> {
         [fixture, create, folder] if fixture == "fixture" && create == "create" => {
             let folder = std::path::Path::new(folder);
             let state = eda_engine::fixture::power_io();
-            let path = folder.join("power_io.edaproj");
+            let path = folder.join("power_io.cfproj");
             eda_format::project_io::save_all(&path, &state)?;
             println!("{}", path.display());
         }

@@ -1277,8 +1277,9 @@ pub fn load(path: &Path) -> Result<Setup> {
 }
 pub fn save(path: &Path, setup: &Setup) -> Result<()> {
     ensure!(
-        path.extension().is_some_and(|ext| ext == "edasim"),
-        "Choose a .edasim setup file"
+        path.extension()
+            .is_some_and(|ext| eda_format::native::SIMULATION.matches(ext)),
+        "Choose a .cfsim setup file"
     );
     let mut f =
         tempfile::NamedTempFile::new_in(path.parent().context("Missing project directory")?)?;

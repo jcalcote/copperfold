@@ -1785,7 +1785,14 @@ fn save_file(ext: &str, bytes: &[u8]) -> String {
     use std::io::Write;
     let Some(mut path) = rfd::FileDialog::new()
         .set_file_name(format!("component.{ext}"))
-        .add_filter(ext, &[ext])
+        .add_filter(
+            ext,
+            if ext == "cfpart" {
+                &eda_format::native::PART.0
+            } else {
+                std::slice::from_ref(&ext)
+            },
+        )
         .save_file()
     else {
         return "Export canceled".into();
@@ -1878,7 +1885,7 @@ impl DesktopApp {
                     }
                     if ui.button("Export Part…").clicked(){
                         e.message=match e.build().and_then(|mut p|{p.footprint.details.step_before_override=None; Ok(serde_json::to_vec_pretty(&p)?)}){
-                            Ok(bytes)=>save_file("edapart",&bytes),
+                            Ok(bytes)=>save_file("cfpart",&bytes),
                             Err(err)=>err.to_string()
                         };
                     }

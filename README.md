@@ -40,6 +40,8 @@ Try a writable copy of **Power IO/power_io.edaproj**. Right-click the project an
 
 ## Get started
 
+**Filename change in 0.11.0.** New Copperfold projects use `.cfproj`, schematics use `.cfsch` and PCBs use `.cfpcb`. Older projects still open and keep their existing filenames when saved. Use the file as named in your download. If a guide shows `.cfproj` and you have the 0.10.0 archive, look for `.edaproj`.
+
 ### Run a download
 
 Choose the archive for Windows x86-64, Linux x86-64 or Apple silicon macOS. Extract the entire archive into a writable folder and open Copperfold. Keep the bundled ngspice simulator with the application. The Windows executable is unsigned and Windows 11 Smart App Control may block it.
@@ -68,11 +70,11 @@ Install ngspice on your `PATH` for simulation. On Linux, `python3 scripts/instal
 
 ### Work with multiple projects
 
-In the source build, choose **File → Open Project** again or drop several local `.edaproj` files into the window. The Projects panel lists them under **Project Group 1**. Press **Ctrl+Alt+O**, choose **All Projects**, and Ctrl-click sheets from different projects. The last selected sheet becomes active. Use **Ctrl+Tab** to switch between open documents.
+In the source build, choose **File → Open Project** again or drop several local `.cfproj` files into the window. The Projects panel lists them under **Project Group 1**. Press **Ctrl+Alt+O**, choose **All Projects**, and Ctrl-click sheets from different projects. The last selected sheet becomes active. Use **Ctrl+Tab** to switch between open documents.
 
 **Ctrl+S** saves the active document. To save another project’s settings, right-click its name and choose **Save Project**. **Save All** covers every project and free document. **Window → Close Documents** keeps the projects loaded. **Window → Close All** closes the projects too. Review the checked items before confirming. Unchecked changes are discarded when the close succeeds, except for changes retained by a separate owning window.
 
-Use **File → Save Project Group As** to put the ordered project list in a new local `.edagroup` file. This saves references only. Keep the relative folder layout intact if you move the group. Projects on other volumes may use absolute paths. **Save All** also updates a previously saved group when membership changes. **Open Project Group** replaces the open projects after save review and keeps unrelated free files open.
+Use **File → Save Project Group As** to put the ordered project list in a new local `.cfgroup` file. This saves references only. Keep the relative folder layout intact if you move the group. Projects on other volumes may use absolute paths. **Save All** also updates a previously saved group when membership changes. **Open Project Group** replaces the open projects after save review and keeps unrelated free files open.
 
 **File → Recent Project Groups → All Recent Documents and Projects** shows local close history. The indexed menus show up to nine items each. Under **Preferences**, enable **General → Reopen Last Project Group** and **View → Restore open documents** independently. Both default to off. Hold Ctrl during launch to suppress document restoration. Launching a project or group by path bypasses both options. Desktop history and named tab paths stay in the user configuration directory.
 
@@ -82,7 +84,7 @@ In a project’s **SCH Library**, **Place** targets the most recently active ope
 
 ### Explore Power IO
 
-Power IO has 17 parts and seven nets on a 50 × 30 mm board. Use the packaged example or make a writable copy from a checkout. On Linux or macOS, run the following commands in one shell.
+Power IO has 17 parts and seven nets on a 50 × 30 mm board. The checkout examples below keep their older filenames. In the 0.11.0 archive use `power_io.cfproj`, `power_io.cfpcb` and `fabrication.cfoutjob` instead. On Linux or macOS, run the following commands in one shell.
 
 ```sh
 board_dir=$(mktemp -d)
@@ -105,16 +107,16 @@ To build a board yourself, follow the [illustrated Logic Light walkthrough](docs
 
 ## Try buses and routing
 
-Open **Bus Demo/bus.edaproj** from a writable copy of the download. To generate the same four-layer example from source, choose a directory that doesn’t already exist.
+Open **Bus Demo/bus.cfproj** from a writable copy of the download. To generate the same four-layer example from source, choose a directory that doesn’t already exist.
 
 ```sh
 cargo run --locked -p eda-engine --example bus_reference -- bus-demo
-cargo run --locked -p copperfold -- bus-demo/bus.edaproj
+cargo run --locked -p copperfold -- bus-demo/bus.cfproj
 ```
 
 1. Open **Sheet1**. Follow the four independent signals in `D[0..3]` from J1 to J2. Each side uses diagonal entries. Use **Place → Bus**, **Bus Entry** and **Net Label** to draw your own. [Schematic buses](docs/specs/schematic-buses.md)
-2. Open **PCB1.edapcb**. Inspect the four copper layers in **Design → Layer Stack Manager**. Close the manager without making changes.
-3. Choose **Route → Auto Route → All…**. The 0.10.0 download opens the routing settings directly. In a source build, if the preflight report appears, review it and choose **Continue to Auto Route All…**. Keep the default settings and click **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
+2. Open **PCB1.cfpcb**. Inspect the four copper layers in **Design → Layer Stack Manager**. Close the manager without making changes.
+3. Choose **Route → Auto Route → All…**. If the preflight report appears, review it and choose **Continue to Auto Route All…**. Keep the default settings and click **Route All in Scope**. Review the proposed copper and completion count. Choose **Apply reviewed routes** to commit the four routes to the design, or **Esc** to discard the preview. Run design-rule checks after applying.
 
 The router protects existing copper and can return a partial solution. Check unresolved connections before accepting a result. For more control, select airwires and press **Shift+A** for ActiveRoute, or route individual traces with **Ctrl+W**.
 
@@ -131,13 +133,13 @@ The router protects existing copper and can return a partial solution. Check unr
 
 ### Explore a signal harness
 
-Open **Channel Demo/controller.edaproj** and double-click **Interfaces.edasch**. Compare the numbered bus wires with the four separately named SPI signals.
+Open **Channel Demo/controller.cfproj** and double-click **Interfaces.cfsch**. Compare the numbered bus wires with the four separately named SPI signals.
 
 ![MOSI, MISO, SCLK and CS on a typed SPI harness between two connectors](docs/images/desktop/spi-harness.png)
 
 ## Simulate a circuit
 
-Open **Generic RC/rc.edaproj** from the package or a copy of [generic_rc](fixtures/generic_rc). Press **F9** on Sheet1, select **OUT [V]** and set **Sample** to **30**. At 1 kHz the low-pass filter passes about 0.847 V of the 1 V AC input.
+Open **Generic RC/rc.cfproj** from the 0.11.0 package or `rc.edaproj` in a copy of [generic_rc](fixtures/generic_rc). Press **F9** on Sheet1, select **OUT [V]** and set **Sample** to **30**. At 1 kHz the low-pass filter passes about 0.847 V of the 1 V AC input.
 
 ![Generic RC schematic with an output probe and the Simulation Dashboard showing 0.846733 V at 1 kHz](docs/images/desktop/rc-sweep.png)
 
@@ -169,7 +171,7 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 
 ### Component management
 
-Use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.edarev` files and browse them in **Components → Manage, create and import → Component revisions**.
+Use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.cfrev` files and browse them in **Components → Manage, create and import → Component revisions**.
 
 On the current source build, **Tools → Update From Libraries** compares revisions across sheets. To substitute another project device, right-click the symbol, choose **Replace Component** and map the pins. In either case choose **Finish** to validate, then **Back** to revise or **Apply Changes** to update the schematic. Review the PCB ECO separately. [Try a drawing on two projects](docs/for-altium-users.md)
 
@@ -189,7 +191,7 @@ Use an Output Job to generate Gerbers, NC drill files, BOM, pick-and-place and a
 
 ### Print and prepare drawings
 
-From 0.9.0 onward, open **Power IO/power_io.edaproj** and choose **File → New → Draftsman Document → Board documentation**. Review the fabrication, assembly and parts sheets. Use **Save All** to keep the drawing and project together. Choose **File → Export to PDF** for the active drawing or configure Draftsman PDF in the Output Job. See the [printing and drawing guide](https://jcalcote.github.io/copperfold/guide/#print-and-prepare-drawings).
+Open **Power IO/power_io.cfproj** (or **power_io.edaproj** in 0.9.0 and 0.10.0) and choose **File → New → Draftsman Document → Board documentation**. Review the fabrication, assembly and parts sheets. Use **Save All** to keep the drawing and project together. Choose **File → Export to PDF** for the active drawing or configure Draftsman PDF in the Output Job. See the [printing and drawing guide](https://jcalcote.github.io/copperfold/guide/#print-and-prepare-drawings).
 
 In the development build, use **Ctrl+P → Pages** to order the layers of a PCB print. For 1:1 output choose **General → Actual Size** with a scale of 1×. The [source guide](docs/for-altium-users.md#print-and-prepare-drawings) covers dimension repair, multi-leader callouts and table reflow. [Linux verification and remaining gaps](docs/specs/workflow-matrix.md#z01--direct-schematic-print)
 
@@ -206,7 +208,7 @@ The desktop, CLI and built-in Model Context Protocol (MCP) server share one Rust
 ./target/debug/copperfold cli "$board_dir/power_io.edaproj" export "$board_dir/cam"
 ```
 
-For a stdio MCP client, set the executable to the absolute path of `copperfold`. Pass three arguments in order, for example `["mcp", "/absolute/path/to/power_io.edaproj", "attach"]`. Choose the last argument according to how you want to work.
+For a stdio MCP client, set the executable to the absolute path of `copperfold`. Pass three arguments in order, for example `["mcp", "/absolute/path/to/power_io.cfproj", "attach"]`. Choose the last argument according to how you want to work.
 
 - `attach` requires an open session.
 - `visible` opens a window for a closed project.

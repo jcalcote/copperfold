@@ -420,7 +420,8 @@ impl Repo<'_> {
                     ensure!(
                         p.strip_prefix(&prefix)
                             .is_some_and(|name| allowed.contains(name)
-                                || (!name.contains('/') && name.ends_with(".edasim"))),
+                                || (!name.contains('/')
+                                    && eda_format::native::SIMULATION.accepts(name))),
                         "Checkout also changes {p}. Close affected projects and switch with Git."
                     );
                 }

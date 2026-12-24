@@ -39,7 +39,7 @@ pub fn check_storage_dependencies(path: &Path) -> Result<()> {
             let project = entry?.path();
             if !project
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("edaproj"))
+                .is_some_and(|e| eda_format::native::PROJECT.matches(e))
             {
                 continue;
             }
@@ -153,7 +153,7 @@ pub fn check_claims(path: &Path, member_owner: Option<&Path>) -> Result<()> {
             if member_owner == Some(project.as_path())
                 || !project
                     .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("edaproj"))
+                    .is_some_and(|s| eda_format::native::PROJECT.matches(s))
             {
                 continue;
             }
@@ -210,8 +210,12 @@ impl Engine {
             .iter()
             .find(|d| d.id == id)
             .context("Missing document")?;
-        let ext = doc.path.rsplit_once('.').context("Missing extension")?.1;
-        Ok(project.with_file_name(format!("{stem}.{ext}")))
+        let suffix = eda_format::native::suffix(&doc.path).context("Missing extension")?;
+        ensure!(
+            eda_format::native::suffix(stem).is_none_or(|s| s == suffix),
+            "Wrong document extension"
+        );
+        Ok(project.with_file_name(suffix.filename(stem)))
     }
 
     pub fn publish_snapshot(
@@ -245,12 +249,11 @@ impl Engine {
             planned(&self.state.output_job, &name)?;
             relative(root, &name)?;
             ensure!(
-                !self
-                    .state
-                    .manifest
-                    .documents
-                    .iter()
-                    .any(|d| key(&d.path) == key(&name) && (copy || d.id != id)),
+                !self.state.manifest.documents.iter().any(|d| if copy {
+                    key(&d.path) == key(&name)
+                } else {
+                    d.id != id && member_conflict(&d.path, &name)
+                }),
                 "Path reserved by another document"
             );
         }
@@ -394,7 +397,7 @@ impl Engine {
                     .manifest
                     .documents
                     .iter()
-                    .any(|d| d.id != id && key(&d.path) == key(&name)),
+                    .any(|d| d.id != id && member_conflict(&d.path, &name)),
                 "Name in use by project history"
             );
         }
@@ -578,7 +581,7 @@ mod tests {
             .to_string();
         FAIL_AFTER_REPLACE.set(false);
         assert!(
-            err.contains("Demo.edaproj") && err.contains("New.edapcb") && err.contains("reopen")
+            err.contains("Demo.edaproj") && err.contains("New.cfpcb") && err.contains("reopen")
         );
         assert_ne!(crate::vcs::fingerprint(&project, e.saved_snapshot())?, old);
         assert!(
@@ -586,7 +589,7 @@ mod tests {
                 .manifest
                 .documents
                 .iter()
-                .any(|d| d.id == pcb && d.path == "New.edapcb")
+                .any(|d| d.id == pcb && d.path == "New.cfpcb")
         );
         Ok(())
     }

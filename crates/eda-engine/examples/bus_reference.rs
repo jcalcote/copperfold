@@ -9,6 +9,6 @@ fn main() -> anyhow::Result<()> {
         _ => anyhow::bail!("Expected a new directory and optional --hierarchical"),
     };
     std::fs::create_dir(&dir)?;
-    eda_format::project_io::save_all(&dir.join("bus.edaproj"), &project)?;
+    eda_format::project_io::save_all(&dir.join("bus.cfproj"), &project)?;
     Ok(())
 }

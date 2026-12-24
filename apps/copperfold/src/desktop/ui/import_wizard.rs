@@ -41,7 +41,7 @@ fn destination(folder: &Path) -> Result<()> {
 /// complete overlay before the exclusive directory rename.
 pub(crate) fn publish_overlay(folder: &Path, state: &ProjectState) -> Result<PathBuf> {
     destination(folder)?;
-    let name = crate::manifest_filename(&state.manifest.name)?;
+    let name = crate::imported_manifest_filename(&state.manifest.name)?;
     let folder = std::path::absolute(folder)?;
     let stage = tempfile::tempdir_in(folder.parent().context("Missing project parent")?)?;
     let manifest = stage.path().join(&name);
@@ -64,7 +64,7 @@ fn stage_import(
     repair: Option<&str>,
 ) -> Result<Destination> {
     destination(folder)?;
-    let filename = crate::manifest_filename(&state.manifest.name)?;
+    let filename = crate::imported_manifest_filename(&state.manifest.name)?;
     let folder = std::path::absolute(folder)?;
     let path = folder
         .parent()
@@ -175,7 +175,7 @@ impl Preview {
         } else {
             convert_project(project)?
         };
-        crate::manifest_filename(&state.manifest.name)?;
+        crate::imported_manifest_filename(&state.manifest.name)?;
         let link = if !only && report.drc_count == 1 {
             suggested_link(&state)
         } else {
@@ -445,7 +445,7 @@ impl ImportWizard {
                 let folder = Path::new(self.destination.trim());
                 ui.label(
                     folder
-                        .join(crate::manifest_filename(&p.state.manifest.name).unwrap())
+                        .join(crate::imported_manifest_filename(&p.state.manifest.name).unwrap())
                         .display()
                         .to_string(),
                 );
@@ -498,6 +498,36 @@ mod tests {
             fs::copy(f.path(), dir.join(f.file_name())).unwrap();
         }
         dir.join("Dual.kicad_pro")
+    }
+
+    #[test]
+    fn import_retains_native_looking_source_stems() -> Result<()> {
+        for stem in ["Rev.A.EDAPROJ", "Rev.A.cfpcb"] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            fixture(root);
+            for entry in fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()? {
+                let name = entry.file_name();
+                if let Some(ext) = name.to_string_lossy().strip_prefix("Dual.") {
+                    fs::rename(entry.path(), root.join(format!("{stem}.{ext}")))?;
+                }
+            }
+            let channel = root.join("Channel.kicad_sch");
+            let text = fs::read_to_string(&channel)?;
+            fs::write(
+                channel,
+                text.replace("(project Dual ", &format!("(project {stem} ")),
+            )?;
+            let preview = Preview::analyze(&root.join(format!("{stem}.kicad_pro")), false)?;
+            let expected = format!("{stem}.cfproj");
+            let published = preview.save(&root.join("desktop"), false)?;
+            let cli = crate::save_import(&root.join("cli"), &preview.state)?;
+            for path in [published.path, cli] {
+                assert_eq!(path.file_name().unwrap(), expected.as_str());
+                assert_eq!(load_project(&path)?.manifest.id, preview.state.manifest.id);
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -709,7 +739,7 @@ mod tests {
         let replacement = other.save(&folder, false).unwrap();
         assert!(saved.check().is_err());
         replacement.check().unwrap();
-        let bytes = fs::read(dir.path().join("moved/Dual.edaproj")).unwrap();
+        let bytes = fs::read(dir.path().join("moved/Dual.cfproj")).unwrap();
         fs::write(&replacement.path, bytes).unwrap();
         assert_eq!(
             same_file::Handle::from_path(&replacement.path).unwrap(),
@@ -724,7 +754,7 @@ mod tests {
         let dir = d.path();
         let p = Preview::analyze(&fixture(dir), false).unwrap();
         let target = dir.join("new");
-        let path = target.join("Dual.edaproj");
+        let path = target.join("Dual.cfproj");
         let count = || fs::read_dir(dir).unwrap().count();
         let before = count();
         // Duplicate the first staged path. The second create_new must fail.

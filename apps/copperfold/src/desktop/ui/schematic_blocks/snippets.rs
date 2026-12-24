@@ -1,6 +1,6 @@
 //! Session-local folder and disk snapshots. The panel never populates the clipboard.
 use super::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -202,7 +202,16 @@ struct Draft {
 }
 impl Draft {
     fn publish(&self) -> Result<PathBuf> {
-        let dest = self.folder.join(format!("{}.edasnip", valid(&self.name)?));
+        let ext = match &self.source {
+            Source::Capture { .. } => eda_format::native::SNIPPET.primary(),
+            Source::Edit(item) => item
+                .row
+                .path
+                .extension()
+                .and_then(|s| s.to_str())
+                .context("Missing snippet extension")?,
+        };
+        let dest = self.folder.join(format!("{}.{ext}", valid(&self.name)?));
         // Properties changes only metadata. Keep any nested extension fields
         // even when older model readers don't yet interpret them.
         let (mut data, old) = match &self.source {
@@ -278,7 +287,10 @@ impl Snippets {
                 for f in files {
                     match f {
                         Ok(entry)
-                            if entry.path().extension().is_some_and(|ext| ext == "edasnip") =>
+                            if entry
+                                .path()
+                                .extension()
+                                .is_some_and(|ext| eda_format::native::SNIPPET.matches(ext)) =>
                         {
                             self.rows.push(Row::read(entry.path()))
                         }

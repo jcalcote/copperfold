@@ -434,7 +434,7 @@ impl DesktopApp {
     fn generate_report(&mut self, report: &Report, coverage: &Coverage) -> anyhow::Result<()> {
         let root = self.client.record.manifest_path.canonicalize()?;
         let path = root.with_file_name(format!(
-            "Design Rule Verification Report - {}.edadrc",
+            "Design Rule Verification Report - {}.cfdrc",
             Id::new_v4()
         ));
         let state = self.state.as_ref().unwrap();

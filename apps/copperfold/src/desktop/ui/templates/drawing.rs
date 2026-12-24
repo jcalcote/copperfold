@@ -2,7 +2,7 @@ use super::*;
 use eda_engine::publishing::Drawing;
 pub(in super::super) fn drawing(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("edadtemplate"))
+        .is_some_and(|e| eda_format::native::DRAWING_TEMPLATE.matches(e))
 }
 pub(in crate::desktop::ui) struct DrawingReview {
     pub(super) source: Source,
@@ -13,7 +13,7 @@ impl DrawingReview {
     pub(in crate::desktop::ui) fn read(path: &Path) -> Result<Self> {
         ensure!(
             path.is_absolute() && path.to_str().is_some() && drawing(path),
-            "Choose a local .edadtemplate with an absolute UTF-8 path"
+            "Choose a local .cfdtemplate with an absolute UTF-8 path"
         );
         let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
         let d = Drawing::read_template(&snapshot.bytes)?;

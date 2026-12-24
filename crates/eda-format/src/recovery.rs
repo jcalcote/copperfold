@@ -556,7 +556,7 @@ impl Retry {
                 }
                 ensure!(
                     relative.extension().is_some()
-                        && relative.extension() == owner.path.extension(),
+                        && crate::native::same_type(relative, &owner.path),
                     "Wrong retry file type"
                 );
                 source.path = project
@@ -847,7 +847,7 @@ impl Slot {
             "Choose a fresh location outside the original document path"
         );
         ensure!(
-            destination.extension() == self.original.extension(),
+            crate::native::same_type(destination, &self.original),
             "Keep the original file extension"
         );
         let mut f = fs::File::create_new(destination)?;

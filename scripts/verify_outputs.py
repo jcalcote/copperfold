@@ -67,7 +67,7 @@ def verify_kicad_rules(folder):
     subprocess.run([ROOT / "target/debug/copperfold", "project", "import-kicad",
                     source / "Dual.kicad_pro", native], check=True, capture_output=True)
     output = native / "cam"
-    assert cli("cli", native / "Dual.edaproj", "export", output)["validation_status"] == "passed"
+    assert cli("cli", native / "Dual.cfproj", "export", output)["validation_status"] == "passed"
     top = GerberFile.open(output / "top_copper.gbr").objects
     inner = GerberFile.open(output / "inner_1_copper.gbr").objects
     # Read the arc back as physical chords. Check both endpoints, direction,

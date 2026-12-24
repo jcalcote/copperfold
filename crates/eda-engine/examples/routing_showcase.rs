@@ -57,6 +57,6 @@ fn main() -> anyhow::Result<()> {
         "Expected 16 three-pad nets"
     );
     std::fs::create_dir(&dir)?;
-    eda_format::project_io::save_all(&dir.join("routing.edaproj"), &s)?;
+    eda_format::project_io::save_all(&dir.join("routing.cfproj"), &s)?;
     Ok(())
 }

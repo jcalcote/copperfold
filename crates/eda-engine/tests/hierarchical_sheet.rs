@@ -228,7 +228,7 @@ fn split_routed_power_io_repair_interface_and_reopen() {
             .all(|o| o.id != u2)
     );
     assert!(
-        eda_format::cfb::read(&temp.path().join("IO.edasch"))
+        eda_format::cfb::read(&temp.path().join("IO.cfsch"))
             .unwrap()
             .streams["Main"]
             .iter()
@@ -1002,19 +1002,19 @@ fn rename_child_keeps_wiring_dirty_edits_and_history() {
     .unwrap();
     let dirty = e.dirty_documents().clone();
     let rev = e.revision();
-    std::fs::write(temp.path().join("taken.edasch"), "keep").unwrap();
+    std::fs::write(temp.path().join("taken.cfsch"), "keep").unwrap();
     for name in ["../unsafe", "CON", "power_io", "taken", ""] {
         assert!(e.rename_document(&path, id, name).is_err());
     }
     assert_eq!(e.revision(), rev);
     assert_eq!(
-        std::fs::read_to_string(temp.path().join("taken.edasch")).unwrap(),
+        std::fs::read_to_string(temp.path().join("taken.cfsch")).unwrap(),
         "keep"
     );
     e.rename_document(&path, id, "Interface").unwrap();
     assert_eq!(&dirty, e.dirty_documents());
-    assert!(!temp.path().join("IO.edasch").exists());
-    assert!(temp.path().join("Interface.edasch").is_file());
+    assert!(!temp.path().join("IO.cfsch").exists());
+    assert!(temp.path().join("Interface.cfsch").is_file());
     let reopened = load_project(&path).unwrap();
     assert_eq!(reopened.schematic, original.schematic);
     assert_eq!(

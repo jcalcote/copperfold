@@ -36,7 +36,7 @@ fn parent_id(parent: &str) -> Result<Handle> {
                 !entry?
                     .path()
                     .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("edaproj")),
+                    .is_some_and(|s| eda_format::native::PROJECT.matches(s)),
                 "Choose a destination outside project folders · {}",
                 dir.display()
             );
@@ -458,7 +458,7 @@ impl DesktopApp {
                 }
             });
             let folder = Path::new(&c.parent).join(&c.name);
-            let manifest = folder.join(format!("{}.edaproj", c.name));
+            let manifest = folder.join(eda_format::native::PROJECT.filename(c.name.trim()));
             ui.label(format!(
                 "Folder · {}\nManifest · {}",
                 folder.display(),
@@ -730,7 +730,7 @@ mod tests {
         );
         assert_eq!(
             copy.output_job.layout.unwrap().inactive[0].0.copies,
-            ["Demo.edasim", "Local.dat", "Demo.edaproj"]
+            ["Demo.edasim", "Local.dat", "Demo.cfproj"]
         );
         assert!(dest.with_extension("edasim").exists());
         assert!(!dest.with_file_name("private.txt").exists());
@@ -832,7 +832,10 @@ mod tests {
                     let dest = to.join(entry.file_name());
                     if entry.file_type()?.is_file() {
                         fs::copy(entry.path(), &dest)?;
-                        if dest.extension().is_some_and(|e| e == "edaproj") {
+                        if dest
+                            .extension()
+                            .is_some_and(|e| eda_format::native::PROJECT.matches(e))
+                        {
                             *path = Some(dest);
                         }
                     } else if entry.file_type()?.is_dir()

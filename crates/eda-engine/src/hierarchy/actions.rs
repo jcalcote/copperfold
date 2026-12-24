@@ -135,18 +135,24 @@ impl Edit {
                 size,
                 page,
             } => {
-                let stem = filename
-                    .trim()
-                    .strip_suffix(".edasch")
-                    .unwrap_or(filename.trim());
-                if stem.is_empty()
+                let filename = filename.trim();
+                let stem = eda_format::native::SHEET.stem(filename);
+                if eda_format::native::suffix(filename)
+                    .is_some_and(|s| s != eda_format::native::SHEET)
+                    || !crate::commands::rename::valid_stem(stem)
                     || !stem
                         .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || " _-(),".contains(c))
+                        .all(|c| c.is_ascii_alphanumeric() || " _-(),.".contains(c))
                 {
-                    return Err(invalid("Use a native .edasch filename"));
+                    return Err(invalid("Use a native .cfsch filename"));
                 }
-                let id = add_child_document(s, parent, &designator, at, format!("{stem}.edasch"))?;
+                let id = add_child_document(
+                    s,
+                    parent,
+                    &designator,
+                    at,
+                    eda_format::native::SHEET.filename(filename),
+                )?;
                 let child = s.schematic.sheets.iter_mut().find(|c| c.id == id).unwrap();
                 page.install(child).map_err(invalid)?;
                 let sym = s.schematic.instances(id).next().unwrap().id;

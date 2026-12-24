@@ -1251,13 +1251,13 @@ mod tests {
     fn normalized_template_is_never_overwritten() {
         let (dir, mut app) = project();
         let drawing = &app.active_drawing().unwrap().book.documents[0];
-        let dest = dir.path().join("Drawing.edadtemplate");
+        let dest = dir.path().join("Drawing.cfdtemplate");
         std::fs::write(&dest, b"preserve").unwrap();
         assert!(properties::write_template(&dir.path().join("Drawing.other"), drawing).is_err());
         assert_eq!(std::fs::read(&dest).unwrap(), b"preserve");
         properties::write_template(&dir.path().join("New.other"), drawing).unwrap();
         assert_eq!(
-            std::fs::read(dir.path().join("New.edadtemplate")).unwrap(),
+            std::fs::read(dir.path().join("New.cfdtemplate")).unwrap(),
             drawing.template().unwrap()
         );
     }

@@ -11,7 +11,7 @@ fn one_owner_and_stale_client_edit() {
     let manifest = folder.join("power_io.edaproj");
     let state = fixture::power_io();
     save_all(&manifest, &state).expect("fixture save");
-    let file = folder.join("power_io.edasch");
+    let file = folder.join("power_io.cfsch");
     let original = std::fs::read(&file).unwrap();
     let host = Host::start(&manifest, SessionMode::Background).expect("start host");
     assert!(matches!(

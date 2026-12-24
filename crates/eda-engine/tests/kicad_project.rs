@@ -135,7 +135,25 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             vec![("D2".into(), "A".into())],
         ]
     );
-    let path = at("import/Dual.edaproj");
+    let mut paths = converted
+        .manifest
+        .documents
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "Channel.cfsch",
+            "Dual.cfsch",
+            "PCB1.cfpcb",
+            "fabrication.cfoutjob",
+            "footprints.cfpcblib",
+            "symbols.cfschlib"
+        ]
+    );
+    let path = at("import/Dual.cfproj");
     eda_format::project_io::save_all(&path, &converted).unwrap();
     let sheet = fs::read_to_string(at("Channel.kicad_sch")).unwrap();
     for reference in [

@@ -15,7 +15,7 @@ from power_io_cam import verify_geometry
 from verify_outputs import cli, native_reference, verify_kicad_rules
 from verify_variant_release import table, check_drawings, check_placements
 
-PROJECT = "power_io.edaproj"
+PROJECT = "power_io.cfproj"
 BOARD = json.loads(Path("fixtures/power_io_routed/board_layout.json").read_text())
 PARTS = {c["designator"]: c for c in BOARD["components"]}
 
@@ -220,11 +220,11 @@ def inventory(items):
     return report
 
 
-def review(root, source, cfg):
+def review(root, source, cfg, manifest_name):
     project = copytree(source, root / "review")
     dest = root / "reviewed"
     with subprocess.Popen(
-        ["target/debug/copperfold", "mcp", project / PROJECT],
+        ["target/debug/copperfold", "mcp", project / manifest_name],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -291,7 +291,7 @@ def review(root, source, cfg):
     )
 
 
-def release(root, src, cfg):
+def release(root, src, cfg, manifest_name=PROJECT):
     frozen = freeze(src)
     targets = []
     for i in range(4):
@@ -300,7 +300,7 @@ def release(root, src, cfg):
         archive = bool(i % 2)
         dest = root / (f"out{i}.zip" if archive else f"out{i}")
         args = json.dumps(dict(cfg, destination=str(dest), zip=archive))
-        result = cli("cli", folder / PROJECT, "local-release", args)
+        result = cli("cli", folder / manifest_name, "local-release", args)
         assert result["bypass"] and result["zip"] == archive
         if archive:
             with zipfile.ZipFile(dest) as z:
@@ -322,7 +322,7 @@ def release(root, src, cfg):
         targets.append(items)
         before = dest.read_bytes() if archive else tree(dest)
         attempt = subprocess.run(
-            ["target/debug/copperfold", "cli", folder / PROJECT, "local-release", args],
+            ["target/debug/copperfold", "cli", folder / manifest_name, "local-release", args],
             capture_output=True,
         )
         assert (
@@ -337,12 +337,12 @@ def release(root, src, cfg):
         "identical ZIPs", len(items), "members", sha((root / "out1.zip").read_bytes())
     )
     out = root / "out0"
-    review(root, src, cfg)
+    review(root, src, cfg, manifest_name)
     portable = copytree(out / "Sources", root / "portable")
     rmtree(src)
     cli(
         "cli",
-        portable / PROJECT,
+        portable / manifest_name,
         "local-release",
         json.dumps(dict(cfg, destination=str(root / "again"), zip=False)),
     )
@@ -466,13 +466,13 @@ def main(root):
         subprocess.check_output(
             [
                 "target/debug/examples/release_reference",
-                Path("fixtures/power_io_routed") / PROJECT,
+                Path("fixtures/power_io_routed/power_io.edaproj"),
                 tutorial,
             ]
         )
     )
-    source = native_reference(Path("fixtures/power_io_routed") / PROJECT)
-    out, report = release(root / "two", tutorial, cfg)
+    source = native_reference(Path("fixtures/power_io_routed/power_io.edaproj"))
+    out, report = release(root / "two", tutorial, cfg, "power_io.edaproj")
     assert len(tree(out)) == 20
     assert [
         (c["set"], c["check"]) for c in report["checks"] if c["status"] == "passed"
@@ -507,8 +507,8 @@ def main(root):
     verify_kicad_rules(root)
     rmtree(root / "ki-source")
     native = root / "ki-native"
-    project = native / "Dual.edaproj"
-    cfg = tomllib.loads((native / "fabrication.edaoutjob").read_text())
+    project = native / "Dual.cfproj"
+    cfg = tomllib.loads((native / "fabrication.cfoutjob").read_text())
     dest = root / "dual"
     args = dict(
         destination=str(dest),
@@ -524,7 +524,7 @@ def main(root):
         if p.suffix in [".gbr", ".drl"]
     )
     rmtree(native)
-    project = dest / "Sources/Dual.edaproj"
+    project = dest / "Sources/Dual.cfproj"
     cli("cli", project, "export", root / "dual-again")
     assert all(
         (root / "dual-again" / p.name).read_bytes() == p.read_bytes()

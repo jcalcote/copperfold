@@ -38,7 +38,7 @@ fn allowed(p: &Path) -> Result<()> {
         rename::valid_stem(name)
             && !attachments::reserved(name)
             && !p.extension().is_some_and(|e| [
-                "edagroup", "edaproj", "zip", "retry", "bak", "intent"
+                "cfgroup", "edagroup", "cfproj", "edaproj", "zip", "retry", "bak", "intent"
             ]
             .iter()
             .any(|s| e.eq_ignore_ascii_case(s)))
@@ -903,7 +903,7 @@ impl Tree {
                 Some(3) => {
                     if roots.contains(&p)
                         || p.extension()
-                            .is_some_and(|x| x.eq_ignore_ascii_case("edaproj"))
+                            .is_some_and(|x| eda_format::native::PROJECT.matches(x))
                     {
                         let d = docs
                             .iter()
@@ -1132,7 +1132,7 @@ mod tests {
         let state = eda_engine::fixture::power_io();
         project_io::save_all(&project, &state)?;
         let manifest = fs::read(&project)?;
-        let first = root.join("footprints.edapcblib");
+        let first = root.join("footprints.cfpcblib");
         let second = root.join("Notes.txt");
         let last = root.join("Other.txt");
         fs::write(&second, "original")?;

@@ -17,15 +17,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn kind(path: &Path) -> Option<DocumentKind> {
+    use crate::native::*;
     use DocumentKind::*;
-    Some(match path.extension()?.to_str()?.to_lowercase().as_str() {
-        "edasch" => Schematic,
-        "edapcb" => Pcb,
-        "edaschlib" => SymbolLibrary,
-        "edapcblib" => FootprintLibrary,
-        "edabom" => ActiveBom,
-        "edadwf" => Drawing,
-        "edaoutjob" => OutputJob,
+    Some(match suffix(path)? {
+        SHEET => Schematic,
+        BOARD => Pcb,
+        SYMBOLS => SymbolLibrary,
+        FOOTPRINTS => FootprintLibrary,
+        BOM => ActiveBom,
+        DRAWING => Drawing,
+        JOB => OutputJob,
         _ => return None,
     })
 }
@@ -472,9 +473,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         .filter(|d| d.kind == DocumentKind::ActiveBom);
     match (refs.next(), &state.active_bom) {
         (Some(r), Some(d))
-            if refs.next().is_none()
-                && r.id == d.id
-                && r.path.to_lowercase().ends_with(".edabom") =>
+            if refs.next().is_none() && r.id == d.id && crate::native::BOM.accepts(&r.path) =>
         {
             validate_bom(d)?;
             unique(d.id)?;
@@ -482,7 +481,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         (None, None) => (),
         _ => {
             return Err(FormatError::Invalid(
-                "Expected at most one matching .edabom".into(),
+                "Expected at most one matching .cfbom".into(),
             ));
         }
     }

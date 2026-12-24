@@ -11,7 +11,7 @@ use serde_json::json;
 use std::{env, path::PathBuf};
 fn main() -> anyhow::Result<()> {
     let mut args = env::args_os().skip(1);
-    let src = PathBuf::from(args.next().expect("source .edaproj"));
+    let src = PathBuf::from(args.next().expect("source .cfproj"));
     let dir = PathBuf::from(args.next().expect("new directory"));
     let mut e = Engine::new(load_project(&src)?);
     let mut book = Book::read(e.snapshot())?;

@@ -13,7 +13,7 @@ use std::{
 
 pub(super) fn manifest(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("edaproj"))
+        .is_some_and(|x| eda_format::native::PROJECT.matches(x))
 }
 
 pub(super) struct Destination {

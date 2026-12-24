@@ -841,13 +841,13 @@ fn independent_drawing_history_and_save_as() {
     let discard = e.prepare_discard(&[z]).unwrap();
     e.commit_discard(discard).unwrap();
     assert_eq!(Book::read(e.snapshot()).unwrap(), saved);
-    let old = dir.path().join("Assembly.edadwf");
+    let old = dir.path().join("Assembly.cfdwf");
     let original = std::fs::read(&old).unwrap();
     assert!(e.save_drawing_as(&f, z, "Assembly").is_err());
     e.save_drawing_as(&f, a, "Revised").unwrap();
     assert_eq!(std::fs::read(old).unwrap(), original);
     e.rename_document(&f, a, "Release").unwrap();
-    assert!(dir.path().join("Release.edadwf").exists());
+    assert!(dir.path().join("Release.cfdwf").exists());
     assert_eq!(Book::read(&load_project(&f).unwrap()).unwrap(), saved);
 }
 
@@ -1364,11 +1364,11 @@ fn schematic_frame_and_sheet_symbols_retain_source_context_on_single_page() {
         ..Default::default()
     };
     let page = schematic_page(&s, &profile, 0).unwrap();
-    assert_eq!(page.svg.matches(">Bank.edasch<").count(), 2);
+    assert_eq!(page.svg.matches(">Bank.cfsch<").count(), 2);
     for value in [
         "Bank",
         "BankB",
-        "Interfaces.edasch",
+        "Interfaces.cfsch",
         "TITLE",
         "REVISION",
         "DOCUMENT",

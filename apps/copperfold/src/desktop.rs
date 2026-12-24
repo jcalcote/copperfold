@@ -85,7 +85,7 @@ fn open_visible(
 pub(super) fn pick_project(directory: Option<&Path>) -> Option<std::path::PathBuf> {
     let mut dialog = rfd::FileDialog::new()
         .set_title("Open Copperfold Project")
-        .add_filter("Copperfold project", &["edaproj"]);
+        .add_filter("Copperfold project", &eda_format::native::PROJECT.0);
     if let Some(directory) = directory {
         dialog = dialog.set_directory(directory);
     }

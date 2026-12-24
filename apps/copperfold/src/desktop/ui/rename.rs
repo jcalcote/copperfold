@@ -270,10 +270,13 @@ impl DesktopApp {
                         document_id: *document_id,
                         expected_revision: rev,
                         stem: if d.suffix.is_empty() {
-                            d.stem
-                                .strip_suffix(".edasch")
-                                .context("Include the .edasch extension")?
-                                .into()
+                            ensure!(
+                                eda_format::native::SHEET.accepts(&d.stem)
+                                    && path.extension() == d.path.extension(),
+                                "Keep the original .{} extension",
+                                d.path.extension().unwrap_or_default().to_string_lossy()
+                            );
+                            eda_format::native::SHEET.stem(&d.stem).into()
                         } else {
                             d.stem.clone()
                         },

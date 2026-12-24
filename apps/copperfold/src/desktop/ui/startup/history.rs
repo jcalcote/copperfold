@@ -407,9 +407,7 @@ impl Dialog {
                             2 => "Project Group",
                             _ => free::TYPES
                                 .iter()
-                                .find(|(ext, _)| {
-                                    p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))
-                                })
+                                .find(|(ext, _)| p.extension().is_some_and(|x| ext.matches(x)))
                                 .map_or("Document", |(_, name)| *name),
                         };
                         let r = ui

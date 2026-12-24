@@ -292,7 +292,7 @@ impl DesktopApp {
             }
         });
         ui.weak(
-            "All jobs save together in one .edaoutjob. Save to retain the selected job and container.",
+            "All jobs save together in one .cfoutjob. Save to retain the selected job and container.",
         );
         let mut separate = p.publication.separate;
         if ui

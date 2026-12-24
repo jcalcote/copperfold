@@ -159,7 +159,10 @@ impl Inputs {
         }
         for item in fs::read_dir(root)? {
             let path = item?.path();
-            if path.extension().is_some_and(|e| e == "edasim") {
+            if path
+                .extension()
+                .is_some_and(|e| eda_format::native::SIMULATION.matches(e))
+            {
                 required.push(
                     path.file_name()
                         .unwrap()
@@ -185,7 +188,7 @@ impl Inputs {
             inputs
                 .data
                 .iter()
-                .filter(|(n, _)| n.ends_with(".edasim"))
+                .filter(|(n, _)| eda_format::native::SIMULATION.accepts(n))
                 .map(|(n, b)| (n.as_str(), b.as_slice())),
         )?;
         for n in inputs.data.keys() {
@@ -600,12 +603,12 @@ mod tests {
         next.footprints.revision += 1;
         project_io::save_all(&project, &next)?;
         git(&["commit", "-am", "Updated"])?;
-        fs::remove_file(project.with_file_name("power_io.edapcb"))?;
+        fs::remove_file(project.with_file_name("power_io.cfpcb"))?;
         let report = Recovery::new(&project)?.report();
         let messages = report
             .diagnostics
             .iter()
-            .filter(|d| d.starts_with("Git ·") && d.contains("Missing power_io.edapcb"))
+            .filter(|d| d.starts_with("Git ·") && d.contains("Missing power_io.cfpcb"))
             .collect::<Vec<_>>();
         assert_eq!(messages.len(), 2, "{:?}", report.diagnostics);
         assert_ne!(messages[0], messages[1]);
@@ -616,10 +619,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(choices.len(), 2);
         assert!(
-            choices
-                .iter()
-                .all(|c| c.title.contains(" · power_io.edapcb · revision ")
-                    && !c.title.contains('→'))
+            choices.iter().all(
+                |c| c.title.contains(" · power_io.cfpcb · revision ") && !c.title.contains('→')
+            )
         );
         assert_ne!(choices[0].token, choices[1].token);
         Ok(())

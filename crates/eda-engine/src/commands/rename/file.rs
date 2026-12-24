@@ -67,7 +67,9 @@ impl Source {
             .and_then(|s| s.to_str())
             .context("Missing extension")?;
         ensure!(
-            valid_stem(stem) && !key(stem).ends_with(&format!(".{}", key(ext))),
+            valid_stem(stem)
+                && eda_format::native::suffix(stem).is_none()
+                && !key(stem).ends_with(&format!(".{}", key(ext))),
             "Enter a portable filename without its extension"
         );
         let new = self.path.with_file_name(format!("{stem}.{ext}"));
@@ -176,7 +178,7 @@ fn check_marker(path: &Path) -> Result<()> {
 pub fn intent(project: &Path, details: &str) -> Result<Source> {
     let group = project
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("edagroup"));
+        .is_some_and(|ext| eda_format::native::GROUP.matches(ext));
     let p = project.with_file_name(if group {
         ".eda/group-rename.intent"
     } else {

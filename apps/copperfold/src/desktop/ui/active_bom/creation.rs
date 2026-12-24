@@ -40,7 +40,9 @@ impl DesktopApp {
             ui.horizontal(|ui| {
                 ui.label("File name");
                 ui.text_edit_singleline(&mut c.name);
-                ui.label(".edabom");
+                if eda_format::native::suffix(&c.name).is_none() {
+                    ui.label(".cfbom");
+                }
             });
             ui.label(
                 "Save creates the file and adds it to this project. Other edits stay unsaved.",

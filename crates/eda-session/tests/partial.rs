@@ -100,7 +100,7 @@ fn sheet_to_board(reviewed: bool) {
             names: [(draft.schematic.id, name.into())].into(),
         })
     };
-    fs::write(root.join("Taken.edasch"), b"foreign").unwrap();
+    fs::write(root.join("Taken.cfsch"), b"foreign").unwrap();
     for bad in [
         "../bad",
         "NUL",
@@ -111,7 +111,7 @@ fn sheet_to_board(reviewed: bool) {
     ] {
         assert!(save(bad).error_message.is_some(), "{bad}");
     }
-    assert_eq!(fs::read(root.join("Taken.edasch")).unwrap(), b"foreign");
+    assert_eq!(fs::read(root.join("Taken.cfsch")).unwrap(), b"foreign");
     assert_eq!(save("src/Filter").error_message, None);
     drop(host);
     let saved = load_project(&path).unwrap();
@@ -222,7 +222,7 @@ fn sheet_to_board(reviewed: bool) {
     }
     assert!(!both.manifest.has(OutputJob));
     assert!(eda_engine::eco::propose(&both, revision).rows.is_empty());
-    fs::remove_file(root.join("src/Filter.edapcb")).unwrap();
+    fs::remove_file(root.join("src/Filter.cfpcb")).unwrap();
     assert!(load_project(&path).is_err());
     fs::remove_dir_all(root).unwrap();
 }
@@ -285,7 +285,7 @@ fn board_first_and_discard_group_preserve_project_options() {
     assert_eq!(board.pcb.board.copper_layers, 4);
     assert_eq!(board.pcb.id, pcb);
     assert!(!board.manifest.has(OutputJob));
-    let original = fs::read(root.join("Board.edapcb")).unwrap();
+    let original = fs::read(root.join("Board.cfpcb")).unwrap();
     let project = state.manifest.id;
     let job = add(OutputJob);
     let sh = add(Schematic);
@@ -323,7 +323,7 @@ fn board_first_and_discard_group_preserve_project_options() {
             .is_some()
     );
     assert!(save(sh, "Board").error_message.is_some());
-    assert!(!root.join("Board.edasch").exists());
+    assert!(!root.join("Board.cfsch").exists());
     assert!(
         get(Operation::SaveDocument {
             document_id: project
@@ -343,7 +343,7 @@ fn board_first_and_discard_group_preserve_project_options() {
         load_project(&path).unwrap().manifest.parameters().unwrap(),
         opts
     );
-    assert_eq!(fs::read(root.join("Board.edapcb")).unwrap(), original);
+    assert_eq!(fs::read(root.join("Board.cfpcb")).unwrap(), original);
     assert_eq!(c.snapshot().unwrap().pcb, board.pcb);
     let job = add(OutputJob);
     assert_eq!(
@@ -405,7 +405,7 @@ fn job_first_then_two_drafts_with_stale_dialog() {
         save(rev(), vec![job], [(job, "Fabrication".into())].into()).error_message,
         None
     );
-    let file = root.join("Fabrication.edaoutjob");
+    let file = root.join("Fabrication.cfoutjob");
     let original = fs::read(&file).unwrap();
     let destination = root.join("out");
     assert!(
@@ -436,7 +436,7 @@ fn job_first_then_two_drafts_with_stale_dialog() {
         save(old, vec![root_id], names()).error_code.as_deref(),
         Some("StaleRevision")
     );
-    assert!(!root.join("Board.edapcb").exists());
+    assert!(!root.join("Board.cfpcb").exists());
     assert_eq!(
         get(Operation::SaveDocument { document_id: job }).error_message,
         None
@@ -456,7 +456,7 @@ fn job_first_then_two_drafts_with_stale_dialog() {
         .is_some()
     );
     assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(!root.join("Board.edasch").exists());
+    assert!(!root.join("Board.cfsch").exists());
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
@@ -835,9 +835,9 @@ fn active_bom_first_save_history_and_external_change() {
         .error_message,
         None
     );
-    let latest = root.join("Latest.edabom");
+    let latest = root.join("Latest.cfbom");
     assert!(
-        latest.exists() && root.join("Order.edabom").exists() && !root.join("Copy.edabom").exists()
+        latest.exists() && root.join("Order.cfbom").exists() && !root.join("Copy.cfbom").exists()
     );
     assert_eq!(
         load_project(&path).unwrap().active_bom.unwrap().id,
@@ -976,7 +976,7 @@ fn retry_pair_after_partial_save_keeps_owner_guard() {
         ["target", "prior"]
     );
     fs::remove_file(blocked).unwrap();
-    let sheet = root.join("Sheet1.edasch");
+    let sheet = root.join("Sheet1.cfsch");
     let bytes = fs::read(&sheet).unwrap();
     fs::write(&sheet, b"foreign").unwrap();
     assert_eq!(
@@ -1090,7 +1090,7 @@ fn partial_saves_cannot_orphan_new_or_deleted_library_pairs() {
         names: [(job, "Release".to_string())].into(),
     };
     reject(named(vec![sheet, job]));
-    assert!(!root.join("Release.edaoutjob").exists());
+    assert!(!root.join("Release.cfoutjob").exists());
     assert!(load_project(&path).unwrap().schematic.components.is_empty());
     assert_eq!(
         get(named(vec![sheet, job, s.symbols.id, s.footprints.id])).error_message,

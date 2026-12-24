@@ -5,7 +5,7 @@ use eda_engine::{checks, planning::*};
 use eda_model::Layer;
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let path = std::path::PathBuf::from(args.next().expect("destination or disposable .edaproj"));
+    let path = std::path::PathBuf::from(args.next().expect("destination or disposable .cfproj"));
     let external = path.is_file();
     let mode = args.next();
     let s = if external {
@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
             maze::build(6, false)
         };
         std::fs::create_dir(&path)?;
-        eda_format::project_io::save_all(&path.join("sample.edaproj"), &s)?;
+        eda_format::project_io::save_all(&path.join("sample.cfproj"), &s)?;
         s
     };
     if mode.as_deref() == Some(std::ffi::OsStr::new("--via")) {

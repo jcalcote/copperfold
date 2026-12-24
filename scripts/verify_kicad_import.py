@@ -170,7 +170,7 @@ def main():
         print(report["board_summary"])
         for notice in report["notices"]:
             print(" ", notice)
-        project = src.with_suffix(".edaproj").name
+        project = src.with_suffix(".cfproj").name
         check(cli("cli", dest / project, "save")["saved"], "Save failed")
         shutil.rmtree(source)
         moved = dest.rename(root / "reopened") / project

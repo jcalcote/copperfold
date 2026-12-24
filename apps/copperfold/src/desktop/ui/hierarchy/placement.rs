@@ -68,7 +68,7 @@ impl DesktopApp {
         self.status="Click or Enter to anchor · Tab for Properties · Space rotates · X/Y mirrors · Esc cancels".into();
     }
     pub(super) fn child_filename_available(&mut self, name: &str) -> bool {
-        let path = format!("{}.edasch", name.trim().trim_end_matches(".edasch"));
+        let path = eda_format::native::SHEET.filename(name.trim());
         if let Some(root) = self.client.record.manifest_path.parent()
             && let Err(e) = eda_format::project_io::new_path(root, &path)
         {

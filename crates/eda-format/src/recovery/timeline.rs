@@ -122,17 +122,14 @@ fn read_index(path: &Path) -> Result<Index> {
 /// Recover the revision from the document, never from an index or filename.
 pub fn checked_revision(path: &Path, id: Id, bytes: &[u8]) -> Result<u64> {
     use crate::model_codec as codec;
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .context("Missing document extension")?
-        .to_ascii_lowercase();
-    let (actual, rev) = match ext.as_str() {
-        "edabom" => {
+    use crate::native::*;
+    let ext = suffix(path).context("Unrecognized history document")?;
+    let (actual, rev) = match ext {
+        BOM => {
             let d = crate::project_io::parse_bom(bytes)?;
             (d.id, d.revision)
         }
-        "edadwf" => {
+        DRAWING => {
             let d: eda_model::project::DrawingFile = serde_json::from_slice(bytes)?;
             ensure!(
                 d.content
@@ -144,24 +141,24 @@ pub fn checked_revision(path: &Path, id: Id, bytes: &[u8]) -> Result<u64> {
             );
             (d.id, d.revision)
         }
-        "edaoutjob" => {
+        JOB => {
             let d = crate::manifest::parse_output_job(std::str::from_utf8(bytes)?)?;
             d.check_layout().map_err(anyhow::Error::msg)?;
             (d.id, d.revision)
         }
         _ => {
             let d = crate::cfb::read_bytes(bytes)?;
-            match ext.as_str() {
-                "edasch" => {
+            match ext {
+                SHEET => {
                     codec::decode_schematic(&d)?;
                 }
-                "edapcb" => {
+                BOARD => {
                     codec::decode_pcb(&d)?;
                 }
-                "edaschlib" => {
+                SYMBOLS => {
                     codec::decode_symbols(&d)?;
                 }
-                "edapcblib" => {
+                FOOTPRINTS => {
                     codec::decode_footprints(&d)?;
                 }
                 _ => anyhow::bail!("Unrecognized history document"),
@@ -417,7 +414,7 @@ impl Review {
                 let path = file?.path();
                 if !path
                     .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("edaproj"))
+                    .is_some_and(|e| crate::native::PROJECT.matches(e))
                 {
                     continue;
                 }

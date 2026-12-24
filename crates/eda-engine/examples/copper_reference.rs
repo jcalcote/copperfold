@@ -8,7 +8,7 @@ fn main() -> anyhow::Result<()> {
     let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("new directory"));
     std::fs::create_dir(&root)?;
     let s = board();
-    let file = root.join("sample.edaproj");
+    let file = root.join("sample.cfproj");
     save_all(&file, &s)?;
     let mut e = Engine::new(load_project(&file)?);
     apply(&mut e, stitch(&s));
@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
     }
     let folder = root.join("completed");
     std::fs::create_dir(&folder)?;
-    let file = folder.join("sample.edaproj");
+    let file = folder.join("sample.cfproj");
     save_all(&file, e.snapshot())?;
     let e = Engine::new(load_project(&file)?);
     export::generate(e.snapshot(), e.revision(), &root.join("cam"))?;

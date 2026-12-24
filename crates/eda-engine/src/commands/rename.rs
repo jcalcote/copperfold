@@ -133,7 +133,7 @@ impl Engine {
                 !s.manifest
                     .documents
                     .iter()
-                    .any(|d| d.id != id && d.path.eq_ignore_ascii_case(&path)),
+                    .any(|d| d.id != id && attachments::member_conflict(&d.path, &path)),
                 "Another project document uses that name"
             );
         }
@@ -261,7 +261,7 @@ mod tests {
         save_all(&project, &crate::fixture::power_io())?;
         let mut e = Engine::new(load_project(&project)?);
         let id = e.snapshot().pcb.id;
-        let next = dir.path().join("Next.edapcb");
+        let next = dir.path().join("Next.cfpcb");
         let old = project.with_file_name(
             &e.snapshot()
                 .manifest
@@ -346,7 +346,7 @@ fn rename_rejects_shared_source_in_another_manifest() -> Result<()> {
         let err = engine.rename_document(&p, id, stem).unwrap_err();
         assert!(err.to_string().contains("shared.edaproj"), "{err:#}");
         assert!(original.is_file());
-        assert!(!p.with_file_name("next.edapcb").exists());
+        assert!(!p.with_file_name("next.cfpcb").exists());
         eda_format::project_io::load_project(&other)?;
     }
     Ok(())

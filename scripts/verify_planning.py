@@ -14,7 +14,7 @@ def verify(root, batch=False, strategy="default", swaps=False):
     subprocess.run(["cargo", "run", "--locked", "-q", "-p", "eda-engine",
                     "--example", example,
                     "--", root, *(["--via"] if batch else [])], check=True)
-    project = root / ("crossed.edaproj" if swaps else "sample.edaproj")
+    project = root / ("crossed.cfproj" if swaps else "sample.cfproj")
     binary = Path("target/debug") / ("copperfold.exe" if os.name == "nt" else "copperfold")
     with subprocess.Popen([binary, "mcp", project], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as server:

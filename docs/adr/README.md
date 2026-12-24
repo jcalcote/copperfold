@@ -154,3 +154,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0149](0149-layer-width-inheritance.md) | Keep shared preferred widths intact under a stronger local minimum. |
 | [0150](0150-waiver-evidence.md) | Resolve individual waivers before filtering and preserve review attribution with the reason. |
 | [0151](0151-native-undo-save.md) | Preserve native bytes when saving a reversed schematic or PCB edit. |
+| [0152](0152-native-names.md) | Generate Copperfold extensions and preserve existing project paths. |

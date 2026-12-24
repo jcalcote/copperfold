@@ -594,18 +594,18 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         extensions: BTreeMap::new(),
     };
     let mut documents: Vec<DocumentRef> = [
-        (schematic.id, DocumentKind::Schematic, "power_io.edasch"),
-        (pcb.id, DocumentKind::Pcb, "power_io.edapcb"),
-        (symbols.id, DocumentKind::SymbolLibrary, "symbols.edaschlib"),
+        (schematic.id, DocumentKind::Schematic, "power_io.cfsch"),
+        (pcb.id, DocumentKind::Pcb, "power_io.cfpcb"),
+        (symbols.id, DocumentKind::SymbolLibrary, "symbols.cfschlib"),
         (
             footprints.id,
             DocumentKind::FootprintLibrary,
-            "footprints.edapcblib",
+            "footprints.cfpcblib",
         ),
         (
             output_job.id,
             DocumentKind::OutputJob,
-            "fabrication.edaoutjob",
+            "fabrication.cfoutjob",
         ),
     ]
     .into_iter()
@@ -862,11 +862,11 @@ pub fn empty_project(name: &str) -> ProjectState {
     state.pcb.vias.clear();
     for reference in &mut state.manifest.documents {
         reference.path = match reference.kind {
-            DocumentKind::Schematic => "Sheet1.edasch",
-            DocumentKind::Pcb => "PCB1.edapcb",
-            DocumentKind::SymbolLibrary => "symbols.edaschlib",
-            DocumentKind::FootprintLibrary => "footprints.edapcblib",
-            DocumentKind::OutputJob => "fabrication.edaoutjob",
+            DocumentKind::Schematic => "Sheet1.cfsch",
+            DocumentKind::Pcb => "PCB1.cfpcb",
+            DocumentKind::SymbolLibrary => "symbols.cfschlib",
+            DocumentKind::FootprintLibrary => "footprints.cfpcblib",
+            DocumentKind::OutputJob => "fabrication.cfoutjob",
             DocumentKind::ActiveBom | DocumentKind::Drawing => continue,
         }
         .into();

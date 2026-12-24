@@ -137,8 +137,8 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
 }
 
 fn run(dir: &Path, count: usize, cold: bool) -> Result<()> {
-    let path = dir.join("bench.edaproj");
-    let pcb_path = dir.join("power_io.edapcb");
+    let path = dir.join("bench.cfproj");
+    let pcb_path = dir.join("power_io.cfpcb");
     let mut state = fixture::power_io();
     let graphics = populate(&mut state, count);
     save_all(&path, &state)?;

@@ -43,7 +43,7 @@ fn overlay_requires_source_and_publishes_only_after_success() {
     fs::remove_dir(&folder).unwrap();
     let ok = run(Command::new(bin));
     assert!(ok.status.success(), "{ok:?}");
-    let saved = load_project(&folder.join("Board.edaproj")).unwrap();
+    let saved = load_project(&folder.join("Board.cfproj")).unwrap();
     assert_eq!(saved.pcb.board.via_tenting, [false, true]);
     assert_eq!(load_project(&native).unwrap().pcb, s.pcb);
 }

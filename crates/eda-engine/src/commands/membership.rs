@@ -6,24 +6,24 @@ use eda_model::{DocumentKind as Kind, DocumentRef};
 use std::{collections::BTreeMap, path::Path};
 
 fn filename(kind: Kind, name: &str) -> Result<String> {
-    let extension = match kind {
-        Kind::Pcb => "edapcb",
-        Kind::Schematic => "edasch",
-        Kind::ActiveBom => "edabom",
-        Kind::OutputJob => "edaoutjob",
+    use eda_format::native::*;
+    let suffix = match kind {
+        Kind::Pcb => BOARD,
+        Kind::Schematic => SHEET,
+        Kind::ActiveBom => BOM,
+        Kind::OutputJob => JOB,
         _ => anyhow::bail!("Choose Schematic, PCB or Output Job File"),
     };
-    let suffix = format!(".{extension}");
-    let stem = if name.to_lowercase().ends_with(&suffix) {
-        &name[..name.len() - suffix.len()]
-    } else {
-        name
-    };
+    ensure!(
+        eda_format::native::suffix(name).is_none_or(|s| s == suffix),
+        "Wrong document extension"
+    );
+    let stem = suffix.stem(name);
     ensure!(
         super::rename::valid_stem(stem.rsplit('/').next().unwrap_or_default()),
         "Enter a valid file name"
     );
-    Ok(format!("{stem}{suffix}"))
+    Ok(suffix.filename(name))
 }
 
 fn jobs(job: &eda_model::OutputJob) -> impl Iterator<Item = &eda_model::OutputJob> {
@@ -155,7 +155,7 @@ impl Engine {
                     .manifest
                     .documents
                     .iter()
-                    .any(|other| other.path.eq_ignore_ascii_case(&d.path)),
+                    .any(|other| attachments::member_conflict(&other.path, &d.path)),
                 "Name in use"
             );
             group.push(d.id);
@@ -254,7 +254,7 @@ impl Engine {
             doc.path = filename(kind, name)?;
             project_io::new_path(manifest.parent().context("Project directory")?, &doc.path)?;
         } else if kind == OutputJob {
-            doc.path = "OutJob1.edaoutjob".into();
+            doc.path = "OutJob1.cfoutjob".into();
         }
         let resources = kind != OutputJob && !next.manifest.has(SymbolLibrary);
         let mut additions = vec![doc.clone()];
@@ -285,10 +285,11 @@ impl Engine {
                     next.manifest.set_automatic(Some(next.schematic.id));
                     seed.schematic.sheets[0].file = Some((doc.id, seed.schematic.revision));
                     if name.is_none() {
-                        doc.path = format!("Sheet{}.edasch", next.schematic.sheets.len() + 1);
+                        doc.path = format!("Sheet{}.cfsch", next.schematic.sheets.len() + 1);
                         additions[0] = doc.clone();
                     }
-                    seed.schematic.sheets[0].name = doc.path.trim_end_matches(".edasch").to_owned();
+                    seed.schematic.sheets[0].name =
+                        eda_format::native::SHEET.stem(&doc.path).to_owned();
                     next.schematic
                         .replace_document(doc.id, Some(seed.schematic));
                 }
@@ -326,6 +327,15 @@ impl Engine {
                 .collect();
             next.pcb.board = crate::board_default::instantiate(board, next.pcb.board.id)?;
         }
+        ensure!(
+            !next
+                .manifest
+                .documents
+                .iter()
+                .any(|other| attachments::member_conflict(&other.path, &doc.path)),
+            "Another project document uses {}",
+            doc.path
+        );
         next.manifest.freeze_order();
         next.manifest.documents.extend(additions.iter().cloned());
         next.manifest.sync_display_order();
@@ -591,6 +601,25 @@ impl Engine {
             {
                 new.push(d.id);
             }
+        }
+        for doc in candidate
+            .state
+            .manifest
+            .documents
+            .iter()
+            .filter(|doc| new.contains(&doc.id))
+        {
+            ensure!(
+                !candidate
+                    .state
+                    .manifest
+                    .documents
+                    .iter()
+                    .any(|other| other.id != doc.id
+                        && attachments::member_conflict(&other.path, &doc.path)),
+                "Another project document uses {}",
+                doc.path
+            );
         }
         ensure!(
             !group.iter().any(|id| discard.contains(id))

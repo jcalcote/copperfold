@@ -307,7 +307,7 @@ impl DesktopApp {
             let (id, name, _, count) = &choices[0];
             self.documents.hierarchy.choose_instance = Some((
                 *id,
-                format!("{}{}", name.trim_end_matches(".edasch"), count + 1),
+                format!("{}{}", eda_format::native::SHEET.stem(name), count + 1),
             ));
             ui.close();
         }
@@ -336,7 +336,7 @@ impl DesktopApp {
                     )
                     .changed()
                 {
-                    name = format!("{}{}", title.trim_end_matches(".edasch"), count + 1);
+                    name = format!("{}{}", eda_format::native::SHEET.stem(title), count + 1);
                 }
             }
             let first = choices.iter().any(|c| c.0 == child && c.3 == 0);

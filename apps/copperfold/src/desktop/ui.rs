@@ -2986,10 +2986,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 if ui
                     .button("Open Part…")
-                    .on_hover_text("Load a Copperfold .edapart copy")
+                    .on_hover_text("Load a Copperfold .cfpart copy")
                     .clicked()
                     && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Copperfold component", &["edapart"])
+                        .add_filter("Copperfold component", &eda_format::native::PART.0)
                         .pick_file()
                 {
                     match component_editor::Editor::load(&path) {

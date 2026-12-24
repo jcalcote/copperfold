@@ -411,7 +411,7 @@ impl Manager {
             }
             Action::Add => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PCB Project", &["edaproj"])
+                    .add_filter("PCB Project", &eda_format::native::PROJECT.0)
                     .pick_file()
                 {
                     let entry = Entry::read(path, &mut (32 * 1024 * 1024))?;

@@ -88,7 +88,7 @@ fn load(directory: &str) -> anyhow::Result<Vec<Entry>> {
             && file
                 .path()
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("edarev"))
+                .is_some_and(|ext| eda_format::native::REVISION.matches(ext))
         {
             paths.push(file.path());
         }
@@ -217,7 +217,7 @@ impl Dialog {
                 egui::TextEdit::singleline(&mut self.directory)
                     .id(egui::Id::unique("library updates folder"))
                     .desired_width(350.)
-                    .hint_text("Folder containing .edarev files"),
+                    .hint_text("Folder containing .cfrev files"),
             );
             let mut rescan = path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if path.changed() {
@@ -243,7 +243,7 @@ impl Dialog {
             return;
         }
         if self.entries.is_empty() {
-            ui.label("No .edarev sources loaded. Choose a library folder or continue for project replacements.");
+            ui.label("No .cfrev sources loaded. Choose a library folder or continue for project replacements.");
         }
         ui.separator();
         let mut changed = false;

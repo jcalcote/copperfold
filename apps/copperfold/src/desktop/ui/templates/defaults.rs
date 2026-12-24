@@ -54,23 +54,23 @@ impl Settings {
 }
 fn page_file(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("edatemplate"))
+        .is_some_and(|e| eda_format::native::PAGE_TEMPLATE.matches(e))
 }
 pub(super) fn schematic(path: &Path) -> bool {
     page_file(path)
         || path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("edasch"))
+            .is_some_and(|e| eda_format::native::SHEET.matches(e))
 }
 
 pub(super) fn pcb(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("edapcb"))
+        .is_some_and(|e| eda_format::native::BOARD.matches(e))
 }
 
 pub(super) fn job(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("edaoutjob"))
+        .is_some_and(|e| eda_format::native::JOB.matches(e))
 }
 pub(in super::super) struct JobReview {
     source: Source,
@@ -82,7 +82,7 @@ impl JobReview {
     fn read(path: &Path) -> Result<Self> {
         ensure!(
             path.is_absolute() && path.to_str().is_some() && job(path),
-            "Choose a local .edaoutjob with an absolute UTF-8 path"
+            "Choose a local .cfoutjob with an absolute UTF-8 path"
         );
         let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
         let source = Source {
@@ -231,7 +231,7 @@ impl BoardReview {
     fn read(path: &Path) -> Result<Self> {
         ensure!(
             path.is_absolute() && path.to_str().is_some() && pcb(path),
-            "Choose a local .edapcb with an absolute UTF-8 path"
+            "Choose a local .cfpcb with an absolute UTF-8 path"
         );
         let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
         let source = Source {
@@ -313,7 +313,7 @@ impl Review {
     fn read(path: &Path) -> Result<Self> {
         ensure!(
             path.is_absolute() && path.to_str().is_some() && schematic(path),
-            "Choose a local .edatemplate or .edasch with an absolute UTF-8 path"
+            "Choose a local .cftemplate or .cfsch with an absolute UTF-8 path"
         );
         let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
         let page = if page_file(path) {
@@ -555,7 +555,7 @@ impl Editor {
         match action {
             Action::PickBom => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("ActiveBOM Document", &["edabom"])
+                    .add_filter("ActiveBOM Document", &eda_format::native::BOM.0)
                     .pick_file()
                 {
                     self.bom = Some(BomReview::read(&path)?);
@@ -564,7 +564,7 @@ impl Editor {
             Action::RevokeBom => s.registry.bom = None,
             Action::PickSymbol => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Symbol", &["edaschlib"])
+                    .add_filter("Symbol", &eda_format::native::SYMBOLS.0)
                     .pick_file()
                 {
                     self.symbol = Some(SymbolReview::read(&path)?);
@@ -573,7 +573,7 @@ impl Editor {
             Action::RevokeSymbol => s.registry.symbol = None,
             Action::PickFootprint => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Footprint", &["edapcblib"])
+                    .add_filter("Footprint", &eda_format::native::FOOTPRINTS.0)
                     .pick_file()
                 {
                     self.footprint = Some(FootprintReview::read(&path)?);
@@ -585,7 +585,10 @@ impl Editor {
             }
             Action::PickDrawing => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Draftsman Document", &["edadtemplate"])
+                    .add_filter(
+                        "Draftsman Document",
+                        &eda_format::native::DRAWING_TEMPLATE.0,
+                    )
                     .pick_file()
                 {
                     self.drawing = Some(DrawingReview::read(&path)?);
@@ -595,7 +598,7 @@ impl Editor {
             Action::Set(path) if drawing(&path) => self.drawing = Some(DrawingReview::read(&path)?),
             Action::PickJob => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Output Job File", &["edaoutjob"])
+                    .add_filter("Output Job File", &eda_format::native::JOB.0)
                     .pick_file()
                 {
                     self.job = Some(JobReview::read(&path)?);
@@ -605,7 +608,7 @@ impl Editor {
             Action::Set(path) if job(&path) => self.job = Some(JobReview::read(&path)?),
             Action::PickBoard => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PCB", &["edapcb"])
+                    .add_filter("PCB", &eda_format::native::BOARD.0)
                     .pick_file()
                 {
                     self.board = Some(BoardReview::read(&path)?);
@@ -614,7 +617,10 @@ impl Editor {
             Action::RevokeBoard => s.registry.pcb = None,
             Action::Pick => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Schematic", &["edatemplate", "edasch"])
+                    .add_filter(
+                        "Schematic",
+                        &["cftemplate", "edatemplate", "cfsch", "edasch"],
+                    )
                     .pick_file()
                 {
                     self.preview = Some(Review::read(&path)?);
@@ -1054,11 +1060,11 @@ impl Editor {
 use eda_model::footprint_view::{Profile, STANDARD};
 pub(super) fn symbol(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("edaschlib"))
+        .is_some_and(|x| eda_format::native::SYMBOLS.matches(x))
 }
 fn bom(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("edabom"))
+        .is_some_and(|x| eda_format::native::BOM.matches(x))
 }
 pub(in super::super) struct BomReview {
     source: Source,
@@ -1069,7 +1075,7 @@ impl BomReview {
     fn read(path: &Path) -> Result<Self> {
         ensure!(
             bom(path) && path.is_absolute() && path.to_str().is_some(),
-            "Choose a local .edabom"
+            "Choose a local .cfbom"
         );
         let snapshot = storage::Snapshot::read(path, &mut (8 * 1024 * 1024))?;
         let settings = eda_format::project_io::parse_bom(&snapshot.bytes)?.settings;
@@ -1159,7 +1165,7 @@ impl SymbolReview {
     fn read(path: &Path) -> Result<Self> {
         ensure!(
             symbol(path) && path.is_absolute() && path.to_str().is_some(),
-            "Choose a local .edaschlib"
+            "Choose a local .cfschlib"
         );
         let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
         let doc = eda_format::cfb::read_bytes(&snapshot.bytes)?;
@@ -1184,7 +1190,7 @@ impl SymbolReview {
 use eda_model::symbol_view::Options as SymbolOptions;
 pub(super) fn footprint(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("edapcblib"))
+        .is_some_and(|x| eda_format::native::FOOTPRINTS.matches(x))
 }
 struct FootprintReview {
     source: Source,
@@ -1195,7 +1201,7 @@ impl FootprintReview {
     fn read(path: &Path) -> Result<Self> {
         ensure!(
             footprint(path) && path.is_absolute() && path.to_str().is_some(),
-            "Choose a local .edapcblib"
+            "Choose a local .cfpcblib"
         );
         let snapshot = storage::Snapshot::read(path, &mut (128 * 1024 * 1024))?;
         let doc = eda_format::cfb::read_bytes(&snapshot.bytes)?;
@@ -1679,8 +1685,8 @@ mod tests {
                 assert!(page.svg.contains(text), "{text}");
             }
         }
-        assert!(pages[0].svg.contains("UniqueNewName.edasch"));
-        assert!(pages[1].svg.contains("Child.edasch"));
+        assert!(pages[0].svg.contains("UniqueNewName.cfsch"));
+        assert!(pages[1].svg.contains("Child.cfsch"));
         assert!(publishing::pdf(&pages)?.starts_with(b"%PDF"));
         let mut state = state;
         state.schematic.sheets[0].page.title.clear();
@@ -1688,7 +1694,7 @@ mod tests {
         let page = publishing::schematic_page(&state, &Default::default(), 0)?;
         assert!(page.svg.contains("Sheet1"));
         assert!(page.svg.contains("ExplicitNumber"));
-        assert!(!page.svg.contains("UniqueNewName.edasch"));
+        assert!(!page.svg.contains("UniqueNewName.cfsch"));
         Ok(())
     }
     #[test]
@@ -1805,7 +1811,7 @@ fn seven_defaults_are_independent_and_bom_is_reviewed() -> Result<()> {
         layout: settings.current.clone(),
     });
     settings.current.columns[1].width = 227;
-    let path = dir.join("Order.edabom");
+    let path = dir.join("Order.cfbom");
     let new = Engine::new(s.clone()).add_bom(&project, "Order", settings.clone())?;
     assert!(!storage::discover(dir).sheets.contains(&path));
     let find = |kind| {

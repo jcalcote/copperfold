@@ -3,6 +3,7 @@ pub mod history;
 pub mod manifest;
 pub mod migration;
 pub mod model_codec;
+pub mod native;
 pub mod project_io;
 
 #[derive(Debug, thiserror::Error)]

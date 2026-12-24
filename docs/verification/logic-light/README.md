@@ -1,10 +1,12 @@
 # Build a logic indicator from a blank project
 
+This walkthrough uses 0.11.0 filenames. Older screenshots and downloads use the `eda` prefix in place of `cf`.
+
 Logic Light gives an external controller a four-pin header for power, ground, a logic input and an output. A single Schmitt inverter drives the output and an indicator LED through a 1 kΩ resistor. A 100 nF capacitor connects across the inverter's supply. This walkthrough starts with an empty sheet and ends with a routed board, a bill of materials and fabrication files.
 
 ## Capture the schematic
 
-1. Launch Copperfold, choose **New Project…**, select **Copperfold starter · bypass document defaults** and enter `LogicLight`. Choose the parent folder and check the displayed project path before clicking **Create**. The starter opens **Sheet1.edasch** and supplies the board, libraries and output job. `<Empty>` starts without these documents.
+1. Launch Copperfold, choose **New Project…**, select **Copperfold starter · bypass document defaults** and enter `LogicLight`. Choose the parent folder and check the displayed project path before clicking **Create**. The starter opens **Sheet1.cfsch** and supplies the board, libraries and output job. `<Empty>` starts without these documents.
 2. Click **Components** on the right edge. Under **Import Library Part… → Import from File → Open File…**, choose a modern KiCad symbol-and-footprint ZIP for `SN74LVC1G14DBVR`. This run used a designer-downloaded SnapMagic ZIP. Check the pin mapping against the table below. Scroll or enlarge the preview to reach **Import into project**, return to **Components**, click **Place**, then click the sheet. Press **Esc** to finish.
    For a first run without a download, place the local `SN74LVC1G17DBVR` buffer instead. Use the same numbered connections below and leave pin 1 (NC) open. With the buffer the LED indicates a high input. With the inverter it indicates a low input.
 
@@ -36,8 +38,8 @@ Logic Light gives an external controller a four-pin header for power, ground, a 
 
 ## Place and route the board
 
-1. On the schematic choose **Design → Update PCB Document PCB1.edapcb**. Read the ECO before executing it. Expect five **Add component** rows and five **Add net** rows. IN and LED_A each have two pads, VCC and OUT have three each, and GND has four. Click **Validate Changes**, **Execute Changes**, then **Close**.
-2. On **PCB1.edapcb**, the black area is the board. Drag each footprint from staging onto it. **Fit** at the upper right brings the board and its staged footprints into view. Zoom with **Ctrl + mouse wheel**. Place J1 near an edge, C1 beside U1's supply pins and R1 beside D1. The thin connection lines show what remains to route.
+1. On the schematic choose **Design → Update PCB Document PCB1.cfpcb**. Read the ECO before executing it. Expect five **Add component** rows and five **Add net** rows. IN and LED_A each have two pads, VCC and OUT have three each, and GND has four. Click **Validate Changes**, **Execute Changes**, then **Close**.
+2. On **PCB1.cfpcb**, the black area is the board. Drag each footprint from staging onto it. **Fit** at the upper right brings the board and its staged footprints into view. Zoom with **Ctrl + mouse wheel**. Place J1 near an edge, C1 beside U1's supply pins and R1 beside D1. The thin connection lines show what remains to route.
 3. Choose **Route → Interactive Routing**. Click a pad, click to fix bends as needed and click the destination pad to finish. During routing, **3** cycles the width source. **Ctrl+click** attempts to finish the connection to an unconnected pad on the active layer. Try the short LED_A connection first. To cross another net on the second layer, start at a top pad, switch to **Bottom Layer** with the numeric keypad `*`, **Ctrl+Shift+wheel**, or the layer tab below the board. Click to place the via and continue to a through-hole pad or a via on the same net. To return to Top, first anchor a bottom segment, switch layers again and click to place the second via. A right-click drops the current preview. Placed runs can remain, so use Undo to remove them. A second right-click exits the tool.
 4. Choose **Tools → Design Rule Check**, leave the batch rules checked and click **Run Design Rule Check**. Read **Messages → DRC** and resolve findings. **Reports → Netlist Status** shows the pad and via counts and the routed length on each layer. Click **Save All**.
 
@@ -45,9 +47,9 @@ Logic Light gives an external controller a four-pin header for power, ground, a 
 
 ## Generate outputs and check the saved project
 
-1. In **Projects**, right-click **fabrication.edaoutjob** and choose **Open**. Under **Report Outputs**, choose **Add New Report Output → Bill of Materials · Project (per board)** if it is absent. Check the BOM row to include it in the folder. Leave the six default Gerber layers, **NC Drill Files** and **Design Rules Check** enabled. Click **Save All**.
+1. In **Projects**, right-click **fabrication.cfoutjob** and choose **Open**. Under **Report Outputs**, choose **Add New Report Output → Bill of Materials · Project (per board)** if it is absent. Check the BOM row to include it in the folder. Leave the six default Gerber layers, **NC Drill Files** and **Design Rules Check** enabled. Click **Save All**.
 2. Under **Folder Structure · planned contents**, check the destination and click **Generate content**. The generated-file list shows the validation status and links to individual files. Inspect the five BOM entries and the two tool sizes in the drill report. For placement data, choose **Add New Assembly Output → Pick and Place**, enable that row, save and generate again. Inspect the new destination shown under **Generated Files**.
-3. Choose **Project → Close Project**, then reopen **LogicLight.edaproj** from **Recent Projects**. From the schematic choose **Design → Update PCB Document PCB1.edapcb** again. The dialog should say **No differences in supported ECO comparisons.** with an empty modifications list.
+3. Choose **Project → Close Project**, then reopen **LogicLight.cfproj** from **Recent Projects**. From the schematic choose **Design → Update PCB Document PCB1.cfpcb** again. The dialog should say **No differences in supported ECO comparisons.** with an empty modifications list.
 
 For the Altium menu paths, shortcuts, mouse targets and remaining differences at each step, see the [interaction audit](interactions.md).
 
