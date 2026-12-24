@@ -38,7 +38,16 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 scripts/verify_preview.py
       - name: Run tests
+        if: runner.os != 'Windows'
         run: cargo test --locked --workspace
+      # A stalled Windows test used to hide failures from every other binary.
+      # Bound individual binaries separately from the cold Rust compilation.
+      - name: Run Windows tests
+        if: runner.os == 'Windows'
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: python scripts/windows_test_runner.py
+          RUST_TEST_NOCAPTURE: "1"
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build desktop and MCP executable
