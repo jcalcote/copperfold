@@ -1716,9 +1716,11 @@ fn dispatch_editor(
                 )
             }
         }
-        Operation::ErcRun => {
-            Response::ok(request.request_id, revision, checks::erc(engine.snapshot()))
-        }
+        Operation::ErcRun => Response::ok(
+            request.request_id,
+            revision,
+            checks::validate_circuit(engine.snapshot()),
+        ),
         Operation::DrcRun => {
             Response::ok(request.request_id, revision, checks::drc(engine.snapshot()))
         }

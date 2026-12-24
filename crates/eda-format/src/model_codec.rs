@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27,
+            25, 26, 27, 28,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
@@ -424,6 +424,13 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         }
         if !sheet.notes.is_empty() {
             appearance(&mut fields, 24, &sheet.notes)?;
+        }
+        if !sheet.masks.is_empty() {
+            fields.push(text(
+                28,
+                &serde_json::to_string(&sheet.masks)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
         }
         if !sheet.buses.is_empty() {
             fields.push(text(
@@ -701,6 +708,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     graphics: read_appearance(row, 25)?,
                     notes: read_appearance(row, 24)?,
                     buses: read_appearance(row, 23)?,
+                    masks: read_appearance(row, 28)?,
                     pairs: read_appearance(row, 22)?,
                     net_colors: read_appearance(row, 21)?,
                     port_label_links: read_optional_bool(row, 26)?.unwrap_or(false),

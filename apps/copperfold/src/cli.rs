@@ -65,8 +65,9 @@ pub fn run(arguments: &[String]) -> Result<()> {
             .manifest
             .require(&[eda_model::DocumentKind::Schematic])
             .map_err(anyhow::Error::msg)?;
-        let (parts, targets) = simulation::schematic_targets(&state);
+
         if action == "sim-parts" {
+            let (parts, _) = simulation::schematic_targets(&state);
             println!("{}", serde_json::to_string_pretty(&parts)?);
         } else {
             let setup = match rest {
@@ -74,10 +75,15 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 [file] => file.into(),
                 _ => bail!("Expected one .cfsim setup"),
             };
-            let deck = targets.prepare(&parts, &simulation::load(&setup)?)?;
+            let setup = simulation::load(&setup)?;
+            let (parts, targets) = simulation::scoped_targets(&state, &setup.scope);
+            for line in targets.summary(&parts, &setup) {
+                eprintln!("{line}");
+            }
             if action == "simulate" {
+                let deck = targets.prepare(&parts, &setup)?;
                 println!("{}", serde_json::to_string(&deck.run()?)?);
-            } else {
+            } else if let Some(deck) = targets.verify(&parts, &setup)? {
                 println!("{}", deck.text);
             }
         }

@@ -749,6 +749,7 @@ impl Command {
             | Self::DeleteSchematicSelection { .. }
             | Self::DeleteSchematicComponent { .. }
             | Self::PlaceSignalHarness { .. }
+            | Self::SetCompileMasks { .. }
             | Self::SetSchematicBus { .. }
             | Self::PlaceInterfaceWire { .. }
             | Self::PlaceBranchedWire { .. }

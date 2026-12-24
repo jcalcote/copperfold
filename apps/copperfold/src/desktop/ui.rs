@@ -11,6 +11,7 @@ mod buses;
 mod cam;
 mod captions;
 mod colors;
+mod compile_mask;
 mod component_editor;
 mod copper_lock;
 mod cross_select;
@@ -306,6 +307,7 @@ impl Tab {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
+    CompileMask,
     Select,
     Component,
     Wire,
@@ -573,6 +575,7 @@ pub struct DesktopApp {
     preview_mirrored: bool,
     drag_keep_connections: bool,
     alternate_bend: bool,
+    compile_mask: compile_mask::Editor,
     block_editor: schematic_blocks::BlockEditor,
     next_drag_mode: Option<bool>,
     placement_paused: bool,
@@ -912,6 +915,7 @@ impl DesktopApp {
             drag_keep_connections: true,
             alternate_bend: false,
             block_editor: Default::default(),
+            compile_mask: Default::default(),
             next_drag_mode: None,
             placement_paused: false,
             placement_options: Default::default(),
@@ -1556,6 +1560,7 @@ impl DesktopApp {
         self.fit_view = None;
         self.cancel_foreign();
         self.drawing = Default::default();
+        self.compile_mask = Default::default();
         self.bus = None;
         self.harness = None;
         self.harness_dialog = None;
@@ -2195,7 +2200,7 @@ impl DesktopApp {
                         self.open_parts();
                         ui.close();
                     }
-                    ui.menu_button("Directives", |ui|self.signal_button(ui,signal_tools::Page::Sheet,"Differential Pair…"));
+                    ui.menu_button("Directives", |ui|self.directive_menu(ui));
                     if ui.button("Wire    Ctrl+W").clicked() {
                         self.bar_tool(Tool::Wire);
                         ui.close();
@@ -2380,6 +2385,14 @@ self.requirement_menu(ui,active);
                         self.execute(Command::GlossTracks);
                         ui.close();
                     }
+                });
+            }
+            if !active || !self.tab.is_schematic(){
+                ui.menu_button("Simulate",|ui|{
+                    for name in ["Simulation Dashboard","Run Simulation    F9"]{
+                        ui.add_enabled(false,egui::Button::new(name)).on_disabled_hover_text("Open a project schematic first");
+                    }
+                    ui.weak("Open a project schematic first");
                 });
             }
             if active && self.tab.is_schematic() && let Some(name)=self.simulation.menu(ui){
@@ -3566,6 +3579,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && !self.selection.captions.is_empty()
         {
             self.caption_properties(ui);
+            return;
+        }
+        if self.tab.is_schematic() && self.mask_properties(ui) {
             return;
         }
         if self.tab.is_schematic()
@@ -5312,6 +5328,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             }
             if self.documents.hierarchy.compiled.is_none()
+                && self.mask_canvas(ui, &response, &view, &state, virtual_cursor)
+            {
+                return;
+            }
+            if self.documents.hierarchy.compiled.is_none()
                 && self.drawing_canvas(ui, &response, &view, &mut state)
             {
                 let p = ui.painter_at(rect);
@@ -5446,6 +5467,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.menu_button("Place", |ui| self.drawing_menu(ui));
                         return;
                     }
+                    self.mask_context(ui, &state, &view);
                     self.selection_context(ui, &state, &view);
                     if self.documents.hierarchy.compiled.is_none() {
                         self.schematic_edit_menu(ui);
@@ -5474,6 +5496,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.refactor_menu(ui);
                     ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
                     ui.menu_button("Place", |ui| {
+                        ui.menu_button("Directives", |ui| self.directive_menu(ui));
                         self.terminal_menu(ui);
                         if ui.button("Part    P, P").clicked() {
                             self.open_parts();
@@ -9057,6 +9080,12 @@ enum FitTarget {
 
 fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
     let mut points = Vec::new();
+    for m in state.schematic.sheets.iter().flat_map(|p| &p.masks) {
+        points.push(m.start);
+        if !m.collapsed {
+            points.push(m.end);
+        }
+    }
     for part in &state.schematic.components {
         points.push(part.position);
         if let Some(symbol) = state
@@ -9173,6 +9202,15 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
             .iter()
             .find(|item| item.id == id)
             .map(|item| item.position)
+            .or_else(|| {
+                state
+                    .schematic
+                    .sheets
+                    .iter()
+                    .flat_map(|p| &p.masks)
+                    .find(|m| m.id == id)
+                    .map(|m| m.start)
+            })
             .or_else(|| {
                 buses::lines(state)
                     .find(|b| b.id == id)

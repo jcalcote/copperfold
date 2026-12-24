@@ -9,6 +9,7 @@ pub mod cam;
 pub mod channels;
 pub mod checks;
 pub mod commands;
+mod compile_mask;
 mod component_drag;
 pub mod component_library;
 pub mod job_default;

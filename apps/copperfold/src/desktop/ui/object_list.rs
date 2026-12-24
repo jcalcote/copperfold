@@ -214,6 +214,24 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(c.symbol_id), None, c.footprint_id]),
         );
     }
+    for m in s.schematic.sheets.iter().flat_map(|p| &p.masks) {
+        rows.push(
+            Row::new(
+                m.id,
+                "Compile Mask",
+                if m.collapsed { "Disabled" } else { "Active" }.into(),
+                m.start,
+                0,
+                ["Sheet", "Border (µm)", "Locked"],
+                [
+                    sheet(m.sheet_id),
+                    m.width_um.to_string(),
+                    m.locked.to_string(),
+                ],
+            )
+            .references([Some(m.sheet_id), None, None]),
+        );
+    }
     for b in s.schematic.sheets.iter().flat_map(|p| &p.buses) {
         let kind = if b.entry { "Bus Entry" } else { "Bus" };
         let name = s
@@ -381,6 +399,7 @@ impl Row {
             (Tab::Pcb, "Pad") => pcb.pads,
             (Tab::Pcb, "Via") => pcb.vias,
             (Tab::Pcb, "Track") => pcb.tracks,
+            (Tab::Schematic | Tab::Child(_), "Compile Mask") => sch.masks,
             (Tab::Schematic | Tab::Child(_), "Component") => sch.components,
             (Tab::Schematic | Tab::Child(_), "Wire" | "Bus" | "Bus Entry") => sch.wires,
             (Tab::Schematic | Tab::Child(_), "Net Label" | "Power Port" | "Power Flag") => {

@@ -1,6 +1,7 @@
 use super::*;
 
 mod analysis;
+mod circuit;
 mod fields;
 mod files;
 mod libraries;
@@ -23,6 +24,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 #[derive(Default)]
 pub(super) struct Dashboard {
     pub open: bool,
+    circuit: circuit::CircuitView,
     pub(super) library: libraries::Library,
     review: review::Review,
     reveal_review: bool,
@@ -62,7 +64,9 @@ pub(super) struct Dashboard {
 }
 impl DesktopApp {
     pub(super) fn simulation_key(&self, ui: &egui::Ui) -> bool {
-        ui.is_enabled()
+        self.tab.is_schematic()
+            && self.free.active.is_none()
+            && ui.is_enabled()
             && !self.closing()
             && self.group.review.is_none()
             && !self.new_project_open
@@ -93,12 +97,23 @@ impl DesktopApp {
         if !d.open && !d.initialized && d.requested.is_none() && !d.inspecting {
             return;
         }
-        let Some(s) = &self.state else { return };
-        if s.schematic.id.is_nil() {
-            if d.open || d.requested.is_some() {
-                self.status = "Add a schematic before simulation.".into();
+        d.circuit.available = false;
+        let Some(s) = &self.state else {
+            d.run = false;
+            d.invalidate();
+            return;
+        };
+        d.circuit.available = self.tab.is_schematic()
+            && self.free.active.is_none()
+            && !s.schematic.id.is_nil()
+            && !s.schematic.sheets.is_empty();
+        if !d.circuit.available {
+            if d.requested.is_some() {
+                self.status = "Open a project schematic before simulation.".into();
             }
             d.invalidate();
+            d.circuit.stale = d.circuit.checked.is_some();
+            d.circuit.details.clear();
             d.parts.clear();
             d.revision = None;
             d.run = false;
@@ -125,27 +140,16 @@ impl DesktopApp {
             }
             d.initialized = true;
         }
-        if d.revision != self.revision {
-            d.review = Default::default();
-            (d.parts, d.targets) = if let Some(full) = &self.documents.full_schematic {
-                let mut project = s.clone();
-                project.schematic = full.clone();
-                sim::schematic_targets(&project)
-            } else {
-                sim::schematic_targets(s)
-            };
-            if let Err(error) = d.setup.parts.iter().try_for_each(|b| {
-                d.targets
-                    .check_link(b)
-                    .and_then(|()| d.targets.check_model(b))
-            }) {
-                d.message = error.to_string();
-            } else if d.revision.is_some() {
-                d.message = "Design changed · run again".into();
-            }
-            d.revision = self.revision;
-            d.invalidate();
-        }
+        d.update_scope(
+            s,
+            self.documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&s.schematic),
+            self.documents.hierarchy.compiled,
+            self.variants.active,
+            self.revision,
+        );
         if !d.open && d.requested.is_none() {
             return;
         }
@@ -337,6 +341,14 @@ impl Dashboard {
         }
     }
     pub(super) fn contents(&mut self, ui: &mut egui::Ui) {
+        if !self.circuit.available {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Open a project schematic to verify and run simulation.",
+            );
+            self.run = false;
+            return;
+        }
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             let result = self
@@ -393,6 +405,7 @@ impl Dashboard {
                 Err(e) => self.message = format!("{e:#}"),
             }
         }
+        self.affect(ui);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Project setups", |ui| {
                 let mut paths = std::fs::read_dir(
@@ -451,14 +464,31 @@ impl Dashboard {
         ui.weak("Separate setup · Project Save and Undo do not apply");
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["1  Models", "2  Sources & probes", "3  Results"]
-                .iter()
-                .enumerate()
+            for (i, name) in [
+                "1  Models",
+                "2  Preparation · Sources & probes",
+                "4  Results",
+            ]
+            .iter()
+            .enumerate()
             {
                 ui.selectable_value(&mut self.page, i, *name);
             }
         });
         let mut old = self.setup.clone();
+        if self.targets.circuit.scope != self.setup.scope {
+            ui.ctx().request_repaint();
+            self.run = false;
+            return;
+        }
+        if self.circuit.stale && self.page != 0 {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(Color32::ORANGE, "Out of date");
+                if ui.button("Update").clicked() {
+                    self.circuit.verify = true;
+                }
+            });
+        }
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("simulation_body")
@@ -473,7 +503,7 @@ impl Dashboard {
             });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Analysis");
+            ui.strong("3. Analysis Setup & Run");
             for (a, label) in [
                 (Analysis::OperatingPoint, "Operating Point"),
                 (Analysis::Transient, "Transient"),
@@ -510,11 +540,35 @@ impl Dashboard {
         // A display change belongs to the setup, but doesn't invalidate samples.
         old.waveforms.clone_from(&self.setup.waveforms);
         if old != self.setup {
+            if let Some(previous) = &self.circuit.checked
+                && (previous.parts.len() != self.setup.parts.len()
+                    || previous.parts.iter().zip(&self.setup.parts).any(|(a, b)| {
+                        a.reference != b.reference
+                            || a.instance.excluded != b.instance.excluded
+                            || a.pins() != b.pins()
+                    }))
+            {
+                self.circuit.stale = true;
+                self.circuit.details.clear();
+            }
             self.invalidate();
             self.message = "Setup changed · verify before running".into();
         }
         ui.horizontal_wrapped(|ui| {
-            let verify = ui.button("Verify").clicked();
+            let verify = std::mem::take(&mut self.circuit.verify);
+            let automatic = self
+                .circuit
+                .checked
+                .as_ref()
+                .is_some_and(|s| s != &self.setup)
+                && !self.circuit.stale
+                && !self.review.pending()
+                && !self.circuit.mismatch;
+            if self.page != 0 && ui.small_button("Verification").clicked() {
+                self.page = 0;
+                self.reveal_review = true;
+            }
+
             if self.worker.is_some() {
                 ui.spinner();
                 ui.label("Running ngspice…");
@@ -523,26 +577,32 @@ impl Dashboard {
             let requested = std::mem::take(&mut self.run);
             let run = ui
                 .add_enabled(
-                    self.worker.is_none(),
+                    self.worker.is_none() && !self.circuit.mismatch,
                     egui::Button::new("Run Simulation   F9"),
                 )
                 .clicked()
                 || (requested && self.worker.is_none());
-            if self.review.pending() && (verify || run) {
+            if self.circuit.mismatch && (verify || run) {
+                self.message = "Resolve the saved target mismatch first".into();
+            } else if self.circuit.stale && run && !verify {
+                self.message = "Out of date · Update verification before running".into();
+            } else if self.review.pending() && (verify || run) {
                 self.message = "Pending model review · Apply or Cancel before Verify or Run".into();
             } else if let Some(msg) = self.fields.error() {
                 self.message = msg;
-            } else if verify || run {
-                match self.targets.prepare(&self.parts, &self.setup) {
-                    Ok(deck) if run => {
+            } else if verify || run || automatic {
+                match self.verify_now() {
+                    Ok(None) if run => {
+                        self.message =
+                            "No stimulus · enable a source before running ngspice".into();
+                    }
+                    Ok(Some(deck)) if run => {
                         self.invalidate();
                         self.message.clear();
                         self.worker = Some(std::thread::spawn(move || deck.run()));
                         ui.ctx().request_repaint();
                     }
-                    Ok(_) => {
-                        self.message = "Selected models, connections and sources verified".into()
-                    }
+                    Ok(_) => {}
                     Err(e) => {
                         self.invalidate();
                         self.message = format!("{e:#}");
@@ -633,6 +693,9 @@ impl Dashboard {
         let mut edit = None;
         let mut reviewed_part = None;
         for (i, b) in self.setup.parts.iter_mut().enumerate() {
+            if self.targets.circuit.skipped.contains(&b.reference) {
+                continue;
+            }
             if !q.is_empty()
                 && !b.reference.to_lowercase().contains(&q)
                 && !self
@@ -764,6 +827,13 @@ impl Dashboard {
         }
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
+        self.rebind_ui(ui);
+        ui.strong("Preparation");
+        if self.setup.sources.iter().any(|s| s.enabled) || !self.setup.buses.is_empty() {
+            ui.weak("Stimulus configured · verify connections");
+        } else {
+            ui.colored_label(Color32::ORANGE, "No stimulus · add a source before Run");
+        }
         analysis::settings(ui, &mut self.setup, &mut self.fields);
         if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
@@ -888,6 +958,12 @@ impl Dashboard {
             ui.checkbox(&mut self.hidden, "Hide on schematic");
         });
         for net in self.setup.probes.clone() {
+            if let Some(&(id, at)) = self.setup.voltage_anchors.get(&net)
+                && let Some(now) = self.targets.anchored_net(&net, id, at)
+                && now != net
+            {
+                ui.label(format!("Probe follows anchor to {now}"));
+            }
             let label = format!("{net} [V]");
             if self.probe_row(ui, &label) {
                 self.remove_voltage(&net);

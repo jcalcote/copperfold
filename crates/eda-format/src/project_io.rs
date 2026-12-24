@@ -602,6 +602,14 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         if item.graphics.iter().any(|g| !g.valid()) || item.notes.iter().any(|n| !n.valid()) {
             return Err(FormatError::Invalid("Invalid sheet drawing".into()));
         }
+        for mask in &item.masks {
+            unique(mask.id)?;
+            if !mask.valid() || mask.sheet_id != item.id {
+                return Err(FormatError::Invalid(
+                    "compile mask geometry or owner".into(),
+                ));
+            }
+        }
         for bus in &item.buses {
             unique(bus.id)?;
             if !bus.valid() || bus.sheet_id != item.id {

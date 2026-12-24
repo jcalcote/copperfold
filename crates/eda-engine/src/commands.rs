@@ -770,6 +770,9 @@ pub enum Command {
         width_um: u32,
         color: Option<[u8; 3]>,
     },
+    SetCompileMasks {
+        masks: Vec<eda_model::schematic::CompileMask>,
+    },
     SetSchematicBus {
         #[serde(default)]
         split: bool,
@@ -1878,25 +1881,42 @@ impl Engine {
                 .into_iter()
                 .collect()
         });
-        let cleanup = matches!(
-            &command,
-            Command::OrientSchematicSelection { .. }
-                | Command::RepositionSchematicSelection { .. }
-                | Command::TransformSchematicComponent { .. }
-                | Command::MoveSchematicComponent { .. }
-                | Command::MoveJunction { .. }
-                | Command::MoveSchematicWireSegment { .. }
-                | Command::DeleteSchematicSelection { .. }
-                | Command::DeleteSchematicComponent { .. }
-                | Command::DeleteWireSegments { .. }
-                | Command::DeleteSchematicWire { .. }
-                | Command::DeleteJunction { .. }
-                | Command::SetSchematicBus { .. }
-                | Command::PlaceInterfaceWire { .. }
-                | Command::PlaceBranchedWire { .. }
-                | Command::PlaceWire { .. }
-                | Command::SetWireVertices { .. }
-        );
+        // A directive-only edit cannot justify rewriting copper or wiring.
+        let only_masks = match &command {
+            Command::DeleteSchematicSelection { object_ids }
+            | Command::OrientSchematicSelection { object_ids, .. }
+            | Command::RepositionSchematicSelection { object_ids, .. } => {
+                object_ids.iter().all(|id| {
+                    self.state
+                        .schematic
+                        .sheets
+                        .iter()
+                        .flat_map(|p| &p.masks)
+                        .any(|m| m.id == *id)
+                })
+            }
+            _ => false,
+        };
+        let cleanup = !only_masks
+            && matches!(
+                &command,
+                Command::OrientSchematicSelection { .. }
+                    | Command::RepositionSchematicSelection { .. }
+                    | Command::TransformSchematicComponent { .. }
+                    | Command::MoveSchematicComponent { .. }
+                    | Command::MoveJunction { .. }
+                    | Command::MoveSchematicWireSegment { .. }
+                    | Command::DeleteSchematicSelection { .. }
+                    | Command::DeleteSchematicComponent { .. }
+                    | Command::DeleteWireSegments { .. }
+                    | Command::DeleteSchematicWire { .. }
+                    | Command::DeleteJunction { .. }
+                    | Command::SetSchematicBus { .. }
+                    | Command::PlaceInterfaceWire { .. }
+                    | Command::PlaceBranchedWire { .. }
+                    | Command::PlaceWire { .. }
+                    | Command::SetWireVertices { .. }
+            );
         let mut teardrop_report = vec![];
         let (mut objects, mut documents, pending_eco_row_ids) =
             if let Some((original, changed)) = inverse {
@@ -5723,6 +5743,12 @@ fn apply_reporting(
             let sch = &mut state.schematic;
             sch.components.retain(|c| !selected.contains(&c.id));
             for p in &mut sch.sheets {
+                if p.masks.iter().any(|m| m.locked && selected.contains(&m.id)) {
+                    return Err(EngineError::LibraryImport(
+                        "Unlock the compile mask first".into(),
+                    ));
+                }
+                p.masks.retain(|m| !selected.contains(&m.id));
                 p.buses.retain(|b| !selected.contains(&b.id));
             }
             sch.wires.retain(|w| !selected.contains(&w.id));
@@ -5796,6 +5822,41 @@ fn apply_reporting(
                 .0,
             );
             Ok((ids, docs, eco))
+        }
+        Command::SetCompileMasks { masks } => {
+            let sheet_id = masks.first().ok_or(EngineError::UnknownId)?.sheet_id;
+            let page = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|p| p.id == sheet_id)
+                .ok_or(EngineError::UnknownId)?;
+            let mut ids = vec![];
+            for mut m in masks {
+                if !m.valid() || m.sheet_id != sheet_id {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                if m.id.is_nil() {
+                    m.id = Id::new_v4();
+                    page.masks.push(m);
+                } else {
+                    let old = page
+                        .masks
+                        .iter_mut()
+                        .find(|a| a.id == m.id)
+                        .ok_or(EngineError::UnknownId)?;
+                    if old.locked
+                        && (eda_model::schematic::CompileMask { locked: true, ..m }) != *old
+                    {
+                        return Err(EngineError::LibraryImport(
+                            "Unlock the compile mask first".into(),
+                        ));
+                    }
+                    *old = m;
+                }
+                ids.push(m.id);
+            }
+            Ok((ids, vec![state.schematic.id], vec![]))
         }
         Command::SetSchematicBus {
             split: _,

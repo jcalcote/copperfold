@@ -132,6 +132,7 @@ impl Parser {
             | "ispad"
             | "isvia"
             | "istrack"
+            | "iscompilemask"
             | "iswire"
             | "isjunction"
             | "isnetlabel"
@@ -259,6 +260,7 @@ impl Expr {
                 "testpointbottom" => r.test[1] || r.test[3],
                 "issmtpin" => r.kind == "Pad" && r.hole == Some(0),
                 "isthrupin" => r.kind == "Pad" && r.hole.is_some_and(|h| h > 0),
+                "iscompilemask" => r.kind == "Compile Mask",
                 "isnetlabel" => r.kind == "Net Label",
                 _ => k
                     .strip_prefix("is")
@@ -345,6 +347,15 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                     owner: Some(&c.designator),
                     footprint: c.footprint_id.and_then(|id| footprints.get(&id).copied()),
                     comment: Some(&c.value),
+                    ..Default::default()
+                },
+            );
+        }
+        for m in sheet.sheets.iter().flat_map(|p| &p.masks) {
+            add(
+                m.id,
+                Row {
+                    kind: "Compile Mask",
                     ..Default::default()
                 },
             );

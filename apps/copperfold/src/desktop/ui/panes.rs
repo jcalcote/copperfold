@@ -120,6 +120,7 @@ impl DesktopApp {
             }
         }
         self.draw_sheet_interfaces(painter, state, view);
+        compile_mask::paint(painter, view, state, selection);
         rects
     }
     pub(super) fn paint_board(

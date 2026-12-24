@@ -152,6 +152,7 @@ impl Command {
             Self::DeleteSchematicSelection { .. } => "Delete schematic selection",
             Self::DeleteSchematicComponent { .. } => "Delete schematic component",
             Self::PlaceSignalHarness { .. } => "Place signal harness",
+            Self::SetCompileMasks { .. } => "Edit Compile Mask",
             Self::SetSchematicBus { .. } => "Edit bus",
             Self::PlaceInterfaceWire { .. }
             | Self::PlaceBranchedWire { .. }

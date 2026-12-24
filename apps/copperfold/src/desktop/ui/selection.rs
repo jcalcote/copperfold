@@ -49,6 +49,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
             include!(state.schematic.junctions);
             for p in &state.schematic.sheets {
                 include!(p.buses);
+                include!(p.masks);
                 include!(p.ports);
                 include!(p.symbols);
                 for s in &p.symbols {
@@ -197,6 +198,7 @@ impl Selection {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SchematicFilter {
     pub interfaces: bool,
+    pub masks: bool,
     pub notes: bool,
     pub graphics: bool,
     pub text: captions::Filter,
@@ -209,6 +211,7 @@ impl Default for SchematicFilter {
     fn default() -> Self {
         Self {
             interfaces: true,
+            masks: true,
             notes: true,
             graphics: true,
             text: Default::default(),
@@ -410,6 +413,11 @@ impl DesktopApp {
             let f = self.sch_filter;
             if f.text.active() {
                 return geom;
+            }
+            if f.masks {
+                for m in state.schematic.sheets.iter().flat_map(|p| &p.masks) {
+                    geom.add(m.id, rect_shape(compile_mask::bounds(view, m)));
+                }
             }
             for page in state.schematic.sheets.iter().filter(|_| f.interfaces) {
                 for port in &page.ports {
@@ -1273,6 +1281,7 @@ impl DesktopApp {
                 ("Junctions", &mut s.junctions),
                 ("Net Labels", &mut s.labels),
                 ("Ports and Sheet Symbols", &mut s.interfaces),
+                ("Compile Masks", &mut s.masks),
                 ("Texts", &mut s.notes),
                 ("Drawing objects", &mut s.graphics),
             ]

@@ -356,3 +356,51 @@ fn inline_child_click_away_distinguishes_tabs_from_canvas() {
         }
     }
 }
+
+#[test]
+fn compile_mask_pause_repeat_cancel_and_history() {
+    let (_dir, mut app, ctx) = setup();
+    let a = Pos2::new(410., 340.);
+    let b = a + Vec2::new(156., 84.);
+    let old = app.state.as_ref().unwrap().schematic.wires.clone();
+    app.bar_tool(Tool::CompileMask);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(a), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(b), key(K::Tab)]);
+    assert!(app.placement_paused);
+    assert!(app.page().unwrap().masks.is_empty());
+    app.resume_interaction();
+    frame(&ctx, &mut app, vec![Event::PointerMoved(b), key(K::Enter)]);
+    assert_eq!(app.page().unwrap().masks.len(), 1, "{}", app.status);
+    let mask = app.page().unwrap().masks[0];
+    assert!(mask.valid());
+    frame(&ctx, &mut app, vec![Event::PointerMoved(a), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert_eq!(app.page().unwrap().masks, [mask]);
+    assert!(app.tool == Tool::Select);
+    app.change_history(false);
+    assert!(app.page().unwrap().masks.is_empty());
+    app.change_history(true);
+    assert_eq!(app.page().unwrap().masks, [mask]);
+    let mid = a.lerp(b, 0.5);
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            Event::PointerMoved(mid),
+            button(mid, true),
+            button(mid, false),
+        ],
+    );
+    assert_eq!(app.selection.single(), Some(mask.id), "{}", app.status);
+    let end = mid + Vec2::new(80., 0.);
+    frame(&ctx, &mut app, vec![button(mid, true)]);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(end)]);
+    frame(&ctx, &mut app, vec![button(end, false)]);
+    assert_ne!(
+        app.page().unwrap().masks[0].start,
+        mask.start,
+        "{}",
+        app.status
+    );
+    assert_eq!(app.state.as_ref().unwrap().schematic.wires, old);
+}

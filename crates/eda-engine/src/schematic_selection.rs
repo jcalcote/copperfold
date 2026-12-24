@@ -18,6 +18,8 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dependencies: Option<Box<snippets::Dependencies>>,
     pub components: Vec<Component>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<eda_model::schematic::CompileMask>,
     #[serde(default)]
     pub buses: Vec<eda_model::schematic::Bus>,
     pub wires: Vec<Wire>,
@@ -179,6 +181,13 @@ impl Block {
                 .filter(|x| selected.contains(&x.id))
                 .cloned()
                 .collect(),
+            masks: sch
+                .sheets
+                .iter()
+                .flat_map(|p| &p.masks)
+                .filter(|m| selected.contains(&m.id))
+                .copied()
+                .collect(),
             buses: sch
                 .sheets
                 .iter()
@@ -213,6 +222,7 @@ impl Block {
         };
         if selected.len()
             != b.components.len()
+                + b.masks.len()
                 + b.buses.len()
                 + b.wires.len()
                 + b.labels.len()
@@ -226,6 +236,7 @@ impl Block {
             .components
             .iter()
             .map(|x| x.sheet_id)
+            .chain(b.masks.iter().map(|m| m.sheet_id))
             .chain(b.buses.iter().map(|b| b.sheet_id))
             .chain(b.wires.iter().map(|x| x.sheet_id))
             .chain(b.junctions.iter().map(|x| x.sheet_id))
@@ -256,6 +267,7 @@ impl Block {
         self.components
             .iter()
             .map(|c| c.position)
+            .chain(self.masks.iter().map(|m| m.start))
             .chain(self.buses.iter().flat_map(|w| w.vertices.iter().copied()))
             .chain(self.wires.iter().flat_map(|w| w.vertices.iter().copied()))
             .chain(self.labels.iter().map(|l| l.position))
@@ -264,6 +276,11 @@ impl Block {
     }
     /// Reflect the whole captured drawing before rotation and translation.
     pub fn mirror(&mut self, anchor: Point) -> Result<(), EngineError> {
+        for m in &mut self.masks {
+            reflect(&mut m.start, anchor)?;
+            reflect(&mut m.end, anchor)?;
+            m.corners(m.start, m.end);
+        }
         for c in &mut self.components {
             reflect(&mut c.position, anchor)?;
             c.rotation = (360 - c.rotation % 360) % 360;
@@ -288,6 +305,12 @@ impl Block {
         Ok(())
     }
     pub fn transform(&mut self, t: Transform, state: &ProjectState) -> Result<(), EngineError> {
+        for m in &mut self.masks {
+            m.corners(t.point(m.start)?, t.point(m.end)?);
+            if !m.valid() {
+                return Err(EngineError::InvalidGeometry);
+            }
+        }
         for c in &mut self.components {
             c.position = t.point(c.position)?;
             c.rotation = (c.rotation + t.rotation) % 360;
@@ -416,6 +439,7 @@ impl Block {
             .wires
             .iter_mut()
             .map(|x| (&mut x.id, &mut x.sheet_id))
+            .chain(self.masks.iter_mut().map(|m| (&mut m.id, &mut m.sheet_id)))
             .chain(self.buses.iter_mut().map(|x| (&mut x.id, &mut x.sheet_id)))
             .chain(self.labels.iter_mut().map(|x| (&mut x.id, &mut x.sheet_id)))
             .chain(
@@ -430,6 +454,13 @@ impl Block {
         }
         let old = s.schematic.clone();
         s.schematic.components.extend(self.components);
+        s.schematic
+            .sheets
+            .iter_mut()
+            .find(|p| p.id == sheet)
+            .ok_or(EngineError::UnknownId)?
+            .masks
+            .extend(self.masks);
         s.schematic
             .sheets
             .iter_mut()
@@ -706,6 +737,11 @@ pub(crate) fn plan(
         ids
     };
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
+    if block.masks.iter().any(|m| m.locked) {
+        return Err(EngineError::LibraryImport(
+            "Unlock the compile mask first".into(),
+        ));
+    }
     if block.components.iter().any(|c| c.part_options.locked) {
         return Err(EngineError::LibraryImport(
             "Unlock all selected components first".into(),
@@ -730,6 +766,22 @@ pub(crate) fn plan(
         block.mirror(t.transform.anchor)?;
     }
     block.transform(t.transform, s)?;
+    if block.masks.len() == ids.len() {
+        let page = s
+            .schematic
+            .sheets
+            .iter_mut()
+            .find(|p| p.id == sheet)
+            .ok_or(EngineError::UnknownId)?;
+        for mask in block.masks {
+            *page
+                .masks
+                .iter_mut()
+                .find(|m| m.id == mask.id)
+                .ok_or(EngineError::UnknownId)? = mask;
+        }
+        return Ok(changed);
+    }
     let boundary = if keep {
         contacts(s, &selected, sheet)
     } else {
@@ -758,6 +810,13 @@ pub(crate) fn plan(
         .iter_mut()
         .find(|p| p.id == sheet)
         .ok_or(EngineError::UnknownId)?;
+    for m in block.masks {
+        *page
+            .masks
+            .iter_mut()
+            .find(|b| b.id == m.id)
+            .ok_or(EngineError::UnknownId)? = m;
+    }
     for bus in block.buses {
         let id = bus.id;
         *page

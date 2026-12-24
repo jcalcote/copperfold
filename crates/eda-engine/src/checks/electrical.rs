@@ -542,6 +542,9 @@ pub(super) fn targets(s: &ProjectState, findings: &mut [Finding]) {
     };
     for page in &sch.sheets {
         add(page.id, page.id, Point::new(0, 0), page.name.clone());
+        for mask in &page.masks {
+            add(page.id, mask.id, mask.start, "Compile Mask".into());
+        }
         for t in &page.ports {
             add(page.id, t.id, t.position, format!("Port {}", t.name))
         }

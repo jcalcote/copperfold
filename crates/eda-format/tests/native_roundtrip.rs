@@ -67,6 +67,7 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
             graphics: vec![],
             notes: vec![],
             buses: vec![],
+            masks: vec![],
             pairs: vec![],
             net_colors: Default::default(),
             port_label_links: false,

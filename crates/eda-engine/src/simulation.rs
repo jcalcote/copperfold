@@ -6,6 +6,8 @@ pub mod discovery;
 pub mod extraction;
 pub mod generic;
 mod instances;
+mod scope;
+pub use scope::*;
 pub mod spice;
 pub mod virtual_parts;
 use anyhow::{Context, Result, bail, ensure};
@@ -32,6 +34,7 @@ pub fn catalog(s: &ProjectState) -> Catalog {
 
 #[derive(Default)]
 pub struct Targets {
+    pub circuit: Circuit,
     pub packages: BTreeMap<String, Package>,
     references: BTreeMap<Id, String>,
     passives: BTreeMap<String, Model>,
@@ -127,6 +130,14 @@ impl Targets {
 
     /// A replacement designator must never inherit a physical pin measurement.
     pub fn prepare(&self, parts: &Catalog, setup: &Setup) -> Result<Deck> {
+        self.verify(parts, setup)?
+            .context("No stimulus · enable a source before running ngspice")
+    }
+    /// Verification can inspect a passive circuit without inventing a drive.
+    /// Only the solver dispatch path requires a prepared deck.
+    pub fn verify(&self, parts: &Catalog, setup: &Setup) -> Result<Option<Deck>> {
+        let active = self.active_setup(setup)?;
+        let setup = &active;
         let mut issues = Vec::new();
         for b in &setup.parts {
             if let Err(error) = self.check_link(b) {
@@ -178,13 +189,26 @@ impl Targets {
                 );
             }
         }
-        prepare(parts, setup)
+        let deck = compile_deck(parts, setup)?;
+        Ok(
+            (setup.sources.iter().any(|src| src.enabled) || !setup.buses.is_empty())
+                .then_some(deck),
+        )
     }
 }
 
 /// Map physical drawing IDs to the same compiled names used in the deck.
 pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
+    scoped_targets(s, &Scope::default())
+}
+
+fn compiled_targets(s: &ProjectState, mut circuit: Circuit) -> (Catalog, Targets) {
     let mut targets = Targets::default();
+    for (_, _, _, _, message) in crate::bus::analyze(s).errors {
+        circuit
+            .errors
+            .push(format!("Check bus connections · {message}"));
+    }
     let passives: BTreeMap<_, _> = s
         .symbols
         .symbols
@@ -207,7 +231,7 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             Some((sym.id, model))
         })
         .collect();
-    let physical = crate::channels::expanded(s);
+    let physical = s;
     // Unwired electrical parts can have models. Exclude pinless hardware,
     // but retain every unit of a package if any placed unit has pins.
     let pinned: BTreeSet<_> = physical
@@ -254,7 +278,7 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
     // simulation binding, even when their pin numbers happen to be disjoint.
     let mut packages = BTreeMap::new();
     for c in refs.values() {
-        let key = c.designator.to_lowercase();
+        let key = c.designator.trim().to_lowercase();
         if packages
             .insert(key.clone(), c.physical_id())
             .is_some_and(|id| id != c.physical_id())
@@ -263,7 +287,10 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
         }
     }
     for c in refs.values() {
-        if targets.ambiguous.contains(&c.designator.to_lowercase()) {
+        if targets
+            .ambiguous
+            .contains(&c.designator.trim().to_lowercase())
+        {
             continue;
         }
         targets.references.insert(c.id, c.designator.clone());
@@ -288,22 +315,28 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
     // Different islands can have identical local names, or a user label can
     // collide with an automatically generated name. Never merge them in SPICE.
     let mut islands = BTreeMap::new();
-    for net in crate::connectivity::compile_islands(&physical, true) {
-        let name = match net.names.as_slice() {
-            [name] => name.clone(),
-            [] if net.pins.len() > 1 => net
-                .pins
-                .iter()
-                .filter_map(|p| {
-                    Some(format!(
-                        "Net{}_{}",
-                        refs.get(&p.component_id)?.designator,
-                        p.number
-                    ))
-                })
-                .min()
-                .unwrap_or_default(),
-            _ => continue,
+    let nets = crate::connectivity::compile_islands(physical, true);
+    circuit.index(&nets);
+    for net in nets {
+        let name = if let Some(name) = circuit.canonical(&net) {
+            name
+        } else {
+            match net.names.as_slice() {
+                [name] => name.clone(),
+                [] if net.pins.len() > 1 || circuit.fragment(&net) => net
+                    .pins
+                    .iter()
+                    .filter_map(|p| {
+                        Some(format!(
+                            "Net{}_{}",
+                            refs.get(&p.component_id)?.designator,
+                            p.number
+                        ))
+                    })
+                    .min()
+                    .unwrap_or_default(),
+                _ => continue,
+            }
         };
         if !name.trim().is_empty() {
             islands
@@ -313,7 +346,11 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
         }
     }
     for (name, island) in islands {
-        let Some(net) = island else { continue };
+        let Some(net) = island else {
+            circuit.ambiguous.insert(name);
+            continue;
+        };
+        circuit.nodes.insert(name.clone(), terminals(&net));
         for id in net.drawing_ids {
             targets.wires.insert(id, name.clone());
         }
@@ -336,7 +373,8 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             }
         }
     }
-    targets.collect_packages(&physical, &refs);
+    targets.collect_packages(physical, &refs);
+    targets.circuit = circuit;
     (parts, targets)
 }
 
@@ -500,6 +538,10 @@ pub struct Comparison {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    #[serde(skip_serializing_if = "Scope::base")]
+    pub scope: Scope,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub endpoints: BTreeMap<String, Terminals>,
     /// Primary trace followed by additional strips. Presentation only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waveforms: Vec<String>,
@@ -530,6 +572,8 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
+            scope: Default::default(),
+            endpoints: Default::default(),
             dc_checks: vec![],
             buses: vec![],
             waveforms: vec![],
@@ -646,11 +690,21 @@ pub struct Deck {
     end: f64,
 }
 pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    ensure!(
+        s.sources.iter().any(|src| src.enabled) || !s.buses.is_empty(),
+        "Enable a source before running ngspice"
+    );
+    compile_deck(parts, s)
+}
+
+// Verification lowers even passive circuits to catch shorts inside expanded
+// models and sensor conflicts. Only excited decks can leave this module.
+fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
     check_channels(&s.parts)?;
     if s.parts.iter().any(|b| b.instance.excluded) {
         let mut active = s.clone();
         active.parts.retain(|b| !b.instance.excluded);
-        return prepare(parts, &active)
+        return compile_deck(parts, &active)
             .context("Check excluded parts · remove or disable disconnected probes");
     }
     if !s.buses.is_empty() {
@@ -662,7 +716,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
                     .with_context(|| format!("Digital bus {}", i + 1))?,
             );
         }
-        return prepare(parts, &expanded);
+        return compile_deck(parts, &expanded);
     }
     if let Some(w) = &s.sweep {
         return analysis::prepare_sweep(parts, s, w);
@@ -674,9 +728,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         !s.parts.is_empty() && s.parts.len() <= 1000,
         "Select 1–1000 models"
     );
+    let passive = !s.sources.iter().any(|s| s.enabled);
     ensure!(
-        s.sources.iter().any(|s| s.enabled) && s.sources.len() <= 16,
-        "Enable a source and use at most 16 slots including bus bits and disabled sources"
+        s.sources.len() <= 16,
+        "Use at most 16 slots including bus bits and disabled sources"
     );
     let mut nodes = BTreeSet::new();
     let mut edges = vec![];
@@ -1006,7 +1061,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         labels.insert(format!("v({name})"), format!("{probe} [V]"));
     }
     ensure!(
-        !labels.is_empty()
+        (passive || !labels.is_empty())
             && labels.len() <= 32
             && labels.values().collect::<BTreeSet<_>>().len() == labels.len(),
         "Choose 1–32 unambiguous outputs"
@@ -1043,7 +1098,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         }
         Analysis::Ac => {
             ensure!(
-                s.sources.iter().any(|v| v.enabled && v.ac != 0.),
+                passive || s.sources.iter().any(|v| v.enabled && v.ac != 0.),
                 "AC requires non-zero excitation"
             );
             ensure!(
@@ -1105,6 +1160,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             l.trace
         );
     }
+    scope::check_ideal_branches(&text)?;
     Ok(Deck {
         more: vec![],
         varied: Default::default(),

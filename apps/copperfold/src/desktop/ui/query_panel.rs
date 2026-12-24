@@ -83,6 +83,7 @@ impl DesktopApp {
                     ("Parts", "ObjectKind = 'Part'"),
                     ("Connectors", "IsPart And Designator Like 'J*'"),
                     ("Wiring", "IsWire Or IsJunction"),
+                    ("Compile Masks", "IsCompileMask"),
                     ("Named nets", "ObjectKind = 'Net Label'"),
                 ]
             };
@@ -500,6 +501,9 @@ impl DesktopApp {
             | BreakWire { wire_id, .. }
             | DeleteSchematicWire { wire_id } => self.wire_allowed(*wire_id),
             DeleteWireSegments { segments } => segments.iter().all(|s| self.wire_allowed(s.wire)),
+            SetCompileMasks { masks } => {
+                self.targets_allowed(masks.iter().map(|m| m.id).filter(|id| !id.is_nil()))
+            }
             SetSchematicBus {
                 bus_id: Some(id), ..
             } => self.wire_allowed(*id),

@@ -345,6 +345,18 @@ impl Dashboard {
         }
     }
     pub(in super::super) fn model_messages(&mut self, ui: &mut egui::Ui) {
+        if !self.circuit.details.is_empty() && !self.circuit.stale && !self.review.pending() {
+            egui::ScrollArea::vertical()
+                .id_salt("verification messages")
+                .max_height(145.)
+                .show(ui, |ui| {
+                    ui.strong("Simulation Verification");
+                    for msg in &self.circuit.details {
+                        ui.label(msg);
+                    }
+                });
+            ui.separator();
+        }
         if !self.review.notes.is_empty() {
             egui::ScrollArea::vertical()
                 .id_salt("model messages")
@@ -370,29 +382,14 @@ impl Dashboard {
             .default_open(true)
             .open(std::mem::take(&mut self.reveal_review).then_some(true))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("Simulation Models");
-                    if self.review.pending()
-                        || self.setup.parts.iter().any(|b| {
-                            self.targets.check_link(b).is_err()
-                                || self
-                                    .parts
-                                    .get(&b.reference)
-                                    .is_none_or(|p| self.targets.check_assignment(p, b).is_err())
-                        })
-                    {
-                        ui.colored_label(Color32::ORANGE, "! Needs review");
-                    } else {
-                        ui.weak(format!(
-                            "{} assigned · verify setup",
-                            self.setup.parts.len()
-                        ));
-                    }
-                });
+                self.verification_status(ui);
                 if self.setup.parts.iter().any(|b| b.instance.link.is_none()) {
                     ui.weak("Untracked assignments · review to confirm physical identity");
                 }
                 for b in &self.setup.parts {
+                    if self.targets.circuit.skipped.contains(&b.reference) {
+                        continue;
+                    }
                     if let Err(e) = self.targets.check_link(b) {
                         ui.colored_label(Color32::ORANGE, e.to_string());
                     }
@@ -402,7 +399,7 @@ impl Dashboard {
                     ui.label("Rechecking sources before Apply…");
                     return;
                 }
-                let missing_fits = self
+                let mut missing_fits = self
                     .setup
                     .parts
                     .iter()
@@ -418,6 +415,15 @@ impl Dashboard {
                     })
                     .map(|b| b.reference.clone())
                     .collect::<BTreeSet<_>>();
+                missing_fits.extend(
+                    self.parts
+                        .keys()
+                        .filter(|name| {
+                            !self.review.drafts.contains_key(*name)
+                                && !self.setup.parts.iter().any(|b| &b.reference == *name)
+                        })
+                        .cloned(),
+                );
                 let missing = self
                     .review
                     .drafts
@@ -450,6 +456,9 @@ impl Dashboard {
                 let mut remove = None;
                 for (name, draft) in &self.review.drafts {
                     let Some(part) = self.parts.get(name) else {
+                        ui.weak(format!(
+                            "{name} · draft outside scope · restore circuit to review"
+                        ));
                         continue;
                     };
                     ui.horizontal_wrapped(|ui| {

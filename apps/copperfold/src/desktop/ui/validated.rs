@@ -28,6 +28,14 @@ pub(super) struct Index {
 }
 impl Index {
     fn build(state: &ProjectState, revision: ProjectRevision) -> Self {
+        let view = eda_engine::checks::validation_view(state);
+        let visible = view.as_ref().map(|v| {
+            v.schematic
+                .components
+                .iter()
+                .map(|p| p.id)
+                .collect::<HashSet<_>>()
+        });
         let s = &state.schematic;
         let mut objects = HashMap::new();
         let mut parts = BTreeMap::<Id, Entry>::new();
@@ -64,6 +72,12 @@ impl Index {
                     hit
                 };
                 for c in s.components.iter().filter(|c| c.sheet_id == sheet.id) {
+                    if visible
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(&physical(c.id)))
+                    {
+                        continue;
+                    }
                     let hit = record(c.id, c.position);
                     let entry = parts.entry(c.physical_id()).or_insert_with(|| Entry {
                         name: c.designator.clone(),
@@ -93,7 +107,7 @@ impl Index {
             }
         }
         let mut nets = vec![];
-        for net in connectivity::compile(state) {
+        for net in connectivity::compile(view.as_ref().unwrap_or(state)) {
             if net.names.is_empty() && !net.wired && net.pins.len() < 2 {
                 continue;
             }

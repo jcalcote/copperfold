@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Simulation scope and verification · 2026-12-24
+
+[A1–A4 and public sources](012-s06.md) · [review and checks](../verification/012-s06.md#acceptance) · SIM-001/002/003
+
+- **Design check.** Power IO with a repeated IO child measured −5 mA combined and −2.5 mA per occurrence, population variant or masked parent branch. CLI and MCP on saved copies. Compared BOM, variant BOM, PCB, ECO and unmasked ERC. A split net cannot silently inherit the former reference.
+- **Interaction check.** X11 and native Wayland. Panels, Affect, compiled tabs, variant routes, Start Verification, stale, Update, F9, Messages and narrow views. All three Compile Mask entries, Enter and pointer placement, Tab, resize, collapse and persistence. The Dashboard uses Copperfold tabs and a run footer. Move the floating panel if it covers Messages. Untested alternatives in the review.
+
 ## Model placement and creation · 2026-12-24
 
 [G1–G5 and public sources](012-s05.md) · [review and checks](../verification/012-s05.md#acceptance) · SIM-001/002/003

@@ -3,6 +3,7 @@ use super::*;
 // Original editor glyphs on a 20-unit canvas.
 #[derive(Clone, Copy)]
 enum Icon {
+    Directives,
     String,
     Figures,
     Save,
@@ -59,6 +60,20 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     };
     let pad = |x, y| p.circle_stroke(at(x, y), 2.35, stroke);
     match kind {
+        Icon::Directives => {
+            let red = Color32::from_rgb(224, 68, 58);
+            p.rect_stroke(
+                Rect::from_two_pos(at(1., 3.), at(18., 16.)),
+                0.,
+                Stroke::new(1., red),
+                egui::StrokeKind::Middle,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![at(3., 5.), at(10., 5.), at(6.5, 10.)],
+                red,
+                Stroke::NONE,
+            ));
+        }
         Icon::String => {
             line(&[(3., 17.), (10., 3.), (17., 17.)]);
             line(&[(6., 12.), (14., 12.)]);
@@ -414,6 +429,14 @@ impl DesktopApp {
                     }
                 });
             if sheet && self.drawing_target().is_some() {
+                egui::Popup::menu(&icon(
+                    ui,
+                    Icon::Directives,
+                    "Directives",
+                    self.tool == Tool::CompileMask,
+                    true,
+                ))
+                .show(|ui| self.directive_menu(ui));
                 if icon(
                     ui,
                     Icon::String,

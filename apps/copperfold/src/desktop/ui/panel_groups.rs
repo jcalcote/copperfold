@@ -176,7 +176,7 @@ impl Editor {
         if matches!(t, Projects | Storage | Differences) {
             return true;
         }
-        if matches!(t, Messages | Manufacturer) {
+        if matches!(t, Messages | Manufacturer | Simulation) {
             return self != Self::Free;
         }
         let Self::Project(Some(tab)) = self else {
@@ -185,7 +185,7 @@ impl Editor {
         match t {
             PcbFilter | PcbList | Violations | PanelTab::View | Pcb => tab == Tab::Pcb,
             Navigator | Reuse | Components => tab.is_design(),
-            SchFilter | SchList | Simulation => tab.is_schematic(),
+            SchFilter | SchList => tab.is_schematic(),
             SchLibrary => tab == Tab::Symbols,
             PcbLibrary => tab == Tab::Footprints,
             Properties => {
@@ -348,6 +348,12 @@ impl DockState {
     pub fn entries(&mut self, ui: &mut egui::Ui, editor: Editor) {
         self.editor = editor;
         for t in ALL {
+            if t == Simulation && !matches!(editor,Editor::Project(Some(tab)) if tab.is_schematic())
+            {
+                ui.add_enabled(false, egui::Button::new(t.label()))
+                    .on_disabled_hover_text("Open a project schematic first");
+                continue;
+            }
             if !editor.available(t) {
                 continue;
             }

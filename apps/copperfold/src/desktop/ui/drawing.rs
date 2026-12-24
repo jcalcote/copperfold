@@ -383,6 +383,7 @@ impl DesktopApp {
             || f.wires && (!sch.wires.is_empty() || !s.buses.is_empty())
             || f.labels && !sch.labels.is_empty()
             || f.junctions && !sch.junctions.is_empty()
+            || f.masks && !s.masks.is_empty()
             || f.interfaces && (!s.ports.is_empty() || !s.symbols.is_empty())
         {
             self.mixed();

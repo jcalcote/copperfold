@@ -250,7 +250,15 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             }});
         }
         "eda.schematic_paste_selection" => {
-            p["block"] = json!({"type":"object","description":"Block returned by schematic_copy_selection","required":["components","wires","junctions","labels","bindings"],"properties":{"project_id":id,"dependencies":obj,"components":objects,"wires":objects,"buses":objects,"junctions":objects,"labels":objects,"bindings":objects}})
+            let mut corner = point;
+            corner["type"] = json!("object");
+            let masks = json!({"type":"array","items":{"type":"object",
+                "required":["id","sheet_id","start","end","width_um","border","fill","collapsed","locked"],
+                "properties":{"id":id,"sheet_id":id,"start":corner,"end":corner,
+                    "width_um":{"type":"integer","minimum":10,"maximum":5000},
+                    "border":rgb,"fill":rgb,"collapsed":flag,"locked":flag}
+            }});
+            p["block"] = json!({"type":"object","description":"Block returned by schematic_copy_selection","required":["components","wires","junctions","labels","bindings"],"properties":{"project_id":id,"dependencies":obj,"components":objects,"wires":objects,"masks":masks,"buses":objects,"junctions":objects,"labels":objects,"bindings":objects}})
         }
         "eda.library_update_units" => {
             let mut position = point;

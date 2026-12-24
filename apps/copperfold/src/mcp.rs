@@ -1554,9 +1554,12 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     }
                     return Ok(CallToolResult::structured(json!({"reference":reference,"models":models})));
                 }
-                let setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
+                let setup:eda_engine::simulation::Setup=serde_json::from_value(args.remove("setup").ok_or("missing setup")?).map_err(|e|e.to_string())?;
+                let (parts,targets)=eda_engine::simulation::scoped_targets(&project,&setup.scope);
                 let result=targets.prepare(&parts,&setup).and_then(|d|d.run()).map_err(|e|format!("{e:#}"))?;
-                return Ok(CallToolResult::structured(json!(result)));
+                let mut result=json!(result);
+                result["circuit"]=json!(targets.summary(&parts,&setup));
+                return Ok(CallToolResult::structured(result));
             }
             "eda.project_git_status" | "eda.project_git_compare" => {
                 let action=if name=="eda.project_git_status"{eda_engine::vcs::Action::Status}else{eda_engine::vcs::Action::Compare(args.get("commit").and_then(Value::as_str).ok_or("missing commit")?.into())};
@@ -2060,8 +2063,26 @@ mod save_tests {
     fn snippet_mcp_portable_copy_and_cross_project_paste() -> Result<()> {
         let source = tempfile::tempdir()?;
         let target = tempfile::tempdir()?;
-        let s = eda_engine::fixture::power_io();
+        let mut s = eda_engine::fixture::power_io();
         let c = &s.schematic.components[0];
+        let mask = eda_model::schematic::CompileMask {
+            id: eda_model::Id::new_v4(),
+            sheet_id: c.sheet_id,
+            start: eda_model::Point::new(0, 0),
+            end: eda_model::Point::new(1000, 2000),
+            width_um: 100,
+            border: [120, 0, 0],
+            fill: [200; 3],
+            collapsed: true,
+            locked: false,
+        };
+        s.schematic
+            .sheets
+            .iter_mut()
+            .find(|p| p.id == c.sheet_id)
+            .unwrap()
+            .masks
+            .push(mask);
         let t = eda_engine::fixture::empty_project("Target");
         let start = |dir: &Path, state: &eda_model::ProjectState| -> Result<_> {
             let path = dir.join("Test.edaproj");
@@ -2077,11 +2098,17 @@ mod save_tests {
         let (_source, a) = start(source.path(), &s)?;
         let (_target, b) = start(target.path(), &t)?;
         let revision = invoke(&b, "eda.project_open", json!({}))["project_revision"].clone();
+        let legacy = invoke(
+            &a,
+            "eda.schematic_copy_selection",
+            json!({"object_ids":[c.id],"portable":true}),
+        );
+        assert!(legacy["block"].get("masks").is_none());
         for portable in [false, true] {
             let copied = invoke(
                 &a,
                 "eda.schematic_copy_selection",
-                json!({"object_ids":[c.id],"portable":portable}),
+                json!({"object_ids":[c.id,mask.id],"portable":portable}),
             );
             let args = json!({"expected_revision":revision,"sheet_id":t.schematic.sheets[0].id,"block":copied["block"],"transform":{"anchor":c.position,"destination":c.position,"rotation":0},"reset_designators":true});
             if portable {
@@ -2104,6 +2131,23 @@ mod save_tests {
                 assert_eq!(after.schematic.components.len(), 1);
                 assert_eq!(after.schematic.components[0].symbol_id, c.symbol_id);
                 assert_ne!(after.schematic.components[0].id, c.id);
+                let masks = &after.schematic.sheets[0].masks;
+                assert_eq!(masks.len(), 1);
+                assert_ne!(masks[0].id, mask.id);
+                assert_eq!(
+                    masks[0],
+                    eda_model::schematic::CompileMask {
+                        id: masks[0].id,
+                        sheet_id: t.schematic.sheets[0].id,
+                        ..mask
+                    }
+                );
+                let revision =
+                    invoke(&b, "eda.project_open", json!({}))["project_revision"].clone();
+                let legacy_args = json!({"expected_revision":revision,"sheet_id":t.schematic.sheets[0].id,"block":legacy["block"],"transform":{"anchor":c.position,"destination":c.position,"rotation":0},"reset_designators":true});
+                let result = invoke(&b, "eda.schematic_paste_selection", legacy_args);
+                assert!(result["error_code"].is_null(), "{result}");
+                assert_eq!(b.client.snapshot()?.schematic.sheets[0].masks, *masks);
             } else {
                 assert_eq!(after, t);
             }

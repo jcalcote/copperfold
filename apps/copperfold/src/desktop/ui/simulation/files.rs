@@ -41,6 +41,14 @@ impl Dashboard {
                 self.load_error = None;
                 self.saved_setup = s.clone();
                 self.setup = s;
+                self.circuit.mismatch = true;
+                if self.targets.circuit.scope != self.setup.scope {
+                    self.targets = Default::default();
+                    self.parts.clear();
+                }
+                self.circuit.checked = None;
+                self.circuit.details.clear();
+                self.circuit.stale = false;
                 self.fields = Default::default();
                 self.review = Default::default();
                 self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
@@ -64,7 +72,12 @@ impl Dashboard {
     }
 
     pub(super) fn save_as(&mut self) -> bool {
-        if self.review.pending() {
+        if self.circuit.mismatch
+            || self.setup.scope != self.targets.circuit.scope
+            || !self.targets.circuit.errors.is_empty()
+        {
+            self.message = "Resolve the target before saving".into();
+        } else if self.review.pending() {
             self.message = "Apply or Cancel model drafts before saving".into();
         } else if let Some(msg) = self.fields.error() {
             self.message = msg;
@@ -83,6 +96,13 @@ impl Dashboard {
             .save_file()
         {
             let mut setup = self.setup.clone();
+            for name in setup.active_nets() {
+                if !setup.endpoints.contains_key(&name)
+                    && !self.targets.endpoint_issue(&setup, &name)
+                {
+                    self.targets.rebind(&mut setup, &name);
+                }
+            }
             if let Some(names) = self.waveforms() {
                 setup.waveforms = names;
             }

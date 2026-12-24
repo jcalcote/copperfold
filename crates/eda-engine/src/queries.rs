@@ -64,6 +64,11 @@ pub fn objects(state: &ProjectState, document_id: Id) -> Option<Vec<ObjectView>>
     if let Some(doc) = state.schematic.document(document_id) {
         for item in &doc.sheets {
             result.push(view(item.id, document_id, "sheet", item));
+            result.extend(
+                item.masks
+                    .iter()
+                    .map(|m| view(m.id, document_id, "compile_mask", m)),
+            );
             result.extend(item.buses.iter().map(|b| {
                 view(
                     b.id,

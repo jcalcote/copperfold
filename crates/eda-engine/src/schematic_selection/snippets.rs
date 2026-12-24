@@ -241,6 +241,10 @@ impl Block {
                     || !l.style.valid()
                     || l.power.is_some_and(|p| !p.caption_offset.is_none_or(point))
             })
+            || self
+                .masks
+                .iter()
+                .any(|m| !m.valid() || !placed(m.start) || !placed(m.end))
             || self.junctions.iter().any(|j| !placed(j.position))
             || self.wires.iter().any(|w| {
                 w.width_um

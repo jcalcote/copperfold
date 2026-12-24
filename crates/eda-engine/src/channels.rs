@@ -284,6 +284,10 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
                 pair.positive = id(pair.positive);
                 pair.negative = id(pair.negative);
             }
+            for mask in &mut sheet.masks {
+                mask.sheet_id = sheet_id;
+                mask.id = id(mask.id);
+            }
             for bus in &mut sheet.buses {
                 bus.sheet_id = sheet_id;
                 bus.id = id(bus.id);
@@ -466,6 +470,9 @@ pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> 
         }
         for c in &mut view.components {
             c.designator = path.designator(c);
+            // Drawing IDs still identify the editable source. Population and
+            // comment overrides are keyed by the compiled physical package.
+            c.package_id = Some(scoped(instance, c.physical_id()));
         }
     }
     let mut names = std::collections::HashMap::new();

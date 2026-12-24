@@ -71,6 +71,7 @@ pub(crate) fn add_child_document(
     child.symbols.clear();
     child.ports.clear();
     child.buses.clear();
+    child.masks.clear();
     child.notes.clear();
     child.graphics.clear();
     child.pairs.clear();
@@ -668,6 +669,11 @@ pub(crate) fn refactor(
         sheet_path(&s.schematic, source, target)?;
     } else {
         let mut block = Block::capture(s, objects)?;
+        if !block.masks.is_empty() {
+            return Err(invalid(
+                "Copy and paste the compile mask on its destination sheet",
+            ));
+        }
         if !block.buses.is_empty() || block.labels.iter().any(|l| crate::bus::indexed(&l.name)) {
             return Err(invalid(
                 "Place a matching bus on the destination sheet before transferring scalar objects",

@@ -156,3 +156,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0151](0151-native-undo-save.md) | Preserve native bytes when saving a reversed schematic or PCB edit. |
 | [0152](0152-native-names.md) | Generate Copperfold extensions and preserve existing project paths. |
 | [0153](0153-virtual-simulation-parts.md) | Keep generated simulation symbols virtual until a checked physical replacement. |
+| [0154](0154-simulation-scope.md) | Recompile scoped connectivity and check terminal identity before binding the experiment. |

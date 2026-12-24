@@ -49,6 +49,8 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buses: Vec<Bus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<CompileMask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<crate::signals::Directive>,
     /// Physical wire IDs on the root sheet, including scoped channel IDs.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1692,6 +1694,40 @@ pub struct Bus {
     pub entry: bool,
     pub width_um: u32,
     pub color: Option<Rgb>,
+}
+/// A non-conductive schematic directive. Coordinates are normalized,
+/// including when collapsed (the disabled state retains its full extent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompileMask {
+    pub id: Id,
+    pub sheet_id: Id,
+    pub start: Point,
+    pub end: Point,
+    pub width_um: u32,
+    pub border: Rgb,
+    pub fill: Rgb,
+    pub collapsed: bool,
+    pub locked: bool,
+}
+impl CompileMask {
+    pub fn valid(&self) -> bool {
+        self.start.x < self.end.x
+            && self.start.y < self.end.y
+            && (10..=5000).contains(&self.width_um)
+            && [self.start, self.end]
+                .iter()
+                .all(|p| p.x.unsigned_abs() < 1 << 45 && p.y.unsigned_abs() < 1 << 45)
+    }
+    pub fn corners(&mut self, a: Point, b: Point) {
+        self.start = Point::new(a.x.min(b.x), a.y.min(b.y));
+        self.end = Point::new(a.x.max(b.x), a.y.max(b.y));
+    }
+    pub fn contains(&self, point: Point) -> bool {
+        !self.collapsed
+            && (self.start.x..=self.end.x).contains(&point.x)
+            && (self.start.y..=self.end.y).contains(&point.y)
+    }
 }
 impl Bus {
     pub fn valid(&self) -> bool {

@@ -116,9 +116,7 @@ impl Dashboard {
         if let Some(net) = voltage
             && let Some(&(id, at)) = self.setup.voltage_anchors.get(net)
         {
-            if !self.targets.voltage_at(net, id, at) {
-                return None;
-            }
+            let net = self.targets.anchored_net(net, id, at)?;
             if let Some((c, channel, _)) = channels::locate(schematic, id) {
                 let point = self
                     .targets
@@ -285,16 +283,19 @@ impl DesktopApp {
         for net in &d.setup.probes {
             let anchor = d.setup.voltage_anchors.get(net);
             let at = if let Some((id, pt)) = anchor {
-                if !d.targets.voltage_at(net, *id, *pt) {
+                let Some(net) = d.targets.anchored_net(net, *id, *pt) else {
                     continue;
-                }
+                };
                 wires
                     .iter()
-                    .find(|w| physical(w.id) == *id && d.targets.wires.get(id) == Some(net))
+                    .find(|w| {
+                        physical(w.id) == *id
+                            && d.targets.wires.get(id).map(String::as_str) == Some(net)
+                    })
                     .map(|_| *pt)
                     .or_else(|| {
                         pins.iter()
-                            .find(|p| p.id == *id && &p.net == net && p.at == *pt)
+                            .find(|p| p.id == *id && p.net == net && p.at == *pt)
                             .map(|p| p.at)
                     })
             } else {

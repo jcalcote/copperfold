@@ -25,6 +25,56 @@ fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: Str
     }
 }
 
+/// Projected input for explicit ERC and its matching Navigator index.
+pub fn validation_view(state: &ProjectState) -> Option<ProjectState> {
+    if !state
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|p| &p.masks)
+        .any(|m| !m.collapsed)
+    {
+        return None;
+    }
+    let mut view = crate::channels::expanded(state).into_owned();
+    crate::compile_mask::project(&mut view, None);
+    Some(view)
+}
+
+/// Explicit Validate Project follows compile directives. Release, PCB,
+/// library and other whole-design callers continue to use erc directly.
+pub fn validate_circuit(state: &ProjectState) -> Vec<Finding> {
+    let mut notes = Vec::new();
+    for p in &state.schematic.sheets {
+        for mask in &p.masks {
+            let mut note = finding(
+                "ERC_COMPILE_MASK",
+                state.schematic.file_id(p),
+                vec![mask.id],
+                format!(
+                    "{} · Compile Mask {} · scoped validation only. Manufacturing checks always include the full design.",
+                    p.name,
+                    if mask.collapsed { "disabled" } else { "active" }
+                ),
+            );
+            note.position = Some(mask.start);
+            note.severity = Severity::Warning;
+            notes.push(note);
+        }
+    }
+    electrical::targets(state, &mut notes);
+    if let Some(view) = validation_view(state) {
+        if crate::compile_mask::changes_mode(state, &view) {
+            notes.push(finding("ERC_MASK_SCOPE",state.schematic.id,vec![],"Mask changes automatic connectivity mode. Disable it or preserve the sheet hierarchy before validation.".into()));
+        } else {
+            notes.extend(erc(&view));
+        }
+    } else {
+        notes.extend(erc(state));
+    }
+    notes
+}
+
 pub fn erc(state: &ProjectState) -> Vec<Finding> {
     if let Err(e) = state
         .manifest

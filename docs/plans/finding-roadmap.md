@@ -262,7 +262,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-306 | Support composite harness members | Schematic | Advanced | Post-1.0 | Large | M18 · Harness signals | - |
 | DC-307 | Override harness net names | Schematic | Advanced | Desirable | Medium | M18 · Harness signals | - |
 | DC-308 | Style harness entries | Schematic | Usability | Desirable | Medium | M18 · Harness signals | - |
-| DC-131 | Set simulation scope | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-132 | Author shared and file sources | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-392 | Place semiconductor passives | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-393 | Extend parameter wizard families | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
