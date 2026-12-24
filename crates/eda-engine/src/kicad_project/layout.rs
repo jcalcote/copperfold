@@ -121,15 +121,47 @@ fn microns(l: &Node, key: &str) -> Result<u32> {
     Ok(x.round() as u32)
 }
 pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
+    let input = Input::detect(path)?;
+    if input == Input::Schematic {
+        return convert_schematic(path);
+    }
+    let loose = input == Input::Board;
     let project = path
         .canonicalize()
         .with_context(|| format!("Check {}", path.display()))?;
     let path = project.as_path();
-    let (mut state, mut report) = convert_schematic(path)?;
+    ensure!(
+        Input::detect(path)? == input,
+        "Source link changes KiCad format"
+    );
+    let (mut state, mut report) = if loose {
+        let mut state = crate::fixture::empty_project(
+            path.file_stem()
+                .and_then(|n| n.to_str())
+                .context("Invalid board name")?,
+        );
+        standalone::prepare(&mut state, input);
+        let generated = state
+            .manifest
+            .documents
+            .iter()
+            .map(|d| d.path.clone())
+            .collect();
+        (
+            state,
+            Conversion {
+                input,
+                generated,
+                ..Default::default()
+            },
+        )
+    } else {
+        convert_schematic(path)?
+    };
     let schematic_notes = report.notices.clone();
     let filename = Path::new(path.file_name().context("Missing project name")?);
     let rules = filename.with_extension("kicad_dru");
-    if path.with_extension("kicad_dru").try_exists()? {
+    if !loose && path.with_extension("kicad_dru").try_exists()? {
         report.inputs.insert(rules.clone(), "Custom rules".into());
     }
     let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
@@ -271,13 +303,18 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         Ok(Point::new(p.x - origin.x, p.y - origin.y))
     };
     let rev = eda_model::ProjectRevision::new_session();
-    let proposal = eco::propose(&state, rev);
-    proposal.pending_count()?;
-    let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
-    ensure!(
-        eco::execute(&mut state, &proposal, &ids).pending.is_empty(),
-        "Unresolved schematic ECO"
-    );
+    let mut nets = if loose {
+        standalone::board(path, &doc, &mut state, &mut report)?
+    } else {
+        let proposal = eco::propose(&state, rev);
+        proposal.pending_count()?;
+        let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+        ensure!(
+            eco::execute(&mut state, &proposal, &ids).pending.is_empty(),
+            "Unresolved schematic ECO"
+        );
+        BTreeMap::new()
+    };
     let board = &mut state.pcb;
     board.board.outline = outline;
     if !profiles.is_empty() {
@@ -324,14 +361,16 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         Point::new(-origin.x, -origin.y),
         0,
     )?;
-    let mut nets = BTreeMap::new();
+
     let mut placed = BTreeSet::new();
     let mut mapped = BTreeSet::new();
     for fp in doc.children("footprint") {
         let name = property(fp, "Reference")?;
         let at = fp.one("at")?;
         let position = world(at)?;
-        if fp.children("path").next().is_none() {
+        if (loose && fp.children("pad").next().is_none())
+            || (!loose && fp.children("path").next().is_none())
+        {
             if let Ok(pad) = fp.one("pad")
                 && pad.atom(2)? == "np_thru_hole"
                 && pad.atom(3)? == "circle"
@@ -421,7 +460,9 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .context("Unknown footprint")?;
         for pad in fp.children("pad") {
             let number = pad.atom(1)?;
-            let key = pad.value("net").ok().filter(|&k| k != "0" && !k.is_empty());
+            let key = pad.value("net").ok().filter(|&k| {
+                !k.is_empty() && (k != "0" || (table.is_empty() && pad.scalar("net").is_ok()))
+            });
             if let Some(k) = key
                 && !table.is_empty()
             {
@@ -503,12 +544,24 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     );
     let net = |n: &Node| -> Result<Id> {
         let key = n.scalar("net")?;
-        nets.get(key)
-            .copied()
-            .with_context(|| format!("Copper net {key} has no assigned schematic pad"))
+        nets.get(key).copied().with_context(|| {
+            if loose {
+                format!("Unknown PCB copper net {key}")
+            } else {
+                format!("Copper net {key} has no assigned schematic pad")
+            }
+        })
     };
     for n in doc.children("segment") {
-        let layer = copper_layer(n.value("layer")?).context("Unsupported track layer")?;
+        let layer = copper_layer(n.scalar("layer")?).context("Unsupported track layer")?;
+        ensure!(
+            board.board.layers().contains(&layer),
+            "Track outside layer stack"
+        );
+        ensure!(
+            world(n.one("start")?)? != world(n.one("end")?)?,
+            "Zero-length track"
+        );
         let id = Id::new_v4();
         if let Ok(uuid) = n.value("uuid") {
             objects.insert(uuid.to_owned(), vec![id]);
@@ -523,7 +576,11 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         });
     }
     for n in doc.children("arc") {
-        let layer = copper_layer(n.value("layer")?).context("Unsupported arc layer")?;
+        let layer = copper_layer(n.scalar("layer")?).context("Unsupported arc layer")?;
+        ensure!(
+            board.board.layers().contains(&layer),
+            "Arc outside layer stack"
+        );
         let [start, mid, end] = [
             world(n.one("start")?)?,
             world(n.one("mid")?)?,
@@ -810,7 +867,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Output uses Copperfold fabrication defaults.".into());
     eda_format::project_io::validate_project(&state)?;
     ensure!(
-        eco::propose(&state, rev).pending_count()? == 0,
+        loose || eco::propose(&state, rev).pending_count()? == 0,
         "Imported board still requires synchronization"
     );
     let b = &state.pcb;

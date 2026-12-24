@@ -567,91 +567,9 @@ impl LibrarySource for Package {
             .clone()
             .unwrap_or_else(|| format!("{}\0{key}", attr("MF").unwrap_or("")));
         let (_, body) = chain.last().context("missing geometry")?;
-        let mut numbers = std::collections::BTreeSet::new();
-        let mut modes = std::collections::BTreeSet::new();
-        for block in body.children("symbol") {
-            let (n, style) = geometry::unit_style(block)?;
-            if n > 0 {
-                numbers.insert(n);
-            }
-            if style > 0 {
-                modes.insert(style);
-            }
-        }
-        if numbers.is_empty() {
-            numbers.insert(1);
-        }
-        if modes.is_empty() {
-            modes.insert(1);
-        }
+        let (mut symbols, mut notices) =
+            embedded_symbols(body, mp, &owner, self.placement.is_some())?;
         let family = id(&owner, "symbol", "");
-        let multi = numbers.len() > 1;
-        let mut symbols = Vec::new();
-        for n in numbers {
-            for &style in &modes {
-                if style != 1 && !multi {
-                    continue;
-                }
-                if style != 1
-                    && !body.children("symbol").any(|b| {
-                        geometry::unit_style(b)
-                            .is_ok_and(|(num, mode)| (num == 0 || num == n) && mode == style)
-                    })
-                {
-                    continue;
-                }
-                let part_owner = if multi {
-                    format!("{owner}/unit/{n}/{style}")
-                } else {
-                    owner.clone()
-                };
-                let geometry::SymbolDrawing {
-                    pins,
-                    artwork,
-                    annotations,
-                } = geometry::symbol(body, &part_owner, n, style)?;
-                if pins.is_empty() && artwork.is_empty() && multi {
-                    continue;
-                }
-                ensure!(
-                    !pins.is_empty()
-                        || (self.placement.is_some()
-                            && !multi
-                            && n == 1
-                            && modes.len() == 1
-                            && !artwork.is_empty()
-                            && body.children("pin").next().is_none()
-                            && body
-                                .children("symbol")
-                                .all(|s| s.children("pin").next().is_none())),
-                    "symbol has no pins or supported single-unit artwork"
-                );
-                symbols.push(Symbol {
-                    view: None,
-                    unit: multi.then_some(eda_model::schematic::SymbolUnit {
-                        family,
-                        locked_by_default: body
-                            .children("units_locked")
-                            .next()
-                            .is_some_and(|v| v.atom(1).ok() != Some("no")),
-                        number: n,
-                        style,
-                    }),
-                    id: if symbols.is_empty() {
-                        family
-                    } else {
-                        id(&part_owner, "symbol", "")
-                    },
-                    name: mp.into(),
-                    pins,
-                    artwork,
-                    annotations,
-                    pin_name_offset: None,
-                    import: None,
-                });
-            }
-        }
-        let mut notices = vec!["Native designator styling is used.".into()];
         let mounting_hole = symbols.first().is_some_and(|s| s.pins.is_empty());
         let mut footprint =
             footprint::footprint(fp, &owner, &mut notices, mounting_hole, self.placement)?;
@@ -712,25 +630,7 @@ impl LibrarySource for Package {
                 .into(),
             footprint_id: footprint.id,
         };
-        let pin_name_offset = body
-            .children("pin_names")
-            .next()
-            .filter(|n| {
-                !n.items()
-                    .iter()
-                    .any(|v| matches!(v, Node::Atom(a) if a == "hide"))
-                    && !n.children("hide").any(|h| h.atom(1).ok() != Some("no"))
-            })
-            .and_then(|n| n.children("offset").next())
-            .map(|n| super::librepcb::mm(n.atom(1)?))
-            .transpose()?;
-        if !multi && modes.len() > 1 {
-            notices.push(
-                "Normal body imported. Alternate display modes are available in the source.".into(),
-            );
-        }
         for symbol in &mut symbols {
-            symbol.pin_name_offset = pin_name_offset;
             let mut source = origin.clone();
             if symbol.id != family {
                 source.step_model = None;
@@ -749,6 +649,121 @@ impl LibrarySource for Package {
         part.validate()?;
         Ok(part)
     }
+}
+
+pub(crate) fn embedded_symbols(
+    body: &Node,
+    mp: &str,
+    owner: &str,
+    allow_artwork: bool,
+) -> Result<(Vec<Symbol>, Vec<String>)> {
+    let mut numbers = std::collections::BTreeSet::new();
+    let mut modes = std::collections::BTreeSet::new();
+    for block in body.children("symbol") {
+        let (n, style) = geometry::unit_style(block)?;
+        if n > 0 {
+            numbers.insert(n);
+        }
+        if style > 0 {
+            modes.insert(style);
+        }
+    }
+    if numbers.is_empty() {
+        numbers.insert(1);
+    }
+    if modes.is_empty() {
+        modes.insert(1);
+    }
+    let family = id(owner, "symbol", "");
+    let multi = numbers.len() > 1;
+    let mut symbols = Vec::new();
+    for n in numbers {
+        for &style in &modes {
+            if style != 1 && !multi {
+                continue;
+            }
+            if style != 1
+                && !body.children("symbol").any(|b| {
+                    geometry::unit_style(b)
+                        .is_ok_and(|(num, mode)| (num == 0 || num == n) && mode == style)
+                })
+            {
+                continue;
+            }
+            let part_owner = if multi {
+                format!("{owner}/unit/{n}/{style}")
+            } else {
+                owner.to_owned()
+            };
+            let geometry::SymbolDrawing {
+                pins,
+                artwork,
+                annotations,
+            } = geometry::symbol(body, &part_owner, n, style)?;
+            if pins.is_empty() && artwork.is_empty() && multi {
+                continue;
+            }
+            ensure!(
+                !pins.is_empty()
+                    || (allow_artwork
+                        && !multi
+                        && n == 1
+                        && modes.len() == 1
+                        && !artwork.is_empty()
+                        && body.children("pin").next().is_none()
+                        && body
+                            .children("symbol")
+                            .all(|s| s.children("pin").next().is_none())),
+                "symbol has no pins or supported single-unit artwork"
+            );
+            symbols.push(Symbol {
+                view: None,
+                unit: multi.then_some(eda_model::schematic::SymbolUnit {
+                    family,
+                    locked_by_default: body
+                        .children("units_locked")
+                        .next()
+                        .is_some_and(|v| v.atom(1).ok() != Some("no")),
+                    number: n,
+                    style,
+                }),
+                id: if symbols.is_empty() {
+                    family
+                } else {
+                    id(&part_owner, "symbol", "")
+                },
+                name: mp.into(),
+                pins,
+                artwork,
+                annotations,
+                pin_name_offset: None,
+                import: None,
+            });
+        }
+    }
+    let mut notices = vec!["Native designator styling is used.".into()];
+    let pin_name_offset = body
+        .children("pin_names")
+        .next()
+        .filter(|n| {
+            !n.items()
+                .iter()
+                .any(|v| matches!(v, Node::Atom(a) if a == "hide"))
+                && !n.children("hide").any(|h| h.atom(1).ok() != Some("no"))
+        })
+        .and_then(|n| n.children("offset").next())
+        .map(|n| super::librepcb::mm(n.atom(1)?))
+        .transpose()?;
+    if !multi && modes.len() > 1 {
+        notices.push(
+            "Normal body imported. Alternate display modes are available in the source.".into(),
+        );
+    }
+    for symbol in &mut symbols {
+        symbol.pin_name_offset = pin_name_offset;
+    }
+    ensure!(!symbols.is_empty(), "symbol has no units");
+    Ok((symbols, notices))
 }
 
 // A back-side placement stores mirrored local X and swapped layer names.
@@ -829,13 +844,11 @@ fn localize_zone(zone: &mut Node, at: &Node) -> Result<()> {
 
 /// Reduce a placed footprint to local library coordinates. Board net
 /// and reference assignments belong to the placement, never to a reusable part.
-pub(crate) fn placed_part(
-    symbol: &Node,
+fn localized_footprint(
     placed: &Node,
     key: &str,
     model: Option<StepModel>,
-) -> Result<LibraryPart> {
-    let name = symbol.atom(1)?;
+) -> Result<(Package, Node)> {
     let fp_name = placed
         .atom(1)?
         .rsplit(':')
@@ -915,6 +928,50 @@ pub(crate) fn placed_part(
         items.push(field);
     }
     let footprint = Node::List(items);
+    let mut pkg = Package {
+        placement: Some((angle, placed.scalar("layer")? == "B.Cu")),
+        external_owner: Some(format!("placed-kicad/{key}")),
+        ..Default::default()
+    };
+    if let Some(model) = model {
+        pkg.files.insert(model.name, model.contents);
+    }
+
+    Ok((pkg, footprint))
+}
+
+pub(crate) fn board_footprint(
+    placed: &Node,
+    key: &str,
+    model: Option<StepModel>,
+    notices: &mut Vec<String>,
+) -> Result<eda_model::Footprint> {
+    let (pkg, fp) = localized_footprint(placed, key, model)?;
+    let hole = placed
+        .children("pad")
+        .all(|p| p.atom(2).ok() == Some("np_thru_hole"));
+    let mut result = footprint::footprint(
+        &fp,
+        pkg.external_owner
+            .as_deref()
+            .context("Missing footprint owner")?,
+        notices,
+        hole,
+        pkg.placement,
+    )?;
+    result.details.step = pkg.model(&fp, fp.atom(1)?, notices)?;
+    Ok(result)
+}
+
+pub(crate) fn placed_part(
+    symbol: &Node,
+    placed: &Node,
+    key: &str,
+    model: Option<StepModel>,
+) -> Result<LibraryPart> {
+    let name = symbol.atom(1)?;
+    let (mut pkg, footprint) = localized_footprint(placed, key, model)?;
+    let fp_name = footprint.atom(1)?.to_owned();
     let mut definition = symbol.clone();
     let Node::List(fields) = &mut definition else {
         unreachable!()
@@ -928,16 +985,8 @@ pub(crate) fn placed_part(
     let Node::List(values) = prop else {
         unreachable!()
     };
-    values[2] = Node::Atom(fp_name.into());
+    values[2] = Node::Atom(fp_name.clone());
     // Use separate identities for board-local modifications to nominally identical packages.
-    let mut pkg = Package {
-        placement: Some((angle, placed.scalar("layer")? == "B.Cu")),
-        external_owner: Some(format!("placed-kicad/{key}")),
-        ..Default::default()
-    };
-    if let Some(model) = model {
-        pkg.files.insert(model.name, model.contents);
-    }
     let sym_file = "embedded.kicad_sym".to_owned();
     let fp_file = "placed.kicad_mod".to_owned();
     pkg.files
@@ -945,8 +994,7 @@ pub(crate) fn placed_part(
     pkg.files
         .insert(fp_file.clone(), serde_json::to_string(&footprint)?);
     pkg.symbols.insert(name.into(), (sym_file, definition));
-    pkg.footprints
-        .insert(fp_name.into(), vec![(fp_file, footprint)]);
+    pkg.footprints.insert(fp_name, vec![(fp_file, footprint)]);
     let mut part = pkg.resolve(name)?;
     for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
         unit.import

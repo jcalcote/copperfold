@@ -132,7 +132,7 @@ Earlier review notes also include resolved findings and untested environments. N
 
 | ID | State | Capability and evidence | User impact | Owner | Closure check |
 | --- | --- | --- | --- | --- | --- |
-| DC-114 | Open | [Loose design files](../specs/retro-q01-wizard.md) | A lone schematic or board lacks its project. | Independent KiCad designs | Select each alone, edit and reopen with explicit link limits. |
+| DC-114 | Verified | [Loose design files](../specs/013-m03.md) | Modern schematic and board inputs no longer require a project. | [M3 retest 0118a43c](../verification/013-m03.md) | Select each alone, edit and reopen with explicit link limits. |
 | DC-115 | Open | [Independent libraries](../specs/retro-q01-wizard.md) | Project import cannot bulk-convert unrelated libraries. | KiCad library conversion | Add and remove a library, convert, place a part and verify mappings. |
 | DC-116 | Open | [Legacy formats](../specs/retro-q01-wizard.md) | Older .pro and .sch designs require external upgrade. | Legacy KiCad input | Convert a paired legacy project with matching pins and footprints. |
 | DC-117 | Open | [Batch input](../specs/retro-q01-wizard.md) | Each project requires its own pass. | Batch design migration | Review two designs, drop one and verify only the chosen output exists. |
@@ -489,3 +489,4 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-413 | Open | [Schematic choices](../verification/013-m01.md) | The wizard does not let a designer review and choose source colors, passive pin conversion or power recognition. | M21 · Migration | Compare alternate selections on a mixed sheet and verify saved colors, electrical types and global versus local connectivity. |
 | DC-414 | Open | [Board choices](../verification/013-m01.md) | Board testpoint naming and font conversion lack controls. | M21 · Migration | Change a list of testpoint names and font choice, check designator recognition, plotted text and reopen. |
 | DC-415 | Open | [Dual two-net clearance](../verification/013-migration-audit.md) | A scoped VCC/GND clearance is omitted with a notice. Clean DRC cannot establish compliance with the original constraint. | M21 · Migration | Import Dual with both named nets and a third control, test both orders of the named pair at, above and below the limit. Preserve nonmatching behavior, precedence and reopen. Reject unsupported scopes explicitly. |
+| DC-416 | Open | [Drag with label at pin](../verification/013-m03.md#attached-label-follow-on) | A quarter turn in connected drag refuses a part with one label directly on the pin. | M14 · Schematic wiring | Import the property-only LED, drag with rotation in place and away, retain the local or global label on K through undo and reopen. |

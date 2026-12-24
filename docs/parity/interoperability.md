@@ -10,6 +10,8 @@
 
 [M2 wizard](../verification/013-m02.md) · [Acceptance](../specs/workflow-matrix.md#m2-migration-wizard) · 2026-12-24. IO-001/002. Single linked KiCad project, staged review and offline reopen.
 
+[M3 standalone files](../verification/013-m03.md) · [Acceptance](../specs/workflow-matrix.md#m3-standalone-migration) · 2026-12-24. IO-001/002. Independent modern documents with explicit missing counterpart restrictions.
+
 ## Starting points
 
 [External board regression inventory](../verification/external-boards.md)

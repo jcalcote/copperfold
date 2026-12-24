@@ -210,6 +210,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-066 | Place targeted ERC exceptions | Schematic | Fundamental | Required | Medium | M14 · Schematic wiring | - |
 | DC-067 | Configure port and entry checks | Schematic | Fundamental | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-182 | Adjust schematic drag behavior | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
+| DC-416 | Rotate a part with directly attached labels | Schematic | Fundamental | Required | Medium | M14 · Schematic wiring | - |
 | DC-186 | Highlight connected sheet objects | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-187 | Configure automatic junctions | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-188 | Edit schematic lists | Schematic | Usability | Desirable | Large | M14 · Schematic wiring | - |
@@ -281,7 +282,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-406 | SimData WDF interchange | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-407 | Simulation chart printing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
-| DC-114 | Import standalone boards and sheets | Project | Fundamental | Desirable | Large | M21 · Migration | - |
 | DC-115 | Convert independent KiCad libraries | Project | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-116 | Read legacy KiCad designs | Project | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-117 | Migrate projects in batches | Project | Advanced | Desirable | Medium | M21 · Migration | - |

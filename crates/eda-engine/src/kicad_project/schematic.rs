@@ -7,8 +7,11 @@ use eda_model::{
     units::parse_length,
 };
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Conversion {
+    pub input: Input,
+    pub generated: Vec<String>,
+    pub comparison_available: bool,
     pub inputs: BTreeMap<PathBuf, String>,
     pub notice_sources: BTreeMap<String, BTreeSet<PathBuf>>,
     pub copper_mapping: Vec<String>,
@@ -434,7 +437,7 @@ fn drawing(
     Ok(())
 }
 
-pub(super) fn validate_hole_location(instance: &Node) -> Result<()> {
+pub(super) fn symbol_transform(instance: &Node) -> Result<(i32, Option<&str>)> {
     let location = instance.one("at")?;
     ensure!(
         matches!(location.items().len(), 3 | 4),
@@ -442,19 +445,20 @@ pub(super) fn validate_hole_location(instance: &Node) -> Result<()> {
     );
     at(instance)?;
     source_nm(instance)?;
-    if location.items().len() == 4 {
-        ensure!(
-            location.atom(3)?.parse::<i32>()?.rem_euclid(90) == 0,
-            "invalid symbol rotation"
-        );
-    }
-    if instance.children("mirror").next().is_some() {
-        ensure!(
-            matches!(instance.scalar("mirror")?, "x" | "y"),
-            "invalid mirror axis"
-        );
-    }
-    Ok(())
+    let angle = if location.items().len() == 4 {
+        location.atom(3)?.parse::<i32>()?.rem_euclid(360)
+    } else {
+        0
+    };
+    ensure!(angle % 90 == 0, "invalid symbol rotation");
+    let mirror = if instance.children("mirror").next().is_some() {
+        let axis = instance.scalar("mirror")?;
+        ensure!(matches!(axis, "x" | "y"), "invalid mirror axis");
+        Some(axis)
+    } else {
+        None
+    };
+    Ok((angle, mirror))
 }
 
 // The sum of two rounded native positions can differ from the rounded
@@ -543,6 +547,45 @@ fn flag(node: &Node, key: &str, default: bool) -> Result<bool> {
     }
 }
 
+fn placed_unit<'a>(
+    node: &Node,
+    part: &PlacedSymbol,
+    symbols: impl Iterator<Item = &'a eda_model::Symbol> + Clone,
+) -> Result<Id> {
+    let symbol = symbols
+        .clone()
+        .find(|s| {
+            s.unit.map_or(part.unit == 1, |u| {
+                u32::from(u.number) == part.unit && u.style == 1
+            })
+        })
+        .context("Unknown placed unit")?;
+    // KiCad can serialize all package pin UUIDs on each unit, even
+    // when only the current unit's pins are drawn on this sheet.
+    if node.children("pin").next().is_some() {
+        let mut declared = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for pin in node.children("pin") {
+            let id = pin.scalar("uuid")?.parse::<Id>()?;
+            ensure!(
+                !id.is_nil() && ids.insert(id) && declared.insert(pin.atom(1)?),
+                "Invalid or duplicate placed pin"
+            );
+        }
+        let active: BTreeSet<_> = symbol.pins.iter().map(|pin| pin.number.as_str()).collect();
+        let package: BTreeSet<_> = symbols
+            .filter(|s| s.unit.is_none_or(|u| u.style == 1))
+            .flat_map(|s| &s.pins)
+            .map(|pin| pin.number.as_str())
+            .collect();
+        ensure!(
+            declared == active || declared == package,
+            "Placed pins disagree with symbol definition"
+        );
+    }
+    Ok(symbol.id)
+}
+
 impl Source {
     fn definition(&self, part: &PlacedSymbol) -> Result<&Node> {
         let mut defs = self.sheets[&part.sheet_file]
@@ -602,6 +645,53 @@ impl Source {
             notices.insert(format!("{}: pinless Mechanical component, BOM only. Simulation suppressed (exclude_from_sim {}).",part.reference,if flag(node,"exclude_from_sim",false)? {"yes"}else{"no"}));
             return Ok((id, None, None));
         }
+        if self.kind == Input::Schematic {
+            let owner = format!("standalone-kicad/{}", part.reference);
+            let (symbols, notes) =
+                kicad::embedded_symbols(def, &part.embedded_symbol, &owner, true)?;
+            notices.extend(notes);
+            let symbol_id = placed_unit(node, part, symbols.iter())?;
+            let existing = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.designator == part.reference);
+            let package = existing.map(|c| c.physical_id());
+            if package.is_some() {
+                ensure!(
+                    symbols.iter().all(|s| state.symbols.symbols.contains(s))
+                        && self
+                            .report
+                            .symbols
+                            .values()
+                            .filter(|s| s.reference == part.reference)
+                            .all(|s| s.lib_id == part.lib_id
+                                && s.footprint == part.footprint
+                                && s.parameters == part.parameters),
+                    "Conflicting package definitions"
+                );
+            } else {
+                for symbol in &symbols {
+                    state
+                        .manifest
+                        .extensions
+                        .entry("extension.kicad_footprint_hints".into())
+                        .or_default()
+                        .insert(
+                            symbol.id.to_string(),
+                            serde_json::to_string(&part.footprint)?,
+                        );
+                }
+                state.symbols.symbols.extend(symbols);
+            }
+            let hint = if part.footprint.is_empty() {
+                "none"
+            } else {
+                &part.footprint
+            };
+            notices.insert(format!("{} · Unbound footprint (source hint: {hint}). Assign and check a footprint before PCB update.",part.reference));
+            return Ok((symbol_id, None, package));
+        }
         let fp = fp.context("Missing footprint")?;
         let linked = fp
             .schematic_path
@@ -635,39 +725,11 @@ impl Source {
             );
         }
         let library = self.resolve(&fp.uuid.to_string())?;
-        let symbol = std::iter::once(&library.symbol)
-            .chain(&library.other_units)
-            .find(|s| {
-                s.unit.map_or(part.unit == 1, |u| {
-                    u32::from(u.number) == part.unit && u.style == 1
-                })
-            })
-            .context("Unknown placed unit")?;
-        // KiCad can serialize all package pin UUIDs on each unit, even
-        // when only the current unit's pins are drawn on this sheet.
-        if node.children("pin").next().is_some() {
-            let mut declared = BTreeSet::new();
-            let mut ids = BTreeSet::new();
-            for pin in node.children("pin") {
-                let id = pin.scalar("uuid")?.parse::<Id>()?;
-                ensure!(
-                    !id.is_nil() && ids.insert(id) && declared.insert(pin.atom(1)?),
-                    "Invalid or duplicate placed pin"
-                );
-            }
-            let active: BTreeSet<_> = symbol.pins.iter().map(|pin| pin.number.as_str()).collect();
-            let package: BTreeSet<_> = std::iter::once(&library.symbol)
-                .chain(&library.other_units)
-                .filter(|s| s.unit.is_none_or(|u| u.style == 1))
-                .flat_map(|s| &s.pins)
-                .map(|pin| pin.number.as_str())
-                .collect();
-            ensure!(
-                declared == active || declared == package,
-                "Placed pins disagree with symbol definition"
-            );
-        }
-        let symbol_id = symbol.id;
+        let symbol_id = placed_unit(
+            node,
+            part,
+            std::iter::once(&library.symbol).chain(&library.other_units),
+        )?;
         let footprint_id = Some(library.footprint.id);
         let package_id = state
             .schematic
@@ -712,6 +774,8 @@ impl Source {
                 .get(&path)
                 .context("missing symbol instance")?;
             let position = at(node)?;
+            let (angle, mirror) = symbol_transform(node)
+                .with_context(|| format!("Invalid symbol transform on {}", part.reference))?;
             if let Some(stock) = power_stock(part, doc)? {
                 use eda_model::schematic::{PowerPort, PowerStyle};
                 let style = power_style(stock, notices);
@@ -724,18 +788,6 @@ impl Source {
                     "Expected a scalar power name for {}",
                     part.lib_id
                 );
-                let angle = node
-                    .one("at")?
-                    .atom(3)
-                    .unwrap_or("0")
-                    .parse::<i32>()?
-                    .rem_euclid(360);
-                ensure!(angle % 90 == 0, "Unsupported power port angle");
-                let mirror = node
-                    .children("mirror")
-                    .next()
-                    .map(|m| m.atom(1))
-                    .transpose()?;
                 let rotation = match mirror {
                     None => angle,
                     Some("x") => 180 - angle,
@@ -771,18 +823,6 @@ impl Source {
             let (symbol_id, footprint_id, package_id) = self
                 .placement(state, node, part, notices)
                 .with_context(|| format!("Reading {}", part.reference))?;
-            let angle = node
-                .one("at")?
-                .atom(3)
-                .unwrap_or("0")
-                .parse::<i32>()?
-                .rem_euclid(360);
-            ensure!(angle % 90 == 0, "Unsupported angle for {}", part.reference);
-            let mirror = node
-                .children("mirror")
-                .next()
-                .map(|m| m.atom(1))
-                .transpose()?;
             let rotation = match mirror {
                 None => -angle,
                 Some("x") => 180 + angle,
@@ -807,7 +847,12 @@ impl Source {
                 catalog_part: None,
                 cut_wire: None,
             };
-            apply(state, add).with_context(|| format!("Placing {}", part.reference))?;
+            if self.kind == Input::Schematic {
+                crate::commands::place_unbound(state, add)
+            } else {
+                apply(state, add).map(drop)
+            }
+            .with_context(|| format!("Placing {}", part.reference))?;
             let c = state
                 .schematic
                 .components
@@ -1114,11 +1159,18 @@ fn check_repeated_footprint(
 }
 
 pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
+    ensure!(
+        Input::detect(project)? != Input::Board,
+        "Select a schematic or project. Use import-kicad for a standalone PCB."
+    );
     let source = Source::open(project).with_context(|| format!("Check {}", project.display()))?;
     let project = project.canonicalize()?;
     let filename = Path::new(project.file_name().context("Missing project name")?);
     let mut inputs = BTreeMap::from([(filename.to_owned(), "Project settings".to_owned())]);
-    if let Some(b) = &source.report.board {
+    let loose = source.kind == Input::Schematic;
+    if loose {
+        inputs.clear();
+    } else if let Some(b) = &source.report.board {
         inputs.insert(
             filename.with_extension("kicad_pcb"),
             format!(
@@ -1186,6 +1238,10 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
     let mut notices = BTreeSet::from([
         "Schematic only. PCB placement, copper and design rules have not been imported.".to_owned(),
     ]);
+    if loose {
+        standalone::prepare(&mut state, source.kind);
+        notices=BTreeSet::from([source.kind.limitation().unwrap().to_owned(),"Embedded symbols only. footprints.cfpcblib is required empty project support. Source simulation assets and datasheets are not imported.".into()]);
+    }
     state
         .manifest
         .documents
@@ -1396,10 +1452,18 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         .map(|g| g.into_iter().collect())
         .collect();
     let matching_groups = groups.intersection(&pcb).count();
-    if groups != pcb {
+    if !loose && groups != pcb {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
     let result = Conversion {
+        input: source.kind,
+        generated: state
+            .manifest
+            .documents
+            .iter()
+            .map(|d| d.path.clone())
+            .collect(),
+        comparison_available: report.board.is_some(),
         inputs,
         notice_sources,
         copper_mapping: vec![],

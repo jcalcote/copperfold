@@ -12,6 +12,7 @@ use std::{
 
 #[derive(Default, Serialize)]
 pub struct Inspection {
+    pub input: Input,
     pub sheets: Vec<SheetInstance>,
     pub symbols: BTreeMap<String, PlacedSymbol>,
     pub board: Option<Board>,
@@ -82,7 +83,63 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
         "expected {kind} in {}",
         path.display()
     );
+    if kind == "kicad_pcb" {
+        validate_net_syntax(&node)?;
+    }
     Ok(node)
+}
+
+// Inspect the token while quotes are available. After this check, keys in
+// table-based files are IDs and keys in tableless files are literal names.
+// The latter can include a numeric name, even "0". Never reinterpret an
+// undeclared numeric code as a net name in a partial or damaged board.
+fn validate_net_syntax(doc: &Node) -> Result<()> {
+    let table = doc.children("net").next().is_some();
+    let modern = doc
+        .scalar("version")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= 20260206);
+    for field in doc.children("net") {
+        ensure!(
+            matches!(field.items().get(1), Some(Node::Atom(_))),
+            "Expected numeric PCB net ID"
+        );
+    }
+    for item in doc.items().iter().skip(1).chain(
+        doc.children("footprint")
+            .flat_map(|fp| fp.items().iter().skip(2)),
+    ) {
+        for field in item.children("net") {
+            let key = field.atom(1)?;
+            let quoted = matches!(field.items().get(1), Some(Node::QuotedNet(_)));
+            let pad = item.atom(0)? == "pad";
+            if table || (pad && field.items().len() == 3) {
+                ensure!(
+                    !quoted && (!pad || field.items().len() == 3),
+                    "Expected a numeric PCB net ID and a name on pads"
+                );
+                continue;
+            }
+            if key.parse::<f64>().is_err() {
+                continue;
+            }
+            let keepout = item.children("keepout").next().is_some();
+            let artwork = matches!(item.atom(0)?, "gr_poly" | "fp_poly");
+            if keepout || artwork {
+                ensure!(
+                    !quoted && key == "0",
+                    "Unexpected net on keepout or graphic copper"
+                );
+            } else {
+                ensure!(
+                    modern && quoted,
+                    "Ambiguous or unknown PCB net ID {key} without a net table. Save the design in modern KiCad first."
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn property<'a>(node: &'a Node, name: &str) -> Result<&'a str> {
@@ -111,6 +168,7 @@ fn parameters(node: &Node) -> BTreeMap<String, String> {
 struct Reader<'a> {
     root: &'a Path,
     project: &'a str,
+    loose: bool,
     documents: BTreeMap<PathBuf, Rc<Node>>,
     visiting: BTreeSet<PathBuf>,
     document_ids: BTreeSet<Id>,
@@ -180,30 +238,42 @@ impl Reader<'_> {
                 }
             }
             let source = symbol.value("lib_id")?;
-            let instances = symbol.one("instances")?;
-            let mut annotation = None;
-            for project_name in [self.project, ""] {
-                let mut paths = instances
-                    .children("project")
-                    .filter(|p| p.atom(1).ok() == Some(project_name))
-                    .flat_map(|p| p.children("path"))
-                    .filter(|p| p.atom(1).ok() == Some(instance.as_str()));
-                annotation = paths.next();
-                ensure!(
-                    paths.next().is_none(),
-                    "ambiguous annotation for {id} on {name}"
-                );
-                if annotation.is_some() {
-                    break;
+            let (reference, unit) = if self.loose
+                && symbol.children("instances").next().is_none()
+                && parent_path.is_none()
+            {
+                let unit = if symbol.children("unit").next().is_some() {
+                    symbol.scalar("unit")?.parse()?
+                } else {
+                    1
+                };
+                (property(symbol, "Reference")?, unit)
+            } else {
+                let instances = symbol.one("instances")?;
+                let mut annotation = None;
+                for project_name in [self.project, ""] {
+                    let mut paths = instances
+                        .children("project")
+                        .filter(|p| p.atom(1).ok() == Some(project_name) || self.loose)
+                        .flat_map(|p| p.children("path"))
+                        .filter(|p| p.atom(1).ok() == Some(instance.as_str()));
+                    annotation = paths.next();
+                    ensure!(
+                        paths.next().is_none(),
+                        "ambiguous annotation for {id} on {name}"
+                    );
+                    if annotation.is_some() {
+                        break;
+                    }
                 }
-            }
-            let path = annotation.with_context(|| {
-                format!(
-                    "missing annotation for {source} {id} on {name} in {}",
-                    self.project
-                )
-            })?;
-            let reference = path.scalar("reference")?;
+                let path = annotation.with_context(|| {
+                    format!(
+                        "missing annotation for {source} {id} on {name} in {}",
+                        self.project
+                    )
+                })?;
+                (path.scalar("reference")?, path.scalar("unit")?.parse()?)
+            };
             ensure!(!reference.trim().is_empty(), "Empty component reference");
             let key = if board_prefix.is_empty() {
                 format!("/{id}")
@@ -212,7 +282,7 @@ impl Reader<'_> {
             };
             let part = PlacedSymbol {
                 reference: reference.into(),
-                unit: path.scalar("unit")?.parse()?,
+                unit,
                 value: property(symbol, "Value")?.into(),
                 lib_id: source.into(),
                 embedded_symbol: symbol
@@ -225,8 +295,16 @@ impl Reader<'_> {
                 sheet_file: relative.into(),
                 parameters: parameters(symbol),
                 datasheet: property(symbol, "Datasheet").ok().map(str::to_owned),
-                footprint: property(symbol, "Footprint")?.into(),
-                on_board: !reference.starts_with('#') && symbol.value("on_board")? == "yes",
+                footprint: if self.loose
+                    && !keys.iter().any(|k| k.eq_ignore_ascii_case("Footprint"))
+                {
+                    String::new()
+                } else {
+                    property(symbol, "Footprint")?.into()
+                },
+                on_board: !reference.starts_with('#')
+                    && ((self.loose && symbol.children("on_board").next().is_none())
+                        || symbol.scalar("on_board")? == "yes"),
             };
             ensure!(
                 self.report.symbols.insert(key.clone(), part).is_none(),
@@ -254,7 +332,7 @@ impl Reader<'_> {
                 let matches = links
                     .children("project")
                     .filter(
-                        |p| matches!(p.atom(1),Ok(name) if name==self.project || name.is_empty()),
+                        |p| matches!(p.atom(1),Ok(name) if self.loose || name==self.project || name.is_empty()),
                     )
                     .flat_map(|p| p.children("path"))
                     .filter(|p| p.atom(1).ok() == Some(&instance))
@@ -280,6 +358,10 @@ fn board(pcb: &Node) -> Result<Board> {
     let mut nets = BTreeMap::new();
     for net in pcb.children("net") {
         ensure!(
+            net.atom(1)? != "0" || net.atom(2)?.is_empty(),
+            "Net 0 must have an empty name"
+        );
+        ensure!(
             nets.insert(net.atom(1)?, net.atom(2)?).is_none(),
             "duplicate PCB net ID"
         );
@@ -292,17 +374,23 @@ fn board(pcb: &Node) -> Result<Board> {
                 let net = pad.one("net")?;
                 // KiCad 9 uses numeric ID and name. KiCad 10 stores the name directly.
                 let name = if net.items().len() == 3 {
-                    let declared = nets.get(net.atom(1)?).context("undeclared PCB net")?;
+                    let declared = if net.atom(1)? == "0" {
+                        ""
+                    } else {
+                        nets.get(net.atom(1)?)
+                            .copied()
+                            .context("undeclared PCB net")?
+                    };
                     ensure!(
-                        *declared == net.atom(2)?,
+                        declared == net.atom(2)?,
                         "pad net disagrees with PCB net table"
                     );
-                    *declared
+                    declared
                 } else {
                     ensure!(net.items().len() == 2, "invalid pad net");
                     net.atom(1)?
                 };
-                Some(name.to_owned())
+                (!name.is_empty()).then(|| name.to_owned())
             } else {
                 None
             };
@@ -312,7 +400,7 @@ fn board(pcb: &Node) -> Result<Board> {
             });
         }
         footprints.push(PlacedFootprint {
-            uuid: fp.value("uuid")?.parse()?,
+            uuid: fp.scalar("uuid")?.parse()?,
             library_id: fp.atom(1)?.into(),
             reference: property(fp, "Reference")?.into(),
             schematic_path: fp
@@ -339,8 +427,16 @@ fn board(pcb: &Node) -> Result<Board> {
     })
 }
 
+mod standalone;
+pub use standalone::Input;
+
 pub fn inspect(project: &Path) -> Result<Inspection> {
+    let kind = Input::detect(project)?;
     let mut source = Source::open(project)?;
+    if kind != Input::Project {
+        let (_, conversion) = convert_project(project)?;
+        source.report.diagnostics = conversion.notices.into_iter().collect();
+    }
     for entry in source.search("")? {
         let status = match source.resolve(&entry.key) {
             Ok(part) => PartCheck::Readable {
@@ -354,6 +450,7 @@ pub fn inspect(project: &Path) -> Result<Inspection> {
 }
 
 pub(crate) struct Source {
+    kind: Input,
     root: PathBuf,
     report: Inspection,
     sheets: BTreeMap<PathBuf, Rc<Node>>,
@@ -362,14 +459,18 @@ pub(crate) struct Source {
 
 impl Source {
     pub(crate) fn open(project: &Path) -> Result<Self> {
+        let kind = Input::detect(project)?;
         let project = project.canonicalize()?;
         ensure!(
-            project.extension().and_then(|s| s.to_str()) == Some("kicad_pro"),
-            "choose a .kicad_pro project"
+            Input::detect(&project)? == kind,
+            "Source link changes KiCad format"
         );
-        let settings: serde_json::Value = serde_json::from_slice(&fs::read(&project)?)?;
-        ensure!(settings.is_object(), "invalid KiCad project settings");
+        if kind == Input::Project {
+            let settings: serde_json::Value = serde_json::from_slice(&fs::read(&project)?)?;
+            ensure!(settings.is_object(), "invalid KiCad project settings");
+        }
         let mut reader = Reader {
+            loose: kind == Input::Schematic,
             root: project.parent().context("missing project directory")?,
             project: project
                 .file_stem()
@@ -378,12 +479,17 @@ impl Source {
             documents: BTreeMap::new(),
             visiting: BTreeSet::new(),
             document_ids: BTreeSet::new(),
-            report: Inspection::default(),
+            report: Inspection {
+                input: kind,
+                ..Default::default()
+            },
         };
-        reader.sheet(&project.with_extension("kicad_sch"), "/", None)?;
+        if kind != Input::Board {
+            reader.sheet(&project.with_extension("kicad_sch"), "/", None)?;
+        }
         let report = &mut reader.report;
         let board_path = project.with_extension("kicad_pcb");
-        let pcb_node = if board_path.try_exists()? {
+        let pcb_node = if kind != Input::Schematic && board_path.try_exists()? {
             Some(document(&board_path, "kicad_pcb")?)
         } else {
             None
@@ -463,6 +569,7 @@ impl Source {
             .map(|(p, n)| Ok((p.strip_prefix(reader.root)?.to_owned(), n)))
             .collect::<Result<_>>()?;
         Ok(Self {
+            kind,
             root: reader.root.to_owned(),
             report: reader.report,
             sheets,
@@ -527,7 +634,7 @@ fn validate_hole(instance: &Node, placed: &Node, symbol: &PlacedSymbol) -> Resul
     if at.items().len() == 4 {
         layout::angle(at.atom(3)?)?;
     }
-    schematic::validate_hole_location(instance)?;
+    schematic::symbol_transform(instance)?;
     Ok(())
 }
 
@@ -734,6 +841,10 @@ pub fn import_pours_with_notices(
     state: &mut eda_model::ProjectState,
     path: &Path,
 ) -> Result<BTreeSet<String>> {
+    ensure!(
+        Input::detect(path)? == Input::Project,
+        "Overlay requires a .kicad_pro project"
+    );
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     read_pours(state, path, &pcb, None)
 }
@@ -761,8 +872,15 @@ fn read_pours(
     source: Option<(&BTreeMap<String, Id>, &mut Conversion)>,
 ) -> Result<BTreeSet<String>> {
     use eda_model::pcb::BoardRules;
-    let standalone = source.is_none();
-    let project: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let overlay = source.is_none();
+    let loose = source
+        .as_ref()
+        .is_some_and(|(_, report)| report.input == Input::Board);
+    let project: serde_json::Value = if loose {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&fs::read(path)?)?
+    };
     let mm = |v: f64| (v / 0.00000254).round() as i64;
     let (left, bottom) = board_origin(state, pcb)?;
     ensure!(
@@ -772,18 +890,24 @@ fn read_pours(
     let rules = &project["board"]["design_settings"]["rules"];
     let value = |v: &serde_json::Value| -> Result<i64> {
         let n = v.as_f64().context("missing KiCad design rule")?;
-        ensure!(!standalone || n >= 0., "Negative KiCad design rule");
+        ensure!(!overlay || n >= 0., "Negative KiCad design rule");
         Ok(mm(n))
     };
-    let default = project["net_settings"]["classes"]
-        .as_array()
-        .context("no net classes")?
-        .iter()
-        .find(|c| c["name"] == "Default")
-        .context("no Default net class")?;
+    let default = if loose {
+        None
+    } else {
+        Some(
+            project["net_settings"]["classes"]
+                .as_array()
+                .context("no net classes")?
+                .iter()
+                .find(|c| c["name"] == "Default")
+                .context("no Default net class")?,
+        )
+    };
     let mut internal = BTreeMap::new();
     let dru = path.with_extension("kicad_dru");
-    let doc = if dru.exists() {
+    let doc = if !loose && dru.exists() {
         let text = fs::read_to_string(dru)?;
         let text = text
             .lines()
@@ -794,7 +918,7 @@ fn read_pours(
     } else {
         Node::List(vec![])
     };
-    if standalone {
+    if overlay {
         zones::validate_policy(&project["net_settings"], &doc)?;
         zones::validate_inline_rules(pcb)?;
     }
@@ -802,7 +926,7 @@ fn read_pours(
         if let Some((name, gap)) = internal_gap(rule)
             && let Some(part) = state.pcb.components.iter().find(|p| p.designator == name)
         {
-            if standalone {
+            if overlay {
                 ensure!(
                     state
                         .pcb
@@ -817,13 +941,13 @@ fn read_pours(
             }
             internal.insert(
                 part.id,
-                if standalone {
+                if overlay {
                     mm(gap).max(value(&rules["min_clearance"])?)
                 } else {
                     mm(gap)
                 },
             );
-        } else if standalone {
+        } else if overlay {
             bail!(
                 "Unsupported or unmatched custom rule {}. Use full project import and review constraints",
                 rule.atom(1)?
@@ -831,19 +955,24 @@ fn read_pours(
         }
     }
     let mut plan = eda_model::pcb::PourPlan {
-        imported_rules: Some(BoardRules {
-            internal,
-            // The full importer creates an editable Default fallback row. The
-            // pour-only command retains the old project-wide default.
-            clearance: if source.is_some() {
-                value(&rules["min_clearance"])?
-            } else {
-                value(&default["clearance"])?.max(value(&rules["min_clearance"])?)
-            },
-            edge: value(&rules["min_copper_edge_clearance"])?,
-            hole: value(&rules["min_hole_clearance"])?,
-            min_track: value(&rules["min_track_width"])?,
-        }),
+        imported_rules: if loose {
+            None
+        } else {
+            Some(BoardRules {
+                internal,
+                // The full importer creates an editable Default fallback row. The
+                // pour-only command retains the old project-wide default.
+                clearance: if source.is_some() {
+                    value(&rules["min_clearance"])?
+                } else {
+                    value(&default.context("no Default net class")?["clearance"])?
+                        .max(value(&rules["min_clearance"])?)
+                },
+                edge: value(&rules["min_copper_edge_clearance"])?,
+                hole: value(&rules["min_hole_clearance"])?,
+                min_track: value(&rules["min_track_width"])?,
+            })
+        },
         polygons: vec![],
     };
     let mut keepouts = vec![];
@@ -859,7 +988,7 @@ fn read_pours(
     for n in pcb.children("net") {
         let (key, name) = (n.atom(1)?, n.atom(2)?);
         let previous = table.insert(key, name);
-        if standalone {
+        if overlay {
             let id = key.parse::<u32>().context("Invalid KiCad net ID")?;
             ensure!(
                 n.items().len() == 3 && id.to_string() == key && previous.is_none(),
@@ -875,7 +1004,7 @@ fn read_pours(
             }
         }
     }
-    if standalone {
+    if overlay {
         ensure!(
             existing.len() == state.pcb.nets.len() && existing.keys().all(|n| !n.trim().is_empty()),
             "Missing or duplicate native net name"
@@ -883,7 +1012,7 @@ fn read_pours(
         zone_notes.insert("Regenerated zones on existing routing by net name and board extents. Verify alignment, pad overrides, contacts and island removal. Cached fills, routing preferences and placement rules do not transfer.".into());
     }
     for z in pcb.children("zone") {
-        if standalone {
+        if overlay {
             zones::validate_overlay(z)?;
             if z.children("keepout").next().is_none()
                 && z.children("net").next().is_none()
@@ -907,10 +1036,10 @@ fn read_pours(
     }
     ensure!(
         plan.valid(&state.pcb.nets)
-            && (!standalone || !plan.polygons.is_empty() || !keepouts.is_empty()),
+            && (!overlay || !plan.polygons.is_empty() || !keepouts.is_empty()),
         "Invalid or missing polygons"
     );
-    if standalone {
+    if overlay {
         ensure!(
             !keepouts.iter().any(|k| state
                 .pcb
@@ -940,14 +1069,16 @@ fn read_pours(
         }
         let mut project_notes = BTreeSet::new();
         let mut rule_notes = BTreeSet::new();
-        policy::read(
-            &mut state.pcb,
-            &project,
-            &doc,
-            names,
-            &mut project_notes,
-            &mut rule_notes,
-        )?;
+        if !loose {
+            policy::read(
+                &mut state.pcb,
+                &project,
+                &doc,
+                names,
+                &mut project_notes,
+                &mut rule_notes,
+            )?;
+        }
         let filename = Path::new(path.file_name().context("Missing project name")?);
         for (extension, notes) in [
             ("kicad_pcb", std::mem::take(&mut zone_notes)),
@@ -965,7 +1096,7 @@ fn read_pours(
         }
     }
     ensure!(
-        !standalone || drops.is_empty(),
+        !overlay || drops.is_empty(),
         "Use full project import for teardrop copper"
     );
     state.pcb.board.fixed_copper.extend(drops);
@@ -1051,6 +1182,10 @@ fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64
 /// Apply source-wide defaults to an already routed board, including replacement
 /// vias. Only match standalone round hole footprints by center and diameter.
 pub fn import_masks(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
+    ensure!(
+        Input::detect(path)? == Input::Project,
+        "Overlay requires a .kicad_pro project"
+    );
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     read_masks(state, &pcb)
 }

@@ -21,11 +21,11 @@ Usage: copperfold [project.cfproj|group.cfgroup]
        copperfold cli <project.cfproj> pdf <schematics|pcb|drawings> <new.pdf> [profile-json]
        copperfold cli <project.cfproj> <project|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|local-release|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name> [managed|rules]
-       copperfold project import-kicad <project.kicad_pro> <new-directory>
-       copperfold project import-kicad-schematic <project.kicad_pro> <new-directory>
+       copperfold project import-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb> <new-directory>
+       copperfold project import-kicad-schematic <project.kicad_pro|root.kicad_sch> <new-directory>
        copperfold project import-kicad-masks <project.cfproj> <project.kicad_pro> <new-directory>
        copperfold project import-kicad-pours <project.cfproj> <project.kicad_pro> <new-directory>
-       copperfold project inspect-kicad <project.kicad_pro>
+       copperfold project inspect-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb>
        copperfold fixture create <directory>
        copperfold recover inspect <project.cfproj>
        copperfold recover candidates <project.cfproj>
@@ -232,7 +232,19 @@ async fn run() -> anyhow::Result<()> {
                 eda_engine::kicad_project::convert_schematic(project.as_ref())?
             };
             desktop::ui::import_wizard::publish(directory.as_ref(), &state, &report)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            let mut output = serde_json::to_value(&report)?;
+            if !report.comparison_available {
+                output["matching_groups"] = serde_json::Value::Null;
+                if report.board_summary.is_none() {
+                    output["pcb_groups"] = serde_json::Value::Null;
+                    output["drc_count"] = serde_json::Value::Null;
+                } else {
+                    output["schematic_groups"] = serde_json::Value::Null;
+                }
+            }
+            output["manifest"] = imported_manifest_filename(&state.manifest.name)?.into();
+            output["log"] = "KiCad import.txt".into();
+            println!("{}", serde_json::to_string_pretty(&output)?);
         }
         [command, action, project] if command == "project" && action == "inspect-kicad" => {
             let report = eda_engine::kicad_project::inspect(std::path::Path::new(project))?;

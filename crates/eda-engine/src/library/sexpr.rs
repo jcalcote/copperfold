@@ -4,6 +4,9 @@ use anyhow::{Result, anyhow, bail, ensure};
 #[derive(Clone, PartialEq, serde::Serialize)]
 pub enum Node {
     Atom(String),
+    /// Only the first argument of a PCB net field needs its lexical form.
+    /// KiCad distinguishes a quoted name such as "0" from numeric code 0.
+    QuotedNet(String),
     List(Vec<Node>),
 }
 
@@ -11,13 +14,13 @@ impl Node {
     pub(crate) fn items(&self) -> &[Node] {
         match self {
             Self::List(items) => items,
-            Self::Atom(_) => &[],
+            Self::Atom(_) | Self::QuotedNet(_) => &[],
         }
     }
 
     pub fn atom(&self, index: usize) -> Result<&str> {
         match self.items().get(index) {
-            Some(Self::Atom(value)) => Ok(value),
+            Some(Self::Atom(value) | Self::QuotedNet(value)) => Ok(value),
             _ => bail!("expected atom at position {index}"),
         }
     }
@@ -74,7 +77,13 @@ impl Node {
                             c => value.push(c),
                         }
                     }
-                    Self::Atom(value)
+                    if matches!(stack.last().map(Vec::as_slice),Some([Self::Atom(key)]) if key=="net")
+                        && matches!(stack.first().and_then(|root|root.first()),Some(Self::Atom(root)) if root=="kicad_pcb")
+                    {
+                        Self::QuotedNet(value)
+                    } else {
+                        Self::Atom(value)
+                    }
                 }
                 c => {
                     let mut value = String::from(c);

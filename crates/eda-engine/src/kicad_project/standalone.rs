@@ -1,0 +1,454 @@
+//! Standalone files supply one design domain. Never resolve a sibling by stem.
+use super::*;
+use eda_model::{DocumentKind, ProjectState};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Input {
+    #[default]
+    Project,
+    Schematic,
+    Board,
+}
+
+impl Input {
+    pub fn detect(path: &Path) -> Result<Self> {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("kicad_pro") => Ok(Self::Project),
+            Some("kicad_sch") => Ok(Self::Schematic),
+            Some("kicad_pcb") => Ok(Self::Board),
+            Some("sch" | "pro" | "lib" | "brd") => bail!(
+                "Legacy KiCad file. Open and save in modern KiCad first, then choose the .kicad_pro, .kicad_sch or .kicad_pcb design."
+            ),
+            _ => bail!("Choose a .kicad_pro project, .kicad_sch schematic or .kicad_pcb board."),
+        }
+    }
+    pub fn limitation(self) -> Option<&'static str> {
+        match self {
+            Self::Project => None,
+            Self::Schematic => {
+                Some("Standalone schematic · No PCB. Connectivity comparison and ECO unavailable.")
+            }
+            Self::Board => {
+                Some("Standalone PCB · No schematic. Connectivity comparison and ECO unavailable.")
+            }
+        }
+    }
+}
+
+pub(super) fn prepare(state: &mut ProjectState, kind: Input) {
+    use DocumentKind::*;
+    // Copperfold stores project libraries as a pair, even for one document.
+    state.symbols = eda_model::SymbolLibrary {
+        id: state.symbols.id,
+        ..Default::default()
+    };
+    state.footprints = eda_model::FootprintLibrary {
+        id: state.footprints.id,
+        ..Default::default()
+    };
+    if kind == Input::Schematic {
+        state.pcb = Default::default();
+        state.output_job = Default::default();
+        state.manifest.constraints.clear();
+        state
+            .manifest
+            .documents
+            .retain(|d| !matches!(d.kind, Pcb | OutputJob));
+    } else {
+        state.schematic = Default::default();
+        state.manifest.documents.retain(|d| d.kind != Schematic);
+    }
+    state.manifest.update_membership();
+}
+
+// Match the complete fields, including bare legacy flags. Reading only the
+// first coordinates or skipping non-list tokens could fabricate a new route.
+fn validate_route(item: &Node, tag: &str) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for field in item.items().iter().skip(1) {
+        let key = match field {
+            Node::Atom(value) if value == "locked" => "locked",
+            Node::Atom(value) if tag == "via" && matches!(value.as_str(), "micro" | "blind") => {
+                "type"
+            }
+            Node::Atom(value) | Node::QuotedNet(value) => bail!("Unexpected {tag} token {value}"),
+            Node::List(_) => {
+                let key = field.atom(0)?;
+                let arity = match key {
+                    "uuid" | "tstamp" | "net" | "locked" => 2,
+                    "size" | "drill" if tag == "via" => 2,
+                    "at" | "layers" if tag == "via" => 3,
+                    "layer" | "width" if tag != "via" => 2,
+                    "start" | "end" if tag != "via" => 3,
+                    "mid" if tag == "arc" => 3,
+                    _ => bail!("Unsupported {tag} field {key}"),
+                };
+                ensure!(
+                    field.items().len() == arity
+                        && field
+                            .items()
+                            .iter()
+                            .all(|n| matches!(n, Node::Atom(_) | Node::QuotedNet(_))),
+                    "Malformed {tag} {key}"
+                );
+                key
+            }
+        };
+        ensure!(seen.insert(key), "Duplicate {tag} {key}");
+    }
+    if tag == "via" {
+        ensure!(
+            layout::mm(item.scalar("drill")?.parse()?)?
+                < layout::mm(item.scalar("size")?.parse()?)?,
+            "Via drill must be smaller than its land"
+        );
+    }
+    Ok(())
+}
+
+fn validate_zone(zone: &Node) -> Result<()> {
+    ensure!(
+        zone.children("layer").count() + zone.children("layers").count() == 1,
+        "Ambiguous zone layers"
+    );
+    for field in zone.items().iter().skip(1) {
+        if matches!(field,Node::Atom(value) if value=="locked") {
+            continue;
+        }
+        let key = field.atom(0).context("Unexpected token on zone")?;
+        match key {
+            "net" | "net_name" | "layer" | "name" | "priority" | "min_thickness" | "locked" => {
+                zone.scalar(key)?;
+            }
+            "polygon" | "filled_polygon" => {
+                for point in field.one("pts")?.items().iter().skip(1) {
+                    ensure!(
+                        point.atom(0)? == "xy" && point.items().len() == 3,
+                        "Malformed {key} point"
+                    );
+                    layout::xy(point)?;
+                }
+            }
+            "keepout" => {
+                ensure!(
+                    zone.children("net").next().is_none()
+                        || matches!(zone.scalar("net")?, "" | "0"),
+                    "Unexpected net on keepout"
+                );
+                ensure!(
+                    zone.children("net_name").next().is_none()
+                        || zone.scalar("net_name")?.is_empty(),
+                    "Unexpected net name on keepout"
+                );
+                let flags = zone.one("keepout")?;
+                for flag in flags.items().iter().skip(1) {
+                    let kind = flag.atom(0)?;
+                    ensure!(
+                        matches!(
+                            kind,
+                            "tracks" | "vias" | "pads" | "copperpour" | "footprints"
+                        ) && matches!(flags.scalar(kind)?, "allowed" | "not_allowed"),
+                        "Unsupported keepout setting {kind}"
+                    );
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+fn validate_placement(fp: &Node) -> Result<()> {
+    if fp.children("path").next().is_some() {
+        fp.scalar("path")?;
+    }
+    let at = fp.one("at")?;
+    ensure!(
+        matches!(at.items().len(), 3 | 4) && (at.items().len() == 3 || at.atom(3).is_ok()),
+        "Malformed footprint position"
+    );
+    for pad in fp.children("pad") {
+        let size = pad.one("size")?;
+        ensure!(
+            size.items().len() == 3,
+            "Malformed pad size at {}.{}",
+            property(fp, "Reference")?,
+            pad.atom(1)?
+        );
+        let layers = pad.one("layers")?;
+        let mut seen = BTreeSet::new();
+        ensure!(
+            layers.items().len() > 1
+                && layers
+                    .items()
+                    .iter()
+                    .skip(1)
+                    .all(|l| matches!(l,Node::Atom(name) if seen.insert(name))),
+            "Missing or ambiguous pad layers"
+        );
+        for key in [
+            "roundrect_rratio",
+            "zone_connect",
+            "clearance",
+            "thermal_bridge_angle",
+            "remove_unused_layers",
+        ] {
+            if pad.children(key).next().is_some() {
+                pad.scalar(key)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_copper(doc: &Node) -> Result<()> {
+    for item in doc.items().iter().skip(1) {
+        let tag = item.atom(0)?;
+        match tag {
+            "segment" | "arc" | "via" => validate_route(item, tag)?,
+            "zone" => validate_zone(item)?,
+            "footprint" => validate_placement(item)?,
+            "version" | "generator" | "generator_version" | "general" | "paper" | "title_block"
+            | "layers" | "setup" | "property" | "net" | "group" | "generated" | "target"
+            | "dimension" | "image" | "embedded_fonts" | "embedded_files" => (),
+            _ if tag.starts_with("gr_") => (),
+            _ => bail!("Unsupported PCB object {tag}. Review source copper before importing."),
+        }
+    }
+    Ok(())
+}
+
+/// Establish native identities for each declared source net before assigning
+/// copper. Name-only files have no table. A numeric reference with no table
+/// cannot be resolved by proximity, spelling or a neighboring project.
+pub(super) fn board<'a>(
+    path: &Path,
+    doc: &'a Node,
+    state: &mut ProjectState,
+    report: &mut Conversion,
+) -> Result<BTreeMap<&'a str, Id>> {
+    use eda_model::{BoardComponent, Net, PcbPad};
+    validate_copper(doc)?;
+    let source = super::board(doc)?;
+    let filename = Path::new(path.file_name().context("Missing PCB name")?);
+    report.inputs.insert(
+        filename.to_owned(),
+        format!(
+            "{} footprints · {} segments · {} arcs · {} vias · {} copper zones · {} rule areas",
+            source.footprints.len(),
+            source.segments,
+            source.arcs,
+            source.vias,
+            source.copper_zones,
+            source.rule_areas
+        ),
+    );
+    report
+        .notices
+        .insert(Input::Board.limitation().unwrap().to_owned());
+    report.notices.insert("No project settings, net classes or custom rules imported. Review native DRC defaults, layer stack, routing and regenerated pours before fabrication. symbols.cfschlib is required empty project support.".into());
+    if doc.children("embedded_files").next().is_some()
+        || doc.children("embedded_fonts").next().is_some()
+    {
+        report.notices.insert("KiCad embedded files and fonts are not transferred. Review mechanical dependencies and text appearance.".into());
+    }
+    let mut table = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    for net in doc.children("net") {
+        let (key, name) = (net.atom(1)?, net.atom(2)?);
+        let number = key.parse::<u32>().context("Invalid KiCad net ID")?;
+        ensure!(
+            net.items().len() == 3
+                && number.to_string() == key
+                && table.insert(key, name).is_none(),
+            "Malformed or duplicate PCB net ID {key}"
+        );
+        if number == 0 {
+            ensure!(name.is_empty(), "Net 0 must have an empty name");
+        } else {
+            ensure!(
+                !name.trim().is_empty() && names.insert(name),
+                "Empty or duplicate PCB net name {name}"
+            );
+        }
+    }
+    let numeric = !table.is_empty();
+    if !numeric {
+        for item in doc
+            .children("footprint")
+            .flat_map(|f| f.children("pad"))
+            .chain(doc.children("segment"))
+            .chain(doc.children("via"))
+            .chain(doc.children("arc"))
+            .chain(doc.children("zone"))
+        {
+            if item.children("keepout").next().is_some() {
+                continue;
+            }
+            let key = if item.children("net").next().is_some() {
+                let net = item.one("net")?;
+                if net.items().len() == 3 && net.atom(1)? == "0" && net.atom(2)?.is_empty() {
+                    continue;
+                }
+                item.scalar("net")?
+            } else if item.children("net_name").next().is_some() {
+                item.scalar("net_name")?
+            } else {
+                continue;
+            };
+            if key.is_empty() {
+                continue;
+            }
+            ensure!(
+                !key.trim().is_empty(),
+                "Unknown PCB net ID {key} without a net table"
+            );
+            table.insert(key, key);
+        }
+    }
+    let mut ids = BTreeMap::new();
+    let mut by_name = BTreeMap::new();
+    for (&key, &name) in &table {
+        if numeric && key == "0" {
+            continue;
+        }
+        let id = Id::new_v4();
+        ids.insert(key, id);
+        by_name.insert(name, state.pcb.nets.len());
+        state.pcb.nets.push(Net {
+            id,
+            name: name.into(),
+            color: None,
+            preserve_loops: false,
+            member_pad_ids: vec![],
+        });
+    }
+    let mut references = BTreeSet::new();
+    let mut uuids = BTreeSet::new();
+    for (fp, info) in doc.children("footprint").zip(source.footprints) {
+        let name = &info.reference;
+        ensure!(
+            !info.uuid.is_nil() && uuids.insert(info.uuid),
+            "Missing or duplicate footprint UUID on {name}"
+        );
+        if info.pads.is_empty() {
+            continue;
+        }
+        ensure!(
+            !name.trim().is_empty() && references.insert(name.to_lowercase()),
+            "Empty or duplicate footprint reference {name}"
+        );
+        let mut placed = fp.clone();
+        if let Node::List(fields) = &mut placed {
+            fields.retain(|f| f.atom(0).ok() != Some("version"));
+            fields.push(doc.one("version")?.clone());
+        }
+        let mut assignments = BTreeMap::new();
+        for (node, pad) in fp.children("pad").zip(&info.pads) {
+            if let Some(net) = node.children("net").next() {
+                ensure!(
+                    !numeric || net.items().len() == 3 || net.atom(1)? == "0",
+                    "Expected PCB net ID and name at {name}.{}",
+                    pad.number
+                );
+            }
+            let assigned = pad.net.as_deref();
+            ensure!(
+                !pad.number.is_empty() || assigned.is_none(),
+                "Assigned unnumbered pad on {name}"
+            );
+            ensure!(
+                assignments
+                    .insert(pad.number.as_str(), assigned)
+                    .is_none_or(|old| old == assigned),
+                "Inconsistent repeated pad assignment at {name}.{}",
+                pad.number
+            );
+        }
+        let model = kicad::model_reference(fp)?
+            .and_then(|reference| models::step(path.parent()?, reference));
+        let unavailable = model.is_none() && fp.children("model").next().is_some();
+        let mut notes = vec![];
+        let library = kicad::board_footprint(&placed, &info.uuid.to_string(), model, &mut notes)
+            .with_context(|| format!("Reading footprint {name}"))?;
+        if unavailable {
+            notes
+                .retain(|n| !n.starts_with("Model reference outside this package or unavailable:"));
+            notes.push("3D model unavailable. Attach a verified local STEP model before mechanical checks.".into());
+        }
+        report
+            .notices
+            .extend(notes.into_iter().map(|n| format!("{name} · {n}")));
+        let id = Id::new_v4();
+        if let Some(link) = info.schematic_path {
+            let link = if link
+                .trim_start_matches('/')
+                .split('/')
+                .all(|part| part.parse::<Id>().is_ok())
+            {
+                link
+            } else {
+                "unrecognized source path".into()
+            };
+            state
+                .manifest
+                .extensions
+                .entry("extension.kicad_schematic_paths".into())
+                .or_default()
+                .insert(id.to_string(), serde_json::to_string(&link)?);
+            report.notices.insert(format!("{name} · Unresolved schematic path {link}. Review Component Links before synchronization."));
+        }
+        state.pcb.components.push(BoardComponent {
+            id,
+            source_component_id: info.uuid,
+            footprint_id: library.id,
+            designator: name.clone(),
+            position: Default::default(),
+            rotation: 0,
+            bottom: false,
+            legend: None,
+            swap_enabled: None,
+            pending_gate_swap: None,
+        });
+        for land in &library.pads {
+            let pad_id = Id::new_v4();
+            let net_id = if let Some(net) = assignments
+                .get(land.number.as_str())
+                .context("Missing source pad")?
+            {
+                let index = by_name.get(net).context("Undeclared pad net")?;
+                let row = &mut state.pcb.nets[*index];
+                row.member_pad_ids.push(pad_id);
+                Some(row.id)
+            } else {
+                None
+            };
+            state.pcb.pads.push(PcbPad {
+                id: pad_id,
+                component_id: id,
+                footprint_pad_id: land.id,
+                number: land.number.clone(),
+                net_id,
+                faces: None,
+                assembly_accessible: false,
+                mask_expansion: land.mask_expansion,
+                paste_expansion: land.paste_expansion,
+                testpoints: [false; 4],
+            });
+        }
+        state.footprints.footprints.push(library);
+    }
+    if doc.children("setup").any(|setup| {
+        setup.items().iter().skip(1).any(|entry| {
+            !matches!(
+                entry.atom(0),
+                Ok("stackup" | "tenting" | "pad_to_mask_clearance")
+            )
+        })
+    }) {
+        report.notices.insert("Additional board setup preferences omitted. Review mask, paste, routing, origins and output options.".into());
+    }
+    report.components = state.pcb.components.len();
+    report.pcb_groups = state.pcb.nets.len();
+    Ok(ids)
+}

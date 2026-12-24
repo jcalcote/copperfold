@@ -183,12 +183,16 @@ On the current source build, **Tools → Update From Libraries** compares revisi
 
 **Project → ActiveBOM** lets you review manufacturer alternatives, supplier offers and order quantities for the selected variant. Stock and price observations need manual refresh. See the [component workflow](docs/specs/component-management.md) and [package calculations](docs/specs/parametric-packaging.md).
 
-## Import a KiCad project
+## Import a KiCad project or design file
 
-1. Choose **File → Import Wizard**. Use **Add…** or paste a modern `.kicad_pro` path and check the matching schematic and board. **Schematics only** starts with an empty board. Placed parts still need linked footprints in the source PCB.
+Choose one modern KiCad source. A `.kicad_pro` imports the linked design. A `.kicad_sch` imports the root and supported children with unbound symbols. A `.kicad_pcb` imports the layout and embedded footprints with native rule defaults. Standalone files ignore neighboring projects and companion designs. Review missing footprints or unavailable source rules in the import report. ECO requires both a schematic and a PCB.
+
+1. Choose **File → Import Wizard**. Use **Add…** or paste the path and check the detected design. For a project, check the matching schematic and board. The project option **Schematics only** starts with an empty board and still needs linked footprints for placed parts in the source PCB.
 2. Choose **Next** to analyze. Check the source files and notices. Return to **KiCad Design Files** and choose **Next** again to include any subsequent source edits.
 3. In **General Import Options**, enter a new folder under an existing parent. Check the project tree and choose **Next** to review connectivity, layer assignments and any optional repair.
 4. On **Review Conversion**, **Next** saves the analyzed snapshot and `KiCad import.txt`. **Finish** opens the saved project. If another project document is active, it stays active with its unsaved edits. Select the imported document tab to switch. Closing the wizard after saving leaves the new files in place.
+
+The CLI accepts the same three source types through `copperfold project inspect-kicad <source>` and `copperfold project import-kicad <source> <new-directory>`. For legacy files, open and save the design in modern KiCad first.
 
 Repeated child sheets share an editor and retain their physical references. Inspect imported multilayer stackups in **Design → Layer Stack Manager**. Indexed buses are supported, while grouped buses and aliases remain outside the import profile. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 

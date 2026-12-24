@@ -2,7 +2,9 @@
 use super::project_picker::Destination;
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
-use eda_engine::kicad_project::{Conversion, convert_project, convert_schematic, suggested_link};
+use eda_engine::kicad_project::{
+    Conversion, Input, convert_project, convert_schematic, suggested_link,
+};
 use eda_model::{ProjectState, Track};
 use eframe::egui;
 use std::{
@@ -129,16 +131,27 @@ fn stage_import(
 }
 
 fn summary(r: &Conversion, repair: Option<&str>) -> String {
-    let mut lines = vec![
-        format!(
+    let mut lines = Vec::new();
+    if let Some(limit) = r.input.limitation() {
+        lines.push(limit.into());
+    }
+    if r.input == Input::Board {
+        lines.push(format!(
+            "PCB components · {}  |  Nets · {}",
+            r.components, r.pcb_groups
+        ));
+    } else {
+        lines.push(format!(
             "{} sheets · {} instances · {} physical components",
             r.documents, r.occurrences, r.components
-        ),
-        format!(
+        ));
+    }
+    if r.comparison_available {
+        lines.push(format!(
             "Connected groups · {} exact matches · {} schematic · {} PCB",
             r.matching_groups, r.schematic_groups, r.pcb_groups
-        ),
-    ];
+        ));
+    }
     if let Some(board) = &r.board_summary {
         lines.push(format!("Before optional repair · {board}"));
         lines.push(format!(
@@ -149,12 +162,14 @@ fn summary(r: &Conversion, repair: Option<&str>) -> String {
             || "No tracks added".into(),
             |label| format!("One additional track · {label}"),
         ));
-    } else {
+    } else if r.input == Input::Project {
         lines.push(
             "Schematics only · empty PCB · comparison uses the source board when present".into(),
         );
     }
-    lines.push("Check manufacturing requirements separately, even with clean DRC.".into());
+    if r.input != Input::Schematic {
+        lines.push("Check manufacturing requirements separately, even with clean DRC.".into());
+    }
     lines.join("\n")
 }
 
@@ -297,7 +312,7 @@ fn log(ui: &mut egui::Ui, report: &Conversion) {
 
 fn project_path(source: &str) -> Option<&Path> {
     let path = Path::new(source.trim());
-    (path.extension()? == "kicad_pro").then_some(path)
+    Input::detect(path).ok().map(|_| path)
 }
 
 impl ImportWizard {
@@ -349,7 +364,8 @@ impl ImportWizard {
                 let Some(project) = project_path(&self.source).map(Path::to_owned) else {
                     return;
                 };
-                let only = self.schematic_only;
+                let only =
+                    self.schematic_only && Input::detect(&project).ok() == Some(Input::Project);
                 self.pending = Some(std::thread::spawn(move || Preview::analyze(&project, only)));
                 self.page = Page::Analysis;
             }
@@ -549,12 +565,12 @@ impl ImportWizard {
 
     fn source_page(&mut self, ui: &mut egui::Ui) -> bool {
         ui.label(
-            "Add one modern KiCad project (.kicad_pro) or paste its path. Add again to replace it.",
+            "Add one .kicad_pro project, .kicad_sch schematic or .kicad_pcb board, or paste its path. Add again to replace it.",
         );
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.source)
                 .desired_width(f32::INFINITY)
-                .hint_text("Project path"),
+                .hint_text("Design file path"),
         );
         if !self.focused {
             field.request_focus();
@@ -579,12 +595,16 @@ impl ImportWizard {
                 self.selected = !self.selected || !ui.input(|i| i.modifiers.command);
             }
         } else {
-            ui.weak("No project selected");
+            ui.weak("No design selected");
         }
         ui.horizontal(|ui| {
             if ui.button("Add…").clicked()
                 && let Some(file) = rfd::FileDialog::new()
-                    .add_filter("KiCad project", &["kicad_pro"])
+                    .add_filter(
+                        "KiCad design files",
+                        &["kicad_pro", "kicad_sch", "kicad_pcb"],
+                    )
+                    .add_filter("Legacy KiCad files", &["sch", "pro", "lib", "brd"])
                     .pick_file()
             {
                 self.source = file.display().to_string();
@@ -606,17 +626,38 @@ impl ImportWizard {
             }
         });
         ui.separator();
-        ui.label("By default, import schematics and PCB with the source layout.");
-        ui.checkbox(
-            &mut self.schematic_only,
-            "Schematics only (start with an empty PCB)",
-        );
-        ui.label("Both modes compare source PCB connectivity and need linked footprints for placed parts.");
-        let Some(project) = project_path(&self.source) else {
-            if !self.source.trim().is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, "Choose a .kicad_pro project. Loose documents and legacy formats are unsupported.");
+        let project = Path::new(self.source.trim());
+        let input = if self.source.trim().is_empty() {
+            Input::Project
+        } else {
+            match Input::detect(project) {
+                Ok(input) => input,
+                Err(error) => {
+                    self.schematic_only = false;
+                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    return false;
+                }
             }
-            return false;
+        };
+        if input == Input::Project {
+            ui.label("By default, import project schematics and PCB with the source layout.");
+            ui.checkbox(
+                &mut self.schematic_only,
+                "Schematics only (start with an empty PCB)",
+            );
+            ui.label("Both project modes compare source PCB connectivity and need linked footprints for placed parts.");
+            if self.source.trim().is_empty() {
+                return false;
+            }
+        } else if let Some(limit) = input.limitation() {
+            self.schematic_only = false;
+            ui.strong(limit);
+            ui.label("Only the selected design and its dependencies are read. Same-name projects and companion designs are ignored.");
+        }
+        let extensions = match input {
+            Input::Project => &["kicad_pro", "kicad_sch", "kicad_pcb"][..],
+            Input::Schematic => &["kicad_sch"][..],
+            Input::Board => &["kicad_pcb"][..],
         };
         if self.companions.is_empty() {
             if self
@@ -630,17 +671,18 @@ impl ImportWizard {
             let resolved = project
                 .canonicalize()
                 .unwrap_or_else(|_| project.to_owned());
-            for ext in ["kicad_pro", "kicad_sch", "kicad_pcb"] {
+            for ext in extensions {
                 let file = resolved.with_extension(ext);
                 let found = file.is_file();
                 self.companions.push((file, found));
             }
         }
-        for ((file, found), role) in
-            self.companions
-                .iter()
-                .zip(["Project", "Root schematic", "PCB"])
-        {
+        for (file, found) in &self.companions {
+            let role = match file.extension().and_then(|e| e.to_str()) {
+                Some("kicad_sch") => "Root schematic",
+                Some("kicad_pcb") => "PCB",
+                _ => "Project",
+            };
             if *found {
                 ui.label(format!("{role} · Found · {}", file.display()));
             } else {
@@ -755,25 +797,28 @@ impl ImportWizard {
                 .filter(|_| self.repair)
                 .map(|l| l.0.as_str()),
         ));
-        if p.report.matching_groups != p.report.schematic_groups
-            || p.report.matching_groups != p.report.pcb_groups
+        if p.report.comparison_available
+            && (p.report.matching_groups != p.report.schematic_groups
+                || p.report.matching_groups != p.report.pcb_groups)
         {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 "Group memberships differ. Review connectivity before updating the PCB.",
             );
         }
-        egui::CollapsingHeader::new("Schematic pin groups").show(ui, |ui| {
-            for group in &p.report.nets {
-                ui.label(
-                    group
-                        .iter()
-                        .map(|(reference, pin)| format!("{reference}.{pin}"))
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                );
-            }
-        });
+        if p.report.input != Input::Board {
+            egui::CollapsingHeader::new("Schematic pin groups").show(ui, |ui| {
+                for group in &p.report.nets {
+                    ui.label(
+                        group
+                            .iter()
+                            .map(|(reference, pin)| format!("{reference}.{pin}"))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    );
+                }
+            });
+        }
         ui.separator();
         log(ui, &p.report);
         enabled
@@ -796,6 +841,44 @@ mod tests {
     }
 
     #[test]
+    fn replacing_project_with_standalone_files_publishes_only_reviewed_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = fixture(dir.path());
+        let ctx = egui::Context::default();
+        let mut wizard = ImportWizard {
+            schematic_only: true,
+            ..Default::default()
+        };
+        for (ext, kind) in [("kicad_sch", Input::Schematic), ("kicad_pcb", Input::Board)] {
+            wizard.source = project.with_extension(ext).display().to_string();
+            wizard.next();
+            while !wizard.pending.as_ref().unwrap().is_finished() {
+                std::thread::yield_now();
+            }
+            wizard.poll(&ctx);
+            let preview = wizard.preview.as_ref().unwrap();
+            assert!(preview.report.input == kind);
+            let folder = dir.path().join(ext);
+            let published = preview.save(&folder, false).unwrap();
+            assert!(preview.save(&folder, false).is_err());
+            let reopened = load_project(&published.path).unwrap();
+            assert_eq!(
+                reopened.manifest.documents.len(),
+                preview.report.generated.len()
+            );
+            assert_eq!(
+                fs::read_dir(&folder).unwrap().count(),
+                preview.report.generated.len() + 2
+            );
+            let log = fs::read_to_string(folder.join(LOG)).unwrap();
+            assert!(log.contains(kind.limitation().unwrap()));
+            assert!(!log.contains("exact matches") && !log.contains("empty PCB"));
+            wizard.back();
+            assert!(wizard.preview.is_none() && wizard.destination.is_empty());
+        }
+    }
+
+    #[test]
     fn navigation_preserves_output_until_rescan_and_discards_stale_analysis() {
         let dir = tempfile::tempdir().unwrap();
         let project = fixture(dir.path());
@@ -805,7 +888,7 @@ mod tests {
             schematic_only: true,
             ..Default::default()
         };
-        for loose in ["Dual.kicad_sch", "Dual.kicad_pcb", "Dual.pro", "file"] {
+        for loose in ["Dual.sch", "Dual.lib", "Dual.pro", "file"] {
             assert!(project_path(loose).is_none());
         }
         wizard.next();

@@ -3090,3 +3090,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design W2–5 | Dual on Linux X11 and native Wayland. Full conversion and empty-board choice survived source removal, save and reopen. ERC/DRC empty, ECO zero vs three. Dirty Power IO remained available. Only full conversion carries the routing. |
 | Interaction W1–6 | [KiCad wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57. Startup and active File → Import Wizard, typed path, Remove, missing source recovery, analysis, proposed project, Back, review, Next to publish and Finish. Group ownership follows G1. No new keystroke or context entry identified. Library selection, mapping, log options and batches have separate milestones. |
+
+## M3 standalone migration
+
+2026-12-24 · IO-001/002 · DC-114 · [Contract](013-m03.md) · [Review and reproducible controls](../verification/013-m03.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Evidence and gaps |
+| --- | --- |
+| Design D2–4 | Independent root sheet and PCB, offline edits, paired library requirement disclosed. Repeated sheet, unbound symbol, disconnected, singleton and repeated pads and independent copper. Missing counterpart prevents ECO. No project rules inferred. Directly attached labels can block rotation (DC-416). |
+| Interaction D1–4 | Linux X11 and native Wayland. [KiCad wizard](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import), REF-57, File → Import Wizard from startup and dirty workspace, typed path, review, Finish, switch via tab and try Design synchronization. Ctrl+Z, Ctrl+Y, Ctrl+S and offline reopen. Alternate picker and other OS coverage limited. Legacy reader DC-116 open. |
