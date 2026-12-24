@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Model placement and creation · 2026-12-24
+
+[G1–G5 and public sources](012-s05.md) · [review and checks](../verification/012-s05.md#acceptance) · SIM-001/002/003
+
+- **Design check.** A generated 3-pin divider, wired and saved from both desktops, measured 1.25 V at 5 V in CLI and MCP. Physical and virtual diode pin order distinguished. Unresolved virtual loads blocked physical release. Checked 536 transformed wire contacts in engine. Held-out forward diode points, switch hysteresis and powered amplifier controls passed. Fit revision retained prior data.
+- **Interaction check.** Linux X11 and native Wayland. Components and Simulate routes, right-click Place, Tab, repeat, rotate and cancel. Acquired provider model and persisted preference. XSpice Model Wizard with CSV, graph, Restore, manual adjustments, preview, export, staging and discard, Save All and offline revision. Narrow checks via reviewer. DC-255 file chooser workaround still applies. Local provider fixture only. Other model families remain DC-392–394. Full filter replay in S12.
+
 ## Simulation assignment management · 2026-12-24
 
 [Contract U1–U5 and public references](012-s04.md) · [desktop and numerical checks](../verification/012-s04.md#acceptance) · SIM-001/002/003

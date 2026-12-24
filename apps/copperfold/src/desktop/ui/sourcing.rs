@@ -213,6 +213,7 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    generated: GeneratedChoice,
     simulation: Filter,
     owner: Option<offline::Owner>,
     pub(super) placing: Option<Id>,
@@ -387,6 +388,13 @@ impl Browser {
         let r = &p.resistor;
         ui.label(format!("{} · {} · {}", r.manufacturer, r.mpn, r.package));
         ui.weak(format!("Source · {}", p.source));
+        if self.resolving.is_none()
+            && self
+                .generated
+                .show(ui, &self.simulation.index, &Device::resistor(r))
+        {
+            return None;
+        }
         let reference = catalog::pattern(r.mount);
         let mut footprints: Vec<_> = state.footprints.footprints.iter().collect();
         if !footprints.iter().any(|f| f.id == reference.id) {
@@ -436,7 +444,12 @@ impl Browser {
         }
         let prev = (self.symbol, self.footprint);
         let reference_symbol = catalog::resistor_symbol(reference.id);
-        let mut symbols: Vec<_> = state.symbols.symbols.iter().collect();
+        let mut symbols: Vec<_> = state
+            .symbols
+            .symbols
+            .iter()
+            .filter(|s| !s.simulation_only())
+            .collect();
         if !symbols.iter().any(|s| s.id == reference_symbol.id) {
             symbols.push(&reference_symbol);
         }
@@ -571,8 +584,7 @@ impl Browser {
         state: &ProjectState,
         can_place: bool,
     ) -> Option<CatalogPart> {
-        // Both hosts scroll vertically. Let wrapped text below the viewport
-        // reserve its full height before laying out the next control.
+        // Both hosts scroll vertically. Reserve full height for wrapped rows.
         ui.set_max_height(f32::INFINITY);
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         let mut placement = None;
@@ -633,6 +645,7 @@ impl Browser {
             self.reset_results();
         }
         if self.distributor == Source::Datasheets {
+            self.public.generated.enabled = self.generated.enabled;
             self.public.simulation.index = self.simulation.index.clone();
             self.public.linking = self.linking;
             self.public.show(ui, &mut self.query.text, can_place);
@@ -901,19 +914,42 @@ impl DesktopApp {
     }
     pub(super) fn manufacturer_panel(&mut self, ui: &mut egui::Ui) {
         self.sync_manufacturer(true);
+        self.manufacturer.generated.enabled = self.preferences.generate_symbol;
+        // set_max_height resets the vertical cursor. Apply before either section.
+        ui.set_max_width((ui.available_width() - 8.).max(90.));
+        ui.set_max_height(f32::INFINITY);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        self.acquired_models(ui);
+        ui.separator();
         let Some(state) = self.state.as_ref() else {
             return;
         };
         self.manufacturer.owner = Some((self.revision, self.tab));
-        ui.set_max_width((ui.available_width() - 8.).max(90.));
         self.simulation.library.activate(ui);
         self.manufacturer.simulation.index = self.simulation.library.index.clone();
         let prior_selection = self.manufacturer.selected;
-        let placement = self.manufacturer.contents(
-            ui,
-            state,
-            self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
-        );
+        // Keep the provider's scrolling region local so its height reset
+        // cannot move the cursor back above the acquired-model section.
+        let placement = ui
+            .scope(|ui| {
+                self.manufacturer.contents(
+                    ui,
+                    state,
+                    self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
+                )
+            })
+            .inner;
+        if let Some(s) = self
+            .manufacturer
+            .generated
+            .chosen
+            .take()
+            .or_else(|| self.manufacturer.public.generated.chosen.take())
+        {
+            let name = s.name.clone();
+            self.begin_virtual(s, name, None, None);
+            return;
+        }
         if prior_selection.is_some()
             && self.manufacturer.selected.is_none()
             && self.manufacturer.placing.take().is_some()
@@ -1255,4 +1291,95 @@ mod tests {
             "An unrelated placement must remain active"
         );
     }
+}
+
+/// An exact acquired model is still a choice, even under the generation
+/// preference. An incomplete search result does not assert availability.
+#[derive(Default)]
+struct GeneratedChoice {
+    enabled: bool,
+    chosen: Option<eda_model::Symbol>,
+}
+impl GeneratedChoice {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: &eda_engine::simulation::discovery::Index,
+        device: &Device,
+    ) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let choices = index.supplier_models(device);
+        if choices.is_empty() {
+            ui.weak("Simulation availability unknown · supplied physical symbol");
+            return false;
+        }
+        ui.label("Choose an acquired definition · generated virtual symbol");
+        for e in choices {
+            ui.push_id(e.title(), |ui| {
+                ui.collapsing(e.title(), |ui| {
+                    let provenance = format!(
+                        "{} {} {} · {} · {:?}",
+                        device.maker, device.mpn, device.package, e.origin.label, e.asset.pin_hints
+                    );
+                    match eda_engine::simulation::virtual_parts::generate(
+                        e.asset.clone(),
+                        Some(&provenance),
+                    ) {
+                        Ok(s) => {
+                            model_place::details(ui, &s);
+                            if ui.button("Place virtual").clicked() {
+                                self.chosen = Some(s)
+                            }
+                        }
+                        Err(err) => {
+                            ui.label(format!("{err:#}"));
+                        }
+                    }
+                });
+            });
+        }
+        true
+    }
+}
+
+#[test]
+fn s5_acquired_header_precedes_provider_after_reset() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("test.edaproj");
+    let state = eda_engine::fixture::power_io();
+    eda_format::project_io::save_all(&path, &state)?;
+    let host = Host::start(&path, SessionMode::Visible)?;
+    let mut app = DesktopApp::new(Client::attach(&path)?, Some(host));
+    app.select_tab(Tab::Schematic);
+    let ctx = egui::Context::default();
+    for enabled in [true, false] {
+        app.sync_manufacturer(false);
+        app.preferences.generate_symbol = enabled;
+        app.manufacturer.distributor = Source::Datasheets;
+        let mut frame = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(265., 730.))),
+                ..Default::default()
+            },
+            |ui| app.manufacturer_panel(ui),
+        );
+        let mut labels = std::collections::HashMap::new();
+        frame.textures_delta.clear();
+        for s in frame.shapes {
+            if let egui::Shape::Text(t) = s.shape {
+                labels.insert(
+                    t.galley.text().to_owned(),
+                    Rect::from_min_size(t.pos, t.galley.size()),
+                );
+            }
+        }
+        assert_eq!(app.manufacturer.public.generated.enabled, enabled);
+        assert!(
+            labels["Acquired simulation models"].bottom() < labels["Datasheets.md"].top(),
+            "{labels:?}"
+        );
+    }
+    Ok(())
 }

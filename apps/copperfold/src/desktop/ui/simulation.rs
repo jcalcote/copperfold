@@ -266,8 +266,25 @@ impl Dashboard {
             }
         });
     }
-    pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn menu(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
+        let mut result = None;
         ui.menu_button("Simulate", |ui| {
+            if ui.button("Place Simulation Generic Component").clicked() {
+                result = Some("");
+                ui.close();
+            }
+            ui.menu_button("Place Models", |ui| {
+                for name in model_place::entries() {
+                    if ui
+                        .button(model_place::title(name))
+                        .on_hover_text(sim::virtual_parts::WARNING)
+                        .clicked()
+                    {
+                        result = Some(name);
+                        ui.close();
+                    }
+                }
+            });
             if ui.button("Simulation Dashboard").clicked() {
                 self.open = true;
                 self.reveal = true;
@@ -298,6 +315,7 @@ impl Dashboard {
                 ui.close();
             }
         });
+        result
     }
     fn invalidate(&mut self) {
         self.plot = None;

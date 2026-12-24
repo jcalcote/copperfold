@@ -631,7 +631,11 @@ impl DesktopApp {
             self.status = "Configure generic parts in Components before placement".into();
             return;
         }
-        let name = sym.name.clone();
+        let name = if sym.simulation_only() {
+            eda_engine::library::datasheets::placement_value(sym).to_owned()
+        } else {
+            sym.name.clone()
+        };
         if let Some(EditorView::Other(owner, navigation::ProjectView::Tab(tab))) =
             self.free.target(&self.documents.nav)
         {

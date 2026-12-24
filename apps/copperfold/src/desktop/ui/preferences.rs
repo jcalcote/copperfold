@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub generate_symbol: bool,
     pub libraries: eda_engine::simulation::discovery::Libraries,
     pub probe_reports: std::collections::BTreeMap<String, eda_model::outputs::Report>,
     pub erc_defaults: Option<std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>>,
@@ -78,6 +79,7 @@ fn read_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Profiles, D::
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            generate_symbol: false,
             libraries: Default::default(),
             probe_reports: Default::default(),
             erc_defaults: None,
@@ -626,7 +628,7 @@ pages!(
  Routing=>[pin_swapping,routing.pickup,routing.terminate],
  Wiring=>[wiring,components_cut_wires,optimize_wires],
  General=>[reopen_group,manage_missing,manager,migration,directional_selection,numeric_unit_suffix],
- Wheel=>[wheel], Providers=>[], Simulation=>[libraries]
+ Wheel=>[wheel], Providers=>[], Simulation=>[libraries,generate_symbol]
 );
 
 impl EditorPages {
@@ -762,6 +764,7 @@ impl DesktopApp {
                 }
                 Simulation => {
                     band(ui, "Simulation · General");
+                    ui.checkbox(&mut draft.generate_symbol,"Always Generate Model Symbol for Manufacturer Part Search Panel Using Simulation Model Description");
                     self.simulation
                         .library
                         .preferences(ui, &mut draft.libraries);
@@ -1616,4 +1619,19 @@ impl DesktopApp {
         }
         prefix
     }
+}
+
+#[test]
+fn s5_manufacturer_preference_persists() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("preferences.json");
+    let saved = Preferences::load_at(&path)?;
+    assert!(!saved.generate_symbol);
+    let mut applied = saved.clone();
+    applied.generate_symbol = true;
+    applied.save_at(&path, &saved)?;
+    assert!(Preferences::load_at(&path)?.generate_symbol);
+    saved.save_at(&path, &applied)?;
+    assert!(!Preferences::load_at(&path)?.generate_symbol);
+    Ok(())
 }

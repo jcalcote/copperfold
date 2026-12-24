@@ -340,6 +340,9 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         pcb_revision: state.pcb.revision,
         rows: vec![],
     };
+    if proposal.unavailable.is_none() {
+        proposal.unavailable = crate::simulation::virtual_parts::blocker(state);
+    }
     if proposal.unavailable.is_some() {
         return proposal;
     }

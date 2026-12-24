@@ -341,6 +341,11 @@ fn grouped<'a>(
         let (fitted, comment) = effective(variant, id, &part.value);
         let fitted = fitted && !part.part_options.dnp;
         if report.is_some_and(|r| !r.designators.is_empty() && !r.designators.contains(&designator))
+            || state
+                .symbols
+                .symbols
+                .iter()
+                .any(|s| s.id == part.symbol_id && s.simulation_only())
             || part.part_options.exclude_from_bom
             || part.footprint_id.is_some_and(|id| excluded.contains(&id))
             || (!fitted && !include_not_fitted)

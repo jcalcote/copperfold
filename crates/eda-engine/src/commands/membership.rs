@@ -849,7 +849,14 @@ impl Command {
             | Self::SetAssemblyOutput { .. }
             | Self::EditOutputs { .. }
             | Self::SetOutputJob { .. } => &[OutputJob],
-            Self::AcquireResistor { .. }
+            Self::ReplaceVirtual { .. }
+            | Self::PutSimulationSymbol {
+                placement: Some(_), ..
+            } => &[SymbolLibrary, Schematic],
+            Self::PutSimulationSymbol {
+                placement: None, ..
+            }
+            | Self::AcquireResistor { .. }
             | Self::SetStepModel { .. }
             | Self::DeleteCustomParts { .. }
             | Self::SaveCustomPart { .. }

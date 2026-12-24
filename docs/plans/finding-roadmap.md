@@ -264,10 +264,9 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-308 | Style harness entries | Schematic | Usability | Desirable | Medium | M18 · Harness signals | - |
 | DC-131 | Set simulation scope | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-132 | Author shared and file sources | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
-| DC-140 | Create components from models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
-| DC-141 | Search and filter model matches | Simulation | Usability | Desirable | Large | M19 · Simulation models | - |
-| DC-143 | Fit series resistance | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
-| DC-157 | Guide SPICE model creation | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
+| DC-392 | Place semiconductor passives | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
+| DC-393 | Extend parameter wizard families | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
+| DC-394 | Extract additional characteristic curves | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-137 | Place probes through alternate routes | Simulation | Usability | Desirable | Medium | M20 · Simulation studies | - |

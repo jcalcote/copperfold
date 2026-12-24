@@ -1177,6 +1177,21 @@ fn stage_set(
         order.insert(0, G::Pdf);
         None
     };
+    if order.iter().any(|g| {
+        matches!(
+            g,
+            G::Gerber
+                | G::Drill
+                | G::Fabrication
+                | G::FabTests
+                | G::PickPlace
+                | G::AssemblyTests
+                | G::Drawings
+        )
+    }) && let Some(issue) = crate::simulation::virtual_parts::blocker(state)
+    {
+        return Err(ExportError::Input(issue));
+    }
     for g in &order {
         let required: &[_] = match g {
             G::CopyFiles => &[],

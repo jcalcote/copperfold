@@ -430,6 +430,13 @@ impl Editor {
                 self.redo.clear();
             }
         });
+        if self.canvas.take_wizard() {
+            if app.state.is_some() {
+                app.open_wizard(None);
+            } else {
+                self.message = "Open a project to save a simulation component.".into();
+            }
+        }
         close
     }
 }

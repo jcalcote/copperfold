@@ -124,6 +124,8 @@ impl Command {
             Self::GenerateFootprints { .. } => "Generate library footprints",
             Self::PutGeneric { .. } => "Configure generic component",
             Self::ImportLibraryPart { .. } => "Import library part",
+            Self::ReplaceVirtual { .. } => "Replace virtual part",
+            Self::PutSimulationSymbol { .. } => "Add simulation component",
             Self::PlaceLibrarySnapshot { .. } | Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
             Self::SetSchematicAppearance { .. } => "Change schematic colors",

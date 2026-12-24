@@ -3,9 +3,11 @@
 pub mod analysis;
 pub mod digital;
 pub mod discovery;
+pub mod extraction;
 pub mod generic;
 mod instances;
 pub mod spice;
+pub mod virtual_parts;
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{Id, Point, ProjectState};
 pub use instances::*;
@@ -188,7 +190,15 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
         .symbols
         .iter()
         .filter_map(|sym| {
-            let model = match crate::generic::family_of(sym)?.key {
+            let key = if sym.simulation_only() {
+                sym.import.as_ref()?.prefix.as_str()
+            } else {
+                crate::generic::family_of(sym)?.key
+            };
+            let model = match key {
+                "R" => Model::Resistor,
+                "L" => Model::Inductor,
+                "C" => Model::Capacitor,
                 "r" | "ntc" | "ptc" | "ldr" => Model::Resistor,
                 "c" | "electro" | "film" | "tantalum" | "supercap" => Model::Capacitor,
                 "l" | "core" => Model::Inductor,
@@ -687,12 +697,53 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         };
         let nets = b.pins().into_iter().map(pin).collect::<Result<Vec<_>>>()?;
         let def = if let Model::Spice(m) = &b.model {
-            let d = m.validate(&b.instance.parameters).with_context(|| {
+            let mut d = m.validate(&b.instance.parameters).with_context(|| {
                 format!(
                     "{} · {} · {}",
                     b.reference, m.asset.definition, m.asset.source
                 )
             })?;
+            if d.name == virtual_parts::AMPLIFIER
+                && m.asset
+                    .contents
+                    .starts_with(&format!("* {}", virtual_parts::LIMITS))
+                && d.terminals == ["PLUS", "MINUS", "OUT", "VCC", "VEE"]
+            {
+                if !b
+                    .instance
+                    .parameters
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case("GAIN") && !p.value.trim().is_empty())
+                {
+                    // Only the stock template links schematic Value to GAIN.
+                    // Never regenerate or replace a reviewed custom circuit.
+                    if let Some(gain) = d
+                        .parameters
+                        .iter()
+                        .find(|p| p.name == "GAIN" && p.value > 0.)
+                        && virtual_parts::amplifier(&gain.value.to_string())?.contents
+                            == m.asset.contents
+                    {
+                        d = spice::configured(
+                            &m.asset,
+                            &[spice::Setting {
+                                name: "GAIN".into(),
+                                value: part.value.clone(),
+                                show: false,
+                            }],
+                        )?;
+                        ensure!(!part.value.trim().is_empty(), "Enter a positive OpAmp gain");
+                    }
+                }
+                virtual_parts::rails(s, &nets, &b.reference)?;
+                nodes.insert(&s.ground);
+                ensure!(
+                    d.parameters
+                        .iter()
+                        .any(|p| p.name == "GAIN" && p.value > 0.),
+                    "OpAmp gain must be positive"
+                );
+            }
             for (i, j) in d.dc_paths() {
                 dc_paths.push((nets[i], j.map_or(&s.ground, |idx| nets[idx])));
             }

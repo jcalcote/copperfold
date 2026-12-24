@@ -618,6 +618,15 @@ pub enum Command {
     ImportLibraryPart {
         part: Box<crate::library::LibraryPart>,
     },
+    PutSimulationSymbol {
+        symbol: Box<eda_model::Symbol>,
+        placement: Option<Box<Command>>,
+    },
+    ReplaceVirtual {
+        component_id: Id,
+        footprint_id: Id,
+        pads: Vec<String>,
+    },
     PlaceLibrarySnapshot {
         definition: Box<crate::free_symbols::Definition>,
         placement: Box<Command>,
@@ -3260,6 +3269,10 @@ fn apply_reporting(
                 *placement,
                 Command::AddComponent { .. }
                     | Command::PlaceLibrarySnapshot { .. }
+                    | Command::PutSimulationSymbol {
+                        placement: Some(_),
+                        ..
+                    }
                     | Command::PutGeneric { .. }
                     | Command::UseRevision { .. }
             ) {
@@ -4877,6 +4890,46 @@ fn apply_reporting(
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             Ok((objects, documents, vec![]))
         }
+        Command::ReplaceVirtual {
+            component_id,
+            footprint_id,
+            pads,
+        } => crate::simulation::virtual_parts::replace(state, component_id, footprint_id, pads)
+            .map_err(|e| EngineError::LibraryImport(e.to_string())),
+        Command::PutSimulationSymbol { symbol, placement } => {
+            let key = symbol.id;
+            if !symbol.simulation_only() || symbol.unit.is_some() || symbol.pins.is_empty() ||
+                placement.as_deref().is_some_and(|cmd|!matches!(cmd,Command::AddComponent{symbol_id,footprint_id:None,catalog_part:None,..} if *symbol_id==key)){
+                return Err(EngineError::InvalidGeometry)
+            }
+            for m in &symbol.import.as_ref().unwrap().spice_models {
+                crate::simulation::spice::definition(m)
+                    .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            }
+            let mut docs = vec![];
+            if let Some(old) = state.symbols.symbols.iter().find(|s| s.id == key) {
+                if old != symbol.as_ref() {
+                    return Err(EngineError::LibraryImport(
+                        "Simulation symbol changed · select again".into(),
+                    ));
+                }
+            } else {
+                state.symbols.symbols.push(*symbol);
+                docs.push(state.symbols.id);
+            }
+            let (mut ids, mut changes, pending) = if let Some(cmd) = placement {
+                apply_with_binding(state, *cmd, optimize_wires, false)?
+            } else {
+                Default::default()
+            };
+            if !docs.is_empty() {
+                ids.push(key);
+                changes.extend(docs);
+            }
+            eda_format::project_io::validate_project(state)
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            Ok((ids, changes, pending))
+        }
         Command::PlaceLibrarySnapshot {
             definition,
             placement,
@@ -5392,6 +5445,11 @@ fn apply_reporting(
                     .symbols
                     .iter()
                     .find(|s| s.id == component.symbol_id);
+                if symbol.is_some_and(|s| s.simulation_only()) && footprint_id.flatten().is_some() {
+                    return Err(EngineError::LibraryImport(
+                        "Replace virtual part and confirm terminal mapping first".into(),
+                    ));
+                }
                 let generic_symbol = symbol.and_then(crate::generic::family_of).is_some();
                 if let Some(Some(fp)) = footprint_id
                     && (component.package_id.is_some()

@@ -47,6 +47,7 @@ pub const ERC_RULES: &[(&str, &str)] = &[
     ("ERC_SHEET_INTERFACE", "Unmatched sheet entries and ports"),
     ("ERC_DUPLICATE_DESIGNATOR", "Duplicate designators"),
     ("ERC_FLOATING_NET_LABEL", "Floating net labels"),
+    ("ERC_VIRTUAL_COMPONENT", "Virtual simulation components"),
     ("ERC_MISSING_FOOTPRINT", "Missing footprints"),
     ("ERC_MULTIPLE_NET_NAMES", "Nets with multiple names"),
     ("ERC_OUTPUT_CONFLICT", "Conflicting outputs"),

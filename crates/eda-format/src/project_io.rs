@@ -723,6 +723,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
         if !sheet_ids.contains(&item.sheet_id)
             || !symbols.contains_key(&item.symbol_id)
+            || symbols[&item.symbol_id].simulation_only() && item.footprint_id.is_some()
             || item
                 .footprint_id
                 .is_some_and(|id| !footprints.contains_key(&id))
@@ -878,7 +879,20 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     }
     for symbol in &state.symbols.symbols {
         unique(symbol.id)?;
+        if symbol.simulation_only()
+            && symbol.import.as_ref().is_some_and(|o| {
+                !o.footprint_id.is_nil()
+                    || !o.alternate_footprint_ids.is_empty()
+                    || o.step_model.is_some()
+                    || !o.bodies.is_empty()
+            })
+        {
+            return Err(FormatError::Invalid(
+                "Virtual symbol has physical binding".into(),
+            ));
+        }
         if let Some(origin) = &symbol.import
+            && !symbol.simulation_only()
             && !(origin.footprint_id.is_nil()
                 && state
                     .manifest

@@ -31,6 +31,7 @@ enum ToolMode {
 pub(super) struct Editor {
     pub(super) request: Option<footprint_library::Request>,
     pub(super) general: Option<symbol_library::General>,
+    wizard: bool,
     all_pins: bool,
     pending_pin: bool,
     pin: Option<eda_model::Pin>,
@@ -63,6 +64,50 @@ pub(super) struct Editor {
     redo: Vec<Draft>,
 }
 impl Editor {
+    pub(super) fn take_wizard(&mut self) -> bool {
+        std::mem::take(&mut self.wizard)
+    }
+    pub(super) fn wizard_model(&self) -> Option<spice::SpiceAsset> {
+        let a = spice::discover("draft.mdl", &self.draft.source)
+            .ok()?
+            .into_iter()
+            .next()?;
+        eda_engine::simulation::extraction::Recipe::reopen(&a).ok()?;
+        Some(a)
+    }
+    pub(super) fn stage_model(&mut self, a: spice::SpiceAsset) {
+        self.undo.push(self.draft.clone());
+        self.redo.clear();
+        self.tab = 3;
+        let pins = &self.draft.part.symbol.pins;
+        let d = spice::definition(&a).expect("validated model");
+        let old = self.draft.mapping.clone();
+        self.draft.mapping = if spice::discover("old.mdl", &self.draft.source)
+            .ok()
+            .and_then(|v| spice::definition(v.first()?).ok())
+            .is_some_and(|o| o.terminals == d.terminals)
+        {
+            old
+        } else {
+            d.terminals
+                .iter()
+                .enumerate()
+                .map(|(j, t)| {
+                    pins.iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(t))
+                        .or_else(|| pins.get(j))
+                        .map_or("", |p| p.number.as_str())
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        self.draft.source = a.contents;
+        self.message = format!(
+            "Exported {} · verify mapping, then Save to Project to apply or Cancel to discard",
+            a.source
+        );
+    }
+
     pub(super) fn gesture(&self) -> bool {
         self.tool != ToolMode::Select
             || self.pending_pin
@@ -127,6 +172,7 @@ impl Editor {
         Self {
             request: None,
             general: None,
+            wizard: false,
             all_pins: false,
             pending_pin: false,
             pin: None,
@@ -230,6 +276,7 @@ impl Editor {
         };
         ui.horizontal_wrapped(|ui| {
             ui.heading("Component Editor");
+
             if self.opened.is_some() && self.previous.is_none() {
                 ui.small("Paired symbol and footprint · Choose a unique component name");
             }
@@ -387,6 +434,10 @@ impl Editor {
         let old = o;
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Tools", |ui| {
+                if ui.button("XSpice Model Wizard…").clicked() {
+                    self.wizard = true;
+                    ui.close()
+                }
                 if standalone && ui.button("New Component…").clicked() {
                     self.new_symbol = true;
                     ui.close();
@@ -1383,6 +1434,9 @@ impl Editor {
             });
     }
     fn simulation(&mut self, ui: &mut egui::Ui) {
+        if ui.button("XSpice Model Wizard…").clicked() {
+            self.wizard = true;
+        }
         ui.label("Optional SPICE definition · numeric subset · blank removes the model");
         if self.draft.source.is_empty() && ui.button("Start with two-terminal resistor").clicked() {
             self.draft.source = ".subckt CUSTOM P N\nR1 P N 1k\n.ends CUSTOM".into();
@@ -2179,4 +2233,22 @@ mod tests {
         assert_eq!(copy.simulation_models(), part.simulation_models());
         assert_eq!(copy.symbol.import.unwrap().bodies, vec![lib::body()]);
     }
+}
+
+#[test]
+fn s5_wizard_stages_component_model_before_save() -> Result<()> {
+    let mut original = lib::blank();
+    original.symbol.pins[0].name = "K".into();
+    original.symbol.pins[1].name = "A".into();
+    let mut editor = Editor::edit(original.clone());
+    editor.stage_model(spice::discover("a.mdl", ".model TEST D(IS=1p)")?.remove(0));
+    assert!(editor.initial.part.simulation_models().is_empty());
+    assert_eq!(editor.draft.mapping, "2 1");
+    assert_eq!(editor.tab, 3);
+    let saved = editor.build()?;
+    assert_eq!(saved.simulation_models()[0].pin_hints["A"], "2");
+    assert_eq!(saved.footprint, original.footprint);
+    editor.draft = editor.undo.pop().unwrap();
+    assert_eq!(editor.build()?, original);
+    Ok(())
 }

@@ -500,3 +500,87 @@ fn fabrication_requires_all_foils_in_each_linked_job() -> Result<()> {
     stage(&s, &path, &config)?;
     Ok(())
 }
+
+#[test]
+fn unresolved_virtual_part_blocks_physical_outputs_even_with_bypass() -> Result<()> {
+    use crate::commands::{Command, Coordinate, apply};
+    use crate::simulation::virtual_parts;
+    let (root, path, mut s, config) = setup();
+    let (symbol, value) = virtual_parts::generic("Diode")?;
+    let place = Command::AddComponent {
+        catalog_part: None,
+        package_id: None,
+        mirrored: false,
+        cut_wire: None,
+        footprint_id: None,
+        sheet_id: s.schematic.sheets[0].id,
+        symbol_id: symbol.id,
+        position: Coordinate {
+            x: "0".into(),
+            y: "0".into(),
+            unit: eda_model::Unit::Native,
+        },
+        rotation: 0,
+        designator: "D900".into(),
+        value,
+    };
+    let baseline = s.pcb.clone();
+    apply(
+        &mut s,
+        Command::PutSimulationSymbol {
+            symbol: Box::new(symbol),
+            placement: Some(Box::new(place)),
+        },
+    )?;
+    save_all(&path, &s)?;
+    s = load_project(&path)?;
+    let revision = ProjectRevision::new_session();
+    let dest = root.path().join("direct");
+    assert!(
+        direct(&s, &path, revision, &dest)
+            .unwrap_err()
+            .to_string()
+            .contains("D900")
+    );
+    assert!(!dest.exists());
+    assert!(
+        crate::assembly::bom_for(&s, None, true)
+            .iter()
+            .all(|line| !line.designators.contains(&"D900".into()))
+    );
+    for bypass in [false, true] {
+        let error = prepare(&s, &path, revision, config.clone(), bypass, |_| Ok(()))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("D900") && error.contains("replace"));
+    }
+    assert!(crate::eco::propose(&s, revision).pending_count().is_err());
+    let component_id = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "D900")
+        .unwrap()
+        .id;
+    let footprint_id = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "D2")
+        .unwrap()
+        .footprint_id
+        .unwrap();
+    let replace = |pads| Command::ReplaceVirtual {
+        component_id,
+        footprint_id,
+        pads,
+    };
+    assert!(apply(&mut s, replace(vec!["1".into(), "1".into()])).is_err());
+    apply(&mut s, replace(vec!["2".into(), "1".into()]))?;
+    let (_, targets) = crate::simulation::schematic_targets(&s);
+    assert_eq!(targets.models["D900"][0].pin_hints["A"], "2");
+    assert!(virtual_parts::blocker(&s).is_none());
+    assert_eq!(s.pcb, baseline);
+    Ok(())
+}

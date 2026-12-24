@@ -103,6 +103,22 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         if component.part_options.mechanical.is_some() {
             continue;
         }
+        if symbol.is_some_and(|s| s.simulation_only()) {
+            findings.push(located(
+                finding(
+                    "ERC_VIRTUAL_COMPONENT",
+                    document_id,
+                    vec![component.id],
+                    format!(
+                        "{} · {}",
+                        component.designator,
+                        crate::simulation::virtual_parts::WARNING
+                    ),
+                ),
+                component.position,
+            ));
+            continue;
+        }
         if footprint.is_none() {
             findings.push(located(
                 finding(

@@ -993,6 +993,13 @@ impl SymbolLibrary {
     }
 }
 impl Symbol {
+    pub const SIMULATION: &'static str = "copperfold.simulation";
+    pub fn simulation_only(&self) -> bool {
+        self.import
+            .as_ref()
+            .is_some_and(|o| o.provider == Self::SIMULATION)
+    }
+
     /// A whole-chip representation occupies each unit whose dedicated pads it draws.
     pub fn overlaps_unit(&self, other: &Self) -> bool {
         self.unit.zip(other.unit).is_some_and(|(a, b)| {

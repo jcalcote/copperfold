@@ -271,6 +271,9 @@ pub fn prepare(
     bypass: bool,
     mut progress: impl FnMut(&str) -> Result<()>,
 ) -> Result<Prepared> {
+    if let Some(issue) = crate::simulation::virtual_parts::blocker(s) {
+        anyhow::bail!("{issue}")
+    }
     s.manifest
         .require(&[
             eda_model::DocumentKind::Schematic,

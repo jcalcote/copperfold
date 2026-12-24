@@ -65,6 +65,7 @@ struct Results {
 }
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) generated: super::GeneratedChoice,
     pub(super) simulation: Filter,
     pub(super) linking: bool,
     pub(super) linked: Option<eda_model::sourcing::ManufacturerPart>,
@@ -462,6 +463,7 @@ impl Search {
         if matches!(sel.cad, Load::Idle | Load::Error(_))
             && ui.button("Inspect symbol and footprint").clicked()
         {
+            let hit = hit.clone();
             sel.cad = Load::start(ui.ctx(), move || {
                 let cad = Catalog::default().cad(id)?;
                 anyhow::ensure!(
@@ -534,6 +536,15 @@ impl Search {
                 return;
             }
             ui.strong(&part.symbol.name);
+            if can_place
+                && self.generated.show(
+                    ui,
+                    &self.simulation.index,
+                    &Device::supplier(&hit.manufacturer, &hit.part_number, &part.footprint.name),
+                )
+            {
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 let acquire = ui.button("Acquire into project").clicked();
                 let place = ui
