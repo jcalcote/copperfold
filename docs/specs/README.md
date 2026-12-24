@@ -32,7 +32,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 | [PCB fills and solid regions](fixed-copper.md) | Implemented subset | Draw, edit, connect, check and plot fixed copper on either signal layer. |
 | [Polygon pours](polygon-pours.md) | Two-layer desktop slice | Solid, hatched and outline modes, connection styles, order, editing, derived connectivity and output. |
 | [Direct PCB placement](pcb-primitives.md) | Two-layer desktop slice | Free objects, direct placement and editing |
-| [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. |
+| [Circuit simulation](simulation.md) | Scoped ngspice analyses | Models, sources, probes and results. [0.12.0 contracts](../plans/0.12.0.md) and [replay](../verification/012-replay.md). |
 | [Workflow matrix](workflow-matrix.md) | Draft evidence baseline | Supported first-slice workflow, evidence, and verification status. |
 | [Power ports and flags](power-ports.md) | Implemented subset | Schematic-only global supplies, grounds and ERC drive annotations. |
 | [Connected selection drag](connected-drag.md) | Implemented subset | Preserve physical connectivity when moving a schematic section. |

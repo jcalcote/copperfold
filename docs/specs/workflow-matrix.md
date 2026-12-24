@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Integrated simulation replay · 2026-12-24
+
+SIM-001–005 · [ordered checks and public filter tutorial](../verification/012-s01-audit.md#acceptance-scripts) · [reproduction](../verification/012-replay.md) · [results](../verification/012-s12.md#architect-replay)
+
+- **Design.** Generate, reopen and inspect the powered filter and two-channel relay. Check mapping, bias, transients, AC, corner after revision, occurrence isolation, retained data, undo and Power IO limits against independent controls. Treat the agent divider and relay as local scenarios.
+- **Interaction.** On X11 and native Wayland follow creation, first save, Panels access with a long status, component placement, verification, setup, separate runs, F9, legend cursors, save and reopen. Check the failed relay model and repair. See the step record for prepared transitions and alternate entries still unverified. DC-410 tracks focus when adding a sheet to another project.
+
 ## Agent-assisted experiments · 2026-12-24
 
 SIM-001–005 · DC-389–391 · [A1–6 and public references](012-s11.md) · [acceptance](../verification/012-s11.md#acceptance)

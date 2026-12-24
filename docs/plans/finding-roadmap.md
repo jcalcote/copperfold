@@ -265,6 +265,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-393 | Extend parameter wizard families | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-394 | Extract additional characteristic curves | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-395 | Style and filter simulation drives | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
+| DC-411 | Disambiguate shared-return source and differential overlays | Simulation | Usability | Desirable | Medium | M19 · Simulation models | - |
 | DC-396 | Control sources through four terminals and nonlinear functions | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-148 | Extend parameter and variation sweeps | Simulation | Advanced | Post-1.0 | Large | M20 · Simulation studies | - |
@@ -289,6 +290,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-384 | Preserve per-instance assembly reference layout | Drawings | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-001 | Reset preference branches | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |

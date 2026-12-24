@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**SIM · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.12.0.
+**SIM · Baseline review 2026-12-18. Scope limited to the tasks below.** Reviewed again 2026-12-24 for 0.12.0. See [S12](../verification/012-s12.md) and the [integrated workflow checks](../specs/workflow-matrix.md#integrated-simulation-replay--2026-12-24).
 
 ## Starting points
 

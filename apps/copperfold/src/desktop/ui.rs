@@ -2799,14 +2799,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if self.preparing.is_some() {
-                ui.spinner();
-                ui.label("Preparing PCB copper…");
-                ui.separator();
-            }
-            if !self.online_status(ui) {
-                ui.label(&self.status);
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
                 ui.separator();
@@ -2843,6 +2835,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 } else {
                     ui.label(format!("Grid: {:.2} mm", self.grid));
                 }
+                // Allocate the remaining width to the message after Panels and editor context.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if self.preparing.is_some() {
+                        ui.spinner();
+                        ui.label("Preparing PCB copper…");
+                        ui.separator();
+                    }
+                    if !self.online_status(ui) {
+                        // Label shows the full message on hover when elided.
+                        ui.add(egui::Label::new(&self.status).truncate());
+                    }
+                });
             });
         });
     }
@@ -11879,6 +11883,53 @@ mod workspace_tests {
             .screen(component.position),
             Pos2::new(250.0, 150.0)
         );
+    }
+
+    #[test]
+    fn long_save_keeps_panels_and_grid_in_view() {
+        use super::{Client, DesktopApp, Host, SessionMode, Tab, egui};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Filter.cfproj");
+        eda_format::project_io::save_all(&path, &eda_engine::fixture::empty_project("Filter"))
+            .unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        for tab in [Tab::Schematic, Tab::Pcb] {
+            app.select_tab(tab);
+            for message in [
+                "Ready".to_owned(),
+                "Saved /projects/Filter/Filter.cfsch ".repeat(20),
+            ] {
+                app.status = message.clone();
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 720.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::Panel::bottom("status_bar").show(ui, |ui| app.status_bar(ui));
+                    },
+                );
+                frame.textures_delta.clear();
+                let label = |prefix: &str| {
+                    frame
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {prefix}"))
+                };
+                let panels = label("Panels");
+                assert!(panels.pos.x > 1150. && panels.pos.x + panels.galley.size().x <= 1280.);
+                assert!(label("Revision").pos.x < panels.pos.x);
+                let status = label(&message);
+                assert_eq!(status.galley.elided, message != "Ready");
+                assert!(status.pos.x + status.galley.size().x <= label("Grid").pos.x);
+            }
+        }
     }
 
     #[test]

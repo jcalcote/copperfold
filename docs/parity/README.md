@@ -22,7 +22,7 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 | [PCB editor](pcb-editor.md) | LAY | 0.11.0 | Initial pass 2026-12-18 |
 | [Component management](component-management.md) | CMP | 0.6.0 P11 | [Release review 2026-12-18](../verification/0.6.0-p11.md) |
 | [Design rules and constraints](design-rules.md) | RUL | 0.7.0 | [Local review 2026-12-18](../verification/0.7.0-rules.md) |
-| [Circuit simulation](simulation.md) | SIM | 0.12.0 | Initial pass 2026-12-18 |
+| [Circuit simulation](simulation.md) | SIM | 0.12.0 | [Simulation review 2026-12-24](../verification/012-s12.md) |
 | [Manufacturing and assembly](manufacturing.md) | MFG | 0.10.0 | [Scope review 2026-12-20](../verification/0.10.0-m1.md) |
 | [Technical documentation](documentation.md) | DOC | 0.9.0 | [Retrospective 2026-12-23](../verification/retro-z09-exit.md) |
 | [Mechanical integration](mechanical.md) | MEC | 0.15.0 | Initial pass 2026-12-18 |

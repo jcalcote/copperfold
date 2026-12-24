@@ -184,3 +184,7 @@ Save the result document separately from the setup. Reopen it from Generated →
 ## Agent-assisted simulation
 
 Follow the [MCP walkthrough](mcp.md) and [S11 contract](012-s11.md). Check the actual wiring and the intended pin groups separately. Verify the setup again after editing. Use the returned run identifier and pass to inspect the saved samples in that session. For a missing diode model, supply attributed forward measurements with explicit scales, units and withheld checks. Inspect the estimate and mapped terminals in Edit Model before applying it. The estimate covers the measured forward bias conditions only. [Decision 0159](../adr/0159-agent-simulation.md)
+
+## Reproduce the complete circuits
+
+[Generate local Filter and Relay projects](../verification/012-replay.md) for desktop inspection. [S12 acceptance](../verification/012-s12.md) separates observed steps, solver controls and differences from the documented tutorial. An incomplete physical schematic can be a valid simulation experiment. Check ERC and model verification separately.
