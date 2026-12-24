@@ -1053,6 +1053,7 @@ mod tests {
         }
         let saved = d.setup.clone();
         d.plot = Some(Plot {
+            operating: None,
             axis: vec![1.],
             traces: vec![],
             analysis: Analysis::OperatingPoint,

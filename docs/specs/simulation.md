@@ -158,3 +158,9 @@ Place → Directives → Compile Mask excludes a region from simulation and expl
 Use Properties to create a named stimulus or choose one from the list. Edits to a shared waveform affect every linked source in the setup, including DC and AC settings. Select NONE to keep an independent copy. For a pulse, positive phase delays the first edge by that fraction of a cycle in addition to Delay. Controlled sources use either the voltage between two nodes or signed current entering the positive terminal of a named voltage source.
 
 File uses UTF-8 CSV up to 128 KiB, 2–1024 rows of seconds,value without a header. Use increasing nonnegative times. Levels interpolate linearly and hold at the ends. Import or Refresh replaces the stored samples explicitly. Save the setup for offline use. Check the recorded path before sharing. A digital bus file uses one binary word per line in row order, holds the final word and approximates logic with analog drives. X and Z are unsupported. Use Undo setup and Redo setup for instrument changes.
+
+## S8 · Schematic readings
+
+[Probe workflow](012-s08.md) · [measurement identity](../adr/0156-probe-identity.md). Use Simulate → Place Probe, Sim on the Active Bar or Dashboard → Preparation → Probes → + Add. For Voltage Difference pick the positive then negative node. Tab pauses placement. Escape or right-click ends repeat. Select a needle to inspect it, drag the reading to move the label, or use Retarget to change the measurement. Click a captured reading to return to Results. Save the setup to keep the choices.
+
+Pin current is positive inward. DC and transient pin power use the selected reference. For device dissipation sum all pin powers. Operating Point display controls instead show outward current and total device power. These toggles do not affect acquisition. Measurements use the last sample on the schematic, so a transient ending at zero can still have a nonzero peak in Plot. AC instantaneous power is unavailable.

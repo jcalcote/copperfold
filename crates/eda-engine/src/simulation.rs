@@ -8,6 +8,8 @@ pub mod discovery;
 pub mod extraction;
 pub mod generic;
 mod instances;
+mod probes;
+pub use probes::*;
 mod scope;
 pub use scope::*;
 pub mod spice;
@@ -147,7 +149,7 @@ impl Targets {
             }
         }
         for pin in &setup.currents {
-            if !setup.disabled_probes.contains(&pin.label()) && self.stale_probe(setup, pin) {
+            if setup.sensing(pin) && self.stale_probe(setup, pin) {
                 issues.push(format!(
                     "Stale probe {} · re-place or review the changed physical pin",
                     pin.label()
@@ -172,7 +174,7 @@ impl Targets {
         }
         for pin in &setup.currents {
             if let Some(&id) = setup.current_anchors.get(&pin.label())
-                && !setup.disabled_probes.contains(&pin.label())
+                && setup.sensing(pin)
             {
                 ensure!(
                     self.current_at(setup, pin, id),
@@ -567,6 +569,11 @@ pub struct Setup {
     pub voltage_anchors: BTreeMap<String, (Id, Point)>,
     pub currents: Vec<PinProbe>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_modes: BTreeMap<String, PinMode>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub difference_anchors: BTreeMap<String, [(Id, Point); 2]>,
+    pub display: ProbeDisplay,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub probe_links: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub current_anchors: BTreeMap<String, Id>,
@@ -598,6 +605,9 @@ impl Default for Setup {
             differential: vec![],
             voltage_anchors: Default::default(),
             currents: vec![],
+            pin_modes: Default::default(),
+            difference_anchors: Default::default(),
+            display: Default::default(),
             probe_links: Default::default(),
             current_anchors: Default::default(),
             disabled_probes: Default::default(),
@@ -695,6 +705,7 @@ pub struct Deck {
     pub text: String,
     labels: BTreeMap<String, String>,
     disabled: BTreeSet<String>,
+    operating: Option<OperatingSensors>,
     pin_power: Vec<(String, Option<String>, String)>,
     analysis: Analysis,
     start: f64,
@@ -868,7 +879,17 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             == pending.len(),
         "Ambiguous current probe labels"
     );
-    pending.retain(|pin| !s.disabled_probes.contains(&pin.label()));
+    pending.retain(|pin| s.sensing(pin));
+    ensure!(
+        s.analysis != Analysis::Ac || !pending.iter().any(|p| s.measures_power(p)),
+        "Instantaneous power is unavailable for AC phasors · disable Power probes or choose DC or Transient"
+    );
+    let mut operating = (s.analysis == Analysis::OperatingPoint).then(|| OperatingSensors {
+        ground: s.ground.clone(),
+        ..Default::default()
+    });
+    let mut disabled = BTreeSet::new();
+    let mut auxiliary = BTreeSet::new();
     let mut sensors = BTreeMap::new();
     for (i, (b, (nets, def))) in s.parts.iter().zip(&edges).enumerate() {
         // A zero-volt series source measures current into the chosen terminal.
@@ -882,15 +903,34 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             if let Some(sensor) = sensors.get(&probe) {
                 return String::clone(sensor);
             }
-            if !pending.remove(&probe) {
+            let requested = pending.remove(&probe);
+            if !requested && operating.is_none() {
                 return node.clone();
             }
             let key = format!("{i}{side}");
-            text += &format!("Vs{key} {node} x{key} 0\n");
-            labels.insert(format!("i(vs{key})"), probe.label());
-            if s.analysis == Analysis::OperatingPoint {
+            let prefix = if requested { "s" } else { "a" };
+            text += &format!("V{prefix}{key} {node} x{key} 0\n");
+            let label = if requested {
+                probe.label()
+            } else {
+                format!("op pin {key}")
+            };
+            labels.insert(format!("i(v{prefix}{key})"), label.clone());
+            if !requested {
+                auxiliary.insert(label.clone());
+            }
+            if !requested || !s.measures_current(&probe) {
+                disabled.insert(label.clone());
+            }
+            if let Some(op) = &mut operating {
+                op.terminals.push((probe.clone(), net.clone(), label));
+            }
+            if requested && s.measures_power(&probe) {
                 let voltage = (net != &s.ground).then(|| {
                     let label = format!("{net} [V]");
+                    if !s.probes.contains(net) || s.disabled_probes.contains(&label) {
+                        disabled.insert(label.clone());
+                    }
                     labels.insert(format!("v({node})"), label.clone());
                     label
                 });
@@ -1042,6 +1082,14 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             a != b && pairs.insert((a, b)),
             "Choose different nodes and unique differential pairs"
         );
+        let label = difference_label(&[a.clone(), b.clone()]);
+        ensure!(
+            !s.probes.iter().any(|n| format!("{n} [V]") == label),
+            "Ambiguous differential and voltage labels"
+        );
+        if s.disabled_probes.contains(&label) {
+            continue;
+        }
         let p = names.get(a).context("Missing differential + node")?;
         let n = names.get(b).context("Missing differential − node")?;
         text += &format!("Ediff{i} diff{i} 0 {p} {n} 1\n");
@@ -1062,23 +1110,24 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         labels.insert(format!("v({name})"), format!("{probe} [V]"));
     }
     ensure!(
-        (passive || !labels.is_empty())
-            && labels.len() <= 32
+        (passive || operating.is_some() || labels.len() > auxiliary.len())
+            && labels.len() - auxiliary.len() <= 32
             && labels.values().collect::<BTreeSet<_>>().len() == labels.len(),
         "Choose 1–32 unambiguous outputs"
     );
-    let disabled: BTreeSet<_> = s
-        .probes
-        .iter()
-        .map(|n| format!("{n} [V]"))
-        .filter(|label| s.disabled_probes.contains(label))
-        .collect();
-    ensure!(
-        !s.differential
-            .iter()
-            .any(|[a, b]| disabled.contains(&format!("{a} − {b} [V]"))),
-        "Ambiguous differential and voltage labels"
-    );
+    if let Some(op) = &mut operating {
+        for (net, node) in &names {
+            if *net == &s.ground {
+                continue;
+            }
+            let key = labels.entry(format!("v({node})")).or_insert_with(|| {
+                let label = format!("op node {node}");
+                disabled.insert(label.clone());
+                label
+            });
+            op.nodes.insert((*net).clone(), key.clone());
+        }
+    }
     text += &format!(
         ".save {}\n",
         labels.keys().cloned().collect::<Vec<_>>().join(" ")
@@ -1173,6 +1222,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         text,
         labels,
         disabled,
+        operating,
         pin_power,
         analysis: s.analysis,
         start: s.start_hz,
@@ -1183,6 +1233,8 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
 
 #[derive(Debug, Serialize)]
 pub struct Plot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operating: Option<OperatingReadings>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Plot>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1409,19 +1461,29 @@ Variables:",
             count == axis.len() && axis.windows(2).all(|w| w[1] > w[0]),
             "Missing or unordered samples"
         );
+        let operating = self
+            .operating
+            .as_ref()
+            .map(|op| op.read(&traces))
+            .transpose()?;
         for (current, voltage, label) in &self.pin_power {
             let read = |key: &String| {
                 traces
                     .iter()
                     .find(|t| &t.label == key)
-                    .map(|t| t.values[0])
+                    .map(|t| &t.values)
                     .context("Missing pin measurement")
             };
-            let watts = read(current)? * voltage.as_ref().map(read).transpose()?.unwrap_or(0.);
-            ensure!(watts.is_finite(), "Invalid pin power");
+            let volts = voltage.as_ref().map(read).transpose()?;
+            let watts: Vec<_> = read(current)?
+                .iter()
+                .enumerate()
+                .map(|(i, a)| a * volts.map_or(0., |v| v[i]))
+                .collect();
+            ensure!(watts.iter().all(|w| w.is_finite()), "Invalid pin power");
             traces.push(Trace {
                 label: label.clone(),
-                values: vec![watts],
+                values: watts,
                 phase_deg: vec![],
             });
         }
@@ -1444,6 +1506,7 @@ Variables:",
             })
             .collect::<Result<_>>()?;
         Ok(Plot {
+            operating,
             more: vec![],
             varied: Default::default(),
             readings: vec![],
@@ -1495,6 +1558,7 @@ fn raw_plot_requires_exact_channels_scale_and_finite_data() {
         ]
         .into(),
         disabled: Default::default(),
+        operating: None,
         pin_power: vec![],
         analysis: Analysis::Ac,
         start: 10.,

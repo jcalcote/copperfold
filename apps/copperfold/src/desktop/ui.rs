@@ -5357,7 +5357,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     return;
                 }
                 let hits = self.paint_sheet(&ui.painter_at(rect), &state, &view, &self.selection);
-                if self.simulation_markers(&ui.painter_at(rect), &response, &view, &state) {
+                if self.simulation_markers(ui, &response, &view, &state) {
                     return;
                 }
                 self.check_markers(ui, &response, &view, &ui.painter_at(rect));
@@ -6586,7 +6586,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 painter.circle_filled(view.screen(*last), 3., Color32::from_rgb(201, 88, 0));
             }
         }
-        if self.tab.is_schematic() && self.simulation_markers(&painter, &response, &view, &state) {
+        if self.tab.is_schematic() && self.simulation_markers(ui, &response, &view, &state) {
             return;
         }
         if self.tab.is_schematic()

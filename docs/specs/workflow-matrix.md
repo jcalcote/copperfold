@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Schematic measurements · 2026-12-24
+
+[P1–4 and public references](012-s08.md) · [review and replay](../verification/012-s08.md#acceptance) · SIM-003/004
+
+- **Design check.** Power IO resistive control, 4 V applied. R1.2 absorbs 4 mW and R1.1 returns 1 mW, device total 3 mW. Correct signs on both differences. CLI and MCP matched. Verified instantaneous power on 11,017 transient samples. Separate saved setup offsets and visibility matched after restart.
+- **Interaction check.** X11 and native Wayland on separate copies. Active Bar all four types, Simulate submenu, Dashboard Add, Tab and Resume, repeated placement, cancel incomplete pair, retry wrong node, F9, retarget, undo/redo, Plot and waveform cross-probe. See linked replay for route limits and overlay retests. Placed probes on compiled IO and Zone1, each independently read 12.5 mW. Pending solves across both platforms, high DPI and small window unverified. DC-398 tracks compact preview scales and interactive acquisition.
+
 ## Simulation sources · 2026-12-24
 
 [D1–5 and public references](012-s07.md) · [independent reviews and replay](../verification/012-s07.md#acceptance) · SIM-003/004

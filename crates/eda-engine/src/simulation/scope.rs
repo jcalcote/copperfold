@@ -296,7 +296,14 @@ impl Setup {
                 nets.insert(n.clone());
             }
         }
-        nets.extend(self.differential.iter().flatten().cloned());
+        for pair in &self.differential {
+            let label = difference_label(pair);
+            if !self.disabled_probes.contains(&label)
+                && !self.difference_anchors.contains_key(&label)
+            {
+                nets.extend(pair.clone());
+            }
+        }
         nets
     }
 }
@@ -405,6 +412,24 @@ impl Targets {
                     })?;
                     *n = net.into();
                 }
+            }
+        }
+        for pair in &mut a.differential {
+            let label = difference_label(pair);
+            if !s.disabled_probes.contains(&label)
+                && let Some(anchors) = s.difference_anchors.get(&label)
+            {
+                for (name, &(id, at)) in pair.iter_mut().zip(anchors) {
+                    *name = self
+                        .anchored_net(name, id, at)
+                        .with_context(|| format!("Missing {label} anchor · re-place the probe"))?
+                        .to_owned();
+                }
+                ensure!(
+                    difference_label(pair) == label
+                        || !s.disabled_probes.contains(&difference_label(pair)),
+                    "Ambiguous followed differential probe"
+                );
             }
         }
         for name in &mut a.probes {

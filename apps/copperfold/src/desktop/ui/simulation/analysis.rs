@@ -179,6 +179,8 @@ pub(super) fn add_limit(ui: &mut egui::Ui, t: &sim::Trace, s: &mut Setup, page: 
         *page = 1;
     }
 }
+pub(super) type StripStyle = (Color32, Option<String>);
+#[allow(clippy::too_many_arguments)]
 pub(super) fn strips(
     ui: &mut egui::Ui,
     plot: &Plot,
@@ -187,6 +189,7 @@ pub(super) fn strips(
     phase: bool,
     sample: &mut usize,
     add: &mut Option<usize>,
+    probes: (&[StripStyle], &mut Option<String>),
 ) {
     for name in shown {
         let Some((i, t)) = plot
@@ -219,9 +222,10 @@ pub(super) fn strips(
             egui::vec2(ui.available_width(), 78.),
             Sense::click_and_drag(),
         );
-        waves::plot_menu(&response, plot, add);
+        waves::plot_menu(&response, plot, add, probes.0[i].1.clone(), probes.1);
         let paint = ui.painter_at(r);
-        paint.rect_filled(r, 4., Color32::from_rgb(11, 24, 38));
+        let background = probes::graph_background(probes.0[i].0);
+        paint.rect_filled(r, 4., background);
         let axis = |i: usize| {
             if plot.analysis == Analysis::Ac {
                 plot.axis[i].log10()
@@ -245,7 +249,7 @@ pub(super) fn strips(
                 .enumerate()
                 .map(|(k, &v)| Pos2::new(x(k), y(v)))
                 .collect(),
-            Stroke::new(1.5, Color32::LIGHT_BLUE),
+            Stroke::new(1.5, probes.0[i].0),
         ));
         if (response.clicked() || response.dragged())
             && let Some(pos) = response.interact_pointer_pos()
@@ -254,7 +258,11 @@ pub(super) fn strips(
                 .min_by(|&a, &b| (x(a) - pos.x).abs().total_cmp(&(x(b) - pos.x).abs()))
                 .unwrap();
         }
-        paint.vline(x(*sample), r.y_range(), Stroke::new(1., Color32::YELLOW));
+        paint.vline(
+            x(*sample),
+            r.y_range(),
+            Stroke::new(1., probes::graph_cursor(background)),
+        );
     }
 }
 

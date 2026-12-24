@@ -62,6 +62,7 @@ impl Dashboard {
     pub(super) fn wave_menu(&mut self, ui: &mut egui::Ui) {
         let p = self.plot.as_ref().unwrap();
         let mut action = None;
+        let targets: Vec<_> = p.traces.iter().map(|t| self.probe_for(&t.label)).collect();
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Wave", |ui| {
                 ui.menu_button("Add Wave", |ui| add_menu(ui, p, &mut action));
@@ -137,11 +138,11 @@ impl Dashboard {
                         });
                         ui.close();
                     }
-                    if Self::has_probe(&self.setup, &t.label)
+                    if let Some(label) = targets[i].clone()
                         && ui.button("Cross Probe to Schematic").clicked()
                     {
                         action = Some(Action::Select(i));
-                        self.locate = Some(t.label.clone());
+                        self.locate = Some(label);
                         ui.close();
                     }
                 });
@@ -155,8 +156,20 @@ impl Dashboard {
         }
     }
 }
-pub(super) fn plot_menu(response: &egui::Response, p: &Plot, add: &mut Option<usize>) {
+pub(super) fn plot_menu(
+    response: &egui::Response,
+    p: &Plot,
+    add: &mut Option<usize>,
+    probe: Option<String>,
+    locate: &mut Option<String>,
+) {
     response.context_menu(|ui| {
+        if let Some(label) = probe
+            && ui.button("Cross Probe to Schematic").clicked()
+        {
+            *locate = Some(label);
+            ui.close();
+        }
         ui.menu_button("Add Wave To Plot", |ui| {
             let mut action = None;
             add_menu(ui, p, &mut action);
@@ -170,6 +183,7 @@ pub(super) fn plot_menu(response: &egui::Response, p: &Plot, add: &mut Option<us
 #[test]
 fn remove_and_restore_waves_keeps_captures_pass_and_sample() {
     let pass = || Plot {
+        operating: None,
         more: vec![],
         varied: Default::default(),
         readings: vec![],
@@ -186,6 +200,7 @@ fn remove_and_restore_waves_keeps_captures_pass_and_sample() {
     };
     let mut d = Dashboard {
         plot: Some(Plot {
+            operating: None,
             more: vec![pass()],
             ..pass()
         }),

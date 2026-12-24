@@ -9,6 +9,7 @@ mod files;
 mod libraries;
 mod markers;
 mod models;
+mod probes;
 mod review;
 mod sources;
 mod waves;
@@ -16,6 +17,8 @@ mod waves;
 enum ProbeTool {
     Voltage,
     Current,
+    Power,
+    Difference,
 }
 
 use eda_engine::simulation::{
@@ -40,6 +43,7 @@ pub(super) struct Dashboard {
     requested: Option<ProbeTool>,
     placing: Option<ProbeTool>,
     hidden: bool,
+    probe: probes::ProbeEditor,
     locate: Option<String>,
     pub run: bool,
     file: PathBuf,
@@ -115,6 +119,9 @@ impl DesktopApp {
             && !s.schematic.id.is_nil()
             && !s.schematic.sheets.is_empty();
         if !d.circuit.available {
+            if d.placing.is_some() {
+                d.cancel_probe();
+            }
             if d.requested.is_some() {
                 self.status = "Open a project schematic before simulation.".into();
             }
@@ -171,6 +178,7 @@ impl DesktopApp {
         let d = &mut self.simulation;
         let was_drafting = d.drafting();
         d.source_window(ctx);
+        d.probe_window(ctx);
         if d.source_interaction().is_some() {
             d.run = false;
         }
@@ -244,7 +252,8 @@ impl DesktopApp {
                 self.select_tab(tab);
                 self.bar_tool(Tool::Select);
                 self.documents.hierarchy.compiled = channel;
-                self.selection.replace(Some(id));
+                self.selection.replace(None);
+                self.simulation.probe.selected = Some(label.clone());
                 self.focused = Some((tab, at));
                 self.jump_marker = self.focused;
                 self.status = format!("{label} · click the marker to return to Results");
@@ -254,12 +263,26 @@ impl DesktopApp {
             return;
         }
         if let Some(tool) = d.requested.take() {
+            let retarget = d.probe.retarget.take();
             self.bar_tool(Tool::Select);
+            self.selection.replace(None);
+            self.simulation.probe.style = retarget
+                .as_ref()
+                .and_then(|l| self.simulation.setup.display.styles.get(l))
+                .cloned()
+                .unwrap_or_default();
+            self.simulation.probe.retarget = retarget;
             self.simulation.placing = Some(tool);
             self.simulation.hidden = false;
             self.simulation.open = false;
             self.free.docks.layout.set_open(PanelTab::Simulation, false);
             self.status = match tool {
+                ProbeTool::Power => {
+                    "Power probe · click a modeled pin · Tab Properties · Esc cancels"
+                }
+                ProbeTool::Difference => {
+                    "Voltage Difference · click VD+ then VD− · Tab Properties · Esc cancels"
+                }
                 ProbeTool::Voltage => "Voltage probe · click a wire or pin · Esc cancels",
                 ProbeTool::Current => "Current probe · click a modeled pin · Esc cancels",
             }
@@ -329,14 +352,16 @@ fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
 impl Dashboard {
     pub(super) fn cancel_probe(&mut self) {
         self.placing = None;
+        self.probe.selected = None;
+        self.probe.first = None;
+        self.probe.drag = None;
+        self.probe.retarget = None;
+        self.probe.paused = false;
         self.cancel_source();
     }
     fn probe_menu(&mut self, ui: &mut egui::Ui, label: &str) {
         ui.menu_button(label, |ui| {
-            for (tool, name) in [
-                (ProbeTool::Voltage, "Voltage"),
-                (ProbeTool::Current, "Current"),
-            ] {
+            for (tool, name) in ProbeTool::ALL {
                 if ui.button(name).clicked() {
                     self.requested = Some(tool);
                     ui.close();
@@ -465,6 +490,7 @@ impl Dashboard {
                             })
                         })
                         .unwrap_or(0);
+                    self.empty = plot.traces.is_empty();
                     self.default_trace = self.trace;
                     if let Some(name) = self.setup.waveforms.first()
                         && let Some(i) = plot.traces.iter().position(|t| &t.label == name)
@@ -482,6 +508,9 @@ impl Dashboard {
                         .cloned()
                         .collect();
                     self.plot = Some(plot);
+                    if self.placing.is_some() {
+                        self.cancel_probe();
+                    }
                     self.page = 2;
                 }
                 Err(e) => self.message = format!("{e:#}"),
@@ -614,7 +643,11 @@ impl Dashboard {
             }
             _ => {}
         });
-        ui.weak("SPICE numbers · m/M = milli, meg = mega · e.g. 60u or 6e-5");
+        if self.setup.analysis == Analysis::OperatingPoint {
+            self.op_controls(ui);
+        } else {
+            ui.weak("SPICE numbers · m/M = milli, meg = mega · e.g. 60u or 6e-5");
+        }
         if let Some(msg) = self.fields.invalid_fields() {
             self.invalidate();
             self.message = msg;
@@ -926,8 +959,9 @@ impl Dashboard {
         } else if old == self.setup {
             return false;
         }
+        let electrical = !self.same_measurements(&old);
         self.remember(old);
-        true
+        electrical
     }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
         self.rebind_ui(ui);
@@ -938,6 +972,7 @@ impl Dashboard {
             ui.colored_label(Color32::ORANGE, "No stimulus · add a source before Run");
         }
         self.source_list(ui);
+        self.probe_list(ui);
         analysis::settings(ui, &mut self.setup, &mut self.fields);
         if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
@@ -976,23 +1011,6 @@ impl Dashboard {
         });
         analysis::buses(ui, self, &nets);
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.strong("Probes");
-            self.probe_menu(ui, "Add");
-            ui.checkbox(&mut self.hidden, "Hide on schematic");
-        });
-        for net in self.setup.probes.clone() {
-            if let Some(&(id, at)) = self.setup.voltage_anchors.get(&net)
-                && let Some(now) = self.targets.anchored_net(&net, id, at)
-                && now != net
-            {
-                ui.label(format!("Probe follows anchor to {now}"));
-            }
-            let label = format!("{net} [V]");
-            if self.probe_row(ui, &label) {
-                self.remove_voltage(&net);
-            }
-        }
         for pin in self.setup.currents.clone() {
             if self.targets.stale_probe(&self.setup, &pin) {
                 ui.colored_label(
@@ -1017,13 +1035,6 @@ impl Dashboard {
                     }
                 }
             }
-            if self.probe_row(ui, &pin.label()) {
-                self.setup.probe_links.remove(&pin.label());
-                self.setup.currents.retain(|p| p != &pin);
-                self.setup.current_anchors.remove(&pin.label());
-                self.forget_trace(&pin.label());
-                self.forget_trace(&pin.power_label());
-            }
         }
         if ui.button("+ Differential voltage").clicked() {
             self.setup.differential.push([
@@ -1035,7 +1046,15 @@ impl Dashboard {
             ]);
         }
         let mut i = 0;
+        let old_pairs = self.setup.differential.clone();
         self.setup.differential.retain_mut(|[p, n]| {
+            if self
+                .setup
+                .difference_anchors
+                .contains_key(&sim::difference_label(&[p.clone(), n.clone()]))
+            {
+                return true;
+            }
             i += 1;
             ui.push_id(("diff", i), |ui| {
                 ui.horizontal(|ui| {
@@ -1049,6 +1068,11 @@ impl Dashboard {
             })
             .inner
         });
+        for pair in old_pairs {
+            if !self.setup.differential.contains(&pair) {
+                self.forget_trace(&sim::difference_label(&pair));
+            }
+        }
         ui.strong("Voltage probes");
         ui.label("Voltage source currents are recorded automatically.");
         nets.extend(self.setup.probes.clone());
@@ -1068,27 +1092,10 @@ impl Dashboard {
             }
         });
     }
-    fn probe_row(&mut self, ui: &mut egui::Ui, label: &str) -> bool {
-        ui.push_id(label, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let mut on = !self.setup.disabled_probes.contains(label);
-                if ui.checkbox(&mut on, "Enabled").changed() {
-                    if on {
-                        self.setup.disabled_probes.remove(label);
-                    } else {
-                        self.setup.disabled_probes.insert(label.into());
-                    }
-                }
-                if ui.link(label).on_hover_text("Show on schematic").clicked() {
-                    self.locate = Some(label.into());
-                }
-                ui.small_button("Remove").clicked()
-            })
-            .inner
-        })
-        .inner
-    }
     fn forget_trace(&mut self, label: &str) {
+        self.setup.display.styles.remove(label);
+        self.setup.display.offsets.remove(label);
+        self.setup.display.offsets.remove(&format!("minus {label}"));
         self.setup.disabled_probes.remove(label);
         self.stacked.remove(label);
         self.setup.waveforms.retain(|name| name != label);
@@ -1122,13 +1129,6 @@ impl Dashboard {
             self.setup.waveforms = names;
         }
     }
-    fn has_probe(setup: &Setup, label: &str) -> bool {
-        setup.probes.iter().any(|net| label == format!("{net} [V]"))
-            || setup
-                .currents
-                .iter()
-                .any(|p| label == p.label() || label == p.power_label())
-    }
     fn results(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.plot else {
             ui.label("Run a simulation to see results.");
@@ -1161,14 +1161,19 @@ impl Dashboard {
             ));
         }
         if self.empty {
+            if p.traces.is_empty() {
+                ui.label("Operating point ready · Display on schematic or add a probe and rerun.");
+            }
             return;
         }
         let t = &p.traces[self.trace];
         if t.label.ends_with(" [W]") {
             ui.weak("Pin power = voltage relative to reference × current into pin. Sum all terminals for device dissipation.");
         }
-        if Self::has_probe(&self.setup, &t.label) && ui.button("Show on schematic").clicked() {
-            self.locate = Some(t.label.clone());
+        if let Some(label) = self.probe_for(&t.label)
+            && ui.button("Show on schematic").clicked()
+        {
+            self.locate = Some(label);
         }
         let v = if self.phase { &t.phase_deg } else { &t.values };
         if p.axis.len() > 1 {
@@ -1177,7 +1182,9 @@ impl Dashboard {
                 Sense::click_and_drag(),
             );
             let paint = ui.painter_at(rect);
-            paint.rect_filled(rect, 4., Color32::from_rgb(11, 24, 38));
+            let trace_color = self.trace_color(&t.label);
+            let background = probes::graph_background(trace_color);
+            paint.rect_filled(rect, 4., background);
             let x = |i: usize| {
                 if p.analysis == Analysis::Ac {
                     p.axis[i].log10()
@@ -1205,14 +1212,21 @@ impl Dashboard {
                 paint.vline(
                     rect.left() + rect.width() * i as f32 / 10.,
                     rect.y_range(),
-                    Stroke::new(1., Color32::from_gray(49)),
+                    Stroke::new(
+                        1.,
+                        Color32::from_gray(if background.intensity() > 0.5 {
+                            212
+                        } else {
+                            49
+                        }),
+                    ),
                 );
             }
             paint.add(egui::Shape::line(
                 (0..v.len()).map(pos).collect(),
-                Stroke::new(1.8, Color32::LIGHT_GREEN),
+                Stroke::new(1.8, trace_color),
             ));
-            waves::plot_menu(&r, p, &mut add);
+            waves::plot_menu(&r, p, &mut add, self.probe_for(&t.label), &mut self.locate);
             if (r.clicked() || r.dragged())
                 && let Some(mouse) = r.interact_pointer_pos()
             {
@@ -1228,7 +1242,7 @@ impl Dashboard {
             paint.vline(
                 pos(self.sample).x,
                 rect.y_range(),
-                Stroke::new(1., Color32::YELLOW),
+                Stroke::new(1., probes::graph_cursor(background)),
             );
             ui.label(format!(
                 "{:.4e} – {:.4e} {}     min {min:.5e}    max {max:.5e}",
@@ -1248,6 +1262,11 @@ impl Dashboard {
             }
         }
         let before = self.sample;
+        let styles = p
+            .traces
+            .iter()
+            .map(|t| (self.trace_color(&t.label), self.probe_for(&t.label)))
+            .collect::<Vec<_>>();
         analysis::strips(
             ui,
             p,
@@ -1256,6 +1275,7 @@ impl Dashboard {
             self.phase,
             &mut self.sample,
             &mut add,
+            (&styles, &mut self.locate),
         );
         if self.sample != before {
             ui.ctx().request_repaint();
@@ -1344,6 +1364,7 @@ impl Dashboard {
 fn project_copy_checks_plotted_waveforms_before_saving() {
     let mut d = Dashboard {
         plot: Some(Plot {
+            operating: None,
             more: vec![],
             varied: Default::default(),
             readings: vec![],

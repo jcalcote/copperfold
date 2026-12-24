@@ -15,21 +15,23 @@ impl Dashboard {
     }
 
     fn place(&mut self, tool: ProbeTool, site: &Site) -> Result<String, &'static str> {
+        use sim::PinMode;
+        if !self.setup.parts.iter().any(|b| {
+            !b.instance.excluded
+                && !self.targets.circuit.skipped.contains(&b.reference)
+                && self.parts.get(&b.reference).is_some_and(|p| {
+                    b.pins()
+                        .iter()
+                        .any(|key| p.pins.get(*key) == Some(&site.net))
+                })
+        }) {
+            return Err("Not Available · choose a net on an active model in scope");
+        }
         let old = self.setup.clone();
         let label = match tool {
             ProbeTool::Voltage => {
                 if site.net == self.setup.ground {
                     return Err("Reference node is already 0 V · choose another net");
-                }
-                if !self.setup.parts.iter().any(|b| {
-                    !b.instance.excluded
-                        && self.parts.get(&b.reference).is_some_and(|p| {
-                            b.pins()
-                                .into_iter()
-                                .any(|key| p.pins.get(key) == Some(&site.net))
-                        })
-                }) {
-                    return Err("Outside simulation scope · select the connected model in Models");
                 }
                 if self
                     .setup
@@ -50,54 +52,144 @@ impl Dashboard {
                     .insert(site.net.clone(), (site.id, site.at));
                 format!("{} [V]", site.net)
             }
-            ProbeTool::Current => {
-                let pin = site.pin.as_ref().ok_or("Choose a pin endpoint")?;
+            ProbeTool::Difference => {
+                let Some((id, at, net)) = &self.probe.first else {
+                    self.probe.first = Some((site.id, site.at, site.net.clone()));
+                    return Ok(format!("VD+ {} · now click VD−", site.net));
+                };
+                if !self.targets.voltage_at(net, *id, *at) {
+                    return Err("Lost VD+ · cancel and place again");
+                }
+                if *net == site.net {
+                    return Err("Same net · choose a different VD−");
+                }
+                let pair = [net.clone(), site.net.clone()];
+                let label = sim::difference_label(&pair);
+                if self
+                    .setup
+                    .probes
+                    .iter()
+                    .any(|n| format!("{n} [V]") == label)
+                    || self
+                        .setup
+                        .differential
+                        .iter()
+                        .any(|p| p != &pair && sim::difference_label(p) == label)
+                {
+                    return Err("Ambiguous differential voltage · choose distinct net names");
+                }
+                if !self.setup.differential.contains(&pair) {
+                    if self.setup.differential.len() >= 16 {
+                        return Err("Maximum 16 voltage differences");
+                    }
+                    self.setup.differential.push(pair);
+                }
+                self.setup
+                    .difference_anchors
+                    .insert(label.clone(), [(*id, *at), (site.id, site.at)]);
+                label
+            }
+            ProbeTool::Current | ProbeTool::Power => {
+                let pin = site
+                    .pin
+                    .as_ref()
+                    .ok_or("Not Available · choose a modeled pin endpoint")?;
                 if self
                     .parts
                     .get(&pin.reference)
                     .and_then(|p| p.pins.get(&pin.pin))
                     != Some(&site.net)
+                    || !self.setup.parts.iter().any(|b| {
+                        !b.instance.excluded
+                            && !self.targets.circuit.skipped.contains(&b.reference)
+                            && b.reference == pin.reference
+                            && b.pins().contains(&pin.pin.as_str())
+                    })
                 {
-                    return Err("Missing or ambiguous physical pin · check component designators");
+                    return Err("Not Available · check modeled pin assignment and scope");
                 }
-                if !self.setup.parts.iter().any(|b| {
-                    !b.instance.excluded
-                        && b.reference == pin.reference
-                        && b.pins().contains(&pin.pin.as_str())
-                }) {
-                    return Err("Pin outside simulation scope · check Models and pin assignment");
-                }
+                let current = tool == ProbeTool::Current;
+                let label = if current {
+                    pin.label()
+                } else {
+                    pin.power_label()
+                };
+                let mut mode = if current {
+                    PinMode::Current
+                } else {
+                    PinMode::Power
+                };
                 if !self.setup.currents.contains(pin) {
                     if self.setup.currents.len() >= 32 {
-                        return Err("Maximum 32 current probes");
+                        return Err("Maximum 32 pin sensors");
                     }
                     if self.setup.currents.iter().any(|p| p.label() == pin.label()) {
-                        return Err("Ambiguous current probe label");
+                        return Err("Ambiguous pin probe label");
                     }
                     self.setup.currents.push(pin.clone());
+                } else if self.setup.pin_modes.get(&pin.label()) != Some(&mode) {
+                    if current && !self.setup.pin_modes.contains_key(&pin.label()) {
+                        mode = PinMode::Both;
+                        if self.setup.analysis != Analysis::OperatingPoint {
+                            mode = PinMode::Current;
+                        }
+                    } else {
+                        mode = PinMode::Both;
+                    }
                 }
+                self.setup.pin_modes.insert(pin.label(), mode);
                 self.targets.track_probe(&mut self.setup, pin);
                 self.setup.current_anchors.insert(pin.label(), site.id);
-                pin.label()
+                label
             }
         };
-        self.setup.disabled_probes.remove(&label);
-        if old != self.setup {
-            self.remember(old);
+        let moving = self.probe.retarget.clone();
+        if let Some(previous) = &moving
+            && previous != &label
+        {
+            let new = std::mem::replace(&mut self.setup, old.clone());
+            if self.probe_rows().iter().any(|(_, n)| n == &label) {
+                return Err("Already measured · choose another target");
+            }
+            self.setup = new;
+            self.remove_probe(previous);
         }
-        self.placing = None;
-        Ok(format!(
-            "{label} placed · F9 to run · Save setup as… to retain probes"
-        ))
+        if let Some(previous) = &moving
+            && old.disabled_probes.contains(previous)
+        {
+            self.setup.disabled_probes.insert(label.clone());
+        } else {
+            self.setup.disabled_probes.remove(&label);
+        }
+        if moving.is_some() || self.probe.style != Default::default() {
+            self.setup
+                .display
+                .styles
+                .insert(label.clone(), self.probe.style.clone());
+        }
+        self.probe.first = None;
+        self.probe.retarget = None;
+        if moving.is_some() {
+            self.placing = None;
+            self.probe.selected = Some(label.clone());
+        }
+        self.remember(old);
+        Ok(format!("{label} placed · F9 to run · Esc to finish"))
     }
-
     pub(super) fn marker_location(
         &self,
         schematic: &eda_model::Schematic,
         label: &str,
     ) -> Option<(Id, Option<Id>, Point)> {
         use eda_engine::channels;
-        let voltage = label.strip_suffix(" [V]");
+        let pair = self
+            .setup
+            .differential
+            .iter()
+            .find(|p| sim::difference_label(p) == label);
+        let voltage = pair
+            .map(|p| p[0].as_str())
+            .or_else(|| label.strip_suffix(" [V]"));
         let original = |sheet| {
             schematic
                 .repeated(sheet)
@@ -115,7 +207,11 @@ impl Dashboard {
             .iter()
             .find(|p| p.label() == label || p.power_label() == label);
         if let Some(net) = voltage
-            && let Some(&(id, at)) = self.setup.voltage_anchors.get(net)
+            && let Some(&(id, at)) = if pair.is_some() {
+                self.setup.difference_anchors.get(label).map(|p| &p[0])
+            } else {
+                self.setup.voltage_anchors.get(net)
+            }
         {
             let net = self.targets.anchored_net(net, id, at)?;
             if let Some((c, channel, _)) = channels::locate(schematic, id) {
@@ -168,17 +264,18 @@ impl Dashboard {
         }
         None
     }
-    fn show_trace(&mut self, label: &str) {
+    pub(super) fn show_trace(&mut self, label: &str) {
         self.open = true;
         self.reveal = true;
-        if self.setup.disabled_probes.contains(label) {
+        let trace = self.resolved(label);
+        if self.disabled(label) {
             self.page = 1;
             self.message = format!("{label} disabled · enable before running");
-        } else if let Some(index) = self
-            .plot
-            .as_ref()
-            .and_then(|p| p.traces.iter().position(|t| t.label == label))
-        {
+        } else if let Some(index) = self.plot.as_ref().and_then(|p| {
+            p.traces
+                .iter()
+                .position(|t| Some(&t.label) == trace.as_ref())
+        }) {
             if self.empty || self.trace != index {
                 self.select_wave(index);
             }
@@ -236,11 +333,12 @@ fn nearest(wire: &eda_model::Wire, view: &View, pos: Pos2) -> Option<Point> {
 impl DesktopApp {
     pub(in super::super) fn simulation_markers(
         &mut self,
-        painter: &egui::Painter,
+        ui: &egui::Ui,
         response: &egui::Response,
         view: &View,
         state: &ProjectState,
     ) -> bool {
+        let painter = &ui.painter_at(view.rect);
         let d = &mut self.simulation;
         if !d.initialized
             || d.revision != self.revision
@@ -330,123 +428,274 @@ impl DesktopApp {
                 self.status = msg
             }
             if handled {
+                d.probe.selected = None;
                 return true;
             }
         }
         if d.hidden {
+            d.probe.drag = None;
             return false;
         }
-        let mut markers = vec![];
-        for net in &d.setup.probes {
-            let anchor = d.setup.voltage_anchors.get(net);
-            let at = if let Some((id, pt)) = anchor {
-                let Some(net) = d.targets.anchored_net(net, *id, *pt) else {
+        let mut readings = Vec::new();
+        let net_site = |net: &str, anchor: Option<&(Id, Point)>| -> Option<Point> {
+            if let Some(&(id, pt)) = anchor {
+                let net = d.targets.anchored_net(net, id, pt)?;
+                return (wires.iter().any(|w| physical(w.id) == id)
+                    || pins
+                        .iter()
+                        .any(|p| p.id == id && p.at == pt && p.net == net))
+                .then_some(pt);
+            }
+            let target = d.targets.pins.iter().find_map(|(id, sites)| {
+                sites
+                    .iter()
+                    .find(|(_, _, n)| n == net)
+                    .map(|(at, _, _)| (*id, *at))
+            });
+            pins.iter()
+                .find(|p| Some((p.id, p.at)) == target)
+                .map(|p| p.at)
+        };
+        for (tool, label) in d.probe_rows() {
+            let mut add = |pt: Option<Point>, symbol: &str| {
+                let Some(at) = pt else {
+                    return;
+                };
+                let style = d
+                    .setup
+                    .display
+                    .styles
+                    .get(&label)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut text = String::new();
+                if !style.hide_name {
+                    text = if style.alias.trim().is_empty() {
+                        label.clone()
+                    } else {
+                        style.alias
+                    };
+                }
+                if !style.hide_value
+                    && let Some(value) = d.last_value(&label)
+                {
+                    text = format!("{text} {value}").trim().into();
+                }
+                let color = probes::color(&d.setup, &label);
+                readings.push(Reading {
+                    at,
+                    key: if symbol == "VD−" {
+                        format!("minus {label}")
+                    } else {
+                        label.clone()
+                    },
+                    label: Some(label.clone()),
+                    symbol: symbol.into(),
+                    text,
+                    color: if d.disabled(&label) {
+                        color.lerp_to_gamma(Color32::from_gray(225), 0.6)
+                    } else {
+                        color
+                    },
+                });
+            };
+            match tool {
+                ProbeTool::Voltage => {
+                    let net = label.strip_suffix(" [V]").unwrap();
+                    add(net_site(net, d.setup.voltage_anchors.get(net)), "V");
+                }
+                ProbeTool::Difference => {
+                    let pair = d
+                        .setup
+                        .differential
+                        .iter()
+                        .find(|p| sim::difference_label(p) == label)
+                        .unwrap();
+                    let anchors = d.setup.difference_anchors.get(&label);
+                    for i in 0..2 {
+                        add(
+                            net_site(&pair[i], anchors.map(|a| &a[i])),
+                            ["VD+", "VD−"][i],
+                        );
+                    }
+                }
+                ProbeTool::Current | ProbeTool::Power => {
+                    let site = pins.iter().find(|site| {
+                        site.pin.as_ref().is_some_and(|pin| {
+                            (pin.label() == label || pin.power_label() == label)
+                                && d.targets.current_at(&d.setup, pin, site.id)
+                        })
+                    });
+                    add(
+                        site.map(|s| s.at),
+                        if tool == ProbeTool::Current { "I" } else { "P" },
+                    );
+                }
+            }
+        }
+        d.probe.omitted = 0;
+        if let Some(plot) = d.plot.as_ref().and_then(|p| p.passes().nth(d.pass))
+            && let Some(op) = &plot.operating
+        {
+            // Use the solved branch, including the actual sweep pass. A current
+            // generator does not have a saved voltage-source branch.
+            for (slot, src) in d
+                .setup
+                .sources
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.enabled)
+            {
+                let Some(t) = plot
+                    .traces
+                    .iter()
+                    .find(|t| t.label == format!("I(V{}) [A]", slot + 1))
+                else {
+                    d.probe.omitted += usize::from(d.setup.display.operating[1])
+                        + 2 * usize::from(d.setup.display.operating[2]);
                     continue;
                 };
-                wires
-                    .iter()
-                    .find(|w| {
-                        physical(w.id) == *id
-                            && d.targets.wires.get(id).map(String::as_str) == Some(net)
-                    })
-                    .map(|_| *pt)
-                    .or_else(|| {
-                        pins.iter()
-                            .find(|p| p.id == *id && p.net == net && p.at == *pt)
-                            .map(|p| p.at)
-                    })
-            } else {
-                // Use the same deterministic pin as dashboard navigation.
-                let target = d.targets.pins.iter().find_map(|(id, sites)| {
-                    sites
-                        .iter()
-                        .find(|(_, _, n)| n == net)
-                        .map(|(at, _, _)| (*id, *at))
-                });
-                pins.iter()
-                    .find(|p| Some((p.id, p.at)) == target)
-                    .map(|p| p.at)
-            };
-            if let Some(p) = at {
-                markers.push((p, format!("{net} [V]"), Color32::from_rgb(0, 100, 128)))
-            }
-        }
-        for pin in &d.setup.currents {
-            if let Some(p) = pins
-                .iter()
-                .find(|p| p.pin.as_ref() == Some(pin) && d.targets.current_at(&d.setup, pin, p.id))
-            {
-                markers.push((p.at, pin.label(), Color32::from_rgb(153, 61, 8)));
-                if !d.setup.disabled_probes.contains(&pin.label())
-                    && d.plot
-                        .as_ref()
-                        .is_some_and(|plot| plot.analysis == Analysis::OperatingPoint)
-                {
-                    markers.push((p.at, pin.power_label(), Color32::from_rgb(100, 59, 140)));
-                }
-            }
-        }
-        let mut tags = vec![];
-        for (pt, label, color) in markers {
-            let pos = view.screen(pt);
-            if !view.rect.contains(pos) {
-                continue;
-            }
-            let disabled = d.setup.disabled_probes.contains(&label);
-            let color = if disabled {
-                color.gamma_multiply(0.45)
-            } else {
-                color
-            };
-            let mut text = label.clone();
-            if !disabled
-                && let Some(plot) = d.plot.as_ref().and_then(|root| root.passes().nth(d.pass))
-                && plot.analysis == Analysis::OperatingPoint
-                && let Some(t) = plot.traces.iter().find(|t| t.label == label)
-            {
-                let (name, unit) = label.rsplit_once(' ').unwrap_or((&label, ""));
-                let value = t.values[0];
-                let (scale, prefix) = match value.abs() {
-                    0. => (1., ""),
-                    x if x < 0.001 => (1e6, "µ"),
-                    x if x < 1. => (1e3, "m"),
-                    _ => (1., ""),
+                let endpoint = |i: usize, n: &str| {
+                    if let Some(a) = &src.drive.anchors[i] {
+                        let (pt, net) = d.targets.resolve_drive(a)?;
+                        let here = pins.iter().any(|s| s.id == a.id)
+                            || wires.iter().any(|w| physical(w.id) == a.id);
+                        Some((here.then_some(pt), *op.volts.get(net)?))
+                    } else {
+                        Some((
+                            pins.iter().find(|s| s.net == n).map(|s| s.at),
+                            *op.volts.get(n)?,
+                        ))
+                    }
                 };
-                text = format!(
-                    "{name}  {:.3} {prefix}{}",
-                    value * scale,
-                    unit.trim_matches(['[', ']'])
-                );
-            }
-            let galley =
-                painter.layout_no_wrap(text, egui::FontId::proportional(13.), Color32::WHITE);
-            let size = galley.size() + Vec2::new(12., 6.);
-            let Some(rect) = tag_rect(view.rect, pos, size, &occupied) else {
-                painter.circle_filled(pos, 4., color);
-                continue;
-            };
-            occupied.push(rect);
-            painter.line_segment([pos, rect.left_center()], Stroke::new(1.5, color));
-            painter.circle_filled(pos, 4., color);
-            tags.push((rect, color, galley, label));
-        }
-        // Keep leaders behind every label, including those in other columns.
-        for (rect, color, galley, label) in tags {
-            painter.rect_filled(rect, 4., color);
-            painter.galley(rect.min + Vec2::new(6., 3.), galley, Color32::WHITE);
-            if d.placing.is_none() && response.hover_pos().is_some_and(|p| rect.contains(p)) {
-                painter
-                    .ctx()
-                    .set_cursor_icon(egui::CursorIcon::PointingHand);
-                if response.clicked() {
-                    d.show_trace(&label);
-                    return true;
+                let plus = endpoint(0, &src.positive);
+                let minus = endpoint(1, &src.negative);
+                let current = t.values[0];
+                let watts = plus.zip(minus).map(|((_, p), (_, n))| (p - n) * current);
+                for (kind, site, value, title, unit, color) in [
+                    (
+                        1,
+                        plus.or(minus),
+                        watts,
+                        "total",
+                        "W",
+                        Color32::from_rgb(123, 55, 172),
+                    ),
+                    (
+                        2,
+                        plus,
+                        Some(-current),
+                        "+ out",
+                        "A",
+                        Color32::from_rgb(0, 109, 101),
+                    ),
+                    (
+                        2,
+                        minus,
+                        Some(current),
+                        "− out",
+                        "A",
+                        Color32::from_rgb(0, 109, 101),
+                    ),
+                ] {
+                    if !d.setup.display.operating[kind] {
+                        continue;
+                    }
+                    let (Some((Some(at), _)), Some(v)) = (site, value.filter(|v| v.is_finite()))
+                    else {
+                        d.probe.omitted += 1;
+                        continue;
+                    };
+                    readings.push(Reading {
+                        at,
+                        label: None,
+                        symbol: String::new(),
+                        key: format!("source {slot} {title}"),
+                        text: format!(
+                            "{} {title} {}",
+                            src.name(slot),
+                            probes::number_unit(v, unit)
+                        ),
+                        color,
+                    });
                 }
             }
+            for (i, (map, unit, color)) in [
+                (&op.volts, "V", Color32::from_rgb(184, 80, 6)),
+                (&op.watts, "W", Color32::from_rgb(123, 55, 172)),
+                (&op.outward, "A", Color32::from_rgb(0, 109, 101)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !d.setup.display.operating[i] {
+                    continue;
+                }
+                for (name, &value) in map {
+                    let Some(site) = pins.iter().find(|site| match i {
+                        0 => site.net == *name,
+                        1 => site.pin.as_ref().is_some_and(|p| p.reference == *name),
+                        _ => site.pin.as_ref().is_some_and(|p| p.label() == *name),
+                    }) else {
+                        d.probe.omitted += 1;
+                        continue;
+                    };
+                    let prefix = match i {
+                        0 => name.clone(),
+                        1 => format!("{name} total"),
+                        _ => format!("{} out", name.trim_end_matches(" [A]")),
+                    };
+                    readings.push(Reading {
+                        at: site.at,
+                        label: None,
+                        symbol: String::new(),
+                        key: format!("op {unit} {name}"),
+                        text: format!("{prefix} {}", probes::number_unit(value, unit)),
+                        color,
+                    });
+                }
+            }
+        }
+        if d.paint_readings(ui, response, view, readings, &mut occupied) {
+            // The native floating Dashboard is always on top of this editor.
+            // Stow it just as we do when locating a probe from its list.
+            if d.probe.selected.is_some() && ui.input(|i| i.pointer.primary_clicked()) {
+                d.open = false;
+                self.free.docks.layout.set_open(PanelTab::Simulation, false);
+            }
+            self.selection.replace(None);
+            return true;
         }
         let Some(tool) = d.placing else { return false };
+        if d.probe.paused {
+            return true;
+        }
+        if let Some((_, pt, _)) = &d.probe.first {
+            painter.text(
+                view.screen(*pt),
+                egui::Align2::LEFT_BOTTOM,
+                "↗ VD+",
+                egui::FontId::proportional(15.),
+                Color32::from_rgb(0, 130, 99),
+            );
+        }
+        let step = if tool == ProbeTool::Difference {
+            if d.probe.first.is_some() {
+                "VD−"
+            } else {
+                "VD+"
+            }
+        } else if tool.terminal() {
+            "Modeled pin"
+        } else {
+            "Voltage"
+        };
+        if painter.ctx().input(|i| i.pointer.delta() != Vec2::ZERO) {
+            self.status = format!("{step} · click target · Tab Properties · Esc finish");
+        }
         if response.secondary_clicked() {
             d.cancel_probe();
+            d.editor.history_focus = true;
             self.status = "Probe placement canceled".into();
             return true;
         }
@@ -466,10 +715,10 @@ impl DesktopApp {
         let mut ambiguous = candidates.first().is_some_and(|first| {
             candidates.iter().skip(1).any(|p| {
                 (view.screen(p.at).distance(pos) - view.screen(first.at).distance(pos)).abs() < 0.5
-                    && (tool == ProbeTool::Current || p.net != first.net)
+                    && (tool.terminal() || p.net != first.net)
             })
         });
-        if candidates.is_empty() && tool == ProbeTool::Voltage {
+        if candidates.is_empty() && !tool.terminal() {
             for wire in wires {
                 let Some(at) = nearest(wire, view, pos) else {
                     continue;
@@ -507,7 +756,7 @@ impl DesktopApp {
             painter.text(
                 at + Vec2::new(10., -9.),
                 egui::Align2::LEFT_BOTTOM,
-                name,
+                format!("{step} · {name}"),
                 egui::FontId::proportional(14.),
                 Color32::from_rgb(0, 88, 99),
             );
@@ -515,9 +764,209 @@ impl DesktopApp {
                 self.status = d.place(tool, &site).unwrap_or_else(String::from);
             }
         } else if response.clicked() {
-            self.status = "No compiled probe target · check the sheet or select a channel".into();
+            self.status = "Empty Probe · choose a compiled wire or modeled pin in scope".into();
         }
         true
+    }
+}
+
+struct Reading {
+    at: Point,
+    key: String,
+    label: Option<String>,
+    symbol: String,
+    text: String,
+    color: Color32,
+}
+impl Dashboard {
+    fn paint_readings(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        view: &View,
+        readings: Vec<Reading>,
+        occupied: &mut Vec<Rect>,
+    ) -> bool {
+        let paint = ui.painter_at(view.rect);
+        let mut tags = vec![];
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let released = ui.input(|i| i.pointer.primary_released() && i.focused);
+        let mut commit = None;
+        for reading in readings {
+            let pos = view.screen(reading.at);
+            let op = reading.label.is_none();
+            if !view.rect.contains(pos) {
+                self.probe.omitted += usize::from(op);
+                continue;
+            }
+            let font = egui::FontId::proportional(13.);
+            let ink = if op {
+                Color32::WHITE
+            } else {
+                probes::contrast(reading.color)
+            };
+            let text = paint.layout_no_wrap(reading.text.clone(), font.clone(), ink);
+            let symbol = paint.layout_no_wrap(reading.symbol.clone(), font, reading.color);
+            let needle = if op { 0. } else { symbol.size().x + 10. };
+            let size = Vec2::new(
+                needle
+                    + if reading.text.is_empty() {
+                        0.
+                    } else {
+                        text.size().x + 10.
+                    },
+                22.,
+            );
+            let mut target = pos;
+            if let Some(offset) = self.setup.display.offsets.get(&reading.key) {
+                target += view.screen(*offset) - view.screen(Point::default());
+            }
+            if let Some((key, grab)) = &self.probe.drag
+                && *key == reading.key
+                && let Some(mouse) = pointer
+            {
+                target = mouse + *grab;
+                if released {
+                    commit = Some((
+                        key.clone(),
+                        view.native_at_step(view.screen(Point::default()) + (target - pos), 1),
+                    ));
+                }
+            }
+            let Some(rect) = tag_rect(view.rect, target, size, occupied) else {
+                self.probe.omitted += usize::from(op);
+                continue;
+            };
+            occupied.push(rect);
+            let end = if op {
+                rect.clamp(pos)
+            } else {
+                rect.left_center()
+            };
+            if op {
+                paint.extend(egui::Shape::dotted_line(&[pos, end], reading.color, 4., 1.));
+            } else {
+                let selected = self.probe.selected.as_ref() == reading.label.as_ref();
+                if selected {
+                    paint.line_segment([pos, end], Stroke::new(4., Color32::from_rgb(0, 194, 70)));
+                }
+                if !selected && probes::contrast(reading.color) == Color32::BLACK {
+                    paint.line_segment([pos, end], Stroke::new(3., Color32::from_gray(65)));
+                }
+                paint.line_segment([pos, end], Stroke::new(1.6, reading.color));
+                paint.circle_filled(pos, 2.5, reading.color);
+            }
+            tags.push((reading, rect, symbol, text, needle));
+        }
+        // The badge stays distinct when several needles share a tip.
+        let hit_line = if let Some(mouse) = response.interact_pointer_pos().filter(|pt| {
+            self.placing.is_none()
+                && response.clicked()
+                && !occupied.iter().any(|r| r.contains(*pt))
+        }) {
+            tags.iter()
+                .filter_map(|(r, rect, _, _, _)| {
+                    let label = r.label.as_ref()?;
+                    let start = view.screen(r.at);
+                    let line = rect.left_center() - start;
+                    let nearest =
+                        start + line * ((mouse - start).dot(line) / line.length_sq()).clamp(0., 1.);
+                    let distance = mouse.distance(nearest);
+                    (distance < 3.).then_some((distance, label))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, l)| l.clone())
+        } else {
+            None
+        };
+        if let Some(label) = hit_line.clone() {
+            self.probe.selected = Some(label);
+            self.editor.selected.clear();
+            self.editor.history_focus = true;
+        }
+        let mut handled = self.probe.drag.is_some() || hit_line.is_some();
+        if !ui.input(|i| i.focused && i.pointer.primary_down()) {
+            self.probe.drag = None;
+            if let Some((key, offset)) = commit {
+                let old = self.setup.clone();
+                self.setup.display.offsets.insert(key, offset);
+                self.remember(old);
+            }
+        }
+        for (r, rect, symbol, text, width) in tags {
+            let needle = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+            if let Some(label) = &r.label {
+                paint.rect_filled(needle, 2., probes::contrast(r.color));
+                paint.galley(needle.center() - symbol.size() / 2., symbol, r.color);
+                if self.probe.selected.as_ref() == Some(label) {
+                    paint.rect_stroke(
+                        needle,
+                        2.,
+                        Stroke::new(2., Color32::from_rgb(0, 194, 70)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+            if !r.text.is_empty() {
+                let mut body = rect;
+                body.min.x += width;
+                paint.rect_filled(body, 3., r.color);
+                if r.label.is_some() && probes::contrast(r.color) == Color32::BLACK {
+                    paint.rect_stroke(
+                        body,
+                        3.,
+                        Stroke::new(1., Color32::from_gray(65)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                paint.galley(body.center() - text.size() / 2., text, Color32::WHITE);
+            }
+            if self.placing.is_some() {
+                continue;
+            }
+            // Register only painted tags, above the sheet. A sheet-level
+            // drag_started check runs too late: a wire can already be moving.
+            // Keep registering the same widget until release, even outside it.
+            let hit = ui.interact(
+                rect,
+                ui.scope_id().with(("simulation reading", &r.key)),
+                Sense::click_and_drag(),
+            );
+            handled |= hit.is_pointer_button_down_on() || hit.drag_stopped() || hit.clicked();
+            if hit.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+                && !(r.label.is_some() && needle.contains(p))
+            {
+                self.probe.drag =
+                    Some((r.key, rect.min - p + Vec2::new(-13., rect.height() + 11.)));
+            }
+            if let Some(p) = hit.hover_pos().or_else(|| hit.interact_pointer_pos()) {
+                let pick = r.label.is_some() && needle.contains(p);
+                paint.ctx().set_cursor_icon(if pick {
+                    egui::CursorIcon::PointingHand
+                } else if hit.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+                if hit.clicked()
+                    && let Some(label) = r.label
+                {
+                    self.editor.selected.clear();
+                    if pick {
+                        self.probe.selected = Some(label);
+                        self.editor.history_focus = true;
+                    } else {
+                        self.probe.selected = None;
+                        self.show_trace(&label);
+                    }
+                }
+            }
+        }
+        if !handled && response.clicked() && self.placing.is_none() {
+            self.probe.selected = None;
+        }
+        handled
     }
 }
 
@@ -796,7 +1245,7 @@ impl Dashboard {
             }
             return (true, Some(msg));
         }
-        if self.placing.is_some() {
+        if self.placing.is_some() || self.probe.drag.is_some() {
             return (false, None);
         }
         let Some(p) = pos else { return (false, None) };
@@ -1050,6 +1499,86 @@ mod tests {
     }
 
     #[test]
+    fn differential_anchors_and_shared_sensor_edits_are_atomic() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let state =
+            eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+                .unwrap();
+        let (parts, targets) = sim::schematic_targets(&state);
+        let mut d = Dashboard {
+            parts,
+            targets,
+            setup: sim::load(&root.join("simulation/power-io-bypass.edasim")).unwrap(),
+            ..Default::default()
+        };
+        d.setup.analysis = Analysis::OperatingPoint;
+        let site = |name: &str, number: &str| {
+            let id = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.designator == name)
+                .unwrap()
+                .id;
+            let (at, _, net) = d.targets.pins[&id]
+                .iter()
+                .find(|(_, n, _)| n == number)
+                .unwrap();
+            Site {
+                id,
+                at: *at,
+                net: net.clone(),
+                pin: Some(sim::PinProbe {
+                    reference: name.into(),
+                    pin: number.into(),
+                }),
+            }
+        };
+        let a = site("R1", "2");
+        let b = site("R1", "1");
+        let ground = site("C2", "2");
+        assert_eq!(ground.net, d.setup.ground);
+        let before = d.setup.clone();
+        d.place(ProbeTool::Difference, &a).unwrap();
+        assert!(d.place(ProbeTool::Difference, &a).is_err());
+        assert_eq!(d.setup, before);
+        d.cancel_probe();
+        assert!(d.probe.first.is_none());
+        for (plus, minus) in [(&ground, &a), (&a, &ground), (&a, &b)] {
+            d.place(ProbeTool::Difference, plus).unwrap();
+            d.place(ProbeTool::Difference, minus).unwrap();
+            assert!(d.probe.first.is_none());
+        }
+        let pair = sim::difference_label(&d.setup.differential[0]);
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_ok());
+        d.setup.difference_anchors.get_mut(&pair).unwrap()[1].0 = Id::nil();
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_err());
+        d.set_enabled(&pair, false);
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_ok());
+        let pin = a.pin.as_ref().unwrap();
+        d.place(ProbeTool::Current, &a).unwrap();
+        assert!(d.setup.measures_current(pin) && !d.setup.measures_power(pin));
+        d.place(ProbeTool::Power, &a).unwrap();
+        assert_eq!(d.setup.currents.len(), 1);
+        assert!(d.setup.measures_current(pin) && d.setup.measures_power(pin));
+        d.remove_probe(&pin.label());
+        assert!(!d.setup.measures_current(pin) && d.setup.measures_power(pin));
+        assert_eq!(d.setup.current_anchors[&pin.label()], a.id);
+        d.place(ProbeTool::Current, &a).unwrap();
+        d.remove_probe(&pin.power_label());
+        assert!(d.setup.measures_current(pin) && !d.setup.measures_power(pin));
+        d.probe.retarget = Some(pin.label());
+        d.place(ProbeTool::Current, &b).unwrap();
+        assert_eq!(&d.setup.currents[0], b.pin.as_ref().unwrap());
+        assert!(!d.setup.current_anchors.contains_key(&pin.label()));
+        assert!(d.targets.prepare(&d.parts, &d.setup).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probes.cfsim");
+        sim::save(&path, &d.setup).unwrap();
+        assert_eq!(d.setup, sim::load(&path).unwrap());
+    }
+
+    #[test]
     fn power_io_canvas_places_and_reopens_probes_without_editing_design() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
         let state =
@@ -1155,6 +1684,7 @@ mod tests {
         d.setup.voltage_anchors.insert("+5V".into(), original);
         assert!(d.marker_location(&state.schematic, "I(V1) [A]").is_none());
         d.plot = Some(Plot {
+            operating: None,
             more: vec![],
             varied: Default::default(),
             readings: vec![],
@@ -1167,7 +1697,95 @@ mod tests {
                 phase_deg: vec![0., 0.],
             }],
         });
-        click(&mut app, mid + Vec2::new(21., -22.));
+        assert_eq!(
+            d.last_value("+5V [V]").as_deref(),
+            Some("200.000 mV ∠0.00°")
+        );
+        let old = d.setup.clone();
+        d.setup.display.styles.insert(
+            "+5V [V]".into(),
+            sim::ProbeStyle {
+                alias: "Rail".into(),
+                color: Some([10, 144, 245]),
+                hide_name: false,
+                hide_value: true,
+            },
+        );
+        d.remember(old);
+        assert!(d.plot.is_some());
+        assert_eq!(d.trace_color("+5V [V]"), Color32::from_rgb(10, 144, 245));
+        // Force the body directly over a wire that the block editor
+        // would pick up on the first movement past the drag threshold.
+        assert!(wire_at(&state, &view, mid).is_some());
+        let offset = view.native_at_step(view.screen(Point::default()) + Vec2::new(-42., 22.), 1);
+        d.setup.display.offsets.insert("+5V [V]".into(), offset);
+        let start = mid;
+        let end = start + Vec2::new(110., -80.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut app, vec![button(start, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(end)]);
+        assert!(!app.block_editor.busy());
+        assert!(app.simulation.probe.drag.is_some());
+        frame(&mut app, vec![button(end, false)]);
+        assert_ne!(app.simulation.setup.display.offsets["+5V [V]"], offset);
+        assert!(app.simulation.plot.is_some());
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.simulation.setup.voltage_anchors["+5V"], original);
+        // Repeat over the same wire with an independent operating-point
+        // annotation. Hold without moving first, then drag and release.
+        let op_key = "op A I(R1-2) [A]";
+        let d = &mut app.simulation;
+        let pin2 = d.targets.pins[&r.id]
+            .iter()
+            .find(|(_, key, _)| key == "2")
+            .unwrap()
+            .0;
+        let op_offset = view.native_at_step(
+            view.screen(Point::default()) + (mid - view.screen(pin2)) + Vec2::new(-42., 22.),
+            1,
+        );
+        d.setup.display.offsets.insert(op_key.into(), op_offset);
+        d.setup.display.operating = [false, false, true];
+        let plot = d.plot.as_mut().unwrap();
+        plot.analysis = Analysis::OperatingPoint;
+        plot.operating = Some(sim::OperatingReadings {
+            outward: [("I(R1-2) [A]".into(), -0.001)].into(),
+            ..Default::default()
+        });
+        let drop = mid + Vec2::new(95., 70.);
+        frame(&mut app, vec![egui::Event::PointerMoved(mid)]);
+        frame(&mut app, vec![button(mid, true)]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::PointerMoved(drop)]);
+        assert!(!app.block_editor.busy());
+        assert_eq!(
+            app.simulation
+                .probe
+                .drag
+                .as_ref()
+                .map(|(key, _)| key.as_str()),
+            Some(op_key)
+        );
+        frame(&mut app, vec![button(drop, false)]);
+        assert_ne!(app.simulation.setup.display.offsets[op_key], op_offset);
+        assert_eq!(app.revision, revision);
+        let plot = app.simulation.plot.as_mut().unwrap();
+        plot.analysis = Analysis::Ac;
+        plot.operating = None;
+        app.simulation.setup.display.operating = [false; 3];
+        click(&mut app, end);
+        assert!(app.simulation.open && app.simulation.page == 2);
+        // A badge click stows the always-on-top Dashboard, even after F9.
+        click(&mut app, end - Vec2::new(20., 0.));
+        assert_eq!(app.simulation.probe.selected.as_deref(), Some("+5V [V]"));
+        assert!(!app.simulation.open);
+        click(&mut app, end);
         assert!(app.simulation.open && app.simulation.page == 2);
         app.simulation.locate = Some("+5V [V]".into());
         frame(&mut app, vec![]);

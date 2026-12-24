@@ -2074,3 +2074,135 @@ fn model_instances_diode_overlay_matches_independent_flat_control() {
     let flat = run(".model FLAT D(IS=1e-10 N=1.2)", vec![]);
     assert!((child - flat).abs() < 0.001 && (child - 0.500273).abs() < 0.001);
 }
+
+#[test]
+#[ignore = "requires ngspice"]
+fn independent_pin_power_and_operating_annotations() {
+    let (mut c, mut s) = rc();
+    c.get_mut("R1").unwrap().value = "3k".into();
+    c.get_mut("C1").unwrap().value = "1k".into();
+    s.parts
+        .iter_mut()
+        .find(|b| b.reference == "C1")
+        .unwrap()
+        .model = Model::Resistor;
+    s.sources[0].dc = 4.;
+    s.probes.clear();
+    let solve = |s: &Setup| prepare(&c, s).unwrap().run().unwrap();
+    let base = solve(&s);
+    let op = base.operating.unwrap();
+    assert_eq!(base.traces.len(), 1);
+    for (actual, wanted) in [
+        (op.volts["OUT"], 1.),
+        (op.volts["GND"], 0.),
+        (op.outward["I(R1-1) [A]"], -1e-3),
+        (op.outward["I(R1-2) [A]"], 1e-3),
+        (op.watts["R1"], 3e-3),
+        (op.watts["C1"], 1e-3),
+    ] {
+        assert!((actual - wanted).abs() < 1e-12);
+    }
+    let pin = PinProbe {
+        reference: "R1".into(),
+        pin: "1".into(),
+    };
+    s.currents.push(pin.clone());
+    for (mode, label, want) in [
+        (PinMode::Power, pin.power_label(), 0.004),
+        (PinMode::Current, pin.label(), 0.001),
+    ] {
+        s.pin_modes.insert(pin.label(), mode);
+        let p = solve(&s);
+        assert_eq!(p.traces.len(), 2);
+        assert!(
+            (p.traces.iter().find(|t| t.label == label).unwrap().values[0] - want).abs() < 1e-12
+        );
+    }
+    s.pin_modes.insert(pin.label(), PinMode::Both);
+    s.disabled_probes.insert(pin.label());
+    let power = solve(&s);
+    assert!(power.traces.iter().any(|t| t.label == pin.power_label()));
+    assert!(!power.traces.iter().any(|t| t.label == pin.label()));
+    s.disabled_probes.clear();
+    s.analysis = Analysis::Transient;
+    s.step = 1e-7;
+    s.stop = 1.1e-3;
+    s.sources[0].dc = 0.;
+    s.sources[0].pulse = true;
+    s.sources[0].high = 4.;
+    s.sources[0].period = 0.002;
+    s.probes.extend(["OUT".into(), "IN".into()]);
+    for (part, pin) in [("R1", "2"), ("C1", "2")] {
+        let p = PinProbe {
+            reference: part.into(),
+            pin: pin.into(),
+        };
+        s.pin_modes.insert(p.label(), PinMode::Both);
+        s.currents.push(p);
+    }
+    let p = solve(&s);
+    assert!(p.operating.is_none());
+    let values = |label: &str| &p.traces.iter().find(|t| t.label == label).unwrap().values;
+    for (i, &t) in p.axis.iter().enumerate() {
+        let f = (t / 2e-6).min((0.001004 - t) / 2e-6).clamp(0., 1.);
+        assert!((values("P(R1-1) [W]")[i] - f * f * 0.004).abs() < 1e-10);
+        assert!((values("P(R1-2) [W]")[i] + f * f * 0.001).abs() < 1e-10);
+        assert_eq!(
+            values("P(R1-1) [W]")[i],
+            values("I(R1-1) [A]")[i] * values("IN [V]")[i]
+        );
+        assert_eq!(values("P(C1-2) [W]")[i], 0.);
+    }
+    let i = p.axis.partition_point(|t| *t < 1e-6);
+    let f = (1e-6 - p.axis[i - 1]) / (p.axis[i] - p.axis[i - 1]);
+    let a = values("I(R1-1) [A]");
+    let v = values("IN [V]");
+    assert!(
+        ((a[i - 1] + f * (a[i] - a[i - 1])) * (v[i - 1] + f * (v[i] - v[i - 1])) - 0.001).abs()
+            < 1e-10
+    );
+    s.analysis = Analysis::Ac;
+    assert!(
+        prepare(&c, &s)
+            .unwrap_err()
+            .to_string()
+            .contains("Instantaneous power")
+    );
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn complex_difference_is_signed_and_independently_disabled() {
+    let (c, mut s) = rc();
+    s.analysis = Analysis::Ac;
+    s.sources.push(Source {
+        positive: "OUT".into(),
+        params: drives::Parameters {
+            ac_phase: 90.,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    s.differential = vec![
+        ["IN".into(), "OUT".into()],
+        ["OUT".into(), "IN".into()],
+        ["GND".into(), "OUT".into()],
+    ];
+    let run = |s: &Setup| prepare(&c, s).unwrap().run().unwrap();
+    let p = run(&s);
+    for (index, (mag, phi)) in [(2f64.sqrt(), -45.), (2f64.sqrt(), 135.), (1., -90.)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = p
+            .traces
+            .iter()
+            .find(|t| t.label == difference_label(&s.differential[index]))
+            .unwrap();
+        assert!(t.values.iter().all(|v| (v - mag).abs() < 1e-10));
+        assert!(t.phase_deg.iter().all(|a| (a - phi).abs() < 1e-9));
+    }
+    let label = difference_label(&s.differential[0]);
+    s.disabled_probes.insert(label.clone());
+    assert!(run(&s).traces.iter().all(|t| t.label != label));
+}

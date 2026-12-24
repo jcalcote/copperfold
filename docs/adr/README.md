@@ -158,3 +158,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0153](0153-virtual-simulation-parts.md) | Keep generated simulation symbols virtual until a checked physical replacement. |
 | [0154](0154-simulation-scope.md) | Recompile scoped connectivity and check terminal identity before binding the experiment. |
 | [0155](0155-stimulus-snapshots.md) | Save stimulus ownership, attachment and imported samples in the experiment. |
+| [0156](0156-probe-identity.md) | Separate active measurements, solver sensors and schematic annotations. |

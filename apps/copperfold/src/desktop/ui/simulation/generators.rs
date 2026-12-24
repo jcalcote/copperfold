@@ -718,6 +718,36 @@ impl Dashboard {
             || self.editor.files.values().any(|f| f.pending)
             || self.editor.signals.is_some()
     }
+    pub(super) fn same_measurements(&self, old: &Setup) -> bool {
+        let mut before = old.clone();
+        before.display.clone_from(&self.setup.display);
+        before.waveforms.clone_from(&self.setup.waveforms);
+        // Moving on the same compiled net only changes a drawing anchor.
+        // A split island or missing attachment must still invalidate the solve.
+        let valid = |s: &Setup| {
+            s.voltage_anchors
+                .iter()
+                .all(|(n, &(id, pt))| self.targets.voltage_at(n, id, pt))
+                && s.differential.iter().all(|pair| {
+                    s.difference_anchors
+                        .get(&sim::difference_label(pair))
+                        .is_none_or(|a| {
+                            pair.iter()
+                                .zip(a)
+                                .all(|(n, &(id, pt))| self.targets.voltage_at(n, id, pt))
+                        })
+                })
+        };
+        if valid(old) && valid(&self.setup) {
+            before
+                .voltage_anchors
+                .clone_from(&self.setup.voltage_anchors);
+            before
+                .difference_anchors
+                .clone_from(&self.setup.difference_anchors);
+        }
+        before == self.setup
+    }
     pub(super) fn remember(&mut self, old: Setup) {
         if self.setup == old {
             return;
@@ -725,11 +755,14 @@ impl Dashboard {
         if self.editor.undo.len() >= 32 {
             self.editor.undo.remove(0);
         }
+        let electrical = !self.same_measurements(&old);
         self.editor.undo.push(old);
-        self.message = "Setup changed · verify before running".into();
+        if electrical {
+            self.message = "Setup changed · verify before running".into();
+            self.invalidate();
+        }
         self.editor.redo.clear();
         self.editor.history_focus = true;
-        self.invalidate();
     }
     fn history(&mut self, redo: bool) {
         if self.is_placing()
@@ -754,6 +787,10 @@ impl Dashboard {
             e.moving = None;
             e.placing = None;
             e.history_focus = true;
+            let previous = to.last().unwrap().clone();
+            if self.same_measurements(&previous) {
+                return;
+            }
             self.fields = Default::default();
             self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
             self.invalidate();
@@ -771,7 +808,10 @@ impl Dashboard {
                 self.pause_source();
             }
         } else {
-            ui.menu_button("Sim", |ui| self.source_menu(ui));
+            ui.menu_button("Sim", |ui| {
+                self.source_menu(ui);
+                self.probe_menu(ui, "Place Probe");
+            });
         }
     }
     pub(in super::super) fn source_menu(&mut self, ui: &mut egui::Ui) {
@@ -922,7 +962,11 @@ impl Dashboard {
     pub(super) fn source_list(&mut self, ui: &mut egui::Ui) {
         if self.is_placing() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Source placement");
+                ui.label(if self.placing.is_some() {
+                    "Probe placement"
+                } else {
+                    "Source placement"
+                });
                 if self.editor.placing.is_some() && ui.button("Pause · Tab").clicked() {
                     self.pause_source();
                 }
@@ -1250,6 +1294,29 @@ impl Dashboard {
         }
         if ui.ctx().text_edit_focused() {
             return false;
+        }
+        if self.placing.is_some() || self.probe.drag.is_some() {
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.cancel_probe();
+                self.editor.history_focus = true;
+            } else if self.placing.is_some()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))
+            {
+                self.probe.paused = true;
+            }
+            return true;
+        }
+        if let Some(label) = self.probe.selected.clone() {
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.probe.selected = None;
+                return true;
+            }
+            if ui.input(|i| i.key_pressed(Key::Delete)) {
+                let old = self.setup.clone();
+                self.remove_probe(&label);
+                self.remember(old);
+                return true;
+            }
         }
         if self.editor.placing.is_some()
             || self.editor.moving.is_some()

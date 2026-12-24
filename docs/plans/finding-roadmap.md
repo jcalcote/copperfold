@@ -269,13 +269,12 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-396 | Control sources through four terminals and nonlinear functions | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
-| DC-137 | Place probes through alternate routes | Simulation | Usability | Desirable | Medium | M20 · Simulation studies | - |
-| DC-138 | Style and organize probes | Simulation | Usability | Desirable | Medium | M20 · Simulation studies | - |
 | DC-147 | Compare saved result documents | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-148 | Extend parameter and variation sweeps | Simulation | Advanced | Post-1.0 | Large | M20 · Simulation studies | - |
 | DC-149 | Run event-driven digital studies | Simulation | Specialized | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-387 | Share simulation variables | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-397 | Solve without excitation | Simulation | Advanced | Desirable | Medium | M20 · Simulation studies | - |
+| DC-398 | Refine schematic probe previews and interactive acquisition | Simulation | Advanced | Desirable | Medium | M20 · Simulation studies | - |
 | DC-388 | Diagnose convergence and tune solver settings | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-114 | Import standalone boards and sheets | Project | Fundamental | Desirable | Large | M21 · Migration | - |
 | DC-115 | Convert independent KiCad libraries | Project | Advanced | Desirable | Large | M21 · Migration | - |
