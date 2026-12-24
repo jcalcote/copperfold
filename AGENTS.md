@@ -53,3 +53,7 @@ For authorized feature milestones use [$copperfold-milestone](.agents/skills/cop
 - Aim for one commit on `main` per verified end-to-end workflow or substantial fix. Include the implementation, relevant tests, and matching specification or workflow-matrix updates. A related backlog note can travel with that commit.
 - For work spanning several days, use a local feature branch for checkpoint commits and squash those checkpoints when the verified feature lands on `main`.
 - Make routine local commits autonomously. Publishing to GitHub requires separate authorization.
+
+## Private regression material
+
+Keep proprietary designs, their screenshots, artwork, identifiers, example values and derived fixtures outside the repository, public site and distributions. Use separately authorized, disposable copies outside the checkout for private testing only. Record anonymized outcomes. Reproduce issues independently with synthetic or appropriately licensed fixtures before adding regression tests.

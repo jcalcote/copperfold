@@ -451,7 +451,7 @@ impl DesktopApp {
         ui.separator();
         for &(style, title) in STYLES {
             let names: &[&str] = match style {
-                PowerStyle::Positive => &["+3V3", "+5V", "HVAC_5V", "COIL_5V"],
+                PowerStyle::Positive => &["+3V3", "+5V", "AVDD", "DVDD"],
                 _ => &[style.default_name()],
             };
             for &name in names {

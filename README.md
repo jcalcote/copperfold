@@ -122,9 +122,9 @@ cargo run --locked -p copperfold -- bus-demo/bus.cfproj
 
 The router protects existing copper and can return a partial solution. Check unresolved connections before accepting a result. For more control, select airwires and press **Shift+A** for ActiveRoute, or route individual traces with **Ctrl+W**.
 
-![Copperfold PCB editor showing the USB connector, controller and surrounding traces on HVACcine Rev A](docs/images/desktop/routing.png)
+![Copperfold PCB editor showing the four-layer Raspberry Pi Compute Module 5 IO Board](docs/images/desktop/cm5-io.png)
 
-*Routing detail on HVACcine Rev A. Polygon pours are hidden to show the traces.*
+*Routing on the [Raspberry Pi CM5 IO Board](docs/images/desktop/README.md). Polygon pours are hidden to show the traces.*
 
 | Board task | Guides |
 | --- | --- |

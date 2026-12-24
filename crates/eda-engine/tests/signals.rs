@@ -18,7 +18,7 @@ fn intent_and_rename() {
     assert_eq!(s.pcb.board.signals.pairs.len(), 1);
     let pair = s.pcb.board.signals.pairs[0].clone();
     assert_eq!(pair.name, "USB0");
-    s.schematic.labels[0].name = "USB_DP_CONN".into();
+    s.schematic.labels[0].name = "USB_DP_TEST".into();
     let mut e = Engine::new(s);
     update(&mut e);
     let s = reopen(e.snapshot());
@@ -30,7 +30,7 @@ fn intent_and_rename() {
             .find(|n| n.id == pair.positive)
             .unwrap()
             .name,
-        "USB_DP_CONN"
+        "USB_DP_TEST"
     );
     run(
         &mut e,

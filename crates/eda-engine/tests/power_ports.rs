@@ -33,9 +33,9 @@ fn global_ports_keep_exact_names_and_no_physical_entities() {
             ("EARTH", Earth),
             ("+3V3", Positive),
             ("+5V", Positive),
-            ("HVAC_5V", Positive),
-            ("COIL_5V", Positive),
-            ("coil_5v", Positive),
+            ("AVDD", Positive),
+            ("DVDD", Positive),
+            ("dvdd", Positive),
             ("-5V", Negative),
             ("PWR_FLAG", Flag),
         ]
