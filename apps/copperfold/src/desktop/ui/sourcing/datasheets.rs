@@ -65,6 +65,7 @@ struct Results {
 }
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) simulation: Filter,
     pub(super) linking: bool,
     pub(super) linked: Option<eda_model::sourcing::ManufacturerPart>,
     pub(super) submit_on_open: bool,
@@ -223,7 +224,39 @@ impl Search {
         self.page.poll(ui, "Searching the public catalog…");
         let mut selected = None;
         let mut offset = None;
+        let mut coverage = vec![];
         if let Load::Ready(page) = &self.page {
+            for (hit, _, cached) in &page.rows {
+                let selected = self
+                    .selection
+                    .hit
+                    .as_ref()
+                    .is_some_and(|h| h.uuid == hit.uuid);
+                let detail = match &self.selection.details {
+                    Load::Ready(d) if selected => Some(d),
+                    _ => cached.as_ref(),
+                };
+                let package = detail
+                    .and_then(|d| d.metadata.first()?.package.as_deref())
+                    .unwrap_or_default();
+                coverage.push(self.simulation.supplier(&Device::supplier(
+                    &hit.manufacturer,
+                    &hit.part_number,
+                    package,
+                )));
+            }
+        }
+        self.simulation.show(ui, coverage.iter().copied(), false);
+        if let Load::Ready(page) = &self.page {
+            if self.selection.hit.as_ref().is_some_and(|h| {
+                !page
+                    .rows
+                    .iter()
+                    .zip(&coverage)
+                    .any(|((hit, _, _), c)| hit.uuid == h.uuid && self.simulation.allows(*c))
+            }) {
+                self.selection = Selection::default();
+            }
             ui.checkbox(&mut self.compact, "Compact results");
             result_header(ui);
             egui::ScrollArea::vertical()
@@ -233,7 +266,10 @@ impl Search {
                         .clamp(110., if self.expanded { 280. } else { 900. }),
                 )
                 .show(ui, |ui| {
-                    for (hit, label, cached) in &page.rows {
+                    for ((hit, label, cached), c) in page.rows.iter().zip(&coverage) {
+                        if !self.simulation.allows(*c) {
+                            continue;
+                        }
                         let active = self
                             .selection
                             .hit
@@ -270,6 +306,7 @@ impl Search {
                             &hit.manufacturer,
                             &description,
                             self.compact,
+                            *c,
                         );
                         let mut inspect = row.clicked();
                         row.context_menu(|ui| {
@@ -284,7 +321,16 @@ impl Search {
                         }
                     }
                 });
-            ui.weak(&page.message);
+            let visible = self.simulation.visible_count(&coverage);
+            if visible != coverage.len() {
+                ui.weak(format!(
+                    "{visible} of {} shown on this page · before simulation filter · {}",
+                    coverage.len(),
+                    page.message
+                ));
+            } else {
+                ui.weak(&page.message);
+            }
             ui.horizontal_wrapped(|ui| {
                 if self.offset > 0 && ui.button("Previous").clicked() {
                     offset = Some(self.offset.saturating_sub(page.limit));

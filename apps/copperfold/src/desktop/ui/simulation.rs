@@ -3,8 +3,10 @@ use super::*;
 mod analysis;
 mod fields;
 mod files;
+mod libraries;
 mod markers;
 mod models;
+mod review;
 mod sources;
 mod waves;
 #[derive(Clone, Copy, PartialEq)]
@@ -21,10 +23,12 @@ use std::{collections::BTreeSet, path::PathBuf};
 #[derive(Default)]
 pub(super) struct Dashboard {
     pub open: bool,
+    pub(super) library: libraries::Library,
+    review: review::Review,
+    reveal_review: bool,
     reveal: bool,
     initialized: bool,
     focus_part: Option<String>,
-    file_models: HashMap<String, Vec<sim::spice::SpiceAsset>>,
     targets: sim::Targets,
     requested: Option<ProbeTool>,
     placing: Option<ProbeTool>,
@@ -69,7 +73,14 @@ impl DesktopApp {
             && !egui::Popup::is_any_open(ui.ctx())
             && free::exact_key(ui, egui::Key::F9, |m| m.is_none())
     }
-    pub(super) fn simulation_window(&mut self, _ctx: &egui::Context) {
+    pub(super) fn simulation_window(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.simulation.review.messages) {
+            self.reveal(PanelTab::Messages);
+        }
+        if let Some(s) = &self.state {
+            self.simulation
+                .sync_models(ctx, s, self.revision, &self.preferences.libraries);
+        }
         if self.simulation.reveal {
             self.reveal(PanelTab::Simulation);
             self.simulation.reveal = false
@@ -112,6 +123,7 @@ impl DesktopApp {
             d.initialized = true;
         }
         if d.revision != self.revision {
+            d.review = Default::default();
             (d.parts, d.targets) = if let Some(full) = &self.documents.full_schematic {
                 let mut project = s.clone();
                 project.schematic = full.clone();
@@ -305,6 +317,7 @@ impl Dashboard {
         }
     }
     pub(super) fn contents(&mut self, ui: &mut egui::Ui) {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             let result = self
                 .worker
@@ -495,7 +508,9 @@ impl Dashboard {
                 )
                 .clicked()
                 || (requested && self.worker.is_none());
-            if let Some(msg) = self.fields.error() {
+            if self.review.pending() && (verify || run) {
+                self.message = "Pending model review · Apply or Cancel before Verify or Run".into();
+            } else if let Some(msg) = self.fields.error() {
                 self.message = msg;
             } else if verify || run {
                 match self.targets.prepare(&self.parts, &self.setup) {
@@ -531,10 +546,16 @@ impl Dashboard {
         });
     }
     fn models(&mut self, ui: &mut egui::Ui) {
+        self.verification(ui);
+        if self.review.pending() {
+            return;
+        }
+        ui.separator();
+        ui.strong("Manual assignments");
         ui.label("Compiled hierarchy · only selected models participate. Other components and unused pins are open.");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Find by reference or value");
-            ui.text_edit_singleline(&mut self.search);
+            ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(142.));
             ui.label(format!("{} selected", self.setup.parts.len()));
         });
         let q = self.search.trim().to_lowercase();
@@ -650,8 +671,7 @@ impl Dashboard {
                         .models
                         .get(&b.reference)
                         .map_or(&[][..], AsRef::as_ref);
-                    let files = self.file_models.entry(b.reference.clone()).or_default();
-                    models::editor(ui, b, part, assets, files, &mut self.message,self.fields.models.entry(i).or_default());
+                    models::editor(ui, b, part, assets, &mut self.message,self.fields.models.entry(i).or_default());
                 }
                 if let Model::Diode(f) = &mut b.model {
                     fit_ui(ui, f);

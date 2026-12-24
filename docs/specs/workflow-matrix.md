@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Simulation model discovery · 2026-12-24
+
+[Contract D1–D4 and dated public references](012-s02.md) · [review and reproduction](../verification/012-s02.md) · SIM-001/002 · Power IO copies on X11 and native KWin Wayland, 1920×1080 at 1×.
+
+- **Design check.** Assign a local J3 divider and repeat with an installed override. At 5 V, F9 gave 1.25 and 1.666667 V respectively. Save setup, relocate and reopen without the library. CLI and MCP also reproduced the local result. Missing review blocked dispatch. Stale file and deleted sibling checks passed after correction. Offline 20k distinguished acquired model evidence from unknown data.
+- **Interaction check.** Simulate and Panels routes, Properties Edit Model, source tree, Apply, Cancel, refresh, error recovery, Messages, F9, Project setups, Has Simulation and unpinned Components → header context → Select Columns passed in the exercised paths. Model editor inline, narrow filter and Details stacked. X11 chooser could be partly obscured (DC-255). Installed-path picker variants and mid-scan project changes unverified. Source ranking is local. S4 owns library updates, S5 placement preference, S6 full scope.
+
 ## Simulation retrospective · 2026-12-23
 
 SIM-001 through SIM-005 · [S1 inventory and ordered checks](../verification/012-s01-audit.md) · [review](../verification/012-s01.md). Compare results against independent calculations, including edits and rejected inputs. Separately replay the documented placement, dashboard, plot and recovery interactions on both Linux backends. These are planned checks for [S2–S12](../plans/0.12.0.md). Prior evidence below retains its original limits.

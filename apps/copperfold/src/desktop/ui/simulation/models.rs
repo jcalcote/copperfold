@@ -14,7 +14,11 @@ impl Dashboard {
     ) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Simulation model");
-            let assigned = self.setup.parts.iter().find(|b| b.reference == reference);
+            let assigned = self
+                .setup
+                .parts
+                .iter()
+                .find(|b| b.reference == reference && b.model != empty_diode());
             let name = match assigned.map(|b| &b.model) {
                 Some(Model::Spice(m)) => format!(
                     "{} · {}",
@@ -55,9 +59,11 @@ impl Dashboard {
     pub(super) fn focus_model(&mut self) {
         if let Some(name) = self.focus_part.take() {
             self.page = 0;
+            self.reveal_review = true;
             self.search = name.clone();
-            self.message = if self.parts.get(&name).is_some_and(|p| p.pins.len() >= 2) {
-                "Check the part to include it, then review its model below.".into()
+            self.message = if self.parts.contains_key(&name) {
+                self.begin_review(&name);
+                "Choose a source and review model pins.".into()
             } else {
                 "Connect two or more pins before verification. For repeated sheets choose a physical reference.".into()
             };
@@ -87,6 +93,7 @@ pub(super) fn suggested(name: &str, part: &Part, targets: &sim::Targets) -> Bind
 #[derive(Default)]
 pub(super) struct Draft {
     text: Vec<String>,
+    pub(super) files: Files,
     pub(super) error: Option<String>,
 }
 
@@ -137,7 +144,10 @@ impl Draft {
                 }
             })
             .collect();
-        Self { text, error: None }
+        Self {
+            text,
+            ..Default::default()
+        }
     }
 
     fn apply(&mut self, t: &sim::generic::Template, m: &mut Assignment) {
@@ -157,29 +167,73 @@ impl Draft {
     }
 }
 
+/// Keep the path only until a manual choice is made or a draft is applied.
+/// An embedded experiment copy has no dependency on the original file.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(super) enum Source {
+    #[default]
+    Embedded,
+    Indexed(Box<sim::discovery::Origin>),
+    Loaded(PathBuf),
+}
+impl Source {
+    pub(super) fn check(&self, asset: &SpiceAsset) -> anyhow::Result<()> {
+        let path = match self {
+            Self::Indexed(origin) => origin.path.as_ref(),
+            Self::Loaded(path) => Some(path),
+            Self::Embedded => None,
+        };
+        if let Some(path) = path {
+            let current = sim::discovery::read_file(path)?;
+            anyhow::ensure!(
+                current.contains(asset),
+                "Source changed or missing · reload the file"
+            );
+        }
+        Ok(())
+    }
+}
+#[derive(Default)]
+pub(super) struct Files {
+    pub(super) source: Source,
+    pub(super) choices: Vec<SpiceAsset>,
+    pub(super) stale: bool,
+}
+impl Files {
+    fn resolve(&self, asset: &SpiceAsset, part: &Part) -> anyhow::Result<Assignment> {
+        anyhow::ensure!(!self.stale, "Source changed or missing · reselect");
+        self.source.check(asset)?;
+        Assignment::suggest(asset.clone(), part)
+    }
+    pub(super) fn populate(&mut self, b: &Binding) {
+        if self.stale || !self.choices.is_empty() {
+            return;
+        }
+        if let Model::Spice(m) = &b.model
+            && spice::definition(&m.asset).is_ok()
+            && let Ok(mut definitions) = spice::discover(&m.asset.source, &m.asset.contents)
+        {
+            for asset in &mut definitions {
+                if asset.definition == m.asset.definition {
+                    asset.pin_hints.clone_from(&m.asset.pin_hints);
+                }
+            }
+            self.choices = definitions;
+        }
+    }
+}
+
 pub(super) fn editor(
     ui: &mut egui::Ui,
     b: &mut Binding,
     part: &Part,
     assets: &[SpiceAsset],
-    files: &mut Vec<SpiceAsset>,
     message: &mut String,
     draft: &mut Draft,
-) {
-    // On reopen the experiment retains the full source, even if the
-    // original file or supplier link no longer exists.
-    if files.is_empty()
-        && let Model::Spice(m) = &b.model
-        && spice::definition(&m.asset).is_ok()
-        && let Ok(mut definitions) = spice::discover(&m.asset.source, &m.asset.contents)
-    {
-        for asset in &mut definitions {
-            if asset.definition == m.asset.definition {
-                asset.pin_hints.clone_from(&m.asset.pin_hints);
-            }
-        }
-        *files = definitions;
-    }
+) -> Option<Source> {
+    let mut files = std::mem::take(&mut draft.files);
+    files.populate(b);
+    let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.menu_button("Generic model…", |ui| {
             for t in sim::generic::LIBRARY {
@@ -202,6 +256,7 @@ pub(super) fn editor(
                             {
                                 m.pins.clone_from(&old.pins);
                             }
+                            picked = Some(Source::Embedded);
                             *draft = Draft::default();
                             b.model = Model::Spice(Box::new(m));
                         }
@@ -216,12 +271,17 @@ pub(super) fn editor(
                 .add_filter("SPICE", spice::EXTENSIONS)
                 .pick_file()
         {
-            match spice::read(&path) {
+            match sim::discovery::read_file(&path) {
                 Ok(models) => {
-                    *files = models;
-                    if let [asset] = files.as_slice() {
+                    files = Files {
+                        choices: models,
+                        source: Source::Loaded(path),
+                        stale: false,
+                    };
+                    if let [asset] = files.choices.as_slice() {
                         match Assignment::suggest(asset.clone(), part) {
                             Ok(m) => {
+                                picked = Some(files.source.clone());
                                 *draft = Draft::default();
                                 b.model = Model::Spice(Box::new(m));
                             }
@@ -234,7 +294,10 @@ pub(super) fn editor(
                 Err(e) => *message = format!("Cannot import {} · {e:#}", path.display()),
             }
         }
-        for (label, choices) in [("From part", assets), ("From file", files.as_slice())] {
+        for (label, choices, from_file) in [
+            ("From part", assets, false),
+            ("From file", files.choices.as_slice(), true),
+        ] {
             if choices.is_empty() {
                 continue;
             }
@@ -244,8 +307,18 @@ pub(super) fn editor(
                         .button(format!("{} · {}", m.definition, m.source))
                         .clicked()
                     {
-                        match Assignment::suggest(m.clone(), part) {
+                        let choice = if from_file {
+                            files.resolve(m, part)
+                        } else {
+                            Assignment::suggest(m.clone(), part)
+                        };
+                        match choice {
                             Ok(a) => {
+                                picked = Some(if from_file {
+                                    files.source.clone()
+                                } else {
+                                    Source::Embedded
+                                });
                                 *draft = Draft::default();
                                 b.model = Model::Spice(Box::new(a));
                             }
@@ -257,6 +330,20 @@ pub(super) fn editor(
             });
         }
     });
+    if picked == Some(Source::Embedded) {
+        files = Files::default();
+    }
+    mapping(ui, b, part, message, draft);
+    draft.files = files;
+    picked
+}
+fn mapping(
+    ui: &mut egui::Ui,
+    b: &mut Binding,
+    part: &Part,
+    message: &mut String,
+    draft: &mut Draft,
+) {
     let Model::Spice(m) = &mut b.model else {
         *draft = Draft::default();
         return;
@@ -317,26 +404,30 @@ pub(super) fn editor(
         });
     });
     let pins = part.pins.keys().cloned().collect();
-    egui::Grid::new("terminal_map").show(ui, |ui| {
-        ui.strong("Model terminal");
-        ui.strong("Symbol pin");
-        ui.strong("Net");
-        ui.end_row();
-        for (i, (term, pin)) in def.terminals.iter().zip(&mut m.pins).enumerate() {
-            ui.label(term);
-            let old = pin.clone();
-            choose(ui, &format!("pin_{i}"), pin, &pins);
-            if old != *pin {
-                m.reviewed = false
-            }
-            ui.label(
-                part.pins
-                    .get(pin)
-                    .map_or("Unassigned or disconnected", String::as_str),
-            );
-            ui.end_row();
-        }
-    });
+    egui::ScrollArea::horizontal()
+        .id_salt("mapping")
+        .show(ui, |ui| {
+            egui::Grid::new("terminal_map").show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new("Model terminal").strong()).extend());
+                ui.add(egui::Label::new(egui::RichText::new("Symbol pin").strong()).extend());
+                ui.strong("Net");
+                ui.end_row();
+                for (i, (term, pin)) in def.terminals.iter().zip(&mut m.pins).enumerate() {
+                    ui.label(term);
+                    let old = pin.clone();
+                    choose(ui, &format!("pin_{i}"), pin, &pins);
+                    if old != *pin {
+                        m.reviewed = false
+                    }
+                    ui.label(
+                        part.pins
+                            .get(pin)
+                            .map_or("Unassigned or disconnected", String::as_str),
+                    );
+                    ui.end_row();
+                }
+            });
+        });
     for text in m.mapping_warnings(&def) {
         ui.colored_label(Color32::YELLOW, text);
     }
@@ -425,4 +516,38 @@ fn generic_model_compact_values_survive_sibling_edits() {
     reopened.apply(t, &mut m);
     values[0] = 2.75;
     assert_eq!(parameters(t, &m.asset).unwrap(), values);
+}
+
+#[test]
+fn manual_siblings_are_rechecked_but_applied_snapshots_remain_available() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("manual.lib");
+    std::fs::write(&path, ".model DEV D\n.model EXTRA D").unwrap();
+    let files = Files {
+        choices: sim::discovery::read_file(&path).unwrap(),
+        source: Source::Loaded(path.clone()),
+        ..Default::default()
+    };
+    let a = files
+        .choices
+        .iter()
+        .find(|a| a.definition == "EXTRA")
+        .unwrap();
+    let part = Part {
+        value: "DEV".into(),
+        pins: [("1".into(), "V".into()), ("2".into(), "0".into())].into(),
+    };
+    let m = files.resolve(a, &part).unwrap();
+    std::fs::write(&path, ".model DEV D").unwrap();
+    assert!(files.resolve(a, &part).is_err());
+    let b = Binding {
+        reference: "D1".into(),
+        positive: "1".into(),
+        negative: "2".into(),
+        model: Model::Spice(Box::new(m)),
+    };
+    let mut embedded = Files::default();
+    embedded.populate(&b);
+    assert_eq!(embedded.choices.len(), 2);
+    assert!(embedded.resolve(a, &part).is_ok());
 }

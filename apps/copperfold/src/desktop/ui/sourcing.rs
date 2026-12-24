@@ -1,5 +1,7 @@
 use crate::desktop::surface;
 mod datasheets;
+use eda_engine::simulation::discovery::Device;
+use simulation_filter::{Filter, indicator};
 mod mouser;
 use super::*;
 use eda_engine::sourcing::digikey::Environment;
@@ -62,6 +64,7 @@ fn result_row(
     maker: &str,
     description: &str,
     compact: bool,
+    coverage: simulation_filter::Coverage,
 ) -> egui::Response {
     let tooltip = format!("{number}\n{maker}\n{description}");
     let bg = ui.painter().add(egui::Shape::Noop);
@@ -69,7 +72,10 @@ fn result_row(
     let row = ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 1.;
         if narrow {
-            ui.strong(number);
+            ui.horizontal_wrapped(|ui| {
+                indicator(ui, coverage);
+                ui.strong(number);
+            });
             if !compact {
                 ui.label(maker);
             }
@@ -79,11 +85,14 @@ fn result_row(
             return;
         }
         ui.columns(2, |cols| {
-            cols[0].add(
-                egui::Label::new(egui::RichText::new(number).strong())
-                    .truncate()
-                    .sense(Sense::hover()),
-            );
+            cols[0].horizontal(|ui| {
+                indicator(ui, coverage);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(number).strong())
+                        .truncate()
+                        .sense(Sense::hover()),
+                );
+            });
             if !compact {
                 cols[0].add(egui::Label::new(maker).truncate().sense(Sense::hover()));
             }
@@ -111,7 +120,12 @@ fn result_row(
             ui.visuals().widgets.noninteractive.bg_stroke,
         );
     }
-    response.on_hover_text(tooltip)
+    let availability = match coverage {
+        simulation_filter::Coverage::Yes => "Has Simulation · acquired model",
+        simulation_filter::Coverage::No => "No simulation model",
+        simulation_filter::Coverage::Unknown => "Simulation availability unknown",
+    };
+    response.on_hover_text(format!("{tooltip}\n{availability}"))
 }
 
 fn details(ui: &mut egui::Ui, expanded: &mut bool) -> bool {
@@ -199,8 +213,9 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    simulation: Filter,
     owner: Option<offline::Owner>,
-    placing: Option<Id>,
+    pub(super) placing: Option<Id>,
     pub(super) candidate: Option<eda_model::sourcing::ManufacturerPart>,
     pub(super) linking: bool,
     pub(super) linked: Option<Product>,
@@ -609,6 +624,7 @@ impl Browser {
                 text,
                 ..Default::default()
             };
+            self.simulation.clear();
             self.exact = false;
             self.tolerance.clear();
             self.power.clear();
@@ -617,6 +633,7 @@ impl Browser {
             self.reset_results();
         }
         if self.distributor == Source::Datasheets {
+            self.public.simulation.index = self.simulation.index.clone();
             self.public.linking = self.linking;
             self.public.show(ui, &mut self.query.text, can_place);
             if let Some(p) = self.public.linked.take() {
@@ -626,6 +643,7 @@ impl Browser {
             return None;
         }
         if self.distributor == Source::Mouser {
+            self.mouser.simulation.index = self.simulation.index.clone();
             if let Some(product) =
                 self.mouser
                     .show(ui, &mut self.query.text, state, &mut self.configure_key)
@@ -704,6 +722,21 @@ impl Browser {
             }
         }
         let mut selected = None;
+        let coverage = self
+            .page
+            .products
+            .iter()
+            .map(|p| self.simulation.supplier(&Device::resistor(&p.resistor)))
+            .collect::<Vec<_>>();
+        self.simulation.show(ui, coverage.iter().copied(), false);
+        if self
+            .selected
+            .is_some_and(|i| coverage.get(i).is_none_or(|c| !self.simulation.allows(*c)))
+        {
+            self.selected = None;
+            self.confirmed = false;
+            self.preview = None;
+        }
         if !self.page.products.is_empty() {
             result_header(ui);
             let examples = catalog::examples();
@@ -714,6 +747,9 @@ impl Browser {
                 )
                 .show(ui, |ui| {
                     for (i, p) in self.page.products.iter().enumerate() {
+                        if !self.simulation.allows(coverage[i]) {
+                            continue;
+                        }
                         let r = &p.resistor;
                         let mut description = format!(
                             "{} · ±{}% · {} mW · {}",
@@ -741,6 +777,7 @@ impl Browser {
                             &r.manufacturer,
                             &description,
                             false,
+                            coverage[i],
                         )
                         .clicked()
                         {
@@ -749,7 +786,16 @@ impl Browser {
                     }
                 });
         }
-        ui.weak(&self.message);
+        let visible = self.simulation.visible_count(&coverage);
+        if visible != coverage.len() {
+            ui.weak(format!(
+                "{visible} of {} manufacturer parts shown · {} incomplete or unsupported records",
+                coverage.len(),
+                self.page.skipped
+            ));
+        } else {
+            ui.weak(&self.message);
+        }
         if self.offsets.len() > 1 && ui.button("Previous page").clicked() {
             self.search(state, self.offsets[self.offsets.len() - 2]);
             return None;
@@ -802,6 +848,7 @@ impl DesktopApp {
             return;
         }
         self.sourcing.owner = Some(owner);
+        self.sourcing.simulation.index = self.simulation.library.index.clone();
         self.sourcing.show(ctx, state);
         if (!self.sourcing.open || self.sourcing.matched)
             && let Some((spec, id)) = self.sourcing.resolving.take()
@@ -859,11 +906,22 @@ impl DesktopApp {
         };
         self.manufacturer.owner = Some((self.revision, self.tab));
         ui.set_max_width((ui.available_width() - 8.).max(90.));
+        self.simulation.library.activate(ui);
+        self.manufacturer.simulation.index = self.simulation.library.index.clone();
+        let prior_selection = self.manufacturer.selected;
         let placement = self.manufacturer.contents(
             ui,
             state,
             self.tab.is_schematic() && self.documents.tabs.contains(&self.tab),
         );
+        if prior_selection.is_some()
+            && self.manufacturer.selected.is_none()
+            && self.manufacturer.placing.take().is_some()
+        {
+            self.placement_paused = false;
+            self.tool = Tool::Select;
+            self.status = "Selection changed · placement canceled".into();
+        }
         if let Some(index) = self.manufacturer.selected
             && let Some(product) = self.manufacturer.page.products.get(index)
             && let Some(offer) = product.offers.get(self.manufacturer.offer)
@@ -1187,5 +1245,14 @@ mod tests {
         assert_eq!(app.symbol, Some(symbol.id));
         assert!(app.tool == Tool::Component);
         assert!(!app.manufacturer.public.submit_on_open);
+        app.component_search = "no-such-project-result".into();
+        frame(&mut app, vec![enter(false)]);
+        assert!(app.tool == Tool::Select, "Hidden placement must cancel");
+        app.tool = Tool::Component;
+        frame(&mut app, vec![]);
+        assert!(
+            app.tool == Tool::Component,
+            "An unrelated placement must remain active"
+        );
     }
 }

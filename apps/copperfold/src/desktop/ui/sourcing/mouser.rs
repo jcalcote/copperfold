@@ -3,6 +3,7 @@ use catalog::mouser::{self, Results};
 
 #[derive(Default)]
 pub(super) struct Search {
+    pub(super) simulation: Filter,
     exact: bool,
     offset: usize,
     selected: Option<usize>,
@@ -81,10 +82,44 @@ impl Search {
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
+        let coverage = self
+            .page
+            .iter()
+            .flat_map(|page| &page.parts)
+            .map(|p| {
+                let mut claims = p.product_attributes.iter().flatten().filter_map(|a| {
+                    let key = a.attribute_name.as_ref()?.to_lowercase();
+                    (key.contains("package") || key.contains("case code"))
+                        .then_some(a.attribute_value.as_deref()?)
+                });
+                let package = claims.next().unwrap_or_default();
+                if claims.any(|p| !p.eq_ignore_ascii_case(package)) {
+                    return simulation_filter::Coverage::Unknown;
+                }
+                self.simulation.supplier(&Device::supplier(
+                    p.manufacturer.as_deref().unwrap_or_default(),
+                    p.manufacturer_part_number.as_deref().unwrap_or_default(),
+                    package,
+                ))
+            })
+            .collect::<Vec<_>>();
+        self.simulation.show(ui, coverage.iter().copied(), false);
+        if self
+            .selected
+            .is_some_and(|i| coverage.get(i).is_none_or(|c| !self.simulation.allows(*c)))
+        {
+            self.selected = None;
+        }
         let page = self.page.as_ref()?;
         let mut next = None;
         ui.horizontal_wrapped(|ui| {
-            if page.parts.is_empty() {
+            let visible = self.simulation.visible_count(&coverage);
+            if visible != coverage.len() {
+                ui.label(format!(
+                    "{visible} of {} shown on this page",
+                    coverage.len()
+                ));
+            } else if page.parts.is_empty() {
                 ui.label("No matching parts");
             } else {
                 ui.label(format!(
@@ -114,15 +149,19 @@ impl Search {
             .max_height(180.)
             .show(ui, |ui| {
                 for (index, part) in page.parts.iter().enumerate() {
-                    let label = format!(
-                        "{} {} · {}",
-                        part.manufacturer.as_deref().unwrap_or_default(),
+                    if !self.simulation.allows(coverage[index]) {
+                        continue;
+                    }
+                    if result_row(
+                        ui,
+                        self.selected == Some(index),
                         part.manufacturer_part_number.as_deref().unwrap_or_default(),
-                        part.mouser_part_number.as_deref().unwrap_or_default()
-                    );
-                    if ui
-                        .selectable_label(self.selected == Some(index), label)
-                        .clicked()
+                        part.manufacturer.as_deref().unwrap_or_default(),
+                        part.mouser_part_number.as_deref().unwrap_or_default(),
+                        false,
+                        coverage[index],
+                    )
+                    .clicked()
                     {
                         self.selected = Some(index);
                     }

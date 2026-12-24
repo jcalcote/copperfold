@@ -1,0 +1,308 @@
+use super::*;
+use sim::discovery::{Index, Libraries, Scan, Tier};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    thread::JoinHandle,
+};
+
+struct Worker {
+    scan: Arc<Scan>,
+    handle: Option<JoinHandle<Option<Index>>>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.scan.cancel();
+    }
+}
+
+#[derive(Default)]
+pub(in super::super) struct Library {
+    pub(in super::super) index: Arc<Index>,
+    owner: Option<(Id, Option<ProjectRevision>)>,
+    settings: Libraries,
+    worker: Option<Worker>,
+    requested: bool,
+    started: bool,
+    pub(in super::super) ready: bool,
+    error: Option<String>,
+}
+impl Dashboard {
+    pub(super) fn sync_models(
+        &mut self,
+        ctx: &egui::Context,
+        s: &ProjectState,
+        revision: Option<ProjectRevision>,
+        libraries: &Libraries,
+    ) {
+        let lib = &mut self.library;
+        let owner = Some((s.symbols.id, revision));
+        if lib.owner != owner || lib.settings != *libraries {
+            if lib.owner != owner {
+                self.review = Default::default();
+            } else {
+                self.review.supersede();
+            }
+            lib.owner = owner;
+            lib.settings = libraries.clone();
+            lib.index = Default::default();
+            if lib.started {
+                lib.refresh();
+            }
+        }
+        if lib
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.handle.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            let mut w = lib.worker.take().unwrap();
+            if !w.scan.cancelled.load(Ordering::Relaxed) {
+                match w.handle.take().unwrap().join().ok().flatten() {
+                    Some(index) => {
+                        lib.index = Arc::new(index);
+                        lib.ready = true;
+                        self.review.scanned(&lib.index, &self.parts, &self.targets);
+                    }
+                    None => lib.error = Some("Scan interrupted · Refresh to retry".into()),
+                }
+            }
+        }
+        if lib.requested && lib.worker.is_none() {
+            lib.requested = false;
+            let scan = Arc::new(Scan::default());
+            let token = scan.clone();
+            let settings = lib.settings.clone();
+            let snapshot = Index::project(&s.symbols.symbols);
+            let repaint = ctx.clone();
+            match std::thread::Builder::new()
+                .name("spice-index".into())
+                .spawn(move || {
+                    let result = token.run(&settings, snapshot);
+                    repaint.request_repaint();
+                    result
+                }) {
+                Ok(handle) => {
+                    lib.worker = Some(Worker {
+                        scan,
+                        handle: Some(handle),
+                    })
+                }
+                Err(e) => lib.error = Some(format!("Scan failed · {e}")),
+            }
+        }
+        if lib.worker.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+}
+impl Library {
+    pub(in super::super) fn activate(&mut self, ui: &egui::Ui) {
+        if !self.started {
+            self.refresh();
+            ui.ctx().request_repaint();
+        }
+    }
+    pub(super) fn refresh(&mut self) {
+        if let Some(w) = &self.worker {
+            w.scan.cancel();
+        }
+        self.started = true;
+        self.ready = false;
+        self.error = None;
+        self.requested = true;
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.requested
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|w| !w.scan.cancelled.load(Ordering::Relaxed))
+    }
+    pub(super) fn cancel(&mut self) {
+        if let Some(w) = &self.worker {
+            w.scan.cancel();
+        }
+        self.requested = false;
+        self.error = Some("Scan canceled · Refresh to retry".into());
+    }
+    pub(in super::super) fn preferences(&mut self, ui: &mut egui::Ui, settings: &mut Libraries) {
+        ui.strong("Model Path");
+        ui.label(
+            settings
+                .folder
+                .as_ref()
+                .map_or_else(|| "No folder selected".into(), |p| p.display().to_string()),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Browse…").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+            {
+                settings.folder = Some(p);
+            }
+            if ui.button("Clear").clicked() {
+                settings.folder = None;
+            }
+        });
+        ui.checkbox(&mut settings.show, "Show in Components Panel");
+        ui.weak("Hiding SPICE Libraries keeps the search path active.");
+        ui.separator();
+        ui.strong("Installed SPICE libraries");
+        settings.installed.retain(|p| {
+            ui.horizontal_wrapped(|ui| {
+                let remove = ui.small_button("Remove").clicked();
+                ui.label(p.display().to_string());
+                !remove
+            })
+            .inner
+        });
+        if ui.button("Install…").clicked()
+            && let Some(paths) = rfd::FileDialog::new()
+                .add_filter("SPICE", sim::spice::EXTENSIONS)
+                .pick_files()
+        {
+            for p in paths {
+                if !settings.installed.contains(&p) {
+                    settings.installed.push(p);
+                }
+            }
+        }
+        if settings != &self.settings {
+            ui.weak("Apply to refresh these sources. Only host preferences change.");
+        } else {
+            self.status(ui);
+        }
+    }
+    pub(in super::super) fn status(&mut self, ui: &mut egui::Ui) {
+        self.activate(ui);
+        ui.horizontal_wrapped(|ui| {
+            if self.busy() {
+                ui.spinner();
+                ui.label(format!(
+                    "Scanning · {}",
+                    self.worker
+                        .as_ref()
+                        .map_or(0, |w| w.scan.progress.load(Ordering::Relaxed))
+                ));
+                if ui.button("Cancel scan").clicked() {
+                    self.cancel();
+                }
+            } else {
+                if ui.button("Refresh").clicked() {
+                    self.refresh();
+                    ui.ctx().request_repaint();
+                }
+                if let Some(e) = &self.error {
+                    ui.colored_label(Color32::ORANGE, e);
+                } else {
+                    ui.label(format!(
+                        "{} files · {} definitions",
+                        self.index.inspected,
+                        self.index.entries.len()
+                    ));
+                }
+            }
+        });
+        let index = &self.index;
+        if index.incomplete {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Incomplete scan · automatic choice disabled",
+            );
+        }
+        ui.collapsing(
+            format!(
+                "Sources & diagnostics ({})",
+                index.diagnostics.len() + index.omitted
+            ),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(130.)
+                    .show(ui, |ui| {
+                        for tier in Tier::ALL {
+                            ui.label(format!(
+                                "{} · {}",
+                                tier.label(),
+                                index
+                                    .entries
+                                    .iter()
+                                    .filter(|e| e.origin.tier == tier)
+                                    .count()
+                            ));
+                        }
+                        for note in &index.diagnostics {
+                            ui.colored_label(Color32::ORANGE, note);
+                        }
+                        if index.omitted > 0 {
+                            ui.label(format!("{} additional messages omitted", index.omitted));
+                        }
+                    });
+            },
+        );
+    }
+    pub(in super::super) fn tree(&mut self, ui: &mut egui::Ui, search: &str) {
+        self.status(ui);
+        if !self.ready {
+            return;
+        }
+        let q = search.trim().to_lowercase();
+        let mut tree = Folder::default();
+        for e in &self.index.entries {
+            if !e.title().to_lowercase().contains(&q) {
+                continue;
+            }
+            let mut folder = tree
+                .children
+                .entry(e.origin.tier.label().into())
+                .or_default();
+            if let Some(path) = &e.origin.path
+                && e.origin.tier == Tier::Local
+                && let Some(base) = &self.settings.folder
+                && let Ok(relative) = path.strip_prefix(base)
+                && let Some(parent) = relative.parent()
+            {
+                for part in parent {
+                    folder = folder
+                        .children
+                        .entry(part.to_string_lossy().into_owned())
+                        .or_default();
+                }
+            }
+            let file = if e.origin.tier == Tier::Local {
+                &e.asset.source
+            } else {
+                &e.origin.label
+            };
+            folder
+                .children
+                .entry(file.clone())
+                .or_default()
+                .entries
+                .push(e);
+        }
+        if tree.children.is_empty() {
+            ui.weak("No definitions · check Simulation preferences and diagnostics");
+        }
+        tree.show(ui);
+    }
+}
+#[derive(Default)]
+struct Folder<'a> {
+    children: std::collections::BTreeMap<String, Folder<'a>>,
+    entries: Vec<&'a sim::discovery::Entry>,
+}
+impl Folder<'_> {
+    fn show(&self, ui: &mut egui::Ui) {
+        for (name, folder) in &self.children {
+            ui.push_id(name, |ui| {
+                ui.collapsing(name, |ui| folder.show(ui));
+            });
+        }
+        for entry in &self.entries {
+            ui.collapsing(&entry.asset.definition, |ui| {
+                ui.label(entry.title());
+                egui::ScrollArea::both()
+                    .max_height(145.)
+                    .show(ui, |ui| ui.monospace(&entry.asset.contents));
+            });
+        }
+    }
+}

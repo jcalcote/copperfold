@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub libraries: eda_engine::simulation::discovery::Libraries,
     pub probe_reports: std::collections::BTreeMap<String, eda_model::outputs::Report>,
     pub erc_defaults: Option<std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>>,
     pub previews: [bool; 2],
@@ -77,6 +78,7 @@ fn read_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Profiles, D::
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            libraries: Default::default(),
             probe_reports: Default::default(),
             erc_defaults: None,
             previews: Default::default(),
@@ -547,6 +549,7 @@ enum PreferencePage {
     Colors,
     Sheet,
     Providers,
+    Simulation,
 }
 impl Preferences {
     fn problem(&self, saved: &Self) -> Option<Problem> {
@@ -623,7 +626,7 @@ pages!(
  Routing=>[pin_swapping,routing.pickup,routing.terminate],
  Wiring=>[wiring,components_cut_wires,optimize_wires],
  General=>[reopen_group,manage_missing,manager,migration,directional_selection,numeric_unit_suffix],
- Wheel=>[wheel], Providers=>[]
+ Wheel=>[wheel], Providers=>[], Simulation=>[libraries]
 );
 
 impl EditorPages {
@@ -756,6 +759,12 @@ impl DesktopApp {
                 Colors => {
                     band(ui, "Schematic Colors");
                     draft.palette.controls(ui);
+                }
+                Simulation => {
+                    band(ui, "Simulation · General");
+                    self.simulation
+                        .library
+                        .preferences(ui, &mut draft.libraries);
                 }
                 Providers => {
                     band(ui, "Mouser Electronics");

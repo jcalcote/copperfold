@@ -58,6 +58,7 @@ mod schematic_nets;
 mod selection;
 mod similar;
 mod simulation;
+mod simulation_filter;
 mod source_control;
 mod sourcing;
 mod stack;
@@ -741,6 +742,7 @@ pub struct DesktopApp {
     component_search: String,
     component_history: Vec<String>,
     component_source: usize,
+    model_filter: simulation_filter::Filter,
     focus_components: bool,
     remove_loops: bool,
     remove_via_loops: bool,
@@ -1077,6 +1079,7 @@ impl DesktopApp {
             component_search: String::new(),
             component_history: vec![],
             component_source: 0,
+            model_filter: Default::default(),
             focus_components: false,
             remove_loops: true,
             remove_via_loops: false,
@@ -2918,6 +2921,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         self.status = "Select a component to place".into();
     }
 
+    fn cancel_filtered_placement(&mut self) {
+        if self.tool == Tool::Component && self.model_filter.placing.take().is_some() {
+            self.placement_paused = false;
+            self.tool = Tool::Select;
+            self.status = "Filtered component · placement canceled".into();
+        }
+    }
     fn component_browser(&mut self, ui: &mut egui::Ui) {
         let Some(state) = self.state.clone() else {
             return;
@@ -2947,7 +2957,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                 }
             });
-            let sources = ["All sources", "Project", "Generic"];
+            let mut sources = vec!["All sources", "Project", "Generic"];
+            if self.preferences.libraries.show {
+                sources.push("SPICE Libraries");
+            }
+            if self.component_source >= sources.len() {
+                self.component_source = 0;
+            }
             egui::ComboBox::from_id_salt("component source")
                 .selected_text(sources[self.component_source])
                 .show_ui(ui, |ui| {
@@ -2964,6 +2980,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.component_history.truncate(12);
         }
         ui.separator();
+        self.simulation.library.activate(ui);
+        if self.component_source >= 2 && self.model_filter.placing.is_some() {
+            self.cancel_filtered_placement();
+        }
+        if self.component_source == 3 {
+            self.simulation.library.tree(ui, &self.component_search);
+            return;
+        }
         let owner = (self.revision, self.tab);
         if ui.button("Manufacturer Part Search…").clicked()
             || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -3020,7 +3044,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let mut any = false;
         let mut matched_selected = false;
         ui.separator();
-        ui.strong("Project Components");
+        use eda_engine::simulation::discovery::Device;
+        use simulation_filter::Coverage;
+        let index = self.simulation.library.index.clone();
         let mut symbols = state.symbols.symbols.clone();
         symbols.sort_by(|left, right| left.name.cmp(&right.name));
         let duplicate_names: HashSet<_> = symbols
@@ -3030,26 +3056,80 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             .collect();
         let search = self.component_search.clone();
         let resistance = eda_engine::sourcing::resistance(&search);
+        let mut evidence = HashMap::new();
+        for p in &state.symbols.catalog_parts {
+            if !search.is_empty()
+                && !component_match(&p.resistor.mpn, &search)
+                && !component_match(&p.resistor.manufacturer, &search)
+                && !component_match(&p.order_code, &search)
+                && resistance != Some(p.resistor.resistance_milliohms)
+            {
+                continue;
+            }
+            let device = Device::resistor(&p.resistor);
+            evidence.insert(p.id, (index.supplier_models(&device), Coverage::Unknown));
+        }
+        for symbol in symbols
+            .iter()
+            .filter(|s| s.unit.is_none_or(|u| u.family == s.id))
+        {
+            if !component_match(&symbol.name, &search)
+                && !symbol.import.as_ref().is_some_and(|origin| {
+                    component_match(&origin.provider, &search)
+                        || (origin.provider == "datasheets"
+                            && resistance.is_some()
+                            && origin
+                                .parameters
+                                .get("Resistance (mΩ)")
+                                .and_then(|v| v.parse::<u64>().ok())
+                                == resistance)
+                })
+            {
+                continue;
+            }
+            let fallback = if !self.simulation.library.ready || index.incomplete {
+                Coverage::Unknown
+            } else {
+                Coverage::No
+            };
+            evidence.insert(
+                symbol.id,
+                (index.symbol_models(&Device::symbol(symbol)), fallback),
+            );
+        }
+        let coverage =
+            |(models, missing): &(Vec<&eda_engine::simulation::discovery::Entry>, Coverage)| {
+                if models.is_empty() {
+                    *missing
+                } else {
+                    Coverage::Yes
+                }
+            };
+        self.model_filter
+            .show(ui, evidence.values().map(coverage), true);
+        self.model_filter.header(ui);
+        evidence.retain(|_, result| self.model_filter.allows(coverage(result)));
+        if self
+            .model_filter
+            .placing
+            .is_some_and(|id| !evidence.contains_key(&id))
+        {
+            self.cancel_filtered_placement();
+        }
         egui::ScrollArea::vertical()
             .max_height(260.0)
             .show(ui, |ui| {
                 for p in &state.symbols.catalog_parts {
-                    if !search.is_empty()
-                        && !component_match(&p.resistor.mpn, &search)
-                        && !component_match(&p.resistor.manufacturer, &search)
-                        && !component_match(&p.order_code, &search)
-                        && resistance != Some(p.resistor.resistance_milliohms)
-                    {
+                    let Some((models, _)) = evidence.get(&p.id) else {
                         continue;
-                    }
+                    };
                     any = true;
                     matched_selected |= self.placement_catalog == Some(p.id);
-                    let response = ui.add(
-                        egui::Button::selectable(
-                            self.placement_catalog == Some(p.id),
-                            format!("{} · {}", p.resistor.mpn, p.order_code),
-                        )
-                        .sense(Sense::click_and_drag()),
+                    let response = self.model_filter.row(
+                        ui,
+                        &format!("{} · {}", p.resistor.mpn, p.order_code),
+                        self.placement_catalog == Some(p.id),
+                        models,
                     );
                     let mut place = response.double_clicked()
                         || (response.clicked() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -3061,6 +3141,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     });
                     if response.clicked() || response.drag_started() || place {
                         self.select_catalog_part(p, place);
+                        self.model_filter.placing = (self.tool == Tool::Component).then_some(p.id);
                         if response.clicked() && !place {
                             response.request_focus();
                         }
@@ -3072,24 +3153,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.revision,
                     ));
                 }
-                for symbol in symbols
-                    .iter()
-                    .filter(|s| s.unit.is_none_or(|u| u.family == s.id))
-                {
-                    if !component_match(&symbol.name, &search)
-                        && !symbol.import.as_ref().is_some_and(|origin| {
-                            component_match(&origin.provider, &search)
-                                || (origin.provider == "datasheets"
-                                    && resistance.is_some()
-                                    && origin
-                                        .parameters
-                                        .get("Resistance (mΩ)")
-                                        .and_then(|v| v.parse::<u64>().ok())
-                                        == resistance)
-                        })
-                    {
+                for symbol in &symbols {
+                    let Some((models, _)) = evidence.get(&symbol.id) else {
                         continue;
-                    }
+                    };
                     any = true;
                     let selected = (self.symbol == Some(symbol.id)
                         && self.placement_catalog.is_none())
@@ -3102,14 +3169,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     let details = duplicate_names
                         .contains(symbol.name.as_str())
                         .then(|| component_identity(&state, symbol));
-                    let response = ui.add(
-                        egui::Button::selectable(
-                            selected,
-                            details
-                                .as_ref()
-                                .map_or(symbol.name.as_str(), |(label, _)| label.as_str()),
-                        )
-                        .sense(Sense::click_and_drag()),
+                    let response = self.model_filter.row(
+                        ui,
+                        details
+                            .as_ref()
+                            .map_or(symbol.name.as_str(), |(label, _)| label.as_str()),
+                        selected,
+                        models,
                     );
                     if let Some((_, tooltip)) = details {
                         response.clone().on_hover_text(tooltip);
@@ -3224,6 +3290,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ));
                     }
                     if place || (can_place && response.double_clicked()) {
+                        self.model_filter.placing = Some(symbol.id);
                         self.tool = Tool::Component;
                         self.selection.replace(None);
                         self.placement_paused = false;
@@ -3235,6 +3302,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if !matched_selected {
             return;
+        }
+        if let Some((models, _)) = self
+            .placement_catalog
+            .or(self.symbol)
+            .and_then(|id| evidence.get(&id))
+        {
+            self.model_filter.details(ui, models);
         }
         ui.separator();
         if let Some(symbol) = state
@@ -3268,6 +3342,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 if ui.button("Place").clicked() {
                     self.select_catalog_part(p, true);
+                    self.model_filter.placing = Some(p.id);
                 }
                 return;
             }
@@ -3357,6 +3432,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.tool = Tool::Component;
                 self.selection.replace(None);
                 self.placement_paused = false;
+                self.model_filter.placing = Some(symbol.unit.map_or(symbol.id, |u| u.family));
                 self.status = format!("Click the schematic to place {}", symbol.name);
             }
         }
@@ -8209,6 +8285,12 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.tool != Tool::Component
+            || self.manufacturer.placing.is_some()
+            || self.offline.pending.is_some()
+        {
+            self.model_filter.placing = None;
+        }
         if self.tool != Tool::Component && self.foreign.take().is_some() {
             self.placement_package = None;
             self.symbol = None;

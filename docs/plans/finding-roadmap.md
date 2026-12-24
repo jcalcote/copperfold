@@ -265,7 +265,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-308 | Style harness entries | Schematic | Usability | Desirable | Medium | M18 · Harness signals | - |
 | DC-131 | Set simulation scope | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-132 | Author shared and file sources | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
-| DC-133 | Discover models automatically | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-140 | Create components from models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-141 | Search and filter model matches | Simulation | Usability | Desirable | Large | M19 · Simulation models | - |
 | DC-142 | Inspect multipart assignments | Simulation | Usability | Desirable | Medium | M19 · Simulation models | - |
@@ -419,6 +418,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-150 | Select individual Git paths | Project | Usability | Desirable | Large | M31 · Automation and version history | - |
 | DC-151 | Browse arbitrary Git revisions | Project | Usability | Desirable | Large | M31 · Automation and version history | - |
 | DC-389 | Verify agent experiments and measurements | Project | Advanced | Desirable | Large | M31 · Automation and version history | - |
+| DC-391 | Review agent-extracted model evidence | Simulation | Advanced | Desirable | Large | M31 · Automation and version history | DC-143 |
 | DC-095 | Qualify physical probe constraints | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-096 | Check branch access and route probes | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-097 | Export tester programs | Manufacturing | Specialized | Post-1.0 | Large | M32 · Test and assembly | - |

@@ -45,6 +45,15 @@ The CLI actions after `copperfold cli project.edaproj` are `sim-parts`, `sim-ver
 
 Runs allow up to 1,000 component assignments, 16 sources and 32 outputs. Requested steps are capped at 50,000. The local process has a 20-second time limit and a 64 MiB raw data limit. This implementation uses a floating dashboard, explicit component scope and net lists. Independent power probes, compile masks, full-sheet automatic model selection, unrestricted vendor library compatibility, arbitrary waveform expressions and Altium result documents remain open.
 
+## Find a missing model · 0.12.0 development
+
+[Discovery contract](012-s02.md) · [acceptance](../verification/012-s02.md). Start with a schematic in a project.
+
+1. In **Preferences → Simulation → General**, choose a Model Path and optionally install individual SPICE files. Show in Components Panel makes the tree browsable under **Components → SPICE Libraries**. Hiding the tree leaves search enabled. These settings stay on this computer.
+2. In **Simulate → Simulation Dashboard → Models → Verification**, find a reference under Scope. Choose **Include** for each missing part, then **Assign Automatically**. The search checks Model Path, installed files, project models and already acquired supplier models in order. It does not query suppliers online. Review the diagnostics and retry incomplete scans.
+3. Use **Edit Model** to inspect alternatives and pin order. An exact local name does not prove a manufacturer match. Check function, physical pin and connected net before approving. Repair or deselect outstanding drafts. **Apply reviewed models** commits the batch to the experiment. **Cancel** discards the drafts. Use **Save setup as…** to keep the selected model data available offline.
+4. Before placement, use **Has Simulation** in Manufacturer Part Search or the Project list in Components. Unknown means the available records cannot answer the question. In Components, right-click **Project Components → Select Columns…** to show model names.
+
 ## Acquire and verify SPICE models
 
 Reviewed 2026-12-14 against [Altium simulation preparation](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project). Follow its mix of generic and supplier models, editable terminal correspondence and verification before running. Copperfold keeps the reviewed assignment in the experiment, so different test benches can use different approximations of the same physical device. [Decision 0019](../adr/0019-simulation-assets.md)

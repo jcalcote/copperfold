@@ -1,7 +1,13 @@
 use super::*;
 use PreferencePage::*;
 
-const GROUPS: [&str; 4] = ["System", "Data Management", "Schematic", "PCB Editor"];
+const GROUPS: [&str; 5] = [
+    "System",
+    "Data Management",
+    "Schematic",
+    "PCB Editor",
+    "Simulation",
+];
 pub(super) const PAGES: &[PreferencePage] = &[
     General,
     View,
@@ -21,11 +27,17 @@ pub(super) const PAGES: &[PreferencePage] = &[
     Sheet,
     Scene,
     Routing,
+    Simulation,
 ];
 
 impl PreferencePage {
     pub(super) fn info(self) -> (usize, &'static str, &'static str) {
         match self {
+            Simulation => (
+                4,
+                "General",
+                "simulation model path spice libraries components install",
+            ),
             General => (
                 0,
                 "General",
@@ -132,7 +144,7 @@ impl PreferencePage {
 #[derive(Default)]
 pub(super) struct NavigationState {
     query: String,
-    expanded: [bool; 4],
+    expanded: [bool; 5],
     reveal: bool,
 }
 

@@ -279,6 +279,7 @@ impl DockState {
                         && v.pointer.hover_pos().is_some_and(|p| !bounds.contains(p))
                 })
                 && !egui::Popup::is_any_open(&ctx)
+                && ui.memory(|m| m.top_modal_layer().is_none())
             {
                 self.popups[i] = Popup::default()
             }
@@ -1328,7 +1329,13 @@ impl DockState {
                 .is_some_and(|p| area.contains(p) || rail.contains(p))
         });
         let popup = &mut self.popups[i];
-        if inside || egui::Popup::is_any_open(ui.ctx()) || self.drag.is_some() {
+        // Modal dialogs are rendered by the panel body. Keep that body alive
+        // while the pointer interacts with the dialog outside the flyout.
+        if inside
+            || egui::Popup::is_any_open(ui.ctx())
+            || ui.memory(|m| m.top_modal_layer().is_some())
+            || self.drag.is_some()
+        {
             popup.hold = now + f64::from(self.settings.hide_delay) / 1000.
         } else if ui.input(|v| v.pointer.any_pressed()) || !popup.latched && now >= popup.hold {
             *popup = Popup::default();
@@ -1377,6 +1384,79 @@ impl DockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auto_hidden_components_owns_column_dialog_until_dismissal() {
+        let ctx = egui::Context::default();
+        surface::install(&ctx);
+        let mut docks = DockState::default();
+        let host = docks.layout.index(Components);
+        docks.layout.hosts[host].pinned = false;
+        docks.reveal(Components);
+        let mut filter = crate::desktop::ui::simulation_filter::Filter::default();
+        let settings = PanelSettings {
+            animate: false,
+            ..Default::default()
+        };
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect([0., 0., 1200., 800.])),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.style_mut().animation_time = 0.;
+                    docks.show(
+                        ui,
+                        &settings,
+                        Editor::Project(Some(Tab::Schematic)),
+                        false,
+                        |ui, tab, _| {
+                            if tab == Components {
+                                filter.header(ui);
+                            }
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| {
+                    let egui::Shape::Text(t) = s.shape else {
+                        return None;
+                    };
+                    Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        frame(vec![]);
+        let header = frame(vec![])["Project Components"];
+        let mut click = |pos, button| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+            frame(vec![press(false)]);
+            frame(vec![]);
+            frame(vec![])
+        };
+        let menu = click(header, egui::PointerButton::Secondary);
+        let dialog = click(menu["Select Columns…"], egui::PointerButton::Primary);
+        let dialog = click(dialog["Simulation"], egui::PointerButton::Primary);
+        let applied = click(dialog["OK"], egui::PointerButton::Primary);
+        assert!(
+            applied
+                .keys()
+                .any(|t| t.starts_with("Project Components") && t.contains("Simulation"))
+        );
+        click(pos2(600., 400.), egui::PointerButton::Primary);
+        assert!(!docks.layout.hosts[host].pinned);
+        assert!(!docks.popups[host].open);
+    }
     #[test]
     fn frame_owns_the_tab_strip_and_standalone_float_blocks_drops() {
         let ctx = egui::Context::default();

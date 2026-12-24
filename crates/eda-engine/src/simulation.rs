@@ -2,6 +2,7 @@
 //! from the compiled schematic and typed options. Never interpolate project text.
 pub mod analysis;
 pub mod digital;
+pub mod discovery;
 pub mod generic;
 pub mod spice;
 use anyhow::{Context, Result, bail, ensure};
@@ -31,6 +32,7 @@ pub struct Targets {
     passives: BTreeMap<String, Model>,
     ambiguous: BTreeSet<String>,
     vertices: BTreeMap<Id, Vec<Point>>,
+    pub devices: BTreeMap<String, discovery::Device>,
     pub models: BTreeMap<String, std::sync::Arc<[spice::SpiceAsset]>>,
     pub wires: BTreeMap<Id, String>,
     pub pins: BTreeMap<Id, Vec<(Point, String, String)>>,
@@ -81,6 +83,35 @@ impl Targets {
                 binding.reference,
                 binding.model
             );
+        }
+        Ok(())
+    }
+
+    /// Validate a single proposed binding without requiring a complete test bench.
+    pub fn check_assignment(&self, part: &Part, binding: &Binding) -> Result<()> {
+        self.check_model(binding)?;
+        let pins = binding.pins();
+        ensure!(
+            pins.iter()
+                .all(|pin| !pin.is_empty() && part.pins.contains_key(*pin)),
+            "Partly assigned · map every terminal to a connected pin"
+        );
+        ensure!(
+            pins.iter()
+                .any(|pin| part.pins.get(*pin) != part.pins.get(pins[0])),
+            "Shorted model pins"
+        );
+        match &binding.model {
+            Model::Spice(m) => {
+                m.validate()?;
+            }
+            Model::Diode(f) => {
+                f.parameters()?;
+                ensure!(f.reviewed, "Review diode fit");
+            }
+            other => {
+                passive_value(&part.value, Some(other))?;
+            }
         }
         Ok(())
     }
@@ -162,6 +193,7 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
         .map(|c| (c.id, c))
         .collect();
     let mut parts = Catalog::new();
+    let devices = discovery::Devices::new(s);
     let assets: BTreeMap<_, _> = s
         .symbols
         .symbols
@@ -196,6 +228,9 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             continue;
         }
         targets.references.insert(c.id, c.designator.clone());
+        targets
+            .devices
+            .insert(c.designator.clone(), devices.component(c));
         if let Some(model) = passives.get(&c.symbol_id) {
             targets.passives.insert(c.designator.clone(), model.clone());
         }

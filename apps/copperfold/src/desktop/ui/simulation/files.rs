@@ -2,7 +2,10 @@ use super::*;
 
 impl Dashboard {
     pub(super) fn dirty(&self) -> bool {
-        self.setup != self.saved_setup || self.fields.error().is_some() || !self.waveforms_saved()
+        self.review.pending()
+            || self.setup != self.saved_setup
+            || self.fields.error().is_some()
+            || !self.waveforms_saved()
     }
 
     pub(in crate::desktop::ui) fn confirm_leave(&mut self) -> bool {
@@ -39,7 +42,7 @@ impl Dashboard {
                 self.saved_setup = s.clone();
                 self.setup = s;
                 self.fields = Default::default();
-                self.file_models.clear();
+                self.review = Default::default();
                 self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
                 self.hidden = false;
                 self.cancel_probe();
@@ -61,7 +64,9 @@ impl Dashboard {
     }
 
     pub(super) fn save_as(&mut self) -> bool {
-        if let Some(msg) = self.fields.error() {
+        if self.review.pending() {
+            self.message = "Apply or Cancel model drafts before saving".into();
+        } else if let Some(msg) = self.fields.error() {
             self.message = msg;
         } else if (self.setup.sweep.is_some() || !self.setup.limits.is_empty())
             && let Err(error) = self.targets.prepare(&self.parts, &self.setup)

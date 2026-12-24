@@ -325,6 +325,7 @@ impl DesktopApp {
     }
 
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
+        self.simulation.model_messages(ui);
         self.jump_messages(ui);
         for &(a, b) in &self.measurement.readings {
             let row = ui.link(format!(
