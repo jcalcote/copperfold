@@ -3,6 +3,8 @@ use super::*;
 mod analysis;
 mod circuit;
 mod fields;
+mod generators;
+pub(super) use generators::GENERICS;
 mod files;
 mod libraries;
 mod markers;
@@ -44,7 +46,7 @@ pub(super) struct Dashboard {
     setup: Setup,
     saved_setup: Setup,
     fields: fields::Fields,
-    add_source: Option<bool>,
+    editor: generators::Editor,
     parts: Catalog,
     revision: Option<ProjectRevision>,
     search: String,
@@ -94,7 +96,12 @@ impl DesktopApp {
         }
         self.simulation.open = self.free.docks.opened(PanelTab::Simulation);
         let d = &mut self.simulation;
-        if !d.open && !d.initialized && d.requested.is_none() && !d.inspecting {
+        if !d.open
+            && d.editor.request.is_none()
+            && !d.initialized
+            && d.requested.is_none()
+            && !d.inspecting
+        {
             return;
         }
         d.circuit.available = false;
@@ -135,7 +142,9 @@ impl DesktopApp {
             d.saved_setup = d.setup.clone();
             if d.file.try_exists().unwrap_or(true) {
                 let run = d.run;
+                let request = d.editor.request.take();
                 let loaded = d.read(d.file.clone());
+                d.editor.request = request;
                 d.run = run && loaded;
             }
             d.initialized = true;
@@ -150,13 +159,77 @@ impl DesktopApp {
             self.variants.active,
             self.revision,
         );
+        if let Some(name) = d.editor.request.take() {
+            if !d.source_pending() {
+                self.bar_tool(Tool::Select);
+                self.selection.replace(None);
+            }
+            self.simulation.start_source(name);
+            self.status = "Source · click + then − · Tab properties · Esc stops".into();
+        }
+        let Some(s) = &self.state else { return };
+        let d = &mut self.simulation;
+        let was_drafting = d.drafting();
+        d.source_window(ctx);
+        if d.source_interaction().is_some() {
+            d.run = false;
+        }
+        if d.drafting() {
+            d.invalidate();
+            self.status = "Simulation source Properties · Apply or Cancel".into();
+        } else if was_drafting {
+            self.status = if d.editor.placing.is_some() {
+                "Source placement resumed · attach to wire or pin"
+            } else {
+                "Source Properties closed"
+            }
+            .into();
+        }
+        if let Some(i) = d.editor.focus.take()
+            && let Some(src) = d.setup.sources.get(i)
+        {
+            let full = self
+                .documents
+                .full_schematic
+                .as_ref()
+                .unwrap_or(&s.schematic);
+            let at = src.drive.anchors[0]
+                .as_ref()
+                .and_then(|a| d.targets.resolve_drive(a).map(|(pt, _)| (a.id, pt)))
+                .or_else(|| {
+                    d.targets.pins.iter().find_map(|(id, pins)| {
+                        pins.iter()
+                            .find(|(_, _, n)| n == &src.positive)
+                            .map(|(p, _, _)| (*id, *p))
+                    })
+                });
+            if let Some((id, pt)) = at {
+                let (id, channel) = eda_engine::channels::locate(full, id)
+                    .map(|(c, ch, _)| (c.id, ch))
+                    .or_else(|| {
+                        full.wires.iter().find_map(|w| {
+                            eda_engine::channels::views(full, w.sheet_id)
+                                .into_iter()
+                                .find(|(instance, _)| {
+                                    eda_engine::channels::scoped(*instance, w.id) == id
+                                })
+                                .map(|(instance, _)| (w.id, Some(instance)))
+                        })
+                    })
+                    .unwrap_or((id, None));
+                let selected = d.editor.selected.clone();
+                let tab = self.tab_for_object(id);
+                self.select_tab(tab);
+                self.documents.hierarchy.compiled = channel;
+                self.focused = Some((tab, pt));
+                self.simulation.editor.selected = selected;
+                return;
+            }
+        }
         if !d.open && d.requested.is_none() {
             return;
         }
         d.focus_model();
-        if let Some(current) = d.add_source.take() {
-            d.append_source(current);
-        }
         if let Some(label) = d.locate.take() {
             let full = self
                 .documents
@@ -256,6 +329,7 @@ fn fit_ui(ui: &mut egui::Ui, f: &mut Fit) {
 impl Dashboard {
     pub(super) fn cancel_probe(&mut self) {
         self.placing = None;
+        self.cancel_source();
     }
     fn probe_menu(&mut self, ui: &mut egui::Ui, label: &str) {
         ui.menu_button(label, |ui| {
@@ -294,11 +368,13 @@ impl Dashboard {
                 self.reveal = true;
                 ui.close();
             }
-            if let Some(current) = Self::add_buttons(ui) {
-                self.add_source = Some(current);
-                self.reveal = true;
-                ui.close();
+            for (i, label) in ["Place Voltage", "Place Current"].into_iter().enumerate() {
+                if ui.button(label).clicked() {
+                    self.request_source(GENERICS[i]);
+                    ui.close();
+                }
             }
+            ui.menu_button("Place Sources", |ui| self.source_menu(ui));
             self.probe_menu(ui, "Place Probe");
             if ui
                 .button(if self.hidden {
@@ -350,6 +426,12 @@ impl Dashboard {
             return;
         }
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        if self.drafting() {
+            ui.disable();
+        }
+        if self.source_pending() {
+            self.invalidate();
+        }
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             let result = self
                 .worker
@@ -405,6 +487,7 @@ impl Dashboard {
                 Err(e) => self.message = format!("{e:#}"),
             }
         }
+
         self.affect(ui);
         ui.horizontal_wrapped(|ui| {
             ui.menu_button("Project setups", |ui| {
@@ -461,7 +544,10 @@ impl Dashboard {
         if let Some(error) = &self.load_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        ui.weak("Separate setup · Project Save and Undo do not apply");
+        ui.horizontal_wrapped(|ui| {
+            self.history_ui(ui);
+            ui.weak("Separate setup · Project Save and Undo do not apply");
+        });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (i, name) in [
@@ -475,7 +561,7 @@ impl Dashboard {
                 ui.selectable_value(&mut self.page, i, *name);
             }
         });
-        let mut old = self.setup.clone();
+        let old = self.setup.clone();
         if self.targets.circuit.scope != self.setup.scope {
             ui.ctx().request_repaint();
             self.run = false;
@@ -537,9 +623,7 @@ impl Dashboard {
                 self.message = "Verify before running".into();
             }
         }
-        // A display change belongs to the setup, but doesn't invalidate samples.
-        old.waveforms.clone_from(&self.setup.waveforms);
-        if old != self.setup {
+        if self.remember_edit(old) {
             if let Some(previous) = &self.circuit.checked
                 && (previous.parts.len() != self.setup.parts.len()
                     || previous.parts.iter().zip(&self.setup.parts).any(|(a, b)| {
@@ -582,7 +666,11 @@ impl Dashboard {
                 )
                 .clicked()
                 || (requested && self.worker.is_none());
-            if self.circuit.mismatch && (verify || run) {
+            if self.source_pending() {
+                // This is a live prompt, not the last verification result.
+                ui.label("Finish source edits before verifying or running");
+                return;
+            } else if self.circuit.mismatch && (verify || run) {
                 self.message = "Resolve the saved target mismatch first".into();
             } else if self.circuit.stale && run && !verify {
                 self.message = "Out of date · Update verification before running".into();
@@ -826,6 +914,21 @@ impl Dashboard {
             self.setup.parts.push(b)
         }
     }
+    // A display-only change does not invalidate samples. Compare without
+    // waveform names, but keep their original row identities for history.
+    fn remember_edit(&mut self, mut old: Setup) -> bool {
+        if old.waveforms != self.setup.waveforms {
+            let original = std::mem::replace(&mut old.waveforms, self.setup.waveforms.clone());
+            if old == self.setup {
+                return false;
+            }
+            old.waveforms = original;
+        } else if old == self.setup {
+            return false;
+        }
+        self.remember(old);
+        true
+    }
     fn prepare_ui(&mut self, ui: &mut egui::Ui) {
         self.rebind_ui(ui);
         ui.strong("Preparation");
@@ -834,6 +937,7 @@ impl Dashboard {
         } else {
             ui.colored_label(Color32::ORANGE, "No stimulus · add a source before Run");
         }
+        self.source_list(ui);
         analysis::settings(ui, &mut self.setup, &mut self.fields);
         if !self.setup.dc_checks.is_empty() {
             ui.strong("DC reference checks");
@@ -862,11 +966,6 @@ impl Dashboard {
                 }
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            if let Some(current) = Self::add_buttons(ui) {
-                self.append_source(current);
-            }
-        });
         ui.weak("Current flows from + to −. Voltage source current enters +.");
         if nets.is_empty() {
             ui.label("Select components in Models first.");
@@ -875,81 +974,6 @@ impl Dashboard {
             ui.label("Reference node");
             choose(ui, "ground", &mut self.setup.ground, &nets);
         });
-        let mut remove = None;
-        let mut forget = None;
-        for i in 0..self.setup.sources.len() {
-            let dependency = sources::dependency(&self.setup, i);
-            let s = &mut self.setup.sources[i];
-            ui.push_id(i, |ui| {
-                ui.group(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("{}{}", if s.current { "I" } else { "V" }, i + 1));
-                        ui.add_enabled_ui(dependency.is_none() || !s.enabled, |ui| {
-                            ui.checkbox(&mut s.enabled, "Enabled");
-                        });
-                        ui.add_enabled_ui(dependency.is_none(), |ui| {
-                            ui.selectable_value(&mut s.current, false, "Voltage");
-                            ui.selectable_value(&mut s.current, true, "Current");
-                        });
-                        ui.label("+");
-                        choose(ui, "plus", &mut s.positive, &nets);
-                        ui.label("−");
-                        choose(ui, "minus", &mut s.negative, &nets);
-                        if ui
-                            .add_enabled(dependency.is_none(), egui::Button::new("Remove").small())
-                            .clicked()
-                        {
-                            remove = Some(i);
-                        }
-                        if let Some(reason) = dependency {
-                            ui.label(reason);
-                            if reason == sources::WAVEFORM
-                                && ui.small_button("Forget waveform").clicked()
-                            {
-                                forget = Some(i);
-                            }
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(if s.current { "A" } else { "V" });
-                        self.fields.number(ui, i + 1, "DC", &mut s.dc);
-                        self.fields.number(ui, i + 1, "AC magnitude", &mut s.ac);
-                        for (k, name) in ["DC", "Pulse / clock", "Sine", "Digital pattern"]
-                            .iter()
-                            .enumerate()
-                        {
-                            if ui.selectable_label(k == sources::mode(s), *name).clicked() {
-                                sources::set_mode(s, k);
-                            }
-                        }
-                        // Render the new mode immediately. A stale pattern editor
-                        // would turn the cleared bits back into an incomplete drive.
-                        if sources::mode(s) != 0 {
-                            self.fields.number(ui, i + 1, "High / peak", &mut s.high);
-                            self.fields
-                                .number(ui, i + 1, "Period / bit (s)", &mut s.period);
-                        }
-                        if sources::mode(s) == 3 {
-                            ui.label("Bits · hold last");
-                            // The empty string represents DC in the file format.
-                            // Keep an empty pattern draft invalid until corrected.
-                            if s.pattern == " " {
-                                s.pattern.clear();
-                            }
-                            ui.text_edit_singleline(&mut s.pattern);
-                            if s.pattern.is_empty() {
-                                s.pattern = " ".into();
-                            }
-                        }
-                    });
-                });
-            });
-        }
-        if let Some(i) = remove {
-            self.remove_source(i);
-        } else if let Some(i) = forget {
-            self.forget_source_waveform(i);
-        }
         analysis::buses(ui, self, &nets);
         ui.separator();
         ui.horizontal(|ui| {
@@ -1312,7 +1336,7 @@ impl Dashboard {
         })
     }
     pub(super) fn copy_ready(&self) -> bool {
-        !self.dirty() && self.placing.is_none() && self.requested.is_none()
+        !self.dirty() && !self.is_placing() && self.requested.is_none()
     }
 }
 

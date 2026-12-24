@@ -5345,7 +5345,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(view) = channel {
-                    if !self.simulation.is_placing() {
+                    if !self.simulation.is_placing() && !self.simulation.source_hit(&response) {
                         response.context_menu(|ui| self.clear_validated(ui));
                     }
                     state.schematic = view;
@@ -5433,6 +5433,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 && !self.block_editor.busy()
                 && self.caption_drag.is_none()
                 && !self.simulation.is_placing()
+                && !self.simulation.source_hit(&response)
             {
                 if response.secondary_clicked() {
                     self.selection.wire_context = response.interact_pointer_pos();
@@ -7743,6 +7744,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.tab.is_schematic() && self.simulation.drive_keys(ui) {
+            return;
+        }
         if self.measurement.result.is_some() {
             return;
         }

@@ -349,6 +349,7 @@ impl DesktopApp {
                     self.bar_tool(Tool::SelectConnection);
                 }
                 self.power_bar(ui);
+                self.simulation.source_bar(ui);
                 egui::Popup::menu(&icon(ui, Icon::Sheets, "Sheets", false, true))
                     .show(|ui| self.terminal_menu(ui));
                 egui::Popup::menu(&icon(ui, Icon::Move, "Move and Drag", false, true)).show(|ui| {

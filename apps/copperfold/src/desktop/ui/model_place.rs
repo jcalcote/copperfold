@@ -159,7 +159,10 @@ impl DesktopApp {
             .id_salt("sgc")
             .max_height(224.)
             .show(ui, |ui| {
-                for name in entries().filter(|n| title(n).to_lowercase().contains(&q)) {
+                for name in entries()
+                    .chain(simulation::GENERICS)
+                    .filter(|n| title(n).to_lowercase().contains(&q))
+                {
                     let (r, start) = row(ui, title(name), self.model_place.selected == name);
                     if r.clicked() || start {
                         self.model_place.selected = name.into()
@@ -173,6 +176,13 @@ impl DesktopApp {
         let name = &self.model_place.selected;
         if name.is_empty() || !title(name).to_lowercase().contains(&q) {
             ui.weak("Select a simulation generic component");
+            return;
+        }
+        if let Some(key) = simulation::GENERICS.into_iter().find(|n| *n == name) {
+            ui.label("Simulation only · place + then − · Tab edits properties");
+            if place || ui.button("Place").clicked() {
+                self.simulation.request_source(key)
+            }
             return;
         }
         match vp::generic(name) {

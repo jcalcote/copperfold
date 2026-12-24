@@ -2,7 +2,8 @@ use super::*;
 
 impl Dashboard {
     pub(super) fn dirty(&self) -> bool {
-        self.review.pending()
+        self.source_pending()
+            || self.review.pending()
             || self.setup != self.saved_setup
             || self.fields.error().is_some()
             || !self.waveforms_saved()
@@ -51,6 +52,7 @@ impl Dashboard {
                 self.circuit.stale = false;
                 self.fields = Default::default();
                 self.review = Default::default();
+                self.editor = Default::default();
                 self.stacked = self.setup.waveforms.iter().skip(1).cloned().collect();
                 self.hidden = false;
                 self.cancel_probe();
@@ -77,6 +79,8 @@ impl Dashboard {
             || !self.targets.circuit.errors.is_empty()
         {
             self.message = "Resolve the target before saving".into();
+        } else if self.source_pending() {
+            self.message = "Finish or discard pending source edits before saving".into();
         } else if self.review.pending() {
             self.message = "Apply or Cancel model drafts before saving".into();
         } else if let Some(msg) = self.fields.error() {

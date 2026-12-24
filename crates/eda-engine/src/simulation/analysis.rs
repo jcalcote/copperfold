@@ -58,7 +58,7 @@ pub fn targets(s: &Setup, mc: bool) -> BTreeSet<String> {
         set.insert("All passives".into());
     }
     for (i, src) in s.sources.iter().enumerate() {
-        if src.enabled && !src.pulse && !src.sine && src.pattern.is_empty() {
+        if src.enabled && src.dc_only() {
             set.insert(format!("Source {} DC", i + 1));
         }
     }

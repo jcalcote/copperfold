@@ -262,10 +262,11 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-306 | Support composite harness members | Schematic | Advanced | Post-1.0 | Large | M18 · Harness signals | - |
 | DC-307 | Override harness net names | Schematic | Advanced | Desirable | Medium | M18 · Harness signals | - |
 | DC-308 | Style harness entries | Schematic | Usability | Desirable | Medium | M18 · Harness signals | - |
-| DC-132 | Author shared and file sources | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-392 | Place semiconductor passives | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-393 | Extend parameter wizard families | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-394 | Extract additional characteristic curves | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
+| DC-395 | Style and filter simulation drives | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
+| DC-396 | Control sources through four terminals and nonlinear functions | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-137 | Place probes through alternate routes | Simulation | Usability | Desirable | Medium | M20 · Simulation studies | - |
@@ -274,6 +275,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-148 | Extend parameter and variation sweeps | Simulation | Advanced | Post-1.0 | Large | M20 · Simulation studies | - |
 | DC-149 | Run event-driven digital studies | Simulation | Specialized | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-387 | Share simulation variables | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
+| DC-397 | Solve without excitation | Simulation | Advanced | Desirable | Medium | M20 · Simulation studies | - |
 | DC-388 | Diagnose convergence and tune solver settings | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-114 | Import standalone boards and sheets | Project | Fundamental | Desirable | Large | M21 · Migration | - |
 | DC-115 | Convert independent KiCad libraries | Project | Advanced | Desirable | Large | M21 · Migration | - |

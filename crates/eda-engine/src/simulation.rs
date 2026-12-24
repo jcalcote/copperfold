@@ -2,6 +2,8 @@
 //! from the compiled schematic and typed options. Never interpolate project text.
 pub mod analysis;
 pub mod digital;
+pub mod drives;
+use drives::*;
 pub mod discovery;
 pub mod extraction;
 pub mod generic;
@@ -469,6 +471,8 @@ impl Binding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Source {
+    pub drive: Drive,
+    pub params: Parameters,
     pub enabled: bool,
     pub current: bool,
     pub positive: String,
@@ -484,6 +488,8 @@ pub struct Source {
 impl Default for Source {
     fn default() -> Self {
         Self {
+            drive: Default::default(),
+            params: Default::default(),
             enabled: true,
             current: false,
             positive: String::new(),
@@ -546,6 +552,10 @@ pub struct Setup {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waveforms: Vec<String>,
     pub buses: Vec<digital::Bus>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stimuli: BTreeMap<String, Source>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bus_files: BTreeMap<usize, String>,
     pub sweep: Option<analysis::Sweep>,
     pub limits: Vec<analysis::Limit>,
     pub dc_checks: Vec<DcCheck>,
@@ -576,6 +586,8 @@ impl Default for Setup {
             endpoints: Default::default(),
             dc_checks: vec![],
             buses: vec![],
+            stimuli: Default::default(),
+            bus_files: Default::default(),
             waveforms: vec![],
             sweep: None,
             limits: vec![],
@@ -700,6 +712,7 @@ pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
 // Verification lowers even passive circuits to catch shorts inside expanded
 // models and sensor conflicts. Only excited decks can leave this module.
 fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    s.check_drives()?;
     check_channels(&s.parts)?;
     if s.parts.iter().any(|b| b.instance.excluded) {
         let mut active = s.clone();
@@ -716,8 +729,11 @@ fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
                     .with_context(|| format!("Digital bus {}", i + 1))?,
             );
         }
-        return compile_deck(parts, &expanded);
+        return finish_deck(parts, &expanded);
     }
+    finish_deck(parts, s)
+}
+fn finish_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
     if let Some(w) = &s.sweep {
         return analysis::prepare_sweep(parts, s, w);
     }
@@ -946,7 +962,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
             "Shorted source, invalid DC or negative AC magnitude"
         );
 
-        let prefix = if src.current { "I" } else { "V" };
+        let prefix = src.prefix();
         if !src.current {
             let a = *islands.entry(p).or_insert(p);
             let b = *islands.entry(n).or_insert(n);
@@ -964,58 +980,43 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
                 }
             }
             dc_paths.push((&src.positive, &src.negative));
-            labels.insert(format!("i(v{i})"), format!("I(V{}) [A]", i + 1));
-        }
-        text += &format!("{prefix}{i} {p} {n} DC {:e} AC {:e}", src.dc, src.ac);
-        ensure!(
-            u8::from(src.pulse) + u8::from(src.sine) + u8::from(!src.pattern.is_empty()) <= 1,
-            "Choose one waveform"
-        );
-        if src.sine || !src.pattern.is_empty() {
-            let t = src.period;
-            ensure!(
-                t.is_finite() && t > 0. && t.recip().is_finite() && src.high.is_finite(),
-                "Invalid waveform period or amplitude"
+            labels.insert(
+                format!("i({}{i})", prefix.to_ascii_lowercase()),
+                format!("I(V{}) [A]", i + 1),
             );
-            if src.sine {
-                ensure!(
-                    (src.dc.abs() + src.high.abs()).is_finite(),
-                    "Sine exceeds finite range"
-                );
-                text += &format!(" SIN({:e} {:e} {:e})", src.dc, src.high, t.recip());
+        }
+        let args = match &src.drive.control {
+            None => src.declaration()?,
+            Some(Control::Voltage([a, b])) => format!(
+                "{} {} {:e}",
+                names.get(a).context("Missing control + net")?,
+                names.get(b).context("Missing control − net")?,
+                src.drive.gain
+            ),
+            Some(Control::Current(v)) => format!(
+                "V{} {:e}",
+                s.controller(v).context("Missing controller")?,
+                src.drive.gain
+            ),
+        };
+        // ngspice initializes SFFM to zero even with an offset. Superpose
+        // the constant separately so the first sample is also correct.
+        if src.drive.control.is_none()
+            && src.params.family == Family::Fm
+            && s.analysis == Analysis::Transient
+        {
+            let mut carrier = src.clone();
+            let offset = carrier.params.offset.replace(0.).unwrap_or(src.dc);
+            let args = carrier.declaration()?;
+            if src.current {
+                text += &format!("Ioffset{i} {p} {n} {offset:e}\nI{i} {p} {n} {args}");
             } else {
-                ensure!(
-                    (t * 256.).is_finite(),
-                    "Bit period exceeds finite time range"
-                );
-                ensure!(
-                    src.pattern.len() <= 256 && src.pattern.bytes().all(|b| b == b'0' || b == b'1'),
-                    "Use 1–256 binary digits"
-                );
-                text += " PWL(";
-                for (k, bit) in src.pattern.bytes().enumerate() {
-                    let value = if bit == b'1' { src.high } else { src.dc };
-                    let start = t * k as f64;
-                    text += &format!(" {:e} {value:e} {:e} {value:e}", start, start + t * 0.999);
-                }
-                text += ")";
+                text += &format!("Voffset{i} fm{i} {n} {offset:e}\nV{i} {p} fm{i} {args}");
             }
+        } else {
+            text += &format!("{prefix}{i} {p} {n} {args}");
         }
-        if src.pulse {
-            let t = src.period;
-            ensure!(
-                t.is_finite() && t > 0. && t.recip().is_finite() && src.high.is_finite(),
-                "Invalid pulse"
-            );
-            text += &format!(
-                " PULSE({:e} {:e} 0 {:e} {:e} {:e} {t:e})",
-                src.dc,
-                src.high,
-                t / 1000.,
-                t / 1000.,
-                t / 2.
-            );
-        }
+        ensure!(text.len() <= 4 * 1024 * 1024, "Simulation deck too large");
         text.push('\n');
     }
     let mut seen = BTreeSet::from([&s.ground]);
@@ -1098,7 +1099,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         }
         Analysis::Ac => {
             ensure!(
-                passive || s.sources.iter().any(|v| v.enabled && v.ac != 0.),
+                passive
+                    || s.sources
+                        .iter()
+                        .any(|v| v.enabled && v.drive.control.is_none() && v.ac != 0.),
                 "AC requires non-zero excitation"
             );
             ensure!(
@@ -1452,6 +1456,7 @@ Variables:",
 }
 pub fn load(path: &Path) -> Result<Setup> {
     let setup: Setup = serde_json::from_slice(&fs::read(path)?)?;
+    setup.check_drives()?;
     for b in &setup.parts {
         if let Model::Spice(m) = &b.model {
             eda_format::spice::original_bytes(&m.asset)

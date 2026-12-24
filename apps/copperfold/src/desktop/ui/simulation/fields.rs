@@ -76,6 +76,9 @@ impl Fields {
 }
 
 impl Numbers {
+    pub(super) fn valid(&self) -> bool {
+        self.invalid.is_empty()
+    }
     fn remove_source(&mut self, row: usize) {
         let shift = |(i, k)| {
             if i == row {
@@ -114,6 +117,8 @@ impl Numbers {
                 .ok()
                 .filter(|v| match name {
                     "Points / decade" => v.fract() == 0. && (1.0..=65535.).contains(v),
+                    "Frequency (Hz)" => (1e-15..=1e18).contains(v),
+                    "Period (s)" => (1e-18..=1e15).contains(v),
                     "Runs" => v.fract() == 0. && (2.0..=64.).contains(v),
                     "Seed" => v.fract() == 0. && (0.0..=u32::MAX as f64).contains(v),
                     _ => true,

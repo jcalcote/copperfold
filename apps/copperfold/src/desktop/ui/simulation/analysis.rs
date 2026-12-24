@@ -317,9 +317,29 @@ pub(super) fn buses(ui: &mut egui::Ui, d: &mut Dashboard, nets: &BTreeSet<String
                             });
                         }
                     }
+                    ui.weak(
+                        "Analog approximation · UTF-8 · one binary word per line · hold final word",
+                    );
+                    let saved = d.setup.bus_files.get(&i).cloned().unwrap_or_default();
+                    let file = d
+                        .editor
+                        .files
+                        .entry(i)
+                        .or_insert_with(|| generators::Import::new(&saved));
+                    let mut path = String::new();
+                    if file.ui(ui, &saved, |name| {
+                        bus.import(&sim::drives::snapshot(std::path::Path::new(name))?)?;
+                        path = name.into();
+                        Ok(())
+                    }) {
+                        d.setup.bus_files.insert(i, path);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Words");
-                        ui.text_edit_singleline(&mut bus.words);
+                        if ui.text_edit_singleline(&mut bus.words).changed() {
+                            d.setup.bus_files.remove(&i);
+                            d.editor.files.remove(&i);
+                        }
                         ui.small_button("Remove bus").clicked()
                     })
                     .inner

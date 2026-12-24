@@ -286,7 +286,7 @@ impl DockState {
         }
         let focused =
             ui.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
-        self.hidden = settings.hide && !focused;
+        self.hidden = self.source_interaction.is_some() || settings.hide && !focused;
         let modal = !ui.is_enabled()
             || ui.memory(|m| m.top_modal_layer().is_some())
             || self.library.editing;

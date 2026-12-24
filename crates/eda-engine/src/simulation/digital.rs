@@ -53,3 +53,24 @@ impl Bus {
             .collect())
     }
 }
+impl Bus {
+    pub fn import(&mut self, text: &str) -> Result<()> {
+        let lines = text.lines().map(str::trim).collect::<Vec<_>>();
+        ensure!((1..=256).contains(&lines.len()), "Use 1–256 lines");
+        for (i, w) in lines.iter().enumerate() {
+            ensure!(
+                w.bytes().all(|b| matches!(b, b'0' | b'1')),
+                "Line {} · binary words only · X/Z unsupported",
+                i + 1
+            );
+            ensure!(
+                w.len() == self.nets.len(),
+                "Line {} · expected {} bits",
+                i + 1,
+                self.nets.len()
+            );
+        }
+        self.words = lines.join(" ");
+        Ok(())
+    }
+}

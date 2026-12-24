@@ -1,0 +1,15 @@
+Public Altium documentation accessed 2026-12-24. Static desktop screenshots, no video timestamps or live observations.
+
+1. [Circuit Simulation tutorial](https://www.altium.com/documentation/altium-designer/circuit-simulation) and [Preparation](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project). Open a PCB-project schematic. Bottom-right Panels → Simulation Dashboard. A free sheet disables simulation with a warning. The dark panel has Affect scope above numbered Verification, Preparation, Analysis Setup & Run and Results sections. Start Verification shows a green check or actionable warnings. Major revisions can require Update.
+
+2. [Empty Preparation, AD23.3](https://files.doc.altium.com/sites/default/files/wiki_attachments/322428/Pnl_SimulationDashboard_Preparation_NeedToAddSource_AddSource_AD23_3.webp). Amber “Need to add source” allows simulation. Simulation Sources → + Add opens Voltage/Current above Probes. Alternatives include Active Bar and Simulate → Place Voltage/Current. The tutorial instead names Simulate → Place Sources → Voltage Source.
+
+3. Tutorial placement floats on cursor. Tab pauses for Properties. Configure VDD +5, click canvas Pause to resume, click to place, repeat for VSS −5 and VIN sinusoidal amplitude 5, frequency 50K, AC magnitude 1. Right-click ends placement. Wire sources and check reference and voltage shorts.
+
+4. [Voltage Properties, AD23.3](https://files.doc.altium.com/sites/default/files/wiki_attachments/322428/Pnl_Propreties_Source_Sinusoidal_AD23_3.webp). Search, General, Designator, Stimulus Name (NONE, dropdown, create, delete, visibility), Stimulus Type, collapsible blue waveform preview over grid, then Parameters Name/Value with visibility and locks. Shared names propagate edits. Create another for independence. DC, exponential, PWL, pulse, single-frequency FM, sinusoidal and file change parameters. Check two slow periods. Enter PWL pairs or type/double-click File to browse CSV.
+
+5. [Populated Dashboard, AD23.3](https://files.doc.altium.com/sites/default/files/wiki_attachments/322428/Pnl_SimulationDashboard_Preparation_SimulationSources_AD23_3.webp). Checked rows show designator, type, expression and ×. Click name to locate and revise, uncheck to fade and omit, × removes.
+
+6. [Generic Components](https://www.altium.com/documentation/altium-designer/circuit-simulation/generic-components). Simulate → Place Simulation Generic Component or Components → Simulation Generic Components. [AD24.3](https://files.doc.altium.com/sites/default/files/wiki_attachments/322428/Pnl_Components_SimulationGenericComponentsLib_AD24_3.webp) shows searchable categories, results and Details with Place, symbol and model. Right-click → Place also documented. Digital 0/1 have delays. Digital Clock adds levels, thresholds and timing. PSPICE STIM uses IO_LEVEL and seconds paired with 0/1/X/Z.
+
+7. Unknowns include digital named sharing, digital Dashboard membership, cross-sheet reuse, deleting referenced names, malformed-file recovery and exact menu version.

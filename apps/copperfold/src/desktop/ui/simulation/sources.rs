@@ -59,6 +59,16 @@ fn sweep(i: usize) -> String {
 
 pub(super) fn dependency(setup: &Setup, i: usize) -> Option<&'static str> {
     let label = trace(i);
+    if let Some(source) = setup.sources.get(i) {
+        let name = source.name(i);
+        if setup
+            .sources
+            .iter()
+            .any(|s| matches!(&s.drive.control,Some(sim::drives::Control::Current(n)) if *n==name))
+        {
+            return Some("Source in use · change the current controller first.");
+        }
+    }
     if setup.dc_checks.iter().any(|c| c.trace == label) {
         Some("Source in use · remove its DC reference check first.")
     } else if setup.limits.iter().any(|l| l.trace == label) {
@@ -99,7 +109,7 @@ fn remap(setup: &mut Setup, old: usize, new: usize) {
 impl Dashboard {
     // The editor only grows and trims at the right edge of a bus. Shift
     // subsequent labels in collision-free order, including disabled slots.
-    fn resize_drives(&mut self, start: usize, old: usize, new: usize) -> bool {
+    pub(super) fn resize_drives(&mut self, start: usize, old: usize, new: usize) -> bool {
         let count = source_count(&self.setup);
         if new > old {
             // A saved reference beyond the previous end has no known owner.
@@ -156,6 +166,16 @@ impl Dashboard {
             Some(bus) if index == self.setup.buses.len() => self.setup.buses.push(bus),
             Some(bus) => self.setup.buses[index] = bus,
             None => {
+                self.setup.bus_files = std::mem::take(&mut self.setup.bus_files)
+                    .into_iter()
+                    .filter(|(k, _)| *k != index)
+                    .map(|(k, v)| (if k > index { k - 1 } else { k }, v))
+                    .collect();
+                self.editor.files = std::mem::take(&mut self.editor.files)
+                    .into_iter()
+                    .filter(|(k, _)| *k != index)
+                    .map(|(k, v)| (if k > index { k - 1 } else { k }, v))
+                    .collect();
                 self.setup.buses.remove(index);
                 if index < self.fields.buses.len() {
                     self.fields.buses.remove(index);
@@ -165,6 +185,7 @@ impl Dashboard {
         self.refresh_source_traces();
     }
 
+    #[cfg(test)]
     pub(super) fn append_source(&mut self, current: bool) {
         self.page = 1;
         if !self.resize_drives(self.setup.sources.len(), 0, 1) {
@@ -191,6 +212,9 @@ impl Dashboard {
     pub(super) fn remove_source(&mut self, i: usize) {
         if !self.resize_drives(i, 1, 0) {
             return;
+        }
+        if i + 1 < self.setup.sources.len() {
+            self.setup.pin_names();
         }
         self.setup.sources.remove(i);
         self.fields.remove_source(i + 1);

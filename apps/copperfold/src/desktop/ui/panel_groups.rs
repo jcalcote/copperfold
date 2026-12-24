@@ -248,6 +248,8 @@ pub(super) struct DockState {
     counter: u64,
     restore_window: bool,
     hidden: bool,
+    // Some(false) is the cursor tool, Some(true) is source Properties.
+    source_interaction: Option<bool>,
     allow_edit: bool,
     pub close_document: bool,
     pub tile_document: bool,
@@ -536,6 +538,29 @@ impl DesktopApp {
         docks.full = self.free.windows.main_full();
         let interactive =
             self.tool != Tool::Select && !self.placement_paused && editor != Editor::Free;
+        // The source editor and its two-terminal cursor use the main canvas.
+        // Suspend detached panels without changing their saved layout.
+        let source = if self.tab.is_schematic() && self.free.active.is_none() {
+            self.simulation.source_interaction()
+        } else {
+            None
+        };
+        if source != docks.source_interaction {
+            if source.is_some() {
+                docks.focused = false;
+                docks.focus = None;
+                for popup in &mut docks.popups {
+                    *popup = Default::default();
+                }
+                ui.ctx().memory_mut(|m| m.stop_text_input());
+                ui.ctx()
+                    .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                ui.ctx().request_repaint();
+            } else if self.tab.is_schematic() {
+                self.status = "Source interaction finished".into();
+            }
+            docks.source_interaction = source;
+        }
         let focus_projects = docks.focus == Some(Projects);
         let paused = self.placement_paused;
         docks.show(
@@ -1070,6 +1095,40 @@ mod tests {
         assert_eq!(d.layout, before);
         d.layout.hosts.push(d.layout.hosts[1].clone());
         assert!(d.layout.validate().is_err());
+    }
+    #[test]
+    fn source_cursor_and_properties_suspend_and_restore_floating_dashboard() {
+        let ctx = egui::Context::default();
+        let mut docks = DockState::default();
+        docks.reveal(Simulation);
+        assert!(docks.layout.index(Simulation) >= 4);
+        for state in [None, Some(false), Some(true), Some(false), None] {
+            docks.source_interaction = state;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400., 800.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut count = 0;
+                    docks.show(
+                        ui,
+                        &PanelSettings::default(),
+                        Editor::Project(Some(Tab::Schematic)),
+                        false,
+                        |_, t, _| {
+                            if t == Simulation {
+                                count += 1
+                            }
+                        },
+                    );
+                    assert_eq!(count, usize::from(state.is_none()));
+                },
+            )
+            .textures_delta
+            .clear();
+            assert!(docks.opened(Simulation));
+        }
     }
     #[test]
     fn one_projects_body_per_pass_across_float_and_dock() {

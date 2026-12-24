@@ -53,7 +53,7 @@ pub(super) fn check_ideal_branches(text: &str) -> Result<()> {
         *nodes.entry(name).or_insert(i)
     };
     let mut edges = vec![];
-    for line in text.lines().filter(|l| l.starts_with(['L', 'V'])) {
+    for line in text.lines().filter(|l| l.starts_with(['L', 'V', 'E', 'H'])) {
         let mut fields = line.split_ascii_whitespace();
         if let (Some(name), Some(a), Some(b)) = (fields.next(), fields.next(), fields.next()) {
             edges.push((name, index(a), index(b)));
@@ -276,7 +276,14 @@ impl Setup {
     pub fn active_nets(&self) -> BTreeSet<String> {
         let mut nets = BTreeSet::from([self.ground.clone()]);
         for s in self.sources.iter().filter(|s| s.enabled) {
-            nets.extend([s.positive.clone(), s.negative.clone()]);
+            for (n, anchor) in [&s.positive, &s.negative].into_iter().zip(&s.drive.anchors) {
+                if anchor.is_none() {
+                    nets.insert(n.clone());
+                }
+            }
+            if let Some(Control::Voltage(pair)) = &s.drive.control {
+                nets.extend(pair.clone())
+            }
         }
         for bus in &self.buses {
             nets.extend(bus.nets.clone());
@@ -386,6 +393,19 @@ impl Targets {
                 !self.endpoint_issue(s, &n),
                 "Missing, split or changed endpoint {n:?} · review and rebind in Sources & probes, place a GND power port or restore scope"
             );
+        }
+        for src in a.sources.iter_mut().filter(|s| s.enabled) {
+            for (n, anchor) in [&mut src.positive, &mut src.negative]
+                .into_iter()
+                .zip(&src.drive.anchors)
+            {
+                if let Some(anchor) = anchor {
+                    let (_, net) = self.resolve_drive(anchor).with_context(|| {
+                        format!("Missing source anchor on {n} · reattach or restore scope")
+                    })?;
+                    *n = net.into();
+                }
+            }
         }
         for name in &mut a.probes {
             if !s.disabled_probes.contains(&format!("{name} [V]"))

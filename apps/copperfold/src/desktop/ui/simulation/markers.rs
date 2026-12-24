@@ -1,6 +1,7 @@
 //! Probe overlays belong to a saved experiment, never to the electrical drawing.
 use super::*;
 
+#[derive(Clone)]
 struct Site {
     id: Id,
     at: Point,
@@ -10,7 +11,7 @@ struct Site {
 
 impl Dashboard {
     pub(in super::super) fn is_placing(&self) -> bool {
-        self.placing.is_some()
+        self.placing.is_some() || self.editor.placing.is_some() || self.editor.moving.is_some()
     }
 
     fn place(&mut self, tool: ProbeTool, site: &Site) -> Result<String, &'static str> {
@@ -82,7 +83,7 @@ impl Dashboard {
         };
         self.setup.disabled_probes.remove(&label);
         if old != self.setup {
-            self.invalidate();
+            self.remember(old);
         }
         self.placing = None;
         Ok(format!(
@@ -241,8 +242,7 @@ impl DesktopApp {
         state: &ProjectState,
     ) -> bool {
         let d = &mut self.simulation;
-        if d.hidden
-            || !d.initialized
+        if !d.initialized
             || d.revision != self.revision
             || self.tool != Tool::Select
             || self.dragging
@@ -279,6 +279,63 @@ impl DesktopApp {
             })
             .collect();
         let wires = &state.schematic.wires;
+        d.editor.hits.clear();
+        d.editor.captions.clear();
+        let mut occupied = Vec::new();
+        if d.editor.placing.is_some() || d.editor.moving.is_some() || !d.setup.sources.is_empty() {
+            let mut nearby = vec![];
+            if let Some(pos) = response.hover_pos() {
+                nearby.extend(
+                    pins.iter()
+                        .filter(|p| view.screen(p.at).distance(pos) <= 8.)
+                        .cloned(),
+                );
+                if nearby.is_empty() {
+                    for wire in wires {
+                        let id = physical(wire.id);
+                        if let Some(at) = nearest(wire, view, pos)
+                            && let Some(net) = d.targets.wires.get(&id)
+                        {
+                            nearby.push(Site {
+                                id,
+                                at,
+                                net: net.clone(),
+                                pin: None,
+                            });
+                        }
+                    }
+                }
+                nearby.sort_by(|a, b| {
+                    view.screen(a.at)
+                        .distance(pos)
+                        .total_cmp(&view.screen(b.at).distance(pos))
+                });
+            }
+            let candidate = nearby.first().filter(|a| {
+                nearby.iter().all(|b| {
+                    a.net == b.net
+                        || response.hover_pos().is_some_and(|p| {
+                            view.screen(b.at).distance(p) - view.screen(a.at).distance(p) > 0.5
+                        })
+                })
+            });
+            let ids = wires.iter().map(|w| physical(w.id)).collect();
+            let (handled, status) =
+                d.drive_overlay(painter, response, view, &pins, &ids, candidate);
+            occupied = drive_captions(painter, view.rect, &d.editor.captions);
+            if let Some(msg) = status {
+                if !d.is_placing() {
+                    self.selection.replace(None);
+                }
+                self.status = msg
+            }
+            if handled {
+                return true;
+            }
+        }
+        if d.hidden {
+            return false;
+        }
         let mut markers = vec![];
         for net in &d.setup.probes {
             let anchor = d.setup.voltage_anchors.get(net);
@@ -329,7 +386,6 @@ impl DesktopApp {
                 }
             }
         }
-        let mut occupied: Vec<Rect> = vec![];
         let mut tags = vec![];
         for (pt, label, color) in markers {
             let pos = view.screen(pt);
@@ -465,10 +521,374 @@ impl DesktopApp {
     }
 }
 
+fn drive_body(
+    captions: &mut Vec<(Pos2, String, Color32)>,
+    paint: &egui::Painter,
+    s: &Source,
+    center: Pos2,
+    ends: [Option<Pos2>; 2],
+    selected: bool,
+) {
+    let ink = if !s.enabled {
+        Color32::from_gray(165)
+    } else if selected {
+        Color32::from_rgb(227, 102, 8)
+    } else {
+        Color32::from_rgb(10, 91, 164)
+    };
+    let stroke = Stroke::new(if selected { 2.7 } else { 1.8 }, ink);
+    let direction = [Vec2::Y, Vec2::X, -Vec2::Y, -Vec2::X][s.drive.turns as usize % 4]
+        * if s.drive.mirror { -1. } else { 1. };
+    let font = egui::FontId::proportional(13.);
+    for (i, sign) in ["+", "−"].into_iter().enumerate() {
+        let pin = center + direction * if i == 0 { -15. } else { 15. };
+        if let Some(end) = ends[i] {
+            paint.line_segment([pin, end], stroke);
+            paint.circle_filled(end, 3., ink);
+            paint.text(
+                end + Vec2::new(4., 0.),
+                egui::Align2::LEFT_BOTTOM,
+                sign,
+                font.clone(),
+                ink,
+            );
+        }
+    }
+    paint.circle(center, 15., Color32::from_rgb(241, 246, 255), stroke);
+    if s.current {
+        paint.arrow(center - direction * 8., direction * 16., stroke);
+    }
+    for (i, sign) in ["+", "−"].into_iter().enumerate() {
+        let radius = if s.current { 22. } else { 7. };
+        paint.text(
+            center + direction * if i == 0 { -radius } else { radius },
+            egui::Align2::CENTER_CENTER,
+            sign,
+            font.clone(),
+            ink,
+        );
+    }
+    let label = format!(
+        "{}   + {}  − {}",
+        s.drive.designator, s.positive, s.negative
+    );
+    captions.push((center, label, ink));
+}
+
+// Reserve the bodies first, then stagger their captions. Probe tags use
+// the same occupied rectangles, so they cannot cover a source caption.
+fn drive_captions(
+    paint: &egui::Painter,
+    bounds: Rect,
+    captions: &[(Pos2, String, Color32)],
+) -> Vec<Rect> {
+    let mut occupied = captions
+        .iter()
+        .map(|(p, _, _)| Rect::from_center_size(*p, Vec2::splat(34.)))
+        .collect::<Vec<_>>();
+    let mut tags = vec![];
+    for (center, label, ink) in captions {
+        if !bounds.contains(*center) {
+            continue;
+        }
+        let g = paint.layout_no_wrap(label.clone(), egui::FontId::proportional(13.), *ink);
+        let Some(rect) = tag_rect(bounds, *center + Vec2::new(6., 0.), g.size(), &occupied) else {
+            continue;
+        };
+        if rect.distance_to_pos(*center) > 28. {
+            let end = rect.clamp(*center);
+            let start = *center + (end - *center).normalized() * 15.;
+            paint.line_segment([start, end], Stroke::new(1., *ink));
+        }
+        occupied.push(rect);
+        tags.push((rect, g, *ink));
+    }
+    for (rect, g, ink) in tags {
+        paint.rect_filled(rect, 2., Color32::from_rgb(241, 246, 255));
+        paint.galley(rect.min, g, ink);
+    }
+    occupied
+}
+fn body_center(view: &View, ends: [Option<Pos2>; 2], offset: Point) -> Option<Pos2> {
+    let mid = match ends {
+        [Some(a), Some(b)] => a.lerp(b, 0.5),
+        [Some(p), _] | [_, Some(p)] => p,
+        _ => return None,
+    };
+    Some(mid + (view.screen(offset) - view.screen(Point::default())) + Vec2::new(-40., -32.))
+}
+
+impl Dashboard {
+    fn drive_overlay(
+        &mut self,
+        paint: &egui::Painter,
+        response: &egui::Response,
+        view: &View,
+        sites: &[Site],
+        wire_ids: &BTreeSet<Id>,
+        candidate: Option<&Site>,
+    ) -> (bool, Option<String>) {
+        let pos = response.hover_pos();
+        let active = self.editor.placing.is_some() || self.editor.moving.is_some();
+        self.editor.hits.clear();
+        for (i, s) in self.setup.sources.iter().enumerate() {
+            let mut src = s.clone();
+            src.drive.designator = s.name(i);
+            let mut ends = [None, None];
+            for (k, n) in [&mut src.positive, &mut src.negative]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(a) = &src.drive.anchors[k] {
+                    if let Some((at, net)) = self.targets.resolve_drive(a) {
+                        *n = net.into();
+                        if sites.iter().any(|p| p.id == a.id) || wire_ids.contains(&a.id) {
+                            ends[k] = Some(view.screen(at));
+                        }
+                    } else {
+                        n.push_str(" ?");
+                    }
+                } else if let Some(site) = sites.iter().find(|p| p.net == *n) {
+                    ends[k] = Some(view.screen(site.at));
+                }
+            }
+            let Some(center) = body_center(view, ends, s.drive.offset) else {
+                continue;
+            };
+            if self.editor.moving.as_ref().is_some_and(|(k, _)| *k == i) {
+                if self.editor.reattach {
+                    continue;
+                }
+                if let Some(p) = pos {
+                    let mut draft = self.editor.moving.as_ref().unwrap().1.clone();
+                    let zero = body_center(view, ends, Point::default()).unwrap();
+                    draft.drive.offset =
+                        view.native_at_step(view.screen(Point::default()) + (p - zero), 1);
+                    draft.drive.designator = s.name(i);
+                    drive_body(&mut self.editor.captions, paint, &draft, p, ends, true);
+                    if response.clicked() || response.drag_stopped() {
+                        let old = self.setup.clone();
+                        self.setup.sources[i] = draft;
+                        self.editor.moving = None;
+                        self.remember(old);
+                        return (true, Some("Source moved".into()));
+                    }
+                }
+            } else {
+                drive_body(
+                    &mut self.editor.captions,
+                    paint,
+                    &src,
+                    center,
+                    ends,
+                    self.editor.selected.contains(&i),
+                );
+                self.editor.hits.push((i, center));
+            }
+        }
+        if self.drafting() {
+            return (true, None);
+        }
+        if active {
+            if response.secondary_clicked() {
+                self.cancel_source();
+                self.editor.history_focus = true;
+                return (true, Some("Source placement finished".into()));
+            }
+            let Some(p) = pos else { return (true, None) };
+            paint.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            if let Some(at) = self.editor.repeat_at {
+                if p.distance(at) < 6. && !response.clicked() {
+                    return (
+                        true,
+                        Some(
+                            "Source attached · click + to repeat · Esc or right-click to finish"
+                                .into(),
+                        ),
+                    );
+                }
+                self.editor.repeat_at = None;
+            }
+            let Some(mut src) = self
+                .editor
+                .placing
+                .clone()
+                .or_else(|| self.editor.moving.as_ref().map(|(_, s)| s.clone()))
+            else {
+                return (true, None);
+            };
+            if self.editor.moving.is_some() && !self.editor.reattach {
+                return (
+                    true,
+                    Some("Move source · click to finish · Esc cancels".into()),
+                );
+            }
+            let first = src.drive.anchors[0]
+                .as_ref()
+                .and_then(|a| self.targets.resolve_drive(a));
+            if src.drive.anchors[0].is_some() && first.is_none() {
+                return (true, Some("Lost + anchor · cancel and place again".into()));
+            }
+            let k = usize::from(first.is_some());
+            if let Some((_, net)) = first {
+                src.positive = net.into();
+            }
+            let sign = ["+", "−"][k];
+            let at = candidate.map_or(p, |site| view.screen(site.at));
+            let ends = if let Some((pt, _)) = first {
+                [Some(view.screen(pt)), Some(at)]
+            } else {
+                [Some(at), None]
+            };
+            drive_body(
+                &mut self.editor.captions,
+                paint,
+                &src,
+                body_center(view, ends, src.drive.offset).unwrap(),
+                ends,
+                true,
+            );
+            let mut msg = format!(
+                "{} · attach {sign} to wire or pin · Tab properties · Space rotate · X/Y flip · Esc finish",
+                src.drive.designator
+            );
+            if let Some(site) = candidate {
+                let ink = Color32::from_rgb(0, 121, 100);
+                paint.circle_stroke(at, 8., Stroke::new(2., ink));
+                paint.text(
+                    at + Vec2::new(10., 8.),
+                    egui::Align2::LEFT_TOP,
+                    format!("{sign} {}", site.net),
+                    egui::FontId::proportional(15.),
+                    ink,
+                );
+                if response.clicked() {
+                    src.drive.anchors[k] = Some(self.targets.drive_anchor(
+                        site.id,
+                        site.at,
+                        site.pin.as_ref().map(|p| p.pin.clone()),
+                    ));
+                    if k == 0 {
+                        src.positive.clone_from(&site.net);
+                        if let Some((_, s)) = &mut self.editor.moving {
+                            *s = src
+                        } else {
+                            self.editor.placing = Some(src)
+                        }
+                        msg = "Attach − to a different net".into();
+                    } else if src.positive == site.net {
+                        msg = "Same net · choose a different − terminal".into();
+                    } else {
+                        src.negative.clone_from(&site.net);
+                        msg = match self.complete_pair(src) {
+                            Ok(()) => {
+                                if self.editor.placing.is_some() {
+                                    self.editor.repeat_at = Some(p);
+                                }
+                                "Source attached · verify before running".into()
+                            }
+                            Err(e) => format!("{e:#}"),
+                        };
+                    }
+                }
+            } else if response.clicked() {
+                msg = "Choose a distinct compiled wire or pin in scope".into();
+            }
+            return (true, Some(msg));
+        }
+        if self.placing.is_some() {
+            return (false, None);
+        }
+        let Some(p) = pos else { return (false, None) };
+        let origin = if response.drag_started() {
+            paint.ctx().input(|i| i.pointer.press_origin()).unwrap_or(p)
+        } else {
+            p
+        };
+        let hits = self
+            .editor
+            .hits
+            .iter()
+            .filter(|(_, c)| c.distance(origin) < 20.)
+            .map(|(i, _)| *i)
+            .collect::<Vec<_>>();
+        if let Some(&first) = hits.first() {
+            let i = if response.double_clicked()
+                || response.secondary_clicked()
+                || response.drag_started()
+            {
+                hits.iter()
+                    .find(|i| self.editor.selected.contains(i))
+                    .copied()
+                    .unwrap_or(first)
+            } else {
+                hits.iter()
+                    .find(|i| !self.editor.selected.contains(i))
+                    .copied()
+                    .unwrap_or(first)
+            };
+            paint.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if response.clicked() || response.secondary_clicked() || response.drag_started() {
+                if !paint.ctx().input(|i| i.modifiers.shift || i.modifiers.ctrl) {
+                    self.editor.selected.clear();
+                }
+                self.editor.selected.insert(i);
+                if response.double_clicked() {
+                    self.edit_source(i)
+                } else if response.secondary_clicked() {
+                    self.editor.context = Some((i, p));
+                } else if response.drag_started() {
+                    self.editor.moving = Some((i, self.setup.sources[i].clone()));
+                }
+                return (
+                    true,
+                    Some("Simulation source · double-click for Properties".into()),
+                );
+            }
+        } else if response.clicked() {
+            self.editor.selected.clear();
+            self.editor.history_focus = false;
+        }
+        (false, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn nearby_drive_captions_clear_both_bodies_and_each_other() {
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(550., 340.));
+        let captions = [
+            (
+                Pos2::new(180., 140.),
+                "VSS   + IO_OUT  − GND".into(),
+                Color32::BLUE,
+            ),
+            (
+                Pos2::new(115., 140.),
+                "VIN   + IO_IN  − GND".into(),
+                Color32::BLUE,
+            ),
+        ];
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| {
+                let reserved = drive_captions(ui.painter(), bounds, &captions);
+                assert_eq!(reserved.len(), 4);
+                for i in 2..4 {
+                    assert!(!reserved[..i].iter().any(|r| r.intersects(reserved[i])));
+                }
+            },
+        )
+        .textures_delta
+        .clear();
+    }
     #[test]
     fn bottom_edge_probe_tags_are_visible_and_independent() {
         let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 130.));
@@ -494,6 +914,139 @@ mod tests {
         assert!(occupied.len() >= 14);
         assert!(occupied.iter().any(|tag| tag.right() < occupied[0].left()));
         assert!(tag_rect(bounds, bounds.max, bounds.size() + Vec2::splat(1.), &[]).is_none());
+    }
+
+    #[test]
+    fn power_io_two_click_source_repeats_cancels_and_tracks_physical_pins() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let state =
+            eda_format::project_io::load_project(&root.join("power_io_routed/power_io.edaproj"))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("power_io.edaproj");
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let setup = path.with_extension("edasim");
+        std::fs::copy(root.join("simulation/power-io-divider.edasim"), &setup).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let revision = app.revision;
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 850.));
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.editor_keys(ui);
+                    app.editor(ui);
+                    app.simulation_window(ui.ctx());
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let click = |app: &mut DesktopApp, pos| {
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+        app.simulation.request_source("Voltage Source");
+        frame(&mut app, vec![]);
+        let id = state
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "J3")
+            .unwrap()
+            .id;
+        let view = View {
+            pcb_origin: None,
+            rect,
+            camera: app.schematic_camera.unwrap(),
+        };
+        let pins = &app.simulation.targets.pins[&id];
+        let site = |n: &str| view.screen(pins.iter().find(|(_, key, _)| key == n).unwrap().0);
+        let (a, b) = (site("1"), site("2"));
+        assert!(app.simulation.editor.placing.is_some());
+        app.simulation.setup.sources.clear();
+        click(&mut app, a);
+        assert_eq!(
+            app.simulation.editor.placing.as_ref().unwrap().positive,
+            "+5V",
+            "{}",
+            app.status
+        );
+        click(&mut app, a);
+        assert!(app.simulation.setup.sources.is_empty());
+        let key = |app: &mut DesktopApp, key| {
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+        key(&mut app, egui::Key::Space);
+        assert_ne!(
+            app.simulation.editor.placing.as_ref().unwrap().drive.turns,
+            0
+        );
+        key(&mut app, egui::Key::Tab);
+        assert!(app.simulation.source_pending());
+        key(&mut app, egui::Key::Escape);
+        assert!(!app.simulation.source_pending());
+        assert!(app.simulation.setup.sources.is_empty());
+        app.simulation.start_source("Voltage Source");
+        app.simulation.editor.placing.as_mut().unwrap().dc = 5.;
+        click(&mut app, a);
+        click(&mut app, b);
+        assert_eq!(app.simulation.setup.sources.len(), 1, "{}", app.status);
+        assert_eq!(
+            app.simulation.editor.placing.as_ref().unwrap().name(0),
+            "V2"
+        );
+        key(&mut app, egui::Key::Escape);
+        frame(&mut app, vec![]);
+        let body = app.simulation.editor.hits[0].1;
+        click(&mut app, body);
+        assert!(app.simulation.editor.selected.contains(&0));
+        assert_eq!(app.revision, revision);
+        let d = &mut app.simulation;
+        sim::save(&setup, &d.setup).unwrap();
+        let saved = sim::load(&setup).unwrap();
+        assert!(d.targets.prepare(&d.parts, &saved).is_ok());
+        let pin = d
+            .targets
+            .pins
+            .get_mut(&id)
+            .unwrap()
+            .iter_mut()
+            .find(|(_, n, _)| n == "1")
+            .unwrap();
+        pin.0.x += 5000;
+        let moved = pin.0;
+        let anchor = saved.sources[0].drive.anchors[0].as_ref().unwrap();
+        assert_eq!(d.targets.resolve_drive(anchor), Some((moved, "+5V")));
+        d.targets.pins.remove(&id);
+        assert!(d.targets.prepare(&d.parts, &saved).is_err());
     }
 
     #[test]

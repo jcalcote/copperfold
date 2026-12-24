@@ -229,8 +229,10 @@ impl Dashboard {
         prepared
     }
     pub(super) fn verification_status(&mut self, ui: &mut egui::Ui) {
+        let pending = self.source_pending();
         let c = &mut self.circuit;
-        let valid = c.checked.as_ref() == Some(&self.setup)
+        let valid = !pending
+            && c.checked.as_ref() == Some(&self.setup)
             && !c.stale
             && !self.review.pending()
             && self.fields.error().is_none()

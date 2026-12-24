@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Simulation sources · 2026-12-24
+
+[D1–5 and public references](012-s07.md) · [independent reviews and replay](../verification/012-s07.md#acceptance) · SIM-003/004
+
+- **Design check.** Two saved setups after a shared pulse edit and detachment returned 6/6 then 3/6 V peaks through CLI on each desktop's files. MCP accepted consistent snapshots and refused inconsistent links. Checked AC phase, polarity, E/G/H/F, digital word order, interpolation, analytic transient samples, invalid refresh and Undo ownership.
+- **Interaction check.** X11 and native Wayland. Dashboard Add, Simulate direct and tutorial sequence, toolbar, Tab, repeat, right-click, cancellation, CSV, Undo, shared edit, detachment, narrow panel and reopen. Copperfold attaches two terminals to existing nodes. Detached panels temporarily hide to expose the sheet. DC-255 chooser workaround. Event semantics remain DC-149, presentation and specialty controls DC-395/396. No-excitation dispatch DC-397.
+
 ## Simulation scope and verification · 2026-12-24
 
 [A1–A4 and public sources](012-s06.md) · [review and checks](../verification/012-s06.md#acceptance) · SIM-001/002/003
