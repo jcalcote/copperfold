@@ -9,60 +9,142 @@ impl Dashboard {
     pub(in super::super) fn component_models(
         &mut self,
         ui: &mut egui::Ui,
-        reference: &str,
+        id: Id,
+        logical: &str,
         available: usize,
     ) {
+        self.inspecting = true;
+        if !self.initialized {
+            ui.ctx().request_repaint();
+        }
+        let occurrence = self.targets.occurrence(id);
+        let (name, selected) = occurrence.unwrap_or((logical, 1));
+        let name = name.to_string();
+        let pkg = occurrence.and_then(|_| self.targets.packages.get(&name));
+        let count = pkg.map_or(1, |p| p.count);
+        let mut unit = self
+            .property_part
+            .filter(|(c, _)| *c == id)
+            .map_or(selected, |(_, n)| n);
+        let mut open = false;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Simulation model");
-            let assigned = self
-                .setup
-                .parts
-                .iter()
-                .find(|b| b.reference == reference && b.model != empty_diode());
-            let name = match assigned.map(|b| &b.model) {
-                Some(Model::Spice(m)) => format!(
-                    "{} · {}",
-                    m.asset.definition,
-                    if m.reviewed {
-                        "reviewed"
-                    } else {
-                        "review required"
-                    }
-                ),
-                Some(Model::Resistor) => "Resistor".into(),
-                Some(Model::Capacitor) => "Capacitor".into(),
-                Some(Model::Inductor) => "Inductor".into(),
-                Some(Model::Diode(_)) => "Diode fit".into(),
-                None if available > 0 => format!("{available} available"),
-                None => "Not selected".into(),
-            };
-            ui.label(name);
-            if let Some(binding) = assigned
-                && let Err(error) = self.targets.check_model(binding)
-            {
-                ui.colored_label(egui::Color32::ORANGE, error.to_string());
+            open |= ui
+                .add_enabled(
+                    pkg.is_some_and(|p| p.sections.contains_key(&unit)),
+                    egui::Label::new(egui::RichText::new("Simulation model").strong())
+                        .sense(egui::Sense::click()),
+                )
+                .double_clicked();
+            ui.label(format!("Part {unit}/{count}"));
+            if ui.add_enabled(unit > 1, egui::Button::new("‹")).clicked() {
+                unit -= 1;
             }
             if ui
-                .button(if assigned.is_some() {
-                    "Edit Model…"
-                } else {
-                    "Add Model…"
-                })
+                .add_enabled(unit < count, egui::Button::new("›"))
                 .clicked()
             {
-                self.open = true;
-                self.reveal = true;
-                self.focus_part = Some(reference.to_owned());
+                unit += 1;
             }
         });
+        self.property_part = pkg.map(|_| (id, unit));
+        let Some(section) = pkg.and_then(|p| p.sections.get(&unit)) else {
+            if pkg.is_some() {
+                ui.weak(format!("Part {unit} is unplaced · choose a placed part"));
+            } else if self.initialized {
+                ui.weak("Missing or ambiguous component · check the physical designator");
+            }
+            ui.add_enabled(false, egui::Button::new("Add Model…"));
+            return;
+        };
+        ui.weak(format!("{name}{} · {}", section.label(), section.sheet));
+        let rows = self
+            .setup
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.reference == name
+                    && b.model != empty_diode()
+                    && (count == 1
+                        || b.instance.package
+                        || pkg.and_then(|p| p.suggested_unit(b)) == Some(unit))
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            if available > 0 {
+                ui.label(format!("{available} available"));
+            }
+            if ui.button("Add Model…").clicked() || open {
+                self.focus_part = Some((section.component, name));
+                self.reveal = true;
+                self.open = true;
+            }
+            return;
+        }
+        let several = rows.len() > 1;
+        for row in rows {
+            ui.push_id(("instance", row), |ui| {
+                let b = &self.setup.parts[row];
+                if several {
+                    ui.label(format!("Pins {}", b.pins().join(", ")));
+                }
+                let title = match &b.model {
+                    Model::Spice(m) => format!(
+                        "{} · {}",
+                        m.asset.definition,
+                        if m.reviewed {
+                            "reviewed"
+                        } else {
+                            "review required"
+                        }
+                    ),
+                    Model::Diode(_) => "Diode fit".into(),
+                    model => format!("{model:?}"),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    open |= ui
+                        .add(egui::Label::new(title).sense(egui::Sense::click()))
+                        .double_clicked();
+                    if b.instance.excluded {
+                        ui.strong("Excluded");
+                    }
+                    open |= ui.button("Edit Model…").clicked();
+                });
+                if let Err(e) = self
+                    .targets
+                    .check_link(b)
+                    .and_then(|()| self.targets.check_model(b))
+                {
+                    ui.colored_label(Color32::ORANGE, e.to_string());
+                } else if b.instance.link.is_none() {
+                    ui.weak("Untracked · review the model to bind this occurrence");
+                }
+                if open {
+                    self.reveal = true;
+                    self.reveal_review = true;
+                    self.open = true;
+                    self.page = 0;
+                    self.search = name.clone();
+                    self.edit_row(&name, Some(unit), Some(row));
+                    open = false;
+                }
+                self.component_values(ui, row, count > 1);
+            });
+        }
     }
     pub(super) fn focus_model(&mut self) {
-        if let Some(name) = self.focus_part.take() {
+        if let Some((id, logical)) = self.focus_part.take() {
+            let Some((name, unit)) = self.targets.occurrence(id) else {
+                self.message = format!("{logical} changed · select the placed part again");
+                return;
+            };
+            let name = name.to_string();
             self.page = 0;
             self.reveal_review = true;
             self.search = name.clone();
             self.message = if self.parts.contains_key(&name) {
-                self.begin_review(&name);
+                self.edit_row(&name, Some(unit), None);
                 "Choose a source and review model pins.".into()
             } else {
                 "Connect two or more pins before verification. For repeated sheets choose a physical reference.".into()
@@ -77,6 +159,7 @@ pub(super) fn suggested(name: &str, part: &Part, targets: &sim::Targets) -> Bind
     let mut b = Binding::suggest(name, part)
         .filter(|_| passive.is_none())
         .unwrap_or_else(|| Binding {
+            instance: Default::default(),
             reference: name.into(),
             positive: part.pins.keys().next().cloned().unwrap_or_default(),
             negative: part.pins.keys().nth(1).cloned().unwrap_or_default(),
@@ -581,26 +664,32 @@ fn mapping(ui: &mut egui::Ui, b: &mut Binding, part: &Part, draft: &mut Draft) {
     egui::ScrollArea::horizontal()
         .id_salt("mapping")
         .show(ui, |ui| {
-            egui::Grid::new("terminal_map").show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new("Model terminal").strong()).extend());
-                ui.add(egui::Label::new(egui::RichText::new("Symbol pin").strong()).extend());
-                ui.strong("Net");
-                ui.end_row();
-                for (i, (term, pin)) in def.terminals.iter().zip(&mut m.pins).enumerate() {
-                    ui.label(term);
-                    let old = pin.clone();
-                    choose(ui, &format!("pin_{i}"), pin, &pins);
-                    if old != *pin {
-                        m.reviewed = false
-                    }
-                    ui.label(
-                        part.pins
-                            .get(pin)
-                            .map_or("Unassigned or disconnected", String::as_str),
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::Grid::new("terminal_map")
+                .min_col_width(88.)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new("Model terminal").strong()).extend(),
                     );
+                    ui.add(egui::Label::new(egui::RichText::new("Symbol pin").strong()).extend());
+                    ui.strong("Net");
                     ui.end_row();
-                }
-            });
+                    for (i, (term, pin)) in def.terminals.iter().zip(&mut m.pins).enumerate() {
+                        ui.label(term);
+                        let old = pin.clone();
+                        choose(ui, &format!("pin_{i}"), pin, &pins);
+                        if old != *pin {
+                            m.reviewed = false
+                        }
+                        ui.label(
+                            part.pins
+                                .get(pin)
+                                .map_or("Unassigned or disconnected", String::as_str),
+                        );
+                        ui.end_row();
+                    }
+                });
         });
     for text in m.mapping_warnings(&def) {
         ui.colored_label(Color32::YELLOW, text);
@@ -715,6 +804,7 @@ fn manual_siblings_are_rechecked_but_applied_snapshots_remain_available() {
     std::fs::write(&path, ".model DEV D").unwrap();
     assert!(files.resolve(a, &part).is_err());
     let b = Binding {
+        instance: Default::default(),
         reference: "D1".into(),
         positive: "1".into(),
         negative: "2".into(),

@@ -153,6 +153,7 @@ struct Library {
     output: Vec<Statement>,
     count: usize,
     bytes: usize,
+    formals: BTreeMap<String, Vec<Parameter>>,
 }
 
 impl Library {
@@ -198,9 +199,22 @@ impl Library {
             .collect::<BTreeMap<_, _>>();
         let mut params = sub.globals.clone();
         for (key, default) in &sub.defaults {
-            let expr = supplied.remove(key).unwrap_or_else(|| default.clone());
+            let expr = supplied
+                .remove(key)
+                .unwrap_or_else(|| default.to_ascii_uppercase());
             let value = eval(&substitute(&expr, &params)?, &params, 0)
                 .with_context(|| format!("{name} parameter {key}"))?;
+            if depth == 0 {
+                self.formals
+                    .entry(name.into())
+                    .or_default()
+                    .push(Parameter {
+                        name: key.clone(),
+                        expression: default.clone(),
+                        value,
+                        unit: "",
+                    });
+            }
             params.insert(key.clone(), value);
         }
         if let Some(key) = supplied.keys().next() {
@@ -302,7 +316,12 @@ impl Library {
     }
 }
 
-pub(super) fn flatten(lines: Vec<Statement>) -> Result<Vec<Statement>> {
+pub(super) fn flatten(
+    lines: Vec<Statement>,
+    target: &str,
+    custom: &BTreeMap<String, f64>,
+    formals: &mut BTreeMap<String, Vec<Parameter>>,
+) -> Result<Vec<Statement>> {
     let mut lib = Library::default();
     let mut global = Params::new();
     let mut active: Option<String> = None;
@@ -336,7 +355,15 @@ pub(super) fn flatten(lines: Vec<Statement>) -> Result<Vec<Statement>> {
                 .position(|v| v.contains('=') || *v == "PARAMS:")
                 .unwrap_or(args.len());
             ensure!((4..=34).contains(&end), "Expected 2–32 terminals");
-            let defaults = assignments(&args[end..])?;
+            let mut defaults = assignments(&args[end..])?;
+            for ((_, expression), raw) in defaults.iter_mut().zip(
+                line.text
+                    .split_whitespace()
+                    .skip(end)
+                    .filter_map(|s| s.split_once('=')),
+            ) {
+                *expression = raw.1.to_string();
+            }
             ensure!(
                 lib.subs.len() < 64,
                 "Split this model library (64 definitions maximum)"
@@ -373,10 +400,21 @@ pub(super) fn flatten(lines: Vec<Statement>) -> Result<Vec<Statement>> {
         let pins = lib.subs[&name].pins.clone();
         let line = lib.subs[&name].line;
         lib.push(format!(".SUBCKT {name} {}", pins.join(" ")), line, "")?;
-        lib.instance(&name, &pins, &[], 0)
-            .with_context(|| format!(".SUBCKT {name} at line {line}"))?;
+        let supplied = custom
+            .iter()
+            .filter(|_| name == target)
+            .map(|(k, v)| format!("{k}={v:E}"))
+            .collect::<Vec<_>>();
+        lib.instance(
+            &name,
+            &pins,
+            &supplied.iter().map(String::as_str).collect::<Vec<_>>(),
+            0,
+        )
+        .with_context(|| format!(".SUBCKT {name} at line {line}"))?;
         lib.push(".ENDS".into(), line, "")?;
     }
+    *formals = lib.formals;
     Ok(lib.output)
 }
 

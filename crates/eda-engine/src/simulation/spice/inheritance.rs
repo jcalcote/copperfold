@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Parameter {
     pub key: String,
     pub value: String,
+    pub expression: String,
     pub key_line: usize,
     pub value_line: usize,
 }
@@ -20,7 +21,7 @@ struct Declaration {
 pub(super) struct Models(BTreeMap<String, Declaration>);
 
 impl Models {
-    pub(super) fn declare(&mut self, statement: &Statement) -> Result<()> {
+    pub(super) fn declare(&mut self, statement: &Statement, original: Option<&str>) -> Result<()> {
         let text = &statement.text;
         let line = statement.line;
         let name = text
@@ -32,8 +33,26 @@ impl Models {
             !self.0.contains_key(&key),
             "Duplicate .MODEL {name} at line {line}"
         );
-        let declaration = Declaration::parse(statement, name)
+        let mut declaration = Declaration::parse(statement, name)
             .with_context(|| format!(".MODEL {name} at line {line}"))?;
+        if statement.scope.is_empty()
+            && let Some(text) = original
+        {
+            for (attr, value) in declaration.attrs.iter_mut().zip(text.split('=').skip(1)) {
+                let value = value.trim_start();
+                if let Some(end) = if value.starts_with('{') {
+                    value.find('}').map(|n| n + 1)
+                } else {
+                    Some(
+                        value
+                            .find(|c: char| c.is_whitespace() || ",)".contains(c))
+                            .unwrap_or(value.len()),
+                    )
+                } {
+                    attr.expression = value[..end].to_owned();
+                }
+            }
+        }
         self.0.insert(key, declaration);
         Ok(())
     }
@@ -89,11 +108,20 @@ impl Models {
                     );
                     for (k, v) in &base.params {
                         result.params.entry(k.clone()).or_insert(*v);
+                        result
+                            .expressions
+                            .entry(k.clone())
+                            .or_insert_with(|| base.expressions[k].clone());
                     }
                 }
                 // Bound the normalized expansion separately from the source and
                 // hierarchy. A short clone can otherwise replicate many values.
-                budget += result.params.len() * 32;
+                budget += result.params.len() * 32
+                    + result
+                        .expressions
+                        .values()
+                        .map(|s| s.len().saturating_sub(32))
+                        .sum::<usize>();
                 ensure!(
                     budget <= 1024 * 1024,
                     "Excessive .MODEL expansion at {key} line {}",
@@ -170,6 +198,7 @@ impl Declaration {
             attrs.push(Parameter {
                 key: key.into(),
                 value: value.into(),
+                expression: value.into(),
                 key_line: n,
                 value_line,
             });

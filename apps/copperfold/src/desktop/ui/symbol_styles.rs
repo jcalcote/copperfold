@@ -364,7 +364,12 @@ impl Row {
     }
 }
 
-fn preview(ui: &mut egui::Ui, label: &str, s: &Symbol, select: Option<usize>) -> Option<usize> {
+pub(super) fn preview(
+    ui: &mut egui::Ui,
+    label: &str,
+    s: &Symbol,
+    select: Option<usize>,
+) -> Option<usize> {
     ui.label(label);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.), egui::Sense::click());

@@ -4,9 +4,11 @@ pub mod analysis;
 pub mod digital;
 pub mod discovery;
 pub mod generic;
+mod instances;
 pub mod spice;
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{Id, Point, ProjectState};
+pub use instances::*;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +30,7 @@ pub fn catalog(s: &ProjectState) -> Catalog {
 
 #[derive(Default)]
 pub struct Targets {
+    pub packages: BTreeMap<String, Package>,
     references: BTreeMap<Id, String>,
     passives: BTreeMap<String, Model>,
     ambiguous: BTreeSet<String>,
@@ -51,19 +54,21 @@ impl Targets {
     }
 
     pub fn current_at(&self, setup: &Setup, pin: &PinProbe, id: Id) -> bool {
-        setup
-            .current_anchors
-            .get(&pin.label())
-            .is_none_or(|anchor| *anchor == id)
+        !self.stale_probe(setup, pin)
+            && setup
+                .current_anchors
+                .get(&pin.label())
+                .is_none_or(|anchor| *anchor == id)
             && self.references.get(&id) == Some(&pin.reference)
             && self
                 .pins
                 .get(&id)
                 .is_some_and(|pins| pins.iter().any(|(_, number, _)| number == &pin.pin))
-            && setup
-                .parts
-                .iter()
-                .any(|b| b.reference == pin.reference && b.pins().contains(&pin.pin.as_str()))
+            && setup.parts.iter().any(|b| {
+                !b.instance.excluded
+                    && b.reference == pin.reference
+                    && b.pins().contains(&pin.pin.as_str())
+            })
     }
 
     /// The schematic family takes precedence over a retained designator.
@@ -89,7 +94,9 @@ impl Targets {
 
     /// Validate a single proposed binding without requiring a complete test bench.
     pub fn check_assignment(&self, part: &Part, binding: &Binding) -> Result<()> {
+        self.check_link(binding)?;
         self.check_model(binding)?;
+        self.check_section(binding)?;
         let pins = binding.pins();
         ensure!(
             pins.iter()
@@ -103,7 +110,7 @@ impl Targets {
         );
         match &binding.model {
             Model::Spice(m) => {
-                m.validate()?;
+                m.validate(&binding.instance.parameters)?;
             }
             Model::Diode(f) => {
                 f.parameters()?;
@@ -118,7 +125,29 @@ impl Targets {
 
     /// A replacement designator must never inherit a physical pin measurement.
     pub fn prepare(&self, parts: &Catalog, setup: &Setup) -> Result<Deck> {
+        let mut issues = Vec::new();
+        for b in &setup.parts {
+            if let Err(error) = self.check_link(b) {
+                issues.push(error.to_string());
+            }
+        }
+        for pin in &setup.currents {
+            if !setup.disabled_probes.contains(&pin.label()) && self.stale_probe(setup, pin) {
+                issues.push(format!(
+                    "Stale probe {} · re-place or review the changed physical pin",
+                    pin.label()
+                ));
+            }
+        }
+        ensure!(issues.is_empty(), "{}", issues.join(" · "));
         for binding in &setup.parts {
+            self.check_section(binding)?;
+            if binding.instance.excluded {
+                let part = parts
+                    .get(&binding.reference)
+                    .context("Missing excluded part")?;
+                self.check_assignment(part, binding)?;
+            }
             self.check_model(binding)?;
             ensure!(
                 !self.ambiguous.contains(&binding.reference.to_lowercase()),
@@ -297,6 +326,7 @@ pub fn schematic_targets(s: &ProjectState) -> (Catalog, Targets) {
             }
         }
     }
+    targets.collect_packages(&physical, &refs);
     (parts, targets)
 }
 
@@ -335,6 +365,8 @@ impl Fit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    #[serde(default, skip_serializing_if = "Instance::legacy")]
+    pub instance: Instance,
     pub reference: String,
     pub positive: String,
     pub negative: String,
@@ -378,6 +410,7 @@ impl Binding {
             std::mem::swap(&mut positive, &mut negative);
         }
         Some(Self {
+            instance: Default::default(),
             reference: reference.into(),
             positive,
             negative,
@@ -472,6 +505,8 @@ pub struct Setup {
     pub voltage_anchors: BTreeMap<String, (Id, Point)>,
     pub currents: Vec<PinProbe>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub probe_links: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub current_anchors: BTreeMap<String, Id>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_probes: BTreeSet<String>,
@@ -497,6 +532,7 @@ impl Default for Setup {
             differential: vec![],
             voltage_anchors: Default::default(),
             currents: vec![],
+            probe_links: Default::default(),
             current_anchors: Default::default(),
             disabled_probes: Default::default(),
             analysis: Analysis::OperatingPoint,
@@ -600,6 +636,13 @@ pub struct Deck {
     end: f64,
 }
 pub fn prepare(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    check_channels(&s.parts)?;
+    if s.parts.iter().any(|b| b.instance.excluded) {
+        let mut active = s.clone();
+        active.parts.retain(|b| !b.instance.excluded);
+        return prepare(parts, &active)
+            .context("Check excluded parts · remove or disable disconnected probes");
+    }
     if !s.buses.is_empty() {
         let mut expanded = s.clone();
         ensure!(s.buses.len() <= 8, "Use at most eight buses");
@@ -626,16 +669,9 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         "Enable a source and use at most 16 slots including bus bits and disabled sources"
     );
     let mut nodes = BTreeSet::new();
-    let mut refs = BTreeSet::new();
     let mut edges = vec![];
     let mut dc_paths = vec![];
     for b in &s.parts {
-        let pins = b.pins().into_iter().collect::<BTreeSet<_>>();
-        ensure!(
-            refs.insert((&b.reference, pins)),
-            "Duplicate channel pin set on {}",
-            b.reference
-        );
         let part = parts
             .get(&b.reference)
             .with_context(|| format!("Unknown part {}", b.reference))?;
@@ -651,7 +687,7 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
         };
         let nets = b.pins().into_iter().map(pin).collect::<Result<Vec<_>>>()?;
         let def = if let Model::Spice(m) = &b.model {
-            let d = m.validate().with_context(|| {
+            let d = m.validate(&b.instance.parameters).with_context(|| {
                 format!(
                     "{} · {} · {}",
                     b.reference, m.asset.definition, m.asset.source

@@ -195,7 +195,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-277 | Replace complex multipart packages | Library | Fundamental | Required | Large | M12 · Part discovery and replacement | - |
 | DC-278 | Edit placed part terminals | Library | Advanced | Desirable | Medium | M12 · Part discovery and replacement | - |
 | DC-279 | Acquire models during replacement | Library | Usability | Desirable | Large | M12 · Part discovery and replacement | - |
-| DC-280 | Reconcile simulation links after replacement | Simulation | Verification | Required | Large | M12 · Part discovery and replacement | - |
 | DC-254 | Extract embedded models | Library | Usability | Desirable | Medium | M13 · Library production | - |
 | DC-256 | Read spreadsheet package data | Library | Usability | Desirable | Medium | M13 · Library production | - |
 | DC-257 | Partition batch library output | Library | Advanced | Desirable | Medium | M13 · Library production | - |
@@ -267,11 +266,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-132 | Author shared and file sources | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-140 | Create components from models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-141 | Search and filter model matches | Simulation | Usability | Desirable | Large | M19 · Simulation models | - |
-| DC-142 | Inspect multipart assignments | Simulation | Usability | Desirable | Medium | M19 · Simulation models | - |
 | DC-143 | Fit series resistance | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
-| DC-145 | Expose supplier model parameters | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-157 | Guide SPICE model creation | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
-| DC-386 | Revise installed simulation models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-137 | Place probes through alternate routes | Simulation | Usability | Desirable | Medium | M20 · Simulation studies | - |

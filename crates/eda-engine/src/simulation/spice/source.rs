@@ -109,3 +109,37 @@ impl SourceReview {
         result
     }
 }
+
+/// Write a new, independently portable UTF-8 library. The lineage comment
+/// travels with every sibling even after installation or an offline move.
+pub fn save_revision(parent: &SpiceAsset, text: &str, path: &Path) -> Result<Vec<SpiceAsset>> {
+    use std::io::Write;
+    original_bytes(parent)?;
+    let file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Choose a model filename")?;
+    ensure!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(ext))),
+        "Choose a supported extension such as .lib"
+    );
+    let contents = format!(
+        "* Copperfold parent SHA-256 {} · {}\n{}",
+        parent.sha256,
+        parent.definition,
+        text.trim_start_matches('\u{feff}')
+    );
+    let assets = discover(file, &contents)?;
+    ensure!(
+        assets[0].sha256 != parent.sha256,
+        "Choose a distinct revision"
+    );
+    let mut new = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)?;
+    new.write_all(contents.as_bytes())?;
+    new.as_file().sync_all()?;
+    new.persist_noclobber(path)
+        .context("Cannot create revision · choose a new filename")?;
+    Ok(assets)
+}

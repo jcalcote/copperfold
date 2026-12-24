@@ -3839,8 +3839,24 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .find(|s| s.id == component.symbol_id)
                         .and_then(|s| s.import.as_ref())
                         .map_or(0, |o| o.spice_models.len());
-                    self.simulation
-                        .component_models(ui, &component.designator, available);
+                    let full = self
+                        .documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&state.schematic);
+                    let scope = eda_engine::channels::drawing_scope(
+                        full,
+                        self.documents.hierarchy.compiled,
+                    );
+                    let physical = scope.map_or(component.id, |id| {
+                        eda_engine::channels::scoped(id, component.id)
+                    });
+                    self.simulation.component_models(
+                        ui,
+                        physical,
+                        &component.designator,
+                        available,
+                    );
                     self.auto_text_button(
                         ui,
                         component.id,

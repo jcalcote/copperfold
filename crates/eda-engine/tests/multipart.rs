@@ -91,6 +91,15 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
     );
     transfer(&mut repeated);
     assert_eq!(repeated.snapshot().pcb.components.len(), 2);
+    let (_, targets) = eda_engine::simulation::schematic_targets(repeated.snapshot());
+    let first = &targets.packages["U1"];
+    let second = &targets.packages["U1_Supply2"];
+    assert_ne!(first.physical, second.physical);
+    assert_ne!(first.sections[&1].component, second.sections[&1].component);
+    assert_eq!(
+        targets.occurrence(second.sections[&2].component),
+        Some(("U1_Supply2", 2))
+    );
     assert_eq!(
         assembly::bill_of_materials(repeated.snapshot())[0].designators,
         ["U1", "U1_Supply2"]
@@ -163,6 +172,7 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
     let snapshot = eng.snapshot();
     assert_eq!(snapshot.pcb.components.len(), 1);
     assert_eq!(snapshot.pcb.pads.len(), 14);
+    check_model_links(snapshot);
     let first_board = snapshot.pcb.components[0].id;
     for (pin, name) in [("1", "OUT_A"), ("4", "OUT_B"), ("7", "GND"), ("14", "VCC")] {
         let net = snapshot.pcb.nets.iter().find(|n| n.name == name).unwrap();
@@ -1647,4 +1657,157 @@ fn snippet_includes_unplaced_gates_and_rejects_missing_units() {
     let mut blank = fixture::empty_project("Blank");
     let sheet = blank.schematic.sheets[0].id;
     assert!(damaged.paste(&mut blank, sheet, pose, true).is_err());
+}
+
+fn check_model_links(project: &eda_model::ProjectState) {
+    use eda_engine::simulation::*;
+    let (catalog, targets) = schematic_targets(project);
+    let pkg = &targets.packages["U1"];
+    assert_eq!(pkg.count, 5);
+    assert_eq!(pkg.sections.keys().copied().collect::<Vec<_>>(), [1, 2, 5]);
+    let pins = ["14", "1", "7"].map(String::from).to_vec();
+    assert_eq!(pkg.reuse(1, 2, &pins).unwrap(), ["14", "4", "7"]);
+    assert!(pkg.reuse(1, 5, &pins).is_err());
+    let mut binding = Binding {
+        reference: "U1".into(),
+        positive: String::new(),
+        negative: String::new(),
+        instance: Instance {
+            unit: Some(1),
+            ..Default::default()
+        },
+        model: Model::Spice(Box::new(spice::Assignment {
+            asset: spice::discover(
+                "synthetic.lib",
+                ".subckt LOAD P O G\nR1 P O 1k\nR2 O G 1k\n.ends",
+            )
+            .unwrap()
+            .remove(0),
+            pins,
+            reviewed: true,
+        })),
+    };
+    let mut wrong = binding.clone();
+    for n in [2, 3] {
+        wrong.instance.unit = Some(n);
+        assert!(targets.check_assignment(&catalog["U1"], &wrong).is_err());
+    }
+    targets.track(&mut binding);
+    let probe = PinProbe {
+        reference: "U1".into(),
+        pin: "7".into(),
+    };
+    let mut setup = Setup {
+        parts: vec![binding],
+        probes: vec!["OUT_A".into()],
+        currents: vec![probe.clone()],
+        sources: vec![Source {
+            positive: "VCC".into(),
+            dc: 5.,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    targets.track_probe(&mut setup, &probe);
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("one.cfsim");
+    save(&file, &setup).unwrap();
+    let second = load(&file).unwrap();
+    targets.prepare(&catalog, &second).unwrap();
+    // The unscoped legacy wrapper covers *both* outputs. Distinct terminal
+    // sets alone cannot protect against counting one section twice.
+    let mut mixed = second.clone();
+    let wrapper = Binding {
+        reference: "U1".into(),
+        positive: String::new(),
+        negative: String::new(),
+        instance: Default::default(),
+        model: Model::Spice(Box::new(spice::Assignment {
+            asset: spice::discover(
+                "wrapper.lib",
+                ".subckt BOTH P A B G\nR1 P A 1k\nR2 A G 1k\nR3 P B 3k\nR4 B G 1k\n.ends",
+            )
+            .unwrap()
+            .remove(0),
+            pins: ["14", "1", "4", "7"].map(String::from).to_vec(),
+            reviewed: true,
+        })),
+    };
+    mixed.parts.push(wrapper);
+    for _ in 0..2 {
+        mixed.parts.reverse();
+        let err = targets.prepare(&catalog, &mixed).err().unwrap().to_string();
+        assert!(err.contains("unscoped"), "{err}");
+    }
+    mixed.parts.remove(0);
+    targets.prepare(&catalog, &mixed).unwrap();
+    let mut changed = project.clone();
+    changed.schematic.components[0].position.x += 100;
+    let (_, moved) = schematic_targets(&changed);
+    moved.check_link(&setup.parts[0]).unwrap();
+    changed.schematic.components[0].value = "Different".into();
+    assert!(
+        schematic_targets(&changed)
+            .1
+            .check_link(&setup.parts[0])
+            .is_err()
+    );
+    let mut changed = project.clone();
+    let package = eda_model::Id::new_v4();
+    for c in &mut changed.schematic.components {
+        c.package_id = Some(package);
+    }
+    let (catalog, replacement) = schematic_targets(&changed);
+    let err = replacement
+        .prepare(&catalog, &second)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("replaced") && err.contains("Stale probe"),
+        "{err}"
+    );
+    assert!(err.contains("U1 part 1"), "{err}");
+    assert!(replacement.probe_target(&catalog, &setup, &probe).is_err());
+    replacement.track(&mut setup.parts[0]);
+    assert!(replacement.prepare(&catalog, &setup).is_err());
+    let target = replacement.probe_target(&catalog, &setup, &probe).unwrap();
+    for key in ["U1E", "Part 5", "Supply", "pin 7", "net GND"] {
+        assert!(target.contains(key), "{target}");
+    }
+    let mut unavailable = setup.clone();
+    unavailable.parts[0].instance.excluded = true;
+    assert!(
+        replacement
+            .probe_target(&catalog, &unavailable, &probe)
+            .is_err()
+    );
+    unavailable = setup.clone();
+    unavailable
+        .current_anchors
+        .insert(probe.label(), eda_model::Id::nil());
+    assert!(
+        replacement
+            .probe_target(&catalog, &unavailable, &probe)
+            .is_err()
+    );
+    let mut disconnected = catalog.clone();
+    disconnected.get_mut("U1").unwrap().pins.remove("7");
+    assert!(
+        replacement
+            .probe_target(&disconnected, &setup, &probe)
+            .is_err()
+    );
+    replacement.track_probe(&mut setup, &probe);
+    replacement.prepare(&catalog, &setup).unwrap();
+    assert!(
+        replacement
+            .prepare(&catalog, &load(&file).unwrap())
+            .is_err()
+    );
+    let Model::Spice(m) = &mut setup.parts[0].model else {
+        panic!()
+    };
+    m.pins.swap(0, 1);
+    assert!(replacement.check_link(&setup.parts[0]).is_err());
 }

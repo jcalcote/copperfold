@@ -1,5 +1,7 @@
-//! Staging area for Add/Edit Model and Assign Automatically. No setup mutation
-//! until every proposed mapping has passed review and source revalidation.
+mod controls;
+use controls::*;
+// Staging area for Add/Edit Model and Assign Automatically. No setup mutation
+// until every proposed mapping has passed review and source revalidation.
 use super::*;
 use models::Source as ModelSource;
 use sim::{
@@ -11,6 +13,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Review {
     drafts: BTreeMap<String, Proposal>,
+    parked: BTreeMap<(String, Slot), Proposal>,
     active: Option<String>,
     browse: Option<Tier>,
     query: String,
@@ -19,8 +22,22 @@ pub(super) struct Review {
     pub(super) messages: bool,
     notes: Vec<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+enum Slot {
+    Row(usize),
+    Unit(u16),
+}
 #[derive(Default)]
 struct Proposal {
+    unit: u16,
+    package: bool,
+    excluded: bool,
+    stale_link: String,
+    property: bool,
+    show_parameters: bool,
+    filter: usize,
+    start: Option<Binding>,
+
     original: Option<(usize, Binding)>,
     binding: Option<Binding>,
     source: ModelSource,
@@ -34,15 +51,39 @@ fn empty(b: &Binding) -> bool {
     b.model == empty_diode()
 }
 impl Proposal {
+    fn slot(&self) -> Slot {
+        self.original
+            .as_ref()
+            .map_or(Slot::Unit(self.unit), |(i, _)| Slot::Row(*i))
+    }
+    fn changed(&self) -> bool {
+        self.binding != self.start
+            || self.generic.blocked().is_some()
+            || self.reviewed_passive
+            || self.stale
+    }
+    fn attributes(&mut self, multipart: bool) {
+        if let Some(b) = &mut self.binding {
+            b.instance.package = self.package;
+            b.instance.unit = (multipart && !self.package).then_some(self.unit);
+            b.instance.excluded = self.excluded;
+        }
+    }
     fn choose(&mut self, entry: &Entry, name: &str, part: &Part) {
         match entry.suggest(part) {
             Ok(m) => {
-                self.binding = Some(Binding {
+                let mut next = Binding {
+                    instance: Default::default(),
                     reference: name.into(),
                     positive: String::new(),
                     negative: String::new(),
                     model: Model::Spice(Box::new(m)),
-                });
+                };
+                if let Some(old) = &self.binding {
+                    migrate(old, &mut next);
+                }
+                self.property = false;
+                self.binding = Some(next);
                 self.generic = Default::default();
                 self.source = ModelSource::Indexed(Box::new(entry.origin.clone()));
                 self.generic.files.source = self.source.clone();
@@ -111,7 +152,11 @@ impl Review {
         !self.drafts.is_empty()
     }
     pub(super) fn scanned(&mut self, index: &Index, parts: &Catalog, targets: &sim::Targets) {
-        for (name, draft) in &mut self.drafts {
+        for (name, draft) in self
+            .drafts
+            .iter_mut()
+            .chain(self.parked.iter_mut().map(|((n, _), d)| (n, d)))
+        {
             if !draft.present(index) {
                 draft.stale = true;
                 if draft.generic.files.source == draft.source {
@@ -137,6 +182,7 @@ impl Review {
                 1 if !self.automatic => "Match available · choose or assign".into(),
                 1 => {
                     draft.choose(matches.first().unwrap(), name, part);
+                    draft.attributes(targets.packages.get(name).is_some_and(|p| p.count > 1));
                     continue;
                 }
                 n => format!("Tied · choose one of {n}"),
@@ -151,46 +197,51 @@ impl Review {
         setup: &Setup,
     ) -> anyhow::Result<Vec<Binding>> {
         let mut next = setup.parts.clone();
-        for (name, draft) in &self.drafts {
+        for (name, active) in &self.drafts {
             let part = parts
                 .get(name)
                 .ok_or_else(|| anyhow::anyhow!("{name} is missing"))?;
-            let b = draft
-                .validate(part, targets)
-                .map_err(|e| anyhow::anyhow!("{name} · {e}"))?;
-            if let ModelSource::Loaded(_) = &draft.source
-                && let Model::Spice(m) = &b.model
-            {
-                draft
-                    .source
-                    .check(&m.asset)
-                    .map_err(|e| anyhow::anyhow!("{name} · reload the source · {e}"))?;
+            let others = self
+                .parked
+                .iter()
+                .filter(|((n, _), _)| n == name)
+                .map(|(_, d)| d);
+            let include = active.changed() || others.clone().next().is_none();
+            for draft in others.chain(include.then_some(active)) {
+                let mut b = draft
+                    .validate(part, targets)
+                    .map_err(|e| anyhow::anyhow!("{name} part {} · {e:#}", draft.unit))?
+                    .clone();
+                if let Model::Spice(m) = &b.model {
+                    draft
+                        .source
+                        .check(&m.asset)
+                        .map_err(|e| anyhow::anyhow!("{name} · reload the source · {e}"))?;
+                }
+                targets.track(&mut b);
+                if let Some((i, old)) = &draft.original {
+                    anyhow::ensure!(
+                        next.get(*i) == Some(old),
+                        "{name} changed · reopen the editor"
+                    );
+                    next[*i] = b;
+                } else if let Some(i) = next.iter().position(|x| x.reference == *name && empty(x)) {
+                    next[i] = b;
+                } else {
+                    anyhow::ensure!(
+                        b.instance.unit.is_some() || !next.iter().any(|x| x.reference == *name),
+                        "{name} already assigned"
+                    );
+                    next.push(b);
+                }
             }
-            let row = if let Some((i, old)) = &draft.original {
-                anyhow::ensure!(
-                    next.get(*i) == Some(old),
-                    "{name} changed · reopen the editor"
-                );
-                Some(*i)
-            } else {
-                anyhow::ensure!(
-                    !next.iter().any(|x| x.reference == *name && !empty(x)),
-                    "{name} already assigned"
-                );
-                next.iter().position(|x| x.reference == *name)
-            };
-            let pins = b.pins().into_iter().collect::<BTreeSet<_>>();
-            anyhow::ensure!(
-                !next.iter().enumerate().any(|(i, x)| Some(i) != row
-                    && x.reference == *name
-                    && pins == x.pins().into_iter().collect()),
-                "Duplicate channel pin set on {name}"
-            );
-            if let Some(i) = row {
-                next[i] = b.clone();
-            } else {
-                next.push(b.clone());
-            }
+            sim::check_channels(
+                &next
+                    .iter()
+                    .filter(|b| b.reference == *name)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )?;
         }
         anyhow::ensure!(next.len() <= 1000, "Select at most 1000 models");
         Ok(next)
@@ -199,28 +250,68 @@ impl Review {
 
 impl Dashboard {
     pub(super) fn begin_review(&mut self, name: &str) {
-        if !self.review.drafts.contains_key(name) {
-            if self.review.drafts.len() >= 64 {
-                self.message = "Review up to 64 parts per batch".into();
-                return;
-            }
+        self.edit_row(name, None, None);
+    }
+    pub(super) fn edit_row(&mut self, name: &str, unit: Option<u16>, row: Option<usize>) {
+        if !self.review.drafts.contains_key(name) && self.review.drafts.len() >= 64 {
+            self.message = "Review up to 64 parts per batch".into();
+            return;
+        }
+        if !self.review.drafts.contains_key(name) || unit.is_some() || row.is_some() {
+            let pkg = self.targets.packages.get(name);
             let original = self
                 .setup
                 .parts
                 .iter()
                 .enumerate()
-                .find(|(_, b)| b.reference == name && !empty(b))
+                .find(|(i, b)| {
+                    b.reference == name
+                        && !empty(b)
+                        && row.is_none_or(|r| r == *i)
+                        && unit.is_none_or(|n| {
+                            b.instance.package
+                                || pkg.is_some_and(|p| p.suggested_unit(b) == Some(n))
+                        })
+                })
                 .map(|(i, b)| (i, b.clone()));
-            let binding = original.as_ref().map(|(_, b)| b.clone());
-            self.review.drafts.insert(
-                name.into(),
-                Proposal {
-                    original,
-                    binding,
-                    status: "Awaiting choice".into(),
-                    ..Default::default()
-                },
-            );
+            let mut binding = original.as_ref().map(|(_, b)| b.clone());
+            let number = unit
+                .or_else(|| pkg?.suggested_unit(binding.as_ref()?))
+                .or_else(|| pkg?.sections.keys().next().copied())
+                .unwrap_or(1);
+            let mut stale_link = String::new();
+            if let Some(b) = &mut binding {
+                if let Err(err) = self.targets.check_link(b) {
+                    stale_link = err.to_string();
+                }
+                if b.instance.link.is_none() || !stale_link.is_empty() {
+                    unreview(b);
+                }
+                b.instance.link = None;
+            }
+            let mut proposal = Proposal {
+                unit: number,
+                package: binding.as_ref().is_some_and(|b| b.instance.package),
+                excluded: binding.as_ref().is_some_and(|b| b.instance.excluded),
+                original,
+                binding,
+                stale_link,
+                status: "Awaiting choice".into(),
+                ..Default::default()
+            };
+            proposal.attributes(pkg.is_some_and(|p| p.count > 1));
+            proposal.start = proposal.binding.clone();
+            let key = (name.to_owned(), proposal.slot());
+            if let Some(old) = self.review.drafts.remove(name)
+                && (old.changed() || old.slot() == key.1)
+            {
+                self.review.parked.insert((name.into(), old.slot()), old);
+            }
+            let mut selected = self.review.parked.remove(&key).unwrap_or(proposal);
+            if selected.package {
+                selected.unit = number;
+            }
+            self.review.drafts.insert(name.into(), selected);
         }
         self.message = "Pending model review · Apply or Cancel before Verify or Run".into();
         self.review.active = Some(name.into());
@@ -236,6 +327,13 @@ impl Dashboard {
                     .models
                     .retain(|i, _| self.setup.parts.get(*i) == next.get(*i));
                 self.setup.parts = next;
+                for pin in self.setup.currents.clone() {
+                    if self.review.drafts.contains_key(&pin.reference)
+                        && !self.setup.probe_links.contains_key(&pin.label())
+                    {
+                        self.targets.track_probe(&mut self.setup, &pin);
+                    }
+                }
                 self.invalidate();
                 self.message = "Assignments applied · verify before running".into();
                 self.review = Default::default();
@@ -276,9 +374,11 @@ impl Dashboard {
                     ui.strong("Simulation Models");
                     if self.review.pending()
                         || self.setup.parts.iter().any(|b| {
-                            self.parts
-                                .get(&b.reference)
-                                .is_none_or(|p| self.targets.check_assignment(p, b).is_err())
+                            self.targets.check_link(b).is_err()
+                                || self
+                                    .parts
+                                    .get(&b.reference)
+                                    .is_none_or(|p| self.targets.check_assignment(p, b).is_err())
                         })
                     {
                         ui.colored_label(Color32::ORANGE, "! Needs review");
@@ -289,6 +389,14 @@ impl Dashboard {
                         ));
                     }
                 });
+                if self.setup.parts.iter().any(|b| b.instance.link.is_none()) {
+                    ui.weak("Untracked assignments · review to confirm physical identity");
+                }
+                for b in &self.setup.parts {
+                    if let Err(e) = self.targets.check_link(b) {
+                        ui.colored_label(Color32::ORANGE, e.to_string());
+                    }
+                }
                 self.library.status(ui);
                 if self.review.applying {
                     ui.label("Rechecking sources before Apply…");
@@ -380,6 +488,7 @@ impl Dashboard {
                 }
                 if let Some(name) = remove {
                     self.review.drafts.remove(&name);
+                    self.review.parked.retain(|(n, _), _| n != &name);
                     if self.review.active.as_ref() == Some(&name) {
                         self.review.active = self.review.drafts.keys().next().cloned();
                         self.review.notes.clear();
@@ -458,6 +567,7 @@ impl Dashboard {
                                         .review
                                         .drafts
                                         .values()
+                                        .chain(self.review.parked.values())
                                         .any(|d| matches!(d.source, ModelSource::Indexed(_))) =>
                                 {
                                     self.review.applying = true;
@@ -498,6 +608,164 @@ impl Dashboard {
         )];
         ui.separator();
         ui.strong(format!("Sim Model · {name}"));
+        let package = self.targets.packages.get(name);
+        let multipart = package.is_some_and(|p| p.count > 1);
+        let count = package.map_or(1, |p| p.count);
+        let mut unit = d.unit;
+        let mut switch = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Part {unit}/{count}"));
+            if ui
+                .add_enabled(unit > 1, egui::Button::new("‹"))
+                .on_hover_text("Previous part")
+                .clicked()
+            {
+                unit -= 1;
+            }
+            if ui
+                .add_enabled(unit < count, egui::Button::new("›"))
+                .on_hover_text("Next part")
+                .clicked()
+            {
+                unit += 1;
+            }
+            if let Some(s) = package.and_then(|p| p.sections.get(&unit)) {
+                ui.label(format!("{name}{} · {}", s.label(), s.sheet));
+            } else {
+                ui.weak("Unplaced");
+            }
+        });
+        let mut rows = self
+            .setup
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.reference == name && !empty(b))
+            .peekable();
+        if rows.clone().count() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Channels");
+                for (n, (i, b)) in rows.by_ref().enumerate() {
+                    let label = package
+                        .and_then(|p| p.suggested_unit(b))
+                        .filter(|_| multipart)
+                        .map_or_else(|| format!("{}", n + 1), |n| format!("Part {n}"));
+                    if ui
+                        .selectable_label(
+                            d.slot() == Slot::Row(i),
+                            format!("{label} ({})", b.pins().join(", ")),
+                        )
+                        .clicked()
+                    {
+                        switch = Some(i);
+                    }
+                }
+            });
+        }
+        if d.package && switch.is_none() {
+            d.unit = unit;
+        }
+        if unit != d.unit || switch.is_some() {
+            self.edit_row(name, switch.is_none().then_some(unit), switch);
+            return;
+        }
+        for ((n, _), other) in &self.review.parked {
+            if n == name {
+                ui.label(format!(
+                    "Part {} · {}",
+                    other.unit,
+                    other.summary(part, &self.targets)
+                ));
+            }
+        }
+        if !d.stale_link.is_empty() {
+            ui.colored_label(Color32::ORANGE, &d.stale_link);
+        }
+        if let Some(pkg) = package {
+            if multipart {
+                if d.original
+                    .as_ref()
+                    .is_some_and(|(_, b)| !b.instance.package && b.instance.unit.is_none())
+                {
+                    ui.label(
+                        "Legacy channel · review every channel before applying part assignments",
+                    );
+                    if !d.package {
+                        let old = d.unit;
+                        egui::ComboBox::from_label("Assign channel to")
+                            .selected_text(format!("Part {}", d.unit))
+                            .show_ui(ui, |ui| {
+                                for (&number, s) in &pkg.sections {
+                                    ui.selectable_value(
+                                        &mut d.unit,
+                                        number,
+                                        format!("Part {number} · {name}{}", s.label()),
+                                    );
+                                }
+                            });
+                        if d.unit != old {
+                            if let Some(b) = &mut d.binding {
+                                unreview(b);
+                            }
+                            d.reviewed_passive = false;
+                        }
+                    }
+                }
+                if ui
+                    .checkbox(&mut d.package, "One model for the entire package")
+                    .changed()
+                {
+                    d.excluded = false;
+                    d.reviewed_passive = false;
+                    if let Some(b) = &mut d.binding {
+                        unreview(b);
+                    }
+                }
+                if d.package {
+                    ui.weak("All parts share this model. Partial exclusion and other channels are unavailable.");
+                }
+            }
+            let placed = pkg.sections.contains_key(&d.unit);
+            ui.add_enabled(
+                multipart && placed && !d.package && d.binding.is_some(),
+                egui::Checkbox::new(&mut d.excluded, "Exclude part from simulation"),
+            );
+            if d.excluded {
+                ui.strong("Excluded · mapping retained");
+            }
+            if !placed && !d.package {
+                ui.label("This part is unplaced. Choose a placed part to assign a model.");
+                return;
+            }
+            if multipart && !d.package && d.binding.is_none() {
+                for other in self.setup.parts.iter().filter(|b| b.reference == name) {
+                    let Some(from) = pkg.suggested_unit(other) else {
+                        continue;
+                    };
+                    if from != unit
+                        && matches!(other.model, Model::Spice(_))
+                        && ui.button(format!("Reuse model from Part {from}")).clicked()
+                    {
+                        d.reuse(pkg, from, other);
+                    }
+                }
+                for ((n, slot), other) in &self.review.parked {
+                    if n == name
+                        && matches!(slot, Slot::Unit(_))
+                        && let Some(b) = &other.binding
+                        && matches!(b.model, Model::Spice(_))
+                        && ui
+                            .button(format!("Reuse draft from Part {}", other.unit))
+                            .clicked()
+                    {
+                        d.reuse(pkg, other.unit, b);
+                        d.source = other.source.clone();
+                        d.generic.files.source = d.source.clone();
+                        d.stale = other.stale;
+                    }
+                }
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Source");
             ui.selectable_value(&mut self.review.browse, None, "Matches");
@@ -566,17 +834,20 @@ impl Dashboard {
             ui.label(format!("{} · {}", o.tier.label(), o.label));
         }
         let mut b = d.binding.take().unwrap_or_else(|| Binding {
+            instance: Default::default(),
             reference: name.into(),
             positive: part.pins.keys().next().cloned().unwrap_or_default(),
             negative: part.pins.keys().nth(1).cloned().unwrap_or_default(),
             model: empty_diode(),
         });
         let before = b.clone();
-        ui.push_id(name, |ui| {
+        ui.push_id((name, d.slot()), |ui| {
             let assets = self.targets.models.get(name).map_or(&[][..], AsRef::as_ref);
             if let Some(source) =
                 models::editor(ui, &mut b, part, assets, &mut d.error, &mut d.generic)
             {
+                migrate(&before, &mut b);
+                d.property = false;
                 d.source = source;
                 d.stale = false;
                 d.error.clear();
@@ -585,6 +856,18 @@ impl Dashboard {
                 && d.original.is_some()
             {
                 fit_ui(ui, f);
+                if let Ok(asset) = sim::spice::fitted_diode(f)
+                    && ui.button("Use estimated SPICE model").clicked()
+                {
+                    b.model = Model::Spice(Box::new(sim::spice::Assignment {
+                        asset,
+                        pins: vec![b.positive.clone(), b.negative.clone()],
+                        reviewed: false,
+                    }));
+                    d.generic = Default::default();
+                    d.source = ModelSource::Embedded;
+                    d.property = false;
+                }
             }
             if !matches!(b.model, Model::Spice(_)) && d.original.is_some() {
                 let keys = part.pins.keys().cloned().collect();
@@ -605,14 +888,74 @@ impl Dashboard {
                 }
             }
         });
+        if let Some(pkg) = package
+            && multipart
+            && !empty(&b)
+            && !d.package
+        {
+            let external = pkg.external_signals(d.unit, &b);
+            b.instance.common.retain(|p| external.contains(p));
+            for p in external {
+                let mut common = b.instance.common.contains(&p);
+                if ui
+                    .checkbox(
+                        &mut common,
+                        format!("Use pin {p} from another part as a common terminal"),
+                    )
+                    .changed()
+                {
+                    if common {
+                        b.instance.common.insert(p);
+                    } else {
+                        b.instance.common.remove(&p);
+                    }
+                    unreview(&mut b);
+                    d.reviewed_passive = false;
+                }
+            }
+        } else {
+            b.instance.common.clear();
+        }
+        if let Model::Spice(m) = &mut b.model {
+            if let Some((_, old)) = &d.original
+                && let Model::Spice(a) = &old.model
+                && (a.asset != m.asset)
+            {
+                comparison(ui, old, &b);
+            }
+            if let Model::Spice(m) = &mut b.model {
+                ui.push_id(
+                    (
+                        name,
+                        d.unit,
+                        d.slot(),
+                        m.asset.sha256.clone(),
+                        m.asset.definition.clone(),
+                    ),
+                    |ui| {
+                        parameters(
+                            ui,
+                            m,
+                            &mut b.instance.parameters,
+                            &mut d.show_parameters,
+                            &mut d.filter,
+                        )
+                    },
+                );
+            }
+        }
+        if let Some(s) = package.and_then(|p| p.sections.get(&d.unit)) {
+            symbol_map(ui, s, part, &b);
+        }
         if !empty(&b) {
             d.binding = Some(b);
+            d.attributes(multipart);
         }
         if !d.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &d.error);
         }
         if let Err(e) = d.validate(part, &self.targets) {
-            ui.colored_label(Color32::ORANGE, format!("{name} · {e}"));
+            ui.colored_label(Color32::ORANGE, format!("{name} · {e:#}"));
         }
     }
 }
@@ -692,6 +1035,7 @@ mod tests {
         for pins in [["1", "2"], ["3", "4"]] {
             sibling.pins = pins.map(String::from).into();
             d.setup.parts.push(Binding {
+                instance: Default::default(),
                 reference: "D3".into(),
                 model: Model::Spice(Box::new(sibling.clone())),
                 positive: String::new(),
@@ -832,5 +1176,126 @@ mod tests {
         approve(&mut d.review, "D1");
         d.apply_review();
         assert!(d.setup.parts.is_empty());
+    }
+
+    #[test]
+    fn require_all_legacy_channel_scopes_before_apply() {
+        let mut d = Dashboard::default();
+        let part = Part {
+            value: "1k".into(),
+            pins: [
+                ("1".into(), "A".into()),
+                ("2".into(), "B".into()),
+                ("7".into(), "GND".into()),
+            ]
+            .into(),
+        };
+        for pin in ["1", "2"] {
+            d.setup.parts.push(Binding {
+                reference: "U1".into(),
+                positive: pin.into(),
+                negative: "7".into(),
+                model: Model::Resistor,
+                instance: Default::default(),
+            });
+        }
+        d.parts.insert("U1".into(), part);
+        let original = d.setup.clone();
+        for row in [0, 1] {
+            d.edit_row("U1", None, Some(row));
+            let draft = d.review.drafts.get_mut("U1").unwrap();
+            draft.unit = 1 + row as u16;
+            draft.attributes(true);
+            draft.reviewed_passive = true;
+            d.apply_review();
+            if row == 0 {
+                assert_eq!(d.setup, original);
+                assert!(d.message.contains("unscoped"), "{}", d.message);
+            }
+        }
+        assert!(!d.review.pending(), "{}", d.message);
+        assert_eq!(d.setup.parts[0].instance.unit, Some(1));
+        assert_eq!(d.setup.parts[1].instance.unit, Some(2));
+    }
+
+    #[test]
+    fn reorder_terminals_preserve_settings_and_target_only_one_channel() {
+        use sim::spice::{Assignment, Setting, discover};
+        let asset = discover("initial.lib", ".subckt PAIR A B R=1k\nR1 A B {R}\n.ends")
+            .unwrap()
+            .remove(0);
+        let mut d = Dashboard::default();
+        d.parts.insert(
+            "U1".into(),
+            Part {
+                value: "test".into(),
+                pins: [
+                    ("1".into(), "P".into()),
+                    ("2".into(), "G".into()),
+                    ("3".into(), "Q".into()),
+                ]
+                .into(),
+            },
+        );
+        for signal in ["1", "3"] {
+            d.setup.parts.push(Binding {
+                reference: "U1".into(),
+                positive: String::new(),
+                negative: String::new(),
+                instance: sim::Instance {
+                    parameters: vec![Setting {
+                        name: "R".into(),
+                        value: "3k".into(),
+                        show: true,
+                    }],
+                    ..Default::default()
+                },
+                model: Model::Spice(Box::new(Assignment {
+                    asset: asset.clone(),
+                    pins: vec![signal.into(), "2".into()],
+                    reviewed: true,
+                })),
+            });
+        }
+        let original = d.setup.clone();
+        d.edit_row("U1", None, Some(1));
+        let proposal = d.review.drafts.get_mut("U1").unwrap();
+        let b = proposal.binding.as_mut().unwrap();
+        let before = b.clone();
+        let Model::Spice(m) = &mut b.model else {
+            panic!()
+        };
+        m.asset = discover(
+            "revision.lib",
+            ".subckt PAIR B A TOP=1k\nR1 A B {TOP}\n.ends",
+        )
+        .unwrap()
+        .remove(0);
+        migrate(&before, b);
+        assert_eq!(b.pins(), ["2", "3"]);
+        assert_eq!(b.instance.parameters, before.instance.parameters);
+        let Model::Spice(m) = &mut b.model else {
+            panic!()
+        };
+        assert!(!m.reviewed);
+        m.reviewed = true;
+        d.edit_row("U1", None, Some(0));
+        d.apply_review();
+        assert_eq!(original, d.setup);
+        assert!(d.message.contains("Unknown parameter R"), "{}", d.message);
+        d.edit_row("U1", None, Some(1));
+        let b = d
+            .review
+            .drafts
+            .get_mut("U1")
+            .unwrap()
+            .binding
+            .as_mut()
+            .unwrap();
+        b.instance.parameters.clear();
+        d.apply_review();
+        assert!(!d.review.pending(), "{}", d.message);
+        assert_eq!(original.parts[0], d.setup.parts[0]);
+        assert_eq!(d.setup.parts[1].pins(), ["2", "3"]);
     }
 }

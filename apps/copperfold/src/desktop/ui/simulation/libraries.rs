@@ -27,6 +27,8 @@ pub(in super::super) struct Library {
     error: Option<String>,
     confirmed: std::collections::BTreeMap<PathBuf, String>,
     preview: Option<PathBuf>,
+    revision: Option<Revision>,
+    saved: Option<String>,
 }
 impl Dashboard {
     pub(super) fn sync_models(
@@ -277,7 +279,16 @@ impl Library {
         }
     }
     pub(in super::super) fn tree(&mut self, ui: &mut egui::Ui, search: &str) {
+        if let Some(mut revision) = self.revision.take() {
+            if !revision.show(ui, &mut self.saved) {
+                self.revision = Some(revision);
+            }
+            return;
+        }
         self.status(ui);
+        if let Some(msg) = &self.saved {
+            ui.label(msg);
+        }
         if !self.ready {
             return;
         }
@@ -319,7 +330,9 @@ impl Library {
         if tree.children.is_empty() {
             ui.weak("No definitions · check Simulation preferences and diagnostics");
         }
-        tree.show(ui);
+        egui::ScrollArea::vertical()
+            .id_salt("definitions")
+            .show(ui, |ui| tree.show(ui, &mut self.revision));
     }
 }
 #[derive(Default)]
@@ -328,19 +341,82 @@ struct Folder<'a> {
     entries: Vec<&'a sim::discovery::Entry>,
 }
 impl Folder<'_> {
-    fn show(&self, ui: &mut egui::Ui) {
+    fn show(&self, ui: &mut egui::Ui, revision: &mut Option<Revision>) {
         for (name, folder) in &self.children {
             ui.push_id(name, |ui| {
-                ui.collapsing(name, |ui| folder.show(ui));
+                ui.collapsing(name, |ui| folder.show(ui, revision));
             });
         }
         for entry in &self.entries {
             ui.collapsing(&entry.asset.definition, |ui| {
                 ui.label(entry.title());
+                ui.weak(format!("SHA-256 {}", entry.asset.sha256));
+                if ui.button("Create revision…").clicked() {
+                    *revision = Some(Revision {
+                        parent: entry.asset.clone(),
+                        source: models::Source::Indexed(Box::new(entry.origin.clone())),
+                        text: entry.asset.contents.clone(),
+                        error: String::new(),
+                    });
+                }
                 egui::ScrollArea::both()
                     .max_height(145.)
                     .show(ui, |ui| ui.monospace(&entry.asset.contents));
             });
         }
+    }
+}
+
+struct Revision {
+    parent: sim::spice::SpiceAsset,
+    source: models::Source,
+    text: String,
+    error: String,
+}
+
+impl Revision {
+    fn show(&mut self, ui: &mut egui::Ui, saved: &mut Option<String>) -> bool {
+        ui.strong("Create revision · UTF-8");
+        ui.label(format!(
+            "Parent {} · {} · SHA-256 {}",
+            self.parent.source, self.parent.definition, self.parent.sha256
+        ));
+        let mut done = false;
+        ui.horizontal_wrapped(|ui|{
+            if ui.button("Save as new library…").clicked()
+                && let Some(path)=rfd::FileDialog::new().add_filter("SPICE",sim::spice::EXTENSIONS)
+                .set_file_name(format!("{}-revision.lib",self.parent.definition)).save_file(){
+                    match self.source.check(&self.parent).and_then(|()|sim::spice::save_revision(&self.parent,&self.text,&path)){
+                        Ok(defs)=>{
+                            *saved=Some(format!("Saved {} · {} · SHA-256 {}. Add via Preferences > Simulation > Installed SPICE libraries > Install… then Apply. Edit Model to adopt.",path.display(),defs.iter().map(|d|d.definition.as_str()).collect::<Vec<_>>().join(", "),defs[0].sha256));
+                            done=true;
+                        }
+                        Err(error)=>self.error=format!("{error:#}"),
+                    }
+                }
+            done|=ui.button("Cancel").clicked() || ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape));
+        });
+        if !self.error.is_empty() {
+            egui::ScrollArea::vertical()
+                .max_height(70.)
+                .show(ui, |ui| ui.colored_label(Color32::LIGHT_RED, &self.error));
+        }
+        ui.weak("Edit the entire library. All definitions are validated together.");
+        egui::ScrollArea::both()
+            .id_salt("revision source")
+            .show(ui, |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.text)
+                            .code_editor()
+                            .desired_width(ui.available_width().max(560.))
+                            .desired_rows(14),
+                    )
+                    .changed()
+                {
+                    self.error.clear();
+                }
+            });
+        done
     }
 }

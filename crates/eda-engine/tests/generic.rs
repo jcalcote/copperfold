@@ -254,6 +254,7 @@ fn deck(name: &str, e: &Engine) -> sim::Deck {
             let mut m = spice::Assignment::suggest(models[0].clone(), p).unwrap();
             m.reviewed = true;
             setup.parts.push(Binding {
+                instance: Default::default(),
                 reference: reference.clone(),
                 positive: String::new(),
                 negative: String::new(),

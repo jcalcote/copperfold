@@ -204,6 +204,7 @@ fn divider() -> (Catalog, Setup) {
     model.reviewed = true;
     let setup = Setup {
         parts: vec![Binding {
+            instance: Default::default(),
             reference: "U1".into(),
             positive: String::new(),
             negative: String::new(),
@@ -505,6 +506,7 @@ fn template(name: &str, reference: &str, pins: &str) -> Binding {
         .asset(&t.defaults.iter().map(|x| x.1).collect::<Vec<_>>())
         .unwrap();
     Binding {
+        instance: Default::default(),
         reference: reference.into(),
         positive: String::new(),
         negative: String::new(),
@@ -1793,6 +1795,7 @@ mod digital_drives {
                 assert!(!def.valid_mapping(&a.pins[..2]));
                 let setup = Setup {
                     parts: vec![Binding {
+                        instance: Default::default(),
                         reference: "Q".into(),
                         positive: String::new(),
                         negative: String::new(),
@@ -1871,4 +1874,203 @@ mod digital_drives {
             assert!((v - expected).abs() < 0.01, "{time} {v}");
         }
     }
+}
+
+const PAIR: &str = ".subckt PAIR IN OUT REF PARAMS: R=1k HALF={R/2}\nR1 IN M {HALF}\nR2 M OUT {HALF}\nR3 OUT REF 1k\n.ends PAIR\n.model STUB D (IS=1p)\n";
+fn setting(name: &str, value: &str) -> spice::Setting {
+    spice::Setting {
+        name: name.into(),
+        value: value.into(),
+        show: false,
+    }
+}
+#[test]
+fn model_instances_overlay_dependent_defaults_and_inheritance() {
+    let a = spice::discover("test.lib", PAIR).unwrap().remove(0);
+    let def = spice::configured(&a, &[setting("r", "3k")]).unwrap();
+    assert_eq!(def.parameters[1].expression, "{R/2}");
+    assert_eq!(def.parameters[1].value, 1500.);
+    assert_eq!(
+        spice::configured(&a, &[setting("R", "")])
+            .unwrap()
+            .parameters[1]
+            .value,
+        500.
+    );
+    for values in [
+        vec![setting("R", "2k"), setting("r", "1k")],
+        vec![setting("foo", "2k")],
+        vec![setting("HALF", "NaN")],
+        vec![setting("R", "0")],
+        vec![setting("R", "{R}")],
+        vec![setting("R", "1kOhm")],
+        vec![setting("R", "1e-900")],
+    ] {
+        assert!(spice::configured(&a, &values).is_err());
+    }
+    let diode = spice::discover(
+        "test.lib",
+        ".model BASE D(IS=1p N=1)\n.model CHILD AKO:BASE N=1.2",
+    )
+    .unwrap()
+    .remove(1);
+    let d = spice::configured(&diode, &[setting("IS", "100p")]).unwrap();
+    assert_eq!(d.parameters[0].value, 1e-10);
+    assert_eq!(d.parameters[1].value, 1.2);
+    assert!(spice::configured(&diode, &[setting("N", "-1")]).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("child.lib");
+    assert!(spice::save_revision(&a, ".control", &path).is_err());
+    assert!(!path.exists());
+    let child = spice::save_revision(&a, &PAIR.replace("1k HALF", "3k HALF"), &path).unwrap();
+    assert_eq!(child.len(), 2);
+    assert!(child[0].contents.contains(&a.sha256));
+    assert_ne!(child[0].sha256, a.sha256);
+    assert_eq!(
+        spice::definition(&child[0]).unwrap().parameters[1].value,
+        1500.
+    );
+    assert!(spice::save_revision(&a, PAIR, &path).is_err());
+    assert_eq!(child, spice::read(&path).unwrap());
+    assert_eq!(a.contents, PAIR);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn model_instances_share_one_physical_sensor() {
+    let part = Part {
+        value: "test".into(),
+        pins: [
+            ("14".into(), "VCC".into()),
+            ("1".into(), "A".into()),
+            ("4".into(), "B".into()),
+            ("7".into(), "GND".into()),
+        ]
+        .into(),
+    };
+    let catalog: Catalog = [("U1".into(), part)].into();
+    let mut setup = Setup {
+        sources: vec![Source {
+            positive: "VCC".into(),
+            dc: 5.,
+            ..Default::default()
+        }],
+        probes: vec!["A".into(), "B".into()],
+        currents: vec![PinProbe {
+            reference: "U1".into(),
+            pin: "7".into(),
+        }],
+        ..Default::default()
+    };
+    for (unit, pin) in [(1, "1"), (2, "4")] {
+        setup.parts.push(Binding {
+            instance: Instance {
+                unit: Some(unit),
+                ..Default::default()
+            },
+            reference: "U1".into(),
+            positive: String::new(),
+            negative: String::new(),
+            model: Model::Spice(Box::new(spice::Assignment {
+                asset: spice::discover("test.lib", PAIR).unwrap().remove(0),
+                pins: ["14", pin, "7"].map(String::from).to_vec(),
+                reviewed: true,
+            })),
+        });
+    }
+    let check = |s: &Setup, a: f64, b: Option<f64>, i: f64| {
+        let deck = prepare(&catalog, s).unwrap();
+        assert_eq!(deck.text.lines().filter(|l| l.starts_with("Vs")).count(), 1);
+        let plot = deck.run().unwrap();
+        let value = |name| plot.traces.iter().find(|t| t.label == name).unwrap().values[0];
+        assert!((value("A [V]") - a).abs() < 1e-5);
+        if let Some(b) = b {
+            assert!((value("B [V]") - b).abs() < 1e-5);
+        }
+        assert!((value("I(U1-7) [A]") - i).abs() < 1e-7);
+    };
+    check(&setup, 2.5, Some(2.5), -0.005);
+    setup.parts[1].instance.excluded = true;
+    assert!(prepare(&catalog, &setup).is_err());
+    setup.probes.pop();
+    check(&setup, 2.5, None, -0.0025);
+    setup.parts[1].instance.excluded = false;
+    setup.probes.push("B".into());
+    setup.parts[0].instance.parameters.push(setting("R", "3k"));
+    check(&setup, 1.25, Some(2.5), -0.00375);
+    setup.parts[0].instance = Instance {
+        package: true,
+        ..Default::default()
+    };
+    assert!(prepare(&catalog, &setup).is_err());
+    setup.parts.pop();
+    setup.parts[0].model = Model::Spice(Box::new(spice::Assignment {
+        asset: spice::discover(
+            "wrapper.lib",
+            ".subckt BOTH P A B G\nR1 P A 1k\nR2 A G 1k\nR3 P B 3k\nR4 B G 1k\n.ends",
+        )
+        .unwrap()
+        .remove(0),
+        pins: ["14", "1", "4", "7"].map(String::from).to_vec(),
+        reviewed: true,
+    }));
+    check(&setup, 2.5, Some(1.25), -0.00375);
+}
+
+#[test]
+#[ignore = "requires ngspice"]
+fn model_instances_diode_overlay_matches_independent_flat_control() {
+    let (catalog, targets) = schematic_targets(
+        &eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )
+        .unwrap(),
+    );
+    let run = |text: &str, parameters: Vec<spice::Setting>| {
+        let asset = spice::discover("test.lib", text).unwrap().pop().unwrap();
+        let mut b = Binding {
+            instance: Instance {
+                parameters,
+                ..Default::default()
+            },
+            reference: "D2".into(),
+            positive: String::new(),
+            negative: String::new(),
+            model: Model::Spice(Box::new(spice::Assignment {
+                asset,
+                pins: vec!["2".into(), "1".into()],
+                reviewed: true,
+            })),
+        };
+        targets.track(&mut b);
+        let setup = Setup {
+            parts: vec![b],
+            sources: vec![Source {
+                positive: "GND".into(),
+                negative: "LED_A".into(),
+                dc: 0.001,
+                current: true,
+                ..Default::default()
+            }],
+            probes: vec!["LED_A".into()],
+            ..Default::default()
+        };
+        targets
+            .prepare(&catalog, &setup)
+            .unwrap()
+            .run()
+            .unwrap()
+            .traces[0]
+            .values[0]
+    };
+    let source = ".param S=1p\n.model BASE D(IS={S} N=1)\n.model CHILD AKO:BASE N=1.2";
+    let d = spice::discover("test.lib", source).unwrap().pop().unwrap();
+    assert_eq!(
+        spice::definition(&d).unwrap().parameters[0].expression,
+        "{S}"
+    );
+    let child = run(source, vec![setting("IS", "100p")]);
+    let flat = run(".model FLAT D(IS=1e-10 N=1.2)", vec![]);
+    assert!((child - flat).abs() < 0.001 && (child - 0.500273).abs() < 0.001);
 }

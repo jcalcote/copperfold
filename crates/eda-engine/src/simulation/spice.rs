@@ -9,6 +9,8 @@ use std::io::Read;
 mod source;
 pub use source::*;
 mod inheritance;
+mod parameters;
+pub use parameters::*;
 pub const EXTENSIONS: &[&str] = &[
     "lib", "mod", "mdl", "ckt", "sub", "cir", "sp", "spi", "spice", "model",
 ];
@@ -25,6 +27,7 @@ pub struct Assignment {
 pub struct Definition {
     pub name: String,
     pub terminals: Vec<String>,
+    pub parameters: Vec<Parameter>,
     devices: Vec<Device>,
     models: BTreeMap<String, Primitive>,
 }
@@ -41,6 +44,7 @@ struct Primitive {
     pins: &'static [&'static str],
     device: char,
     params: BTreeMap<String, f64>,
+    expressions: BTreeMap<String, String>,
 }
 
 impl Definition {
@@ -124,8 +128,8 @@ impl Assignment {
             })
             .collect()
     }
-    pub(super) fn validate(&self) -> Result<Definition> {
-        let d = definition(&self.asset)?;
+    pub(super) fn validate(&self, settings: &[Setting]) -> Result<Definition> {
+        let d = configured(&self.asset, settings)?;
         ensure!(
             d.valid_mapping(&self.pins),
             "Assign a distinct schematic pin to every model terminal"
@@ -217,6 +221,7 @@ fn primitive(kind: &str, kind_line: usize, attrs: &[inheritance::Parameter]) -> 
         _ => bail!("Unsupported .MODEL type {kind} at line {kind_line}"),
     };
     let mut params = BTreeMap::new();
+    let mut expressions = BTreeMap::new();
     for attr in attrs {
         let mut key = attr.key.as_str();
         if device == 'Q' && key == "VA" {
@@ -229,18 +234,9 @@ fn primitive(kind: &str, kind_line: usize, attrs: &[inheritance::Parameter]) -> 
             "Unknown or repeated {kind} parameter {key} at line {key_line}"
         );
         let v = numeric(&attr.value).with_context(|| format!("{key} at line {line}"))?;
-        let valid = match key {
-            "LEVEL" => v == 1.,
-            "RON" | "ROFF" | "IS" | "N" | "BF" | "BR" | "KP" | "BETA" | "VJ" | "BV" | "IBV"
-            | "NF" | "NR" | "NE" | "NC" | "VAF" | "VAR" | "VJE" | "VJC" | "VJS" | "PHI" | "PB"
-            | "TOX" | "UO" | "EG" => v > 0.,
-            "FC" => (0.0..1.0).contains(&v),
-            "M" | "MJE" | "MJC" | "MJS" | "MJ" | "MJSW" | "XCJC" => (0.0..=1.0).contains(&v),
-            "TNOM" => v > -273.15,
-            "VT" | "IT" | "VTO" | "XTB" | "XTI" | "PTF" => true,
-            _ => v >= 0.,
-        };
-        ensure!(valid, "Invalid {kind} range for {key} at line {line}");
+        validate_range(key, v)
+            .with_context(|| format!("Invalid {kind} range for {key} at line {line}"))?;
+        expressions.insert(key.to_owned(), attr.expression.clone());
         params.insert(key.to_owned(), v);
     }
     Ok(Primitive {
@@ -248,7 +244,23 @@ fn primitive(kind: &str, kind_line: usize, attrs: &[inheritance::Parameter]) -> 
         device,
         pins,
         params,
+        expressions,
     })
+}
+fn validate_range(key: &str, v: f64) -> Result<()> {
+    let valid = match key {
+        "LEVEL" => v == 1.,
+        "RON" | "ROFF" | "IS" | "N" | "BF" | "BR" | "KP" | "BETA" | "VJ" | "BV" | "IBV" | "NF"
+        | "NR" | "NE" | "NC" | "VAF" | "VAR" | "VJE" | "VJC" | "VJS" | "PHI" | "PB" | "TOX"
+        | "UO" | "EG" => v > 0.,
+        "FC" => (0.0..1.0).contains(&v),
+        "M" | "MJE" | "MJC" | "MJS" | "MJ" | "MJSW" | "XCJC" => (0.0..=1.0).contains(&v),
+        "TNOM" => v > -273.15,
+        "VT" | "IT" | "VTO" | "XTB" | "XTI" | "PTF" => true,
+        _ => v >= 0.,
+    };
+    ensure!(valid, "{key} outside supported range");
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -258,6 +270,9 @@ struct Statement {
     text: String,
 }
 fn parse(text: &str) -> Result<Vec<Definition>> {
+    parse_with(text, "", &BTreeMap::new())
+}
+fn parse_with(text: &str, target: &str, custom: &BTreeMap<String, f64>) -> Result<Vec<Definition>> {
     ensure!(text.len() <= LIMIT, "Model exceeds 256 KiB");
     let mut lines: Vec<Statement> = vec![];
     let mut last_line = 0;
@@ -305,10 +320,23 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
     let mut current: Option<Definition> = None;
     let mut names = BTreeSet::new();
     let mut devices = BTreeSet::new();
-    let expanded = expand::flatten(lines)?;
+    let mut formals = BTreeMap::new();
+    // Preserve the supplier spelling alongside expanded numeric attributes.
+    // This display data is never interpreted by the solver.
+    let original = lines
+        .iter()
+        .filter(|s| {
+            s.text
+                .split_whitespace()
+                .next()
+                .is_some_and(|t| t.eq_ignore_ascii_case(".MODEL"))
+        })
+        .map(|s| (s.line, s.text.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let expanded = expand::flatten(lines, target, custom, &mut formals)?;
     for statement in &expanded {
         if statement.text.split_whitespace().next() == Some(".MODEL") {
-            models.declare(statement)?;
+            models.declare(statement, original.get(&statement.line).map(String::as_str))?;
         }
     }
     let mut resolved = models.resolve()?;
@@ -351,6 +379,7 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                 current = Some(Definition {
                     name: args[0].into(),
                     terminals,
+                    parameters: formals.remove(args[0]).unwrap_or_default(),
                     devices: vec![],
                     models: BTreeMap::new(),
                 });
@@ -475,7 +504,18 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
             continue;
         }
         let terminals = m.pins.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let parameters = m
+            .params
+            .iter()
+            .map(|(key, &value)| Parameter {
+                name: key.clone(),
+                expression: m.expressions[key].clone(),
+                value,
+                unit: unit(key),
+            })
+            .collect();
         subs.push(Definition {
+            parameters,
             name: name.clone(),
             devices: vec![Device {
                 id: "primitive".into(),
@@ -740,6 +780,7 @@ mod vendor {
         assert_eq!(serde_json::from_slice::<SpiceAsset>(&json).unwrap(), a);
         let mut setup = Setup::default();
         setup.parts.push(Binding {
+            instance: Default::default(),
             reference: "D1".into(),
             positive: String::new(),
             negative: String::new(),

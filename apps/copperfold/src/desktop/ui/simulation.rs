@@ -28,7 +28,10 @@ pub(super) struct Dashboard {
     reveal_review: bool,
     reveal: bool,
     initialized: bool,
-    focus_part: Option<String>,
+    focus_part: Option<(Id, String)>,
+    inspecting: bool,
+    property_part: Option<(Id, u16)>,
+
     targets: sim::Targets,
     requested: Option<ProbeTool>,
     placing: Option<ProbeTool>,
@@ -87,7 +90,7 @@ impl DesktopApp {
         }
         self.simulation.open = self.free.docks.opened(PanelTab::Simulation);
         let d = &mut self.simulation;
-        if !d.open && !d.initialized && d.requested.is_none() {
+        if !d.open && !d.initialized && d.requested.is_none() && !d.inspecting {
             return;
         }
         let Some(s) = &self.state else { return };
@@ -131,12 +134,11 @@ impl DesktopApp {
             } else {
                 sim::schematic_targets(s)
             };
-            if let Err(error) = d
-                .setup
-                .parts
-                .iter()
-                .try_for_each(|b| d.targets.check_model(b))
-            {
+            if let Err(error) = d.setup.parts.iter().try_for_each(|b| {
+                d.targets
+                    .check_link(b)
+                    .and_then(|()| d.targets.check_model(b))
+            }) {
                 d.message = error.to_string();
             } else if d.revision.is_some() {
                 d.message = "Design changed · run again".into();
@@ -610,6 +612,8 @@ impl Dashboard {
         ui.strong("Pin assignments");
         let mut remove = None;
         let mut duplicate = None;
+        let mut edit = None;
+        let mut reviewed_part = None;
         for (i, b) in self.setup.parts.iter_mut().enumerate() {
             if !q.is_empty()
                 && !b.reference.to_lowercase().contains(&q)
@@ -620,14 +624,25 @@ impl Dashboard {
             {
                 continue;
             }
-            ui.push_id(i, |ui| {
+            let multipart = self
+                .targets
+                .packages
+                .get(&b.reference)
+                .is_some_and(|p| p.count > 1);
+            let locked = b.instance.link.is_some()
+                || multipart
+                || !b.instance.parameters.is_empty()
+                || matches!(&b.model,Model::Spice(m) if m.reviewed);
+            ui.push_id((i,b.reference.clone()), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
                     ui.strong(&b.reference);
-                    if matches!(b.model, Model::Spice(_)) && ui.add_enabled(self.fields.models.get(&i).is_none_or(|d|d.error.is_none()),egui::Button::new("+ Channel").small()).on_hover_text("Copy this model and remap its signal pins. Shared pins measure total current.").clicked(){
+                    if ui.add_enabled(self.fields.models.get(&i).is_none_or(|d|d.blocked().is_none()),egui::Link::new("Edit Model…")).clicked(){edit=Some((b.reference.clone(),i));}
+                    if !multipart && matches!(b.model, Model::Spice(_)) && ui.add_enabled(self.fields.models.get(&i).is_none_or(|d|d.blocked().is_none()),egui::Button::new("+ Channel").small()).on_hover_text("Copy this model and remap its signal pins. Shared pins measure total current.").clicked(){
                         let mut next=b.clone();
+                        next.instance.link=None;
                         if let Model::Spice(m)=&mut next.model{m.reviewed=false}
                         duplicate=Some(next);
                     }
@@ -636,6 +651,7 @@ impl Dashboard {
                         return;
                     };
                     ui.label(&part.value);
+                    if locked{return}
                     let pins = part.pins.keys().cloned().collect();
                     if !matches!(b.model, Model::Spice(_)) {
                         ui.label("+");
@@ -662,18 +678,38 @@ impl Dashboard {
                         }
                     }
                 });
+                if let Err(error)=self.targets.check_link(b){
+                    ui.colored_label(Color32::ORANGE,error.to_string());
+                }else if b.instance.link.is_none(){
+                    ui.weak("Untracked · Edit Model and review to bind this occurrence");
+                }
                 if let Err(error)=self.targets.check_model(b){
                     ui.colored_label(egui::Color32::ORANGE,error.to_string());
                 }
+                if locked{
+                    if let Some(n)=b.instance.unit{ui.strong(format!("Part {n}"));}
+                    if b.instance.package{ui.label("Entire package");}
+                    if b.instance.excluded{ui.strong("Excluded");}
+                    if let Model::Spice(m)=&b.model{
+                        ui.label(format!("{} · {} · pins {}",m.asset.definition,m.asset.source,m.pins.join(", ")));
+                    }else{ui.label(format!("{:?} · {} / {}",b.model,b.positive,b.negative));}
+                    return;
+                }
                 if let Some(part) = self.parts.get(&b.reference) {
+                    let before=b.clone();
                     let assets = self
                         .targets
                         .models
                         .get(&b.reference)
                         .map_or(&[][..], AsRef::as_ref);
                     models::editor(ui, b, part, assets, &mut self.message,self.fields.models.entry(i).or_default());
+                    if b!=&before && matches!(&b.model,Model::Spice(m) if m.reviewed) && self.targets.check_assignment(part,b).is_ok(){
+                        self.targets.track(b);
+                        reviewed_part=Some(b.reference.clone());
+                    }
                 }
                 if let Model::Diode(f) = &mut b.model {
+                    let reviewed=f.reviewed;
                     fit_ui(ui, f);
                     if let Ok(asset) = sim::spice::fitted_diode(f)
                         && ui.button("Use estimated SPICE model").clicked()
@@ -683,6 +719,9 @@ impl Dashboard {
                             pins: vec![b.positive.clone(), b.negative.clone()],
                             reviewed: false,
                         }));
+                    }else if !reviewed && f.reviewed{
+                        self.targets.track(b);
+                        reviewed_part=Some(b.reference.clone());
                     }
                 }
             });
@@ -690,6 +729,17 @@ impl Dashboard {
         if let Some(i) = remove {
             self.fields.remove_model(i);
             self.setup.parts.remove(i);
+        }
+        if let Some(name) = reviewed_part {
+            for pin in self.setup.currents.clone() {
+                if pin.reference == name && !self.setup.probe_links.contains_key(&pin.label()) {
+                    self.targets.track_probe(&mut self.setup, &pin);
+                }
+            }
+        }
+        if let Some((name, row)) = edit {
+            self.reveal_review = true;
+            self.edit_row(&name, None, Some(row));
         }
         if let Some(b) = duplicate {
             self.setup.parts.push(b)
@@ -826,7 +876,31 @@ impl Dashboard {
             }
         }
         for pin in self.setup.currents.clone() {
+            if self.targets.stale_probe(&self.setup, &pin) {
+                ui.colored_label(
+                    Color32::ORANGE,
+                    format!("{} · changed physical pin", pin.label()),
+                );
+                match self.targets.probe_target(&self.parts, &self.setup, &pin) {
+                    Ok(target) => {
+                        ui.label(target);
+                        if ui
+                            .add_enabled(
+                                !self.review.pending(),
+                                egui::Button::new(format!("Accept new {} target", pin.label())),
+                            )
+                            .clicked()
+                        {
+                            self.targets.track_probe(&mut self.setup, &pin);
+                        }
+                    }
+                    Err(error) => {
+                        ui.label(format!("{error:#}"));
+                    }
+                }
+            }
             if self.probe_row(ui, &pin.label()) {
+                self.setup.probe_links.remove(&pin.label());
                 self.setup.currents.retain(|p| p != &pin);
                 self.setup.current_anchors.remove(&pin.label());
                 self.forget_trace(&pin.label());

@@ -21,11 +21,12 @@ impl Dashboard {
                     return Err("Reference node is already 0 V · choose another net");
                 }
                 if !self.setup.parts.iter().any(|b| {
-                    self.parts.get(&b.reference).is_some_and(|p| {
-                        b.pins()
-                            .into_iter()
-                            .any(|key| p.pins.get(key) == Some(&site.net))
-                    })
+                    !b.instance.excluded
+                        && self.parts.get(&b.reference).is_some_and(|p| {
+                            b.pins()
+                                .into_iter()
+                                .any(|key| p.pins.get(key) == Some(&site.net))
+                        })
                 }) {
                     return Err("Outside simulation scope · select the connected model in Models");
                 }
@@ -58,12 +59,11 @@ impl Dashboard {
                 {
                     return Err("Missing or ambiguous physical pin · check component designators");
                 }
-                if !self
-                    .setup
-                    .parts
-                    .iter()
-                    .any(|b| b.reference == pin.reference && b.pins().contains(&pin.pin.as_str()))
-                {
+                if !self.setup.parts.iter().any(|b| {
+                    !b.instance.excluded
+                        && b.reference == pin.reference
+                        && b.pins().contains(&pin.pin.as_str())
+                }) {
                     return Err("Pin outside simulation scope · check Models and pin assignment");
                 }
                 if !self.setup.currents.contains(pin) {
@@ -75,6 +75,7 @@ impl Dashboard {
                     }
                     self.setup.currents.push(pin.clone());
                 }
+                self.targets.track_probe(&mut self.setup, pin);
                 self.setup.current_anchors.insert(pin.label(), site.id);
                 pin.label()
             }

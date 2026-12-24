@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Simulation assignment management · 2026-12-24
+
+[Contract U1–U5 and public references](012-s04.md) · [desktop and numerical checks](../verification/012-s04.md#acceptance) · SIM-001/002/003
+
+- **Design check.** Split U1, independent loads, shared return, explicit wrapper. Mixed scopes refused. A hidden B override survived reopening with 0.833333 V on B. Revising one cached consumer left the other at 2.5 V. Same-reference replacement invalidated mapping and probe. Repairing one setup left the second stale. Physical BOM and ECO unchanged.
+- **Interaction check.** Linux X11 and native Wayland. Properties and Dashboard Edit Model, Part navigation, mapping and symbol preview, View Parameters, Tab, Space, Escape, exclusion and re-review, F9, library child revision and separate setup save. Inline review replaces a modal. Unplaced parts disabled. DC-255 still affects X11 chooser visibility. Repeated sheets exercised in engine only.
+
 ## Vendor model compatibility · 2026-12-24
 
 [Contract V1–V4 and dated sources](012-s03.md) · [review, controls and limits](../verification/012-s03.md) · SIM-001/002
