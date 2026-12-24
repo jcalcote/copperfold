@@ -711,8 +711,32 @@ pub enum ElectricalType {
     Unspecified,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpiceEncoding {
+    #[default]
+    #[serde(rename = "UTF-8")]
+    Utf8,
+    #[serde(rename = "Windows-1252")]
+    Windows1252,
+}
+impl SpiceEncoding {
+    pub fn is_utf8(&self) -> bool {
+        *self == Self::Utf8
+    }
+    pub fn label(&self) -> &'static str {
+        if self.is_utf8() {
+            "UTF-8"
+        } else {
+            "Windows-1252"
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpiceAsset {
+    #[serde(default, skip_serializing_if = "SpiceEncoding::is_utf8")]
+    pub encoding: SpiceEncoding,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pin_hints: std::collections::BTreeMap<String, String>,
     pub source: String,

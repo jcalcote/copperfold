@@ -72,13 +72,14 @@ impl Proposal {
     }
     fn validate(&self, part: &Part, targets: &sim::Targets) -> anyhow::Result<&Binding> {
         anyhow::ensure!(!self.stale, "Source changed or missing · reselect");
+        if let Some(e) = self.generic.blocked() {
+            anyhow::bail!("{e}")
+        }
         let b = self
             .binding
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Choose a definition"))?;
-        if let Some(e) = &self.generic.error {
-            anyhow::bail!("{e}");
-        }
+
         if !matches!(b.model, Model::Spice(_) | Model::Diode(_)) {
             anyhow::ensure!(self.reviewed_passive, "Review the model and mapping");
         }
@@ -88,6 +89,9 @@ impl Proposal {
     fn summary(&self, part: &Part, targets: &sim::Targets) -> String {
         if self.stale {
             return "Source changed or missing · reselect".into();
+        }
+        if let Some(e) = self.generic.blocked() {
+            return e;
         }
         if self.binding.is_none() {
             return self.status.clone();
@@ -115,7 +119,10 @@ impl Review {
                     draft.generic.files.stale = true;
                 }
             }
-            if draft.binding.is_some() || draft.original.is_some() {
+            if draft.binding.is_some()
+                || draft.original.is_some()
+                || draft.generic.blocked().is_some()
+            {
                 continue;
             }
             let Some(part) = parts.get(name) else {
@@ -467,6 +474,10 @@ impl Dashboard {
                     });
                     if let Some(name) = self.review.active.clone() {
                         self.candidate_editor(ui, &name);
+                    }
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                        self.review = Default::default();
+                        self.message = "Drafts discarded".into();
                     }
                 }
             });

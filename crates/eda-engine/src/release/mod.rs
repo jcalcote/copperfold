@@ -242,8 +242,9 @@ pub fn check_source_assets<'a>(
                 i.step_model
                     .as_ref()
                     .is_none_or(|m| !m.contents.trim().is_empty())
-                    && i.spice_models.iter().all(|m| !m.contents.trim().is_empty()
-                        && digest(m.contents.as_bytes()) == m.sha256),
+                    && i.spice_models
+                        .iter()
+                        .all(|m| eda_format::spice::original_bytes(m).is_ok()),
                 "Missing or damaged embedded model for {}",
                 symbol.name
             );

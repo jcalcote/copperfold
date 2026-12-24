@@ -9,7 +9,7 @@ use eda_model::{
     Id, ProjectState, Symbol,
     schematic::{Component, FixedResistor},
 };
-pub use scan::{Libraries, Scan, read as read_file};
+pub use scan::{Libraries, Scan, preview, read as read_file};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -225,6 +225,7 @@ impl<'a> Matches<'a> {
 }
 #[derive(Default)]
 pub struct Index {
+    pub legacy: BTreeMap<PathBuf, spice::Preview>,
     pub entries: Vec<Entry>,
     pub diagnostics: Vec<String>,
     pub omitted: usize,

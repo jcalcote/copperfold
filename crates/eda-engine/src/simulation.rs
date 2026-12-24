@@ -1308,7 +1308,14 @@ Variables:",
     }
 }
 pub fn load(path: &Path) -> Result<Setup> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let setup: Setup = serde_json::from_slice(&fs::read(path)?)?;
+    for b in &setup.parts {
+        if let Model::Spice(m) = &b.model {
+            eda_format::spice::original_bytes(&m.asset)
+                .with_context(|| format!("{} · invalid embedded model", b.reference))?;
+        }
+    }
+    Ok(setup)
 }
 pub fn save(path: &Path, setup: &Setup) -> Result<()> {
     ensure!(

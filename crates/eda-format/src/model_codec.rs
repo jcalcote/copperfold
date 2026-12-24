@@ -941,7 +941,6 @@ pub fn editable_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatErr
     Ok(lib)
 }
 fn validate_spice(models: &[eda_model::schematic::SpiceAsset]) -> Result<(), FormatError> {
-    use sha2::{Digest, Sha256};
     if models.len() > 64 || models.iter().map(|m| m.contents.len()).sum::<usize>() > 2 * 1024 * 1024
     {
         return Err(FormatError::Invalid(
@@ -949,17 +948,7 @@ fn validate_spice(models: &[eda_model::schematic::SpiceAsset]) -> Result<(), For
         ));
     }
     for model in models {
-        if model.source.trim().is_empty()
-            || model.definition.trim().is_empty()
-            || model.contents.trim().is_empty()
-            || model.contents.len() > 256 * 1024
-            || model.sha256 != format!("{:x}", Sha256::digest(&model.contents))
-        {
-            return Err(FormatError::Invalid(format!(
-                "Invalid SPICE source or digest for {} · {}",
-                model.source, model.definition
-            )));
-        }
+        crate::spice::original_bytes(model)?;
     }
     Ok(())
 }

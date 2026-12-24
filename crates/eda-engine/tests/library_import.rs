@@ -466,7 +466,8 @@ fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
     .unwrap();
     let model = "ISO-10303-21;\nEND-ISO-10303-21;";
     fs::write(source.join("CF-D2.step"), model).unwrap();
-    fs::write(source.join("CF-D2.lib"), ".model CF-D2 D(IS=1n N=1.7)").unwrap();
+    let utf8 = b"* \xc3\xa9\r\n.model CF-D2 D(IS=1n N=1.7)";
+    fs::write(source.join("CF-D2.lib"), utf8).unwrap();
     let archive = dir.path().join("renamed.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
     for entry in fs::read_dir(&source).unwrap() {
@@ -487,6 +488,11 @@ fn kicad_zip_and_folder_preserve_geometry_and_project_owned_model() {
         part.simulation_models()
     );
     assert_eq!(part.simulation_models()[0].definition, "CF-D2");
+    assert!(part.simulation_models()[0].contents.contains('é'));
+    assert_eq!(
+        eda_engine::simulation::spice::original_bytes(&part.simulation_models()[0]).unwrap(),
+        utf8
+    );
     assert_eq!(part.simulation_models()[0].pin_hints["K"], "K");
     fs::write(source.join("CF-D2.lib"), ".include other.lib").unwrap();
     let skipped = reader(&source).resolve("CF-D2").unwrap();
@@ -1817,4 +1823,77 @@ fn kicad_simulation_aliases_respect_lineage_and_numeric_terminal_names() {
     let warnings = a.mapping_warnings(&def);
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].starts_with("1 maps to pin A"));
+}
+
+#[test]
+fn vendor_package_requires_per_revision_confirmation() -> anyhow::Result<()> {
+    use eda_engine::simulation::spice;
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("package");
+    copy_tree(
+        &fixture_path().with_file_name("copperfold-kicad-sample"),
+        &source,
+    );
+    let sym = source.join("CF-D2.kicad_sym");
+    fs::write(&sym,fs::read_to_string(&sym)?.replace("(property \"MP\"",r#"(property "Sim.Library" "vendor.lib") (property "Sim.Name" "CHILD") (property "Sim.Pins" "A=A K=K") (property "MP""#))?;
+    let raw = b"* caf\xe9 \x80\r\n.model BASE D(IS=1p)\r\n.model CHILD ako:BASE D(N=2)\r\n";
+    fs::write(source.join("vendor.lib"), raw)?;
+    fs::write(source.join("CF-D2.lib"), ".model CHILD D(N=4)")?;
+    let archive = dir.path().join("part.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
+    for entry in fs::read_dir(&source)? {
+        let e = entry?;
+        zip.start_file(
+            e.file_name().to_str().unwrap(),
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        zip.write_all(&fs::read(e.path())?)?;
+    }
+    zip.finish()?;
+    let reader = |path: &Path| open_source("kicad", path.to_str().unwrap());
+    for file in [&archive, &source] {
+        let mut review = spice::SourceReview::default();
+        let skipped = reader(file)?.resolve_with_review("CF-D2", &mut review)?;
+        assert!(skipped.simulation_models().is_empty());
+        assert!(skipped.notices.iter().any(|n| n.contains("Windows-1252")));
+        assert!(review.pending.as_ref().unwrap().contents.contains("café €"));
+        review.confirm();
+        let part = reader(file)?.resolve_with_review("CF-D2", &mut review)?;
+        let [asset] = part.simulation_models() else {
+            panic!("{:?}", part.notices)
+        };
+        assert_eq!(asset.definition, "CHILD");
+        assert_eq!(asset.pin_hints["K"], "K");
+        assert_eq!(spice::original_bytes(asset)?, raw);
+        let mut engine = Engine::new(fixture::empty_project("Vendor import"));
+        engine.execute(engine.revision(), import(&part))?;
+        let doc = eda_format::model_codec::encode_symbols(&engine.snapshot().symbols)?;
+        let restored = eda_format::model_codec::decode_symbols(&doc)?;
+        let embedded = &restored
+            .symbols
+            .iter()
+            .find(|s| s.id == part.symbol.id)
+            .unwrap()
+            .import
+            .as_ref()
+            .unwrap()
+            .spice_models;
+        assert_eq!(embedded, part.simulation_models());
+        if file == &source {
+            fs::write(source.join("vendor.lib"), "* é\n.model CHILD D")?;
+            assert!(
+                reader(file)?
+                    .resolve_with_review("CF-D2", &mut review)?
+                    .simulation_models()
+                    .is_empty()
+            );
+            let utf8 = reader(file)?.resolve("CF-D2")?;
+            assert_eq!(
+                spice::original_bytes(&utf8.simulation_models()[0])?,
+                "* é\n.model CHILD D".as_bytes()
+            );
+        }
+    }
+    Ok(())
 }

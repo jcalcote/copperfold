@@ -6,9 +6,11 @@ pub use eda_model::schematic::SpiceAsset;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
-pub const LIMIT: usize = 256 * 1024;
+mod source;
+pub use source::*;
+mod inheritance;
 pub const EXTENSIONS: &[&str] = &[
-    "lib", "mod", "mdl", "ckt", "sub", "cir", "sp", "spi", "spice",
+    "lib", "mod", "mdl", "ckt", "sub", "cir", "sp", "spi", "spice", "model",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,54 +40,16 @@ struct Primitive {
     kind: &'static str,
     pins: &'static [&'static str],
     device: char,
-    params: String,
-}
-
-pub fn read(path: &Path) -> Result<Vec<SpiceAsset>> {
-    let mut text = String::new();
-    fs::File::open(path)?
-        .take((LIMIT + 1) as u64)
-        .read_to_string(&mut text)?;
-    discover(
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .context("Missing model filename")?,
-        &text,
-    )
-}
-
-pub fn discover(source: &str, text: &str) -> Result<Vec<SpiceAsset>> {
-    ensure!(!source.trim().is_empty(), "Missing SPICE source");
-    let defs = parse(text).with_context(|| format!("Cannot parse {source}"))?;
-    let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-    Ok(defs
-        .into_iter()
-        .map(|d| SpiceAsset {
-            pin_hints: Default::default(),
-            source: source.into(),
-            sha256: sha256.clone(),
-            definition: d.name,
-            contents: text.into(),
-        })
-        .collect())
-}
-pub fn definition(asset: &SpiceAsset) -> Result<Definition> {
-    ensure!(
-        !asset.source.trim().is_empty() && asset.contents.len() <= LIMIT,
-        "Missing source or oversized model"
-    );
-    ensure!(
-        asset.sha256 == format!("{:x}", Sha256::digest(asset.contents.as_bytes())),
-        "SPICE source digest mismatch"
-    );
-    let defs = parse(&asset.contents)?;
-
-    defs.into_iter()
-        .find(|d| d.name == asset.definition)
-        .context("Model definition missing")
+    params: BTreeMap<String, f64>,
 }
 
 impl Definition {
+    pub fn kind(&self) -> &'static str {
+        match &self.devices[..] {
+            [device] if device.id == "primitive" => self.models[&device.value].kind,
+            _ => ".SUBCKT",
+        }
+    }
     // Current KiCad imports store terminal names. Older experiments may
     // store one-based positions. A numeric name always wins over a position.
     fn hint<'a>(&self, asset: &'a SpiceAsset, i: usize) -> Option<&'a String> {
@@ -210,9 +174,18 @@ fn numeric(s: &str) -> Result<f64> {
         .context("Expected a numeric SPICE parameter")?
         * multiplier;
     ensure!(x.is_finite(), "Non-finite SPICE value");
+    // Both decimal parsing and suffix scaling can silently round to ±0.
+    // Only digits in the significand distinguish exact zero from underflow.
+    if x == 0. {
+        let mantissa = s[..end].split(['E', 'e']).next().unwrap_or_default();
+        ensure!(
+            !mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')),
+            "SPICE value underflow {s}"
+        );
+    }
     Ok(x)
 }
-fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
+fn primitive(kind: &str, kind_line: usize, attrs: &[inheritance::Parameter]) -> Result<Primitive> {
     let (kind, device, pins, keys): (&'static str, char, &'static [&'static str], &str) = match kind
     {
         "NJF" | "PJF" => (
@@ -241,28 +214,34 @@ fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
             &["D", "G", "S", "B"],
             "LEVEL VTO KP GAMMA PHI LAMBDA RD RS CBD CBS IS PB CGSO CGDO CGBO RSH CJ MJ CJSW MJSW JS TOX LD UO FC TNOM",
         ),
-        _ => bail!("Unsupported .MODEL type {kind}"),
+        _ => bail!("Unsupported .MODEL type {kind} at line {kind_line}"),
     };
-    ensure!(
-        attrs.len().is_multiple_of(2),
-        "Expected parameter=value pairs"
-    );
-    let mut used = BTreeSet::new();
-    let mut params = String::new();
-    for pair in attrs.as_chunks::<2>().0 {
-        let key = pair[0];
+    let mut params = BTreeMap::new();
+    for attr in attrs {
+        let mut key = attr.key.as_str();
+        if device == 'Q' && key == "VA" {
+            key = "VAF";
+        }
+        let key_line = attr.key_line;
+        let line = attr.value_line;
         ensure!(
-            keys.split_whitespace().any(|k| k == key) && used.insert(key),
-            "Unknown or repeated {kind} parameter {key}"
+            keys.split_whitespace().any(|k| k == key) && !params.contains_key(key),
+            "Unknown or repeated {kind} parameter {key} at line {key_line}"
         );
-        let v = numeric(pair[1])?;
-        if key == "LEVEL" {
-            ensure!(v == 1., "Only level 1 MOS models supported")
-        }
-        if matches!(key, "RON" | "ROFF" | "IS" | "N" | "BF" | "BR" | "KP") {
-            ensure!(v > 0., "{key} must be positive")
-        }
-        params += &format!(" {key}={v:e}");
+        let v = numeric(&attr.value).with_context(|| format!("{key} at line {line}"))?;
+        let valid = match key {
+            "LEVEL" => v == 1.,
+            "RON" | "ROFF" | "IS" | "N" | "BF" | "BR" | "KP" | "BETA" | "VJ" | "BV" | "IBV"
+            | "NF" | "NR" | "NE" | "NC" | "VAF" | "VAR" | "VJE" | "VJC" | "VJS" | "PHI" | "PB"
+            | "TOX" | "UO" | "EG" => v > 0.,
+            "FC" => (0.0..1.0).contains(&v),
+            "M" | "MJE" | "MJC" | "MJS" | "MJ" | "MJSW" | "XCJC" => (0.0..=1.0).contains(&v),
+            "TNOM" => v > -273.15,
+            "VT" | "IT" | "VTO" | "XTB" | "XTI" | "PTF" => true,
+            _ => v >= 0.,
+        };
+        ensure!(valid, "Invalid {kind} range for {key} at line {line}");
+        params.insert(key.to_owned(), v);
     }
     Ok(Primitive {
         kind,
@@ -272,23 +251,33 @@ fn primitive(kind: &str, attrs: &[&str]) -> Result<Primitive> {
     })
 }
 
+#[derive(Clone)]
+struct Statement {
+    scope: String,
+    line: usize,
+    text: String,
+}
 fn parse(text: &str) -> Result<Vec<Definition>> {
     ensure!(text.len() <= LIMIT, "Model exceeds 256 KiB");
-    let mut lines: Vec<String> = vec![];
+    let mut lines: Vec<Statement> = vec![];
+    let mut last_line = 0;
     for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        ensure!(
-            !line.contains('\0'),
-            "Expected UTF-8 text at line {}",
-            index + 1
-        );
-        let line = line.split(';').next().unwrap_or_default().trim();
+        let line = line.split(';').next().unwrap_or_default().trim_ascii();
         if line.is_empty() || line.starts_with('*') {
             continue;
         }
+        ensure!(
+            line.is_ascii(),
+            "Unsupported non-ASCII SPICE token at line {} · use ASCII outside comments",
+            index + 1
+        );
         if let Some(rest) = line.strip_prefix('+') {
-            let prev = lines.last_mut().context("Orphan SPICE continuation")?;
-            prev.push(' ');
-            prev.push_str(rest);
+            let prev = lines
+                .last_mut()
+                .with_context(|| format!("Orphan SPICE continuation at line {}", index + 1))?;
+            prev.text
+                .extend(std::iter::repeat_n('\n', index + 1 - last_line));
+            prev.text.push_str(rest);
         } else {
             let cmd = line.split_whitespace().next().unwrap();
             if cmd.starts_with('.') {
@@ -301,77 +290,47 @@ fn parse(text: &str) -> Result<Vec<Definition>> {
                     index + 1
                 );
             }
-            lines.push(line.into())
+            lines.push(Statement {
+                line: index + 1,
+                text: line.into(),
+                scope: String::new(),
+            })
         }
+        last_line = index + 1;
     }
     ensure!(lines.len() <= 4096, "Too many SPICE statements");
     let mut globals = BTreeMap::new();
+    let mut models = inheritance::Models::default();
     let mut subs = vec![];
     let mut current: Option<Definition> = None;
     let mut names = BTreeSet::new();
     let mut devices = BTreeSet::new();
-    for line in expand::flatten(lines)? {
-        let upper = line.to_ascii_uppercase();
+    let expanded = expand::flatten(lines)?;
+    for statement in &expanded {
+        if statement.text.split_whitespace().next() == Some(".MODEL") {
+            models.declare(statement)?;
+        }
+    }
+    let mut resolved = models.resolve()?;
+    for statement in expanded {
+        let upper = statement.text;
         let mut tokens = upper.split_whitespace();
         let cmd = tokens.next().context("Empty SPICE statement")?;
         let args = tokens.collect::<Vec<_>>();
         match cmd {
             ".MODEL" => {
-                let raw = upper[cmd.len()..].trim();
-                ensure!(
-                    !raw.split_whitespace()
-                        .nth(1)
-                        .is_some_and(|kind| kind.starts_with("AKO:")),
-                    "Unsupported AKO model inheritance"
-                );
-                if raw.contains(['(', ')']) {
-                    ensure!(
-                        raw.ends_with(')')
-                            && raw.matches('(').count() == 1
-                            && raw.matches(')').count() == 1,
-                        "Unbalanced .MODEL parameter list"
-                    );
-                }
-                if let Some((header, _)) = raw.split_once('(') {
-                    ensure!(
-                        header.split_whitespace().count() == 2,
-                        "Expected .MODEL name and type before '('"
-                    );
-                }
-                let body = raw.replace(['(', ')', ','], " ").replace('=', " = ");
-                let tokens = body.split_whitespace().collect::<Vec<_>>();
-                ensure!(
-                    tokens.len() >= 2
-                        && (tokens.len() - 2).is_multiple_of(3)
-                        && tokens[2..]
-                            .as_chunks::<3>()
-                            .0
-                            .iter()
-                            .all(|pair| pair[1] == "="),
-                    "Expected .MODEL name, type and parameter=value pairs"
-                );
-                let parts = &tokens[..2];
-                let attrs = tokens[2..]
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|pair| [pair[0], pair[2]])
-                    .collect::<Vec<_>>();
-                ident(parts[0])?;
-                let local = current.is_some();
-                let models = if let Some(d) = &mut current {
-                    &mut d.models
+                let name = format!("{}{}", statement.scope, args[0]);
+                let model = resolved.remove(&name).context("Missing resolved model")?;
+                if let Some(d) = &mut current {
+                    d.models.insert(name, model);
                 } else {
-                    &mut globals
-                };
-                ensure!(
-                    (local || names.insert(parts[0].to_owned())) && !models.contains_key(parts[0]),
-                    "Duplicate model name"
-                );
-                models.insert(
-                    parts[0].to_owned(),
-                    primitive(parts[1], &attrs).with_context(|| format!(".MODEL {}", parts[0]))?,
-                );
+                    ensure!(
+                        names.insert(name.to_owned()),
+                        "Duplicate definition {name} at line {}",
+                        statement.line
+                    );
+                    globals.insert(name, model);
+                }
             }
             ".SUBCKT" => {
                 ensure!(
@@ -562,7 +521,11 @@ impl Definition {
         let mut models = BTreeMap::new();
         for (j, (name, m)) in self.models.iter().enumerate() {
             let id = format!("sm{index}_{j}");
-            deck += &format!(".model {id} {}({})\n", m.kind, m.params);
+            deck += &format!(".model {id} {}(", m.kind);
+            for (key, v) in &m.params {
+                deck += &format!(" {key}={v:e}");
+            }
+            deck += ")\n";
             models.insert(name, id);
         }
         for (j, device) in self.devices.iter().enumerate() {
@@ -651,4 +614,166 @@ pub fn fitted_diode(fit: &Fit) -> Result<SpiceAsset> {
         (fit.volts[1], fit.amps[1])
     );
     Ok(discover("Copperfold estimate.lib", &text)?.remove(0))
+}
+
+#[cfg(test)]
+mod vendor {
+    use super::*;
+
+    #[test]
+    fn inherited_devices_are_flat_independent_and_scoped() {
+        let defs=parse(".model third ako: lower (N=1.2)\n.model Lower AKO:Base D\n+ (IS=100p)\n.model BASE D(IS=1p N=1 RS=0)\n.model clone AKO: THIRD").unwrap();
+        for (name, is, n) in [
+            ("BASE", 1e-12, 1.),
+            ("LOWER", 1e-10, 1.),
+            ("THIRD", 1e-10, 1.2),
+            ("CLONE", 1e-10, 1.2),
+        ] {
+            let def = defs.iter().find(|d| d.name == name).unwrap();
+            let flat = parse(&format!(".model flat D(IS={is} N={n} RS=0)")).unwrap();
+            assert_eq!(def.emit(2, &def.terminals), flat[0].emit(2, &def.terminals));
+        }
+        let pnp = parse(".MODEL A PNP (BF=200 VA=20 CJE=1p)\n.MODEL B AKO:A PNP (BF=61)").unwrap();
+        let p = &pnp[1].models["B"].params;
+        assert_eq!((p["VAF"], p["CJE"], p["BF"]), (20., 1e-12, 61.));
+        let nested=parse(".model base D(N=3)\n.subckt cell p n params: F=2\nD1 p n child\n.model child ako:base (IS=1p)\n.model base D(N={F})\n.ends\n.subckt pair p n\nX1 p n cell F=1\nX2 p n cell F=1.5\n.ends").unwrap();
+        let pair = nested.iter().find(|d| d.name == "PAIR").unwrap();
+        let factors = pair
+            .devices
+            .iter()
+            .map(|d| pair.models[&d.value].params["N"])
+            .collect::<Vec<_>>();
+        assert_eq!(factors, [1., 1.5]);
+    }
+
+    #[test]
+    fn reject_unsafe_dependencies_and_locate_continuations() {
+        for bad in [
+            ".model X AKO:absent",
+            ".model 1E0 D\n.model X AKO: {1}",
+            ".model X AKO:A D(N={unsupported})",
+            ".model X AKO:y\n.model Y AKO:x",
+            ".model X AKO:x",
+            ".model X AKO:A PNP",
+            ".model X AKO:A D(N=-1)",
+            ".model X AKO:A (RS=-1)",
+            ".model X AKO:A D(N=1 N=2)",
+            ".model X AKO:A D(N={injected})",
+            ".model X AKO:A D(N=1) .include other",
+            ".model T PNP(VA=13 VAF=22)",
+            ".model X AKO:A (FOO=12)",
+            ".model X AKO:A (N=1\u{a0}RS=2)",
+            ".subckt C p n\n.model A AKO:missing\n.model X AKO:A\nD1 p n X\n.ends",
+            ".subckt C p n\n.model loc D\nD1 p n loc\n.ends\n.model X AKO:loc",
+        ] {
+            assert!(
+                discover("bad.lib", &format!(".model A D\n{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        let err = discover(
+            "sample.lib",
+            ".model A D\n.model X AKO:A (N=1\n* comment\n+ RS=-1)",
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("line 4") && text.contains("X") && text.contains("sample.lib"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn continuation_errors_identify_the_offending_token() {
+        for (tail, expected) in [
+            ("+ PNP", "line 4 · type PNP"),
+            ("+ D(N=1)\n+ .include foo", "after ')' at line 5"),
+            ("+ D(N=1\n+ FOO=\n+ 2)", "FOO at line 5"),
+            ("+ D(N=1\n+ RS=\n* skipped\n\n+ -1)", "RS at line 8"),
+            ("* skipped\n\n+ unsupported", "type UNSUPPORTED at line 6"),
+        ] {
+            let text = format!("* €\n.model A D\n.model THIRD ako:A\n{tail}");
+            let err = discover("test.lib", &text).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{err:#}");
+        }
+    }
+
+    #[test]
+    fn literal_underflow_never_becomes_a_zero_override() {
+        for bad in [
+            "-1e-999",
+            "1.0e-999",
+            "1e-320f",
+            "-5e-324m",
+            "{1e-320*1e-10}",
+            "{1e-320/1e10}",
+        ] {
+            assert!(
+                discover(
+                    "bad.lib",
+                    &format!(".model A D(RS=5)\n.model B ako:A (RS={bad})")
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        for zero in ["0", "-0.00e+8", "0.0e-999f", "0e10m"] {
+            assert_eq!(analysis_number(zero).unwrap(), 0.);
+        }
+        assert!(analysis_number("1e-320").unwrap() > 0.);
+    }
+
+    #[test]
+    fn encoding_round_trip_is_explicit_and_lossless() {
+        let legacy = b"* Caf\xe9 \x80\r\n.model A D\r\n.model B ako: A\r\n";
+        let p = Preview::decode("part.lib", legacy).unwrap();
+        assert!(p.discover(None).is_err());
+        assert!(p.discover(Some("stale")).is_err());
+        let mut a = p.discover(Some(&p.sha256)).unwrap().remove(0);
+        assert!(a.contents.starts_with("* Café €\r\n"));
+        assert_eq!(original_bytes(&a).unwrap(), legacy);
+        assert_eq!(
+            siblings(&a).unwrap()[1].encoding,
+            SpiceEncoding::Windows1252
+        );
+        let json = serde_json::to_vec(&a).unwrap();
+        assert_eq!(serde_json::from_slice::<SpiceAsset>(&json).unwrap(), a);
+        let mut setup = Setup::default();
+        setup.parts.push(Binding {
+            reference: "D1".into(),
+            positive: String::new(),
+            negative: String::new(),
+            model: Model::Spice(Box::new(Assignment {
+                asset: a.clone(),
+                pins: vec!["2".into(), "1".into()],
+                reviewed: true,
+            })),
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("offline.cfsim");
+        save(&path, &setup).unwrap();
+        assert_eq!(load(&path).unwrap(), setup);
+        if let Model::Spice(m) = &mut setup.parts[0].model {
+            m.asset.contents.push(' ');
+        }
+        assert!(save(&path, &setup).is_err());
+        assert_ne!(load(&path).unwrap(), setup);
+        a.encoding = SpiceEncoding::Utf8;
+        assert!(definition(&a).is_err());
+        let text = "\u{feff}* Café\r\n.model C D ; €\r\n";
+        let a = discover("a.lib", text).unwrap().remove(0);
+        assert!(!serde_json::to_string(&a).unwrap().contains("encoding"));
+        assert_eq!(original_bytes(&a).unwrap(), text.as_bytes());
+        for b in [0, 1, 127, 129, 141, 143, 144, 157] {
+            assert!(Preview::decode("bad.lib", &[42, b]).is_err());
+        }
+        let mut huge = vec![0x80; LIMIT / 3 + 1];
+        assert!(Preview::decode("large.lib", &huge).is_err());
+        huge.resize(LIMIT + 1, b' ');
+        assert!(Preview::decode("large.lib", &huge).is_err());
+        let mut forged = discover("bad.lib", "* Ã©\n.model A D").unwrap().remove(0);
+        forged.encoding = SpiceEncoding::Windows1252;
+        forged.sha256 = format!("{:x}", Sha256::digest("* é\n.model A D"));
+        assert!(original_bytes(&forged).is_err());
+    }
 }

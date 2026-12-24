@@ -4,7 +4,6 @@ use super::*;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
-    io::Read,
     path::Path,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
@@ -32,9 +31,18 @@ impl Scan {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
-    pub fn run(&self, libraries: &Libraries, mut index: Index) -> Option<Index> {
+    pub fn run(&self, libraries: &Libraries, index: Index) -> Option<Index> {
+        self.run_confirmed(libraries, index, &BTreeMap::new())
+    }
+    pub fn run_confirmed(
+        &self,
+        libraries: &Libraries,
+        mut index: Index,
+        confirmed: &BTreeMap<PathBuf, String>,
+    ) -> Option<Index> {
         let mut job = Job {
             scan: self,
+            confirmed,
             index: &mut index,
             remaining: MAX_ENTRIES,
             files: 0,
@@ -153,6 +161,7 @@ impl Index {
 }
 struct Job<'a> {
     scan: &'a Scan,
+    confirmed: &'a BTreeMap<PathBuf, String>,
     index: &'a mut Index,
     remaining: usize,
     files: usize,
@@ -212,7 +221,24 @@ impl Job<'_> {
         }
         self.index.inspected += 1;
         self.scan.progress.fetch_add(1, Ordering::Relaxed);
-        match read(path) {
+        let acquired = preview(path).and_then(|p| {
+            let digest = self.confirmed.get(path).map(String::as_str);
+            if !p.encoding.is_utf8() && digest != Some(&p.sha256) {
+                self.bytes += p.contents.len();
+                if self.bytes <= MAX_BYTES {
+                    self.index.legacy.insert(path.to_owned(), p);
+                } else {
+                    self.index.limit("Scan preview limit · 16 MiB");
+                }
+                ensure!(
+                    digest.is_none(),
+                    "Source changed · confirm Windows-1252 again"
+                );
+                anyhow::bail!("Confirm Windows-1252 under Sources & diagnostics");
+            }
+            p.discover(digest.filter(|_| !p.encoding.is_utf8()))
+        });
+        match acquired {
             Ok(assets) => {
                 let size = assets.iter().map(|a| a.contents.len()).sum::<usize>();
                 self.bytes += size;
@@ -264,6 +290,9 @@ fn linked(m: &fs::Metadata) -> bool {
     m.is_symlink()
 }
 pub fn read(path: &Path) -> Result<Vec<SpiceAsset>> {
+    preview(path)?.discover(None)
+}
+pub fn preview(path: &Path) -> Result<spice::Preview> {
     ensure!(supported(path), "Unsupported extension");
     check(path)?;
     let meta = fs::symlink_metadata(path)?;
@@ -274,14 +303,11 @@ pub fn read(path: &Path) -> Result<Vec<SpiceAsset>> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let file = fs::File::open(path)?;
     ensure!(file.metadata()?.is_file(), "Expected a regular file");
-    let mut text = String::new();
-    file.take((spice::LIMIT + 1) as u64)
-        .read_to_string(&mut text)?;
-    spice::discover(
+    spice::Preview::read(
         path.file_name()
             .and_then(|s| s.to_str())
             .context("Invalid filename")?,
-        &text,
+        file,
     )
 }
 fn check(path: &Path) -> Result<()> {
@@ -341,4 +367,43 @@ fn list(path: &Path, remaining: &mut usize) -> Result<Vec<PathBuf>> {
     }
     entries.sort();
     Ok(entries)
+}
+
+#[test]
+fn vendor_scan_reviews_only_selected_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let legacy = temp.path().join("vendor.lib");
+    let modern = temp.path().join("other.lib");
+    fs::write(&legacy, b"* \x80\r\n.model A D").unwrap();
+    let utf8 = b"* \xc3\xa9\n.model B D";
+    fs::write(&modern, utf8).unwrap();
+    let libs = Libraries {
+        folder: Some(temp.path().into()),
+        installed: vec![legacy.clone(), modern],
+        show: true,
+    };
+    let scan = Scan::default();
+    let first = scan.run(&libs, Index::default()).unwrap();
+    assert_eq!(first.entries.len(), 2);
+    for entry in first.entries {
+        assert!(entry.asset.contents.contains('é'));
+        assert_eq!(spice::original_bytes(&entry.asset).unwrap(), utf8);
+    }
+    let approved = [(legacy.clone(), first.legacy[&legacy].sha256.clone())].into();
+    let run = || {
+        scan.run_confirmed(&libs, Index::default(), &approved)
+            .unwrap()
+    };
+    let accepted = run();
+    assert_eq!(accepted.entries.len(), 4);
+    assert!(accepted.legacy.is_empty());
+    fs::write(&legacy, b"* \x80 changed\r\n.model A D").unwrap();
+    let stale = run();
+    assert_eq!(stale.entries.len(), 2);
+    assert!(
+        stale
+            .diagnostics
+            .iter()
+            .any(|n| n.contains("Source changed"))
+    );
 }

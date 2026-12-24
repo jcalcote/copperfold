@@ -25,6 +25,8 @@ pub(in super::super) struct Library {
     started: bool,
     pub(in super::super) ready: bool,
     error: Option<String>,
+    confirmed: std::collections::BTreeMap<PathBuf, String>,
+    preview: Option<PathBuf>,
 }
 impl Dashboard {
     pub(super) fn sync_models(
@@ -43,6 +45,7 @@ impl Dashboard {
                 self.review.supersede();
             }
             lib.owner = owner;
+            lib.confirmed.clear();
             lib.settings = libraries.clone();
             lib.index = Default::default();
             if lib.started {
@@ -71,12 +74,13 @@ impl Dashboard {
             let scan = Arc::new(Scan::default());
             let token = scan.clone();
             let settings = lib.settings.clone();
+            let confirmed = lib.confirmed.clone();
             let snapshot = Index::project(&s.symbols.symbols);
             let repaint = ctx.clone();
             match std::thread::Builder::new()
                 .name("spice-index".into())
                 .spawn(move || {
-                    let result = token.run(&settings, snapshot);
+                    let result = token.run_confirmed(&settings, snapshot, &confirmed);
                     repaint.request_repaint();
                     result
                 }) {
@@ -105,6 +109,7 @@ impl Library {
         if let Some(w) = &self.worker {
             w.scan.cancel();
         }
+        self.preview = None;
         self.started = true;
         self.ready = false;
         self.error = None;
@@ -208,6 +213,12 @@ impl Library {
                 "Incomplete scan · automatic choice disabled",
             );
         }
+        if self.ready && !index.legacy.is_empty() {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Encoding review available in Sources & diagnostics",
+            );
+        }
         ui.collapsing(
             format!(
                 "Sources & diagnostics ({})",
@@ -217,6 +228,16 @@ impl Library {
                 egui::ScrollArea::vertical()
                     .max_height(130.)
                     .show(ui, |ui| {
+                        if self.ready {
+                            for path in index.legacy.keys() {
+                                if ui
+                                    .link(format!("Review Windows-1252 · {}", path.display()))
+                                    .clicked()
+                                {
+                                    self.preview = Some(path.clone());
+                                }
+                            }
+                        }
                         for tier in Tier::ALL {
                             ui.label(format!(
                                 "{} · {}",
@@ -237,6 +258,23 @@ impl Library {
                     });
             },
         );
+        if let Some(path) = &self.preview
+            && let Some(p) = index.legacy.get(path)
+            && let Some(confirm) = crate::desktop::library::encoding_review(ui, p)
+        {
+            if confirm {
+                if !sim::discovery::preview(path).is_ok_and(|current| current.sha256 == p.sha256) {
+                    self.error = Some("Source changed · Refresh and review the new bytes".into());
+                    self.preview = None;
+                    return;
+                }
+                self.confirmed.insert(path.clone(), p.sha256.clone());
+                self.refresh();
+                ui.ctx().request_repaint();
+            } else {
+                self.preview = None;
+            }
+        }
     }
     pub(in super::super) fn tree(&mut self, ui: &mut egui::Ui, search: &str) {
         self.status(ui);

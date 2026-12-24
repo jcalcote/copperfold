@@ -561,6 +561,14 @@ impl LibrarySource for Source {
     }
 
     fn resolve(&self, key: &str) -> Result<LibraryPart> {
+        self.resolve_with_review(key, &mut Default::default())
+    }
+    fn resolve_with_review(
+        &self,
+        key: &str,
+        review: &mut crate::simulation::spice::SourceReview,
+    ) -> Result<LibraryPart> {
+        use crate::simulation::spice;
         let id: Id = key.parse()?;
         let board = self.report.board.as_ref().context("Project has no PCB")?;
         let fp = board
@@ -650,23 +658,51 @@ impl LibrarySource for Source {
                 fields.insert("Datasheet".into(), value);
             }
         }
-        for key in ["Sim.Library", "Spice_Lib_File"] {
-            if let Some(reference) = fields.remove(key) {
-                let assets = models::local(
-                    &self.root,
-                    &reference,
-                    &["lib", "cir", "sp", "spice", "mod", "sub", "model"],
+        let files = ["Sim.Library", "Spice_Lib_File"]
+            .into_iter()
+            .filter_map(|key| {
+                fields
+                    .remove(key)
+                    .filter(|s| !s.is_empty())
+                    .map(|v| (key, v))
+            })
+            .collect::<Vec<_>>();
+        if let Some((_, reference)) = files.first() {
+            let mut acquire = || -> Result<_> {
+                ensure!(
+                    files.iter().all(|(_, v)| v == reference),
+                    "Conflicting simulation library properties"
+                );
+                let name = fields.get("Sim.Name").filter(|s| !s.is_empty());
+                let alias = fields.get("Spice_Model").filter(|s| !s.is_empty());
+                ensure!(
+                    name.is_none() || alias.is_none() || name == alias,
+                    "Conflicting model definitions"
+                );
+                let path = models::local(&self.root, reference, spice::EXTENSIONS)
+                    .context("Missing or unsupported simulation library")?;
+                let source = path
+                    .strip_prefix(&self.root)?
+                    .to_str()
+                    .context("Invalid model path")?;
+                let preview = spice::Preview::read(source, std::fs::File::open(&path)?)?;
+                kicad::associated_models(
+                    review.collect(preview)?,
+                    name.or(alias).map(String::as_str),
+                    fields.get("Sim.Pins").map(String::as_str),
                 )
-                .and_then(|path| crate::simulation::spice::read(&path).ok());
-                if let Some(assets) = assets.filter(|a| !a.is_empty()) {
-                    fields.insert(key.into(), format!("Embedded: {}", assets[0].source));
-                    origin.spice_models.extend(assets);
-                } else {
-                    part.notices.push(format!(
-                        "{}: missing or unsupported simulation library {reference}",
-                        fp.reference
-                    ));
+            };
+            match acquire() {
+                Ok(assets) => {
+                    for (key, _) in files {
+                        fields.insert(key.into(), format!("Embedded: {}", assets[0].source));
+                    }
+                    origin.spice_models = assets;
                 }
+                Err(e) => part.notices.push(format!(
+                    "{}: simulation model skipped · {reference} · {e:#}",
+                    fp.reference
+                )),
             }
         }
         if part.footprint.details.mounting_hole {

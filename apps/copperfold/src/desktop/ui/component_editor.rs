@@ -180,6 +180,8 @@ impl Editor {
                 && let Some(old) = self.initial.part.simulation_models().first()
             {
                 model.source.clone_from(&old.source);
+                model.encoding = old.encoding;
+                model.sha256.clone_from(&old.sha256);
             }
             o.spice_models.push(model);
         }

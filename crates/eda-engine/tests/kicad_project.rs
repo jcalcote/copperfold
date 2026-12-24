@@ -203,7 +203,32 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     .unwrap();
     let pdf = b"%PDF-1.7\n%\xff\x80\n%%EOF";
     fs::write(at("diode.pdf"), pdf).unwrap();
-    fs::write(at("diode.lib"), ".model CF-D2 D(IS=1n N=1.7)").unwrap();
+    let legacy = b"* \xe9 \x80\r\n.model CF-D2 D(IS=1n N=1.7)\r\n";
+    fs::write(at("diode.lib"), legacy).unwrap();
+    let reader = || open_source("kicad", project.to_str().unwrap()).unwrap();
+    let mut review = eda_engine::simulation::spice::SourceReview::default();
+    let unconfirmed = reader()
+        .resolve_with_review(&p1.to_string(), &mut review)
+        .unwrap();
+    assert!(unconfirmed.simulation_models().is_empty());
+    assert!(
+        unconfirmed
+            .notices
+            .iter()
+            .any(|s| s.contains("Windows-1252"))
+    );
+    review.confirm();
+    let accepted = reader()
+        .resolve_with_review(&p1.to_string(), &mut review)
+        .unwrap();
+    let asset = &accepted.simulation_models()[0];
+    assert_eq!(asset.pin_hints["K"], "1");
+    assert_eq!(
+        eda_engine::simulation::spice::original_bytes(asset).unwrap(),
+        legacy
+    );
+    let utf8 = b"* \xc3\xa9\r\n.model CF-D2 D(IS=1n N=1.7)";
+    fs::write(at("diode.lib"), utf8).unwrap();
     let (with_assets, _) = kicad_project::convert_schematic(&project).unwrap();
     let assets_path = at("embedded/Dual.edaproj");
     eda_format::project_io::save_all(&assets_path, &with_assets).unwrap();
@@ -223,7 +248,11 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     assert_eq!(asset.spice_models[0].source, "diode.lib");
     assert_eq!(
         asset.spice_models[0].contents,
-        ".model CF-D2 D(IS=1n N=1.7)"
+        "* é\r\n.model CF-D2 D(IS=1n N=1.7)"
+    );
+    assert_eq!(
+        eda_engine::simulation::spice::original_bytes(&asset.spice_models[0]).unwrap(),
+        utf8
     );
     let restored = eda_format::project_io::load_project(&path).unwrap();
     let note = &restored.schematic.sheets[1].notes[0];

@@ -269,9 +269,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-141 | Search and filter model matches | Simulation | Usability | Desirable | Large | M19 · Simulation models | - |
 | DC-142 | Inspect multipart assignments | Simulation | Usability | Desirable | Medium | M19 · Simulation models | - |
 | DC-143 | Fit series resistance | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
-| DC-144 | Decode legacy model files | Simulation | Usability | Desirable | Medium | M19 · Simulation models | - |
 | DC-145 | Expose supplier model parameters | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
-| DC-146 | Extend model dialects | Simulation | Advanced | Post-1.0 | Architectural | M19 · Simulation models | - |
 | DC-157 | Guide SPICE model creation | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-386 | Revise installed simulation models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |

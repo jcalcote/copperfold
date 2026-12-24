@@ -17,7 +17,7 @@ const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Package {
     files: BTreeMap<String, String>,
-    spice_files: BTreeMap<String, Result<String, &'static str>>,
+    spice_files: BTreeMap<String, Result<spice::Preview, String>>,
     spice_size: u64,
     symbols: BTreeMap<String, (String, Node)>,
     footprints: BTreeMap<String, Vec<(String, Node)>>,
@@ -142,21 +142,30 @@ impl Package {
             // Optional sidecars never prevent CAD acquisition. Do not follow paths from a symbol.
             let mut raw = vec![];
             let source = if self.spice_size >= FILE_LIMIT {
-                Err("Package exceeds 8 MiB of SPICE sources")
+                Err("Package exceeds 8 MiB of SPICE sources".into())
             } else {
                 let read = reader.take((spice::LIMIT + 1) as u64).read_to_end(&mut raw);
                 self.spice_size += raw.len() as u64;
                 if read.is_err() {
-                    Err("Cannot read model file")
+                    Err("Cannot read model file".into())
                 } else if raw.len() > spice::LIMIT {
-                    Err("Model exceeds 256 KiB")
+                    Err("Model exceeds 256 KiB".into())
                 } else {
-                    String::from_utf8(raw).map_err(|_| "Expected a UTF-8 or ASCII model")
+                    spice::Preview::decode(name, &raw)
+                        .and_then(|preview| {
+                            self.spice_size += (preview.contents.len() - raw.len()) as u64;
+                            ensure!(
+                                self.spice_size <= FILE_LIMIT,
+                                "Package exceeds 8 MiB of SPICE sources"
+                            );
+                            Ok(preview)
+                        })
+                        .map_err(|e| format!("{e:#}"))
                 }
             };
             self.spice_files
                 .entry(name.into())
-                .and_modify(|entry| *entry = Err("Duplicate SPICE member"))
+                .and_modify(|entry| *entry = Err("Duplicate SPICE member".into()))
                 .or_insert(source);
             return Ok(());
         }
@@ -352,7 +361,12 @@ fn model_transform(model: &Node, bottom: bool) -> Result<String> {
 }
 
 impl Package {
-    fn candidates(&self, key: &str, notices: &mut Vec<String>) -> Result<Vec<spice::SpiceAsset>> {
+    fn candidates(
+        &self,
+        key: &str,
+        notices: &mut Vec<String>,
+        review: &mut spice::SourceReview,
+    ) -> Result<Vec<spice::SpiceAsset>> {
         let selected = serde_json::from_str::<[String; 2]>(key).ok();
         let key = selected.as_ref().map_or(key, |pair| &pair[0]);
         let chain = self.lineage(key)?;
@@ -397,7 +411,7 @@ impl Package {
                     .unwrap_or_default();
                 match explicit.as_deref() {
                     Some(file) if self.spice_files.contains_key(file) => path.as_str() == file,
-                    Some(file) => path.rsplit('/').next() == file.rsplit('/').next(),
+                    Some(file) => !file.contains('/') && path.rsplit('/').next() == Some(file),
                     None => stem.eq_ignore_ascii_case(mp) || stem.eq_ignore_ascii_case(key),
                 }
             })
@@ -415,44 +429,9 @@ impl Package {
         }
         let mut result = vec![];
         for (path, contents) in matches {
-            let acquire = || -> Result<_> {
+            let mut acquire = || -> Result<_> {
                 let text = contents.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
-                let mut models = spice::discover(path, text)?;
-                if let Some(name) = definition {
-                    models.retain(|m| m.definition.eq_ignore_ascii_case(name));
-                    ensure!(!models.is_empty(), "No definition {name}");
-                }
-                if let Some(mapping) = mapping {
-                    for model in &mut models {
-                        let def = spice::definition(model)?;
-                        for pair in mapping.split_whitespace() {
-                            let (pin, terminal) = pair
-                                .split_once('=')
-                                .context("Invalid Sim.Pins assignment")?;
-                            let name = def
-                                .terminals
-                                .iter()
-                                .find(|s| s.eq_ignore_ascii_case(terminal))
-                                .or_else(|| {
-                                    def.terminals
-                                        .get(terminal.parse::<usize>().ok()?.checked_sub(1)?)
-                                })
-                                .with_context(|| {
-                                    format!(
-                                        "Unknown Sim.Pins terminal {terminal} for {}",
-                                        model.definition
-                                    )
-                                })?;
-                            ensure!(
-                                !pin.is_empty()
-                                    && !model.pin_hints.values().any(|v| v == pin)
-                                    && model.pin_hints.insert(name.clone(), pin.into()).is_none(),
-                                "Ambiguous Sim.Pins assignment {pair}"
-                            );
-                        }
-                    }
-                }
-                Ok(models)
+                associated_models(review.collect(text.clone())?, definition, mapping)
             };
             match acquire() {
                 Ok(models) => result.extend(models),
@@ -468,10 +447,51 @@ impl Package {
     }
 }
 
+pub(crate) fn associated_models(
+    mut models: Vec<spice::SpiceAsset>,
+    definition: Option<&str>,
+    mapping: Option<&str>,
+) -> Result<Vec<spice::SpiceAsset>> {
+    if let Some(name) = definition {
+        models.retain(|m| m.definition.eq_ignore_ascii_case(name));
+        ensure!(!models.is_empty(), "No definition {name}");
+    }
+    if let Some(mapping) = mapping {
+        for model in &mut models {
+            let def = spice::definition(model)?;
+            for pair in mapping.split_whitespace() {
+                let (pin, terminal) = pair
+                    .split_once('=')
+                    .context("Invalid Sim.Pins assignment")?;
+                let name = def
+                    .terminals
+                    .iter()
+                    .find(|s| s.eq_ignore_ascii_case(terminal))
+                    .or_else(|| {
+                        def.terminals
+                            .get(terminal.parse::<usize>().ok()?.checked_sub(1)?)
+                    })
+                    .with_context(|| {
+                        format!(
+                            "Unknown Sim.Pins terminal {terminal} for {}",
+                            model.definition
+                        )
+                    })?;
+                ensure!(
+                    !pin.is_empty()
+                        && !model.pin_hints.values().any(|v| v == pin)
+                        && model.pin_hints.insert(name.clone(), pin.into()).is_none(),
+                    "Ambiguous Sim.Pins assignment {pair}"
+                );
+            }
+        }
+    }
+    Ok(models)
+}
 impl LibrarySource for Package {
     fn simulation_models(&self, key: &str) -> Result<Vec<spice::SpiceAsset>> {
         let mut notices = vec![];
-        let models = self.candidates(key, &mut notices)?;
+        let models = self.candidates(key, &mut notices, &mut Default::default())?;
         if models.is_empty() && !notices.is_empty() {
             bail!("{}", notices.join("\n"));
         }
@@ -513,6 +533,13 @@ impl LibrarySource for Package {
         Ok(entries)
     }
     fn resolve(&self, key: &str) -> Result<LibraryPart> {
+        self.resolve_with_review(key, &mut Default::default())
+    }
+    fn resolve_with_review(
+        &self,
+        key: &str,
+        review: &mut spice::SourceReview,
+    ) -> Result<LibraryPart> {
         let choice = (!self.symbols.contains_key(key))
             .then(|| serde_json::from_str::<[String; 2]>(key).ok())
             .flatten();
@@ -643,7 +670,7 @@ impl LibrarySource for Package {
             }
         }
         let step_model = self.model(fp, mp, &mut notices)?;
-        let spice_models = match self.candidates(key, &mut notices) {
+        let spice_models = match self.candidates(key, &mut notices, review) {
             Ok(v) => v,
             Err(e) => {
                 notices.push(format!("Simulation model skipped · {e:#}"));

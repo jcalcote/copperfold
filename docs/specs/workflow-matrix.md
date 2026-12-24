@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Vendor model compatibility · 2026-12-24
+
+[Contract V1–V4 and dated sources](012-s03.md) · [review, controls and limits](../verification/012-s03.md) · SIM-001/002
+
+- **Design check.** Power IO D2, parent and two inherited variants at 10, 100 and 1000 µA. Nine solver points agreed with independent flat equivalents and theory within 2 µV. A Windows-1252 source with CRLF survived ZIP import, native library reload, setup relocation, CLI and MCP replay and manual export with identical digest. Forged metadata and invalid dependencies rejected.
+- **Interaction check.** On X11 and native Wayland exercise Simulate → Simulation Dashboard → Verification, Model Path, Properties → Edit Model, Load SPICE file…, change before confirm, Retry, Cancel, corrected map, F9 and Components → Import from File. [REF-42/44](../verification/visual-references.md) use a two-column editor. Copperfold shows prior mapping, source and diagnostic inline. X11 chooser overlap remains DC-255. Full graphical KiCad project import, Windows and macOS remain unverified.
+
 ## Simulation model discovery · 2026-12-24
 
 [Contract D1–D4 and dated public references](012-s02.md) · [review and reproduction](../verification/012-s02.md) · SIM-001/002 · Power IO copies on X11 and native KWin Wayland, 1920×1080 at 1×.

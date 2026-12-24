@@ -94,6 +94,8 @@ pub(super) fn suggested(name: &str, part: &Part, targets: &sim::Targets) -> Bind
 pub(super) struct Draft {
     text: Vec<String>,
     pub(super) files: Files,
+    pending: Option<Import>,
+    export: Option<Result<String, String>>,
     pub(super) error: Option<String>,
 }
 
@@ -130,6 +132,19 @@ fn unit(key: &str) -> &'static str {
 }
 
 impl Draft {
+    pub(super) fn blocked(&self) -> Option<String> {
+        self.pending
+            .as_ref()
+            .map(|p| {
+                if p.error.is_some() {
+                    "Source error · retry or cancel"
+                } else {
+                    "Review source or cancel"
+                }
+                .into()
+            })
+            .or_else(|| self.error.clone())
+    }
     fn from_values(values: &[f64]) -> Self {
         // Editing one field reparses every sibling. Both formats must round-trip.
         let text = values
@@ -151,6 +166,7 @@ impl Draft {
     }
 
     fn apply(&mut self, t: &sim::generic::Template, m: &mut Assignment) {
+        self.export = None;
         m.reviewed = false;
         let values = self
             .text
@@ -184,7 +200,7 @@ impl Source {
             Self::Embedded => None,
         };
         if let Some(path) = path {
-            let current = sim::discovery::read_file(path)?;
+            let current = sim::discovery::preview(path)?.discover(Some(&asset.sha256))?;
             anyhow::ensure!(
                 current.contains(asset),
                 "Source changed or missing · reload the file"
@@ -211,7 +227,7 @@ impl Files {
         }
         if let Model::Spice(m) = &b.model
             && spice::definition(&m.asset).is_ok()
-            && let Ok(mut definitions) = spice::discover(&m.asset.source, &m.asset.contents)
+            && let Ok(mut definitions) = spice::siblings(&m.asset)
         {
             for asset in &mut definitions {
                 if asset.definition == m.asset.definition {
@@ -220,6 +236,130 @@ impl Files {
             }
             self.choices = definitions;
         }
+    }
+}
+
+struct Import {
+    reveal: bool,
+    path: PathBuf,
+    preview: Option<spice::Preview>,
+    choices: Vec<SpiceAsset>,
+    error: Option<String>,
+}
+enum ImportAction {
+    Wait,
+    Cancel,
+    Select(Box<Assignment>),
+}
+impl Import {
+    fn open(path: PathBuf, confirmed: Option<&str>) -> Self {
+        let mut result = Self {
+            reveal: true,
+            path,
+            preview: None,
+            choices: vec![],
+            error: None,
+        };
+        match sim::discovery::preview(&result.path) {
+            Err(e) => result.error = Some(format!("{e:#}")),
+            Ok(p) => {
+                if p.encoding.is_utf8() || confirmed.is_some() {
+                    match p.discover(confirmed) {
+                        Ok(choices) => result.choices = choices,
+                        Err(e) => result.error = Some(format!("{e:#}")),
+                    }
+                }
+                result.preview = Some(p);
+            }
+        }
+        result
+    }
+    fn show(&mut self, ui: &mut egui::Ui, part: &Part) -> ImportAction {
+        if let [asset] = self.choices.as_slice()
+            && self.error.is_none()
+        {
+            return match Assignment::suggest(asset.clone(), part) {
+                Ok(m) => ImportAction::Select(Box::new(m)),
+                Err(e) => {
+                    self.error = Some(format!("{e:#}"));
+                    ImportAction::Wait
+                }
+            };
+        }
+        ui.add(egui::Label::new(self.path.display().to_string()).wrap());
+        if let Some(p) = &self.preview
+            && self.error.is_none()
+            && self.choices.is_empty()
+        {
+            return match crate::desktop::library::encoding_review(ui, p) {
+                Some(true) => {
+                    *self = Self::open(self.path.clone(), Some(&p.sha256));
+                    ui.ctx().request_repaint();
+                    ImportAction::Wait
+                }
+                Some(false) => ImportAction::Cancel,
+                None => ImportAction::Wait,
+            };
+        }
+        if let Some(p) = &self.preview {
+            ui.label(p.encoding.label());
+            egui::ScrollArea::both()
+                .id_salt("import_text")
+                .max_height(120.)
+                .show(ui, |ui| ui.monospace(&p.contents));
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                "! Model import failed · correct the file and retry",
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("import_error")
+                .max_height(100.)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(error).color(Color32::LIGHT_RED))
+                            .wrap(),
+                    );
+                });
+        }
+        ui.horizontal_wrapped(|ui| {
+            let mut selected = None;
+            if self.error.is_none() {
+                ui.menu_button(format!("From file ({})", self.choices.len()), |ui| {
+                    for asset in &self.choices {
+                        let kind = spice::definition(asset).map(|d| d.kind()).unwrap_or("?");
+                        if ui
+                            .button(format!("{} · {kind}", asset.definition))
+                            .clicked()
+                        {
+                            selected = Some(asset);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.label("Choose a definition");
+            }
+            if let Some(asset) = selected {
+                match Source::Loaded(self.path.clone())
+                    .check(asset)
+                    .and_then(|()| Assignment::suggest(asset.clone(), part))
+                {
+                    Ok(m) => return ImportAction::Select(Box::new(m)),
+                    Err(e) => self.error = Some(format!("{e:#}")),
+                }
+            }
+            if ui.button("Retry").clicked() {
+                *self = Self::open(self.path.clone(), None);
+            }
+            if ui.button("Cancel").clicked()
+                || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                return ImportAction::Cancel;
+            }
+            ImportAction::Wait
+        })
+        .inner
     }
 }
 
@@ -271,28 +411,10 @@ pub(super) fn editor(
                 .add_filter("SPICE", spice::EXTENSIONS)
                 .pick_file()
         {
-            match sim::discovery::read_file(&path) {
-                Ok(models) => {
-                    files = Files {
-                        choices: models,
-                        source: Source::Loaded(path),
-                        stale: false,
-                    };
-                    if let [asset] = files.choices.as_slice() {
-                        match Assignment::suggest(asset.clone(), part) {
-                            Ok(m) => {
-                                picked = Some(files.source.clone());
-                                *draft = Draft::default();
-                                b.model = Model::Spice(Box::new(m));
-                            }
-                            Err(e) => *message = format!("{e:#}"),
-                        }
-                    } else {
-                        *message = "Choose a definition from the file".into()
-                    }
-                }
-                Err(e) => *message = format!("Cannot import {} · {e:#}", path.display()),
-            }
+            draft.pending = Some(Import::open(path, None));
+        }
+        if draft.pending.is_some() {
+            return;
         }
         for (label, choices, from_file) in [
             ("From part", assets, false),
@@ -333,17 +455,56 @@ pub(super) fn editor(
     if picked == Some(Source::Embedded) {
         files = Files::default();
     }
-    mapping(ui, b, part, message, draft);
+    if let Some(mut pending) = draft.pending.take() {
+        let reveal = std::mem::take(&mut pending.reveal);
+        if let Model::Spice(m) = &b.model
+            && let Ok(def) = spice::definition(&m.asset)
+        {
+            let mapping = def
+                .terminals
+                .iter()
+                .zip(&m.pins)
+                .map(|(term, pin)| format!("{term} = {pin}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            ui.weak(format!(
+                "Current {} ({}) · {mapping}",
+                m.asset.definition,
+                def.kind()
+            ));
+        }
+        match pending.show(ui, part) {
+            ImportAction::Wait => {
+                if reveal {
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                }
+                draft.pending = Some(pending);
+                draft.files = files;
+                return picked;
+            }
+            ImportAction::Select(m) => {
+                let source = Source::Loaded(pending.path);
+                picked = Some(source.clone());
+                files = Files {
+                    source,
+                    choices: pending.choices,
+                    stale: false,
+                };
+                *draft = Draft::default();
+                b.model = Model::Spice(m);
+                *message = "Review model and terminal mapping".into();
+            }
+            ImportAction::Cancel => message.clear(),
+        }
+    }
+    mapping(ui, b, part, draft);
+    if picked.is_some() {
+        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+    }
     draft.files = files;
     picked
 }
-fn mapping(
-    ui: &mut egui::Ui,
-    b: &mut Binding,
-    part: &Part,
-    message: &mut String,
-    draft: &mut Draft,
-) {
+fn mapping(ui: &mut egui::Ui, b: &mut Binding, part: &Part, draft: &mut Draft) {
     let Model::Spice(m) = &mut b.model else {
         *draft = Draft::default();
         return;
@@ -393,11 +554,24 @@ fn mapping(
             return;
         }
     };
-    ui.strong(format!("{} · {}", m.asset.definition, m.asset.source))
-        .on_hover_text(format!("SHA-256 {}", m.asset.sha256));
+    ui.strong(format!(
+        "{} · {} · {} · {}",
+        m.asset.definition,
+        def.kind(),
+        m.asset.source,
+        m.asset.encoding.label()
+    ))
+    .on_hover_text(format!("SHA-256 {}", m.asset.sha256));
     ui.collapsing("View SPICE source", |ui| {
         if ui.button("Save model as…").clicked() {
-            crate::desktop::library::save_model(&m.asset, message);
+            draft.export = crate::desktop::library::save_model(&m.asset);
+        }
+        if let Some(result) = &draft.export {
+            let label = match result {
+                Ok(status) => egui::RichText::new(status),
+                Err(error) => egui::RichText::new(error).color(Color32::LIGHT_RED),
+            };
+            ui.add(egui::Label::new(label).wrap());
         }
         egui::ScrollArea::both().max_height(160.).show(ui, |ui| {
             ui.monospace(&m.asset.contents);
@@ -550,4 +724,37 @@ fn manual_siblings_are_rechecked_but_applied_snapshots_remain_available() {
     embedded.populate(&b);
     assert_eq!(embedded.choices.len(), 2);
     assert!(embedded.resolve(a, &part).is_ok());
+}
+
+#[test]
+fn vendor_preview_is_pending_until_confirmed_and_reopened() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("manual.lib");
+    std::fs::write(&path, b"* \x80\n.model BASE D\n.model CHILD AKO:BASE").unwrap();
+    let initial = Import::open(path.clone(), None);
+    assert!(initial.choices.is_empty());
+    let digest = initial.preview.unwrap().sha256;
+    let approved = Import::open(path.clone(), Some(&digest));
+    assert_eq!(approved.choices.len(), 2);
+    std::fs::write(&path, "* é\n.model BASE D").unwrap();
+    let stale = Import::open(path.clone(), Some(&digest));
+    assert!(stale.error.unwrap().contains("Source changed"));
+    assert!(
+        Source::Loaded(path.clone())
+            .check(&approved.choices[0])
+            .is_err()
+    );
+    let fresh = Import::open(path, None);
+    assert_eq!(fresh.choices[0].contents, "* é\n.model BASE D");
+}
+
+#[test]
+fn vendor_export_status_is_separate_from_assignment_validation() {
+    for result in [Ok("Saved".into()), Err("Cannot save".into())] {
+        let draft = Draft {
+            export: Some(result),
+            ..Default::default()
+        };
+        assert!(draft.blocked().is_none());
+    }
 }

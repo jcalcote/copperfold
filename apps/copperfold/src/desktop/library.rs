@@ -1,5 +1,6 @@
 use crate::desktop::surface;
 use eda_engine::library::{LibraryEntry, LibraryPart, PROVIDERS, SEARCH_LIMIT, open_source};
+use eda_engine::simulation::spice;
 use eda_model::{Footprint, Id, PadShape, Point, Symbol};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver};
@@ -27,7 +28,7 @@ fn drawing_bounds(d: &eda_model::schematic::DrawingPath) -> impl Iterator<Item =
 enum Lookup {
     Matches(Vec<LibraryEntry>),
     Refreshed(usize),
-    Preview(Box<LibraryPart>),
+    Preview(Box<LibraryPart>, String, spice::SourceReview),
 }
 
 #[derive(Default)]
@@ -42,6 +43,7 @@ pub(super) struct LibraryBrowser {
     entries: Vec<LibraryEntry>,
     loading: Option<Receiver<anyhow::Result<Lookup>>>,
     preview: Option<LibraryPart>,
+    source_review: Option<(String, spice::SourceReview)>,
     preview_unit: usize,
     model: Option<Id>,
     pin: Option<String>,
@@ -63,12 +65,23 @@ impl LibraryBrowser {
         self.offset = 0;
         self.entries.clear();
         self.preview = None;
+        self.source_review = None;
         self.message.clear();
     }
 
     fn lookup(&mut self, ctx: &egui::Context, key: Option<String>, refresh: bool) {
+        self.lookup_reviewed(ctx, key, refresh, Default::default())
+    }
+    fn lookup_reviewed(
+        &mut self,
+        ctx: &egui::Context,
+        key: Option<String>,
+        refresh: bool,
+        mut review: spice::SourceReview,
+    ) {
         self.preview_unit = 0;
         self.preview = None;
+        self.source_review = None;
         let query = self.query.clone();
         let offset = self.offset;
         if key.is_none() {
@@ -92,15 +105,17 @@ impl LibraryBrowser {
                 eda_engine::library::refresh_official_catalog().map(Lookup::Refreshed)
             } else {
                 open_source(provider, &locator).and_then(|s| match key {
-                    Some(key) => s.resolve(&key).map(|part| Lookup::Preview(Box::new(part))),
+                    Some(key) => s
+                        .resolve_with_review(&key, &mut review)
+                        .map(|part| Lookup::Preview(Box::new(part), key, review)),
                     None => {
                         let entries = s.search_page(&query, offset)?;
                         if provider == "kicad"
                             && let [entry] = entries.as_slice()
                         {
-                            return s
-                                .resolve(&entry.key)
-                                .map(|part| Lookup::Preview(Box::new(part)));
+                            return s.resolve_with_review(&entry.key, &mut review).map(|part| {
+                                Lookup::Preview(Box::new(part), entry.key.clone(), review)
+                            });
                         }
                         Ok(Lookup::Matches(entries))
                     }
@@ -132,7 +147,8 @@ impl LibraryBrowser {
                 Ok(Lookup::Refreshed(n)) => {
                     self.message = format!("{n} libraries available offline")
                 }
-                Ok(Lookup::Preview(part)) => {
+                Ok(Lookup::Preview(part, key, review)) => {
+                    self.source_review = review.pending.is_some().then_some((key, review));
                     self.model = Some(part.footprint.id);
                     self.pin = None;
                     self.preview = Some(*part);
@@ -307,6 +323,20 @@ impl LibraryBrowser {
                 }
                 if self.preview.is_some() && ui.button("Back to selection").clicked() {
                     self.preview = None;
+                    self.source_review = None;
+                }
+                if let Some((_, review)) = &self.source_review
+                    && let Some(p) = &review.pending
+                {
+                    ui.strong("Simulation model · optional attachment");
+                    if let Some(confirm) = encoding_review(ui, p) {
+                        let (key, mut review) = self.source_review.take().unwrap();
+                        if confirm {
+                            review.confirm();
+                            self.lookup_reviewed(ctx, Some(key), false, review);
+                            return;
+                        }
+                    }
                 }
                 if let Some(part) = &self.preview {
                     ui.label("Destination · Project symbol and footprint libraries");
@@ -364,10 +394,18 @@ impl LibraryBrowser {
                             continue;
                         }
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("SPICE · {}", asset.source))
-                                .on_hover_text(&asset.sha256);
-                            if ui.button("Save model as…").clicked() {
-                                save_model(asset, &mut self.message);
+                            ui.label(format!(
+                                "SPICE · {} · {}",
+                                asset.source,
+                                asset.encoding.label()
+                            ))
+                            .on_hover_text(&asset.sha256);
+                            if ui.button("Save model as…").clicked()
+                                && let Some(result) = save_model(asset)
+                            {
+                                self.message = match result {
+                                    Ok(text) | Err(text) => text,
+                                };
                             }
                         });
                     }
@@ -784,25 +822,69 @@ pub(super) fn draw_slot(
     }
 }
 
-pub(super) fn save_model(asset: &eda_model::schematic::SpiceAsset, message: &mut String) {
-    use std::io::Write;
-    let Some(path) = rfd::FileDialog::new()
+pub(super) fn encoding_review(ui: &mut egui::Ui, p: &spice::Preview) -> Option<bool> {
+    ui.label(egui::RichText::new(format!("{} · {}", p.source, p.encoding.label())).strong())
+        .on_hover_text(format!("SHA-256 {}", p.sha256));
+    egui::ScrollArea::both()
+        .id_salt(("source_preview", &p.source))
+        .max_height(120.)
+        .show(ui, |ui| {
+            ui.monospace(&p.contents);
+        });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Confirm Windows-1252").clicked() {
+            Some(true)
+        } else if ui.button("Cancel").clicked()
+            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            Some(false)
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
+pub(super) fn save_model(asset: &spice::SpiceAsset) -> Option<Result<String, String>> {
+    let path = rfd::FileDialog::new()
         .set_file_name("model.lib")
-        .save_file()
-    else {
-        return;
-    };
-    let write = || -> std::io::Result<()> {
+        .save_file()?;
+    Some(write_model(asset, &path))
+}
+fn write_model(asset: &spice::SpiceAsset, path: &std::path::Path) -> Result<String, String> {
+    use std::io::Write;
+    let write = || -> anyhow::Result<()> {
         let mut tmp =
             tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
-        tmp.write_all(asset.contents.as_bytes())?;
-        tmp.persist(&path)?;
+        tmp.write_all(&eda_format::spice::original_bytes(asset)?)?;
+        tmp.persist(path)?;
         Ok(())
     };
-    *message = match write() {
-        Ok(()) => format!("Saved SPICE source to {}", path.display()),
-        Err(e) => format!("Cannot save model · {e}"),
-    };
+    write()
+        .map(|()| format!("Saved SPICE source to {}", path.display()))
+        .map_err(|e| format!("Cannot save model · {e}"))
+}
+
+#[test]
+fn vendor_export_distinguishes_success_from_failed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.lib");
+    let raw = b"* \xe9 \x80\r\n.model A D";
+    let p = spice::Preview::decode("a.lib", raw).unwrap();
+    let mut asset = p.discover(Some(&p.sha256)).unwrap().remove(0);
+    assert!(
+        write_model(&asset, &path)
+            .unwrap()
+            .contains("Saved SPICE source")
+    );
+    assert!(
+        write_model(&asset, dir.path())
+            .unwrap_err()
+            .contains("Cannot save model")
+    );
+    asset.contents.push(' ');
+    assert!(write_model(&asset, &path).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), raw);
 }
 
 #[test]

@@ -34,6 +34,12 @@ impl Fields {
     }
 
     pub(super) fn error(&self) -> Option<String> {
+        self.models
+            .values()
+            .find_map(models::Draft::blocked)
+            .or_else(|| self.invalid_fields())
+    }
+    pub(super) fn invalid_fields(&self) -> Option<String> {
         if let Some(error) = self.models.values().find_map(|d| d.error.clone()) {
             return Some(error);
         }

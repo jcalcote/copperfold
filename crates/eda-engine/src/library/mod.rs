@@ -225,6 +225,13 @@ pub trait LibrarySource {
             .collect())
     }
     fn resolve(&self, key: &str) -> Result<LibraryPart>;
+    fn resolve_with_review(
+        &self,
+        key: &str,
+        _review: &mut crate::simulation::spice::SourceReview,
+    ) -> Result<LibraryPart> {
+        self.resolve(key)
+    }
 }
 
 pub const SEARCH_LIMIT: usize = 100;

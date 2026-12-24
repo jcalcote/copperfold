@@ -479,7 +479,7 @@ impl Dashboard {
             _ => {}
         });
         ui.weak("SPICE numbers · m/M = milli, meg = mega · e.g. 60u or 6e-5");
-        if let Some(msg) = self.fields.error() {
+        if let Some(msg) = self.fields.invalid_fields() {
             self.invalidate();
             self.message = msg;
             if ui.button("Revert invalid fields").clicked() {

@@ -50,8 +50,14 @@ fn eval(expr: &str, params: &Params, depth: usize) -> Result<f64> {
         match s.as_bytes()[i] {
             b'+' => a + b,
             b'-' => a - b,
-            b'*' => a * b,
-            _ => a / b,
+            op => {
+                let result = if op == b'*' { a * b } else { a / b };
+                ensure!(
+                    result != 0. || a == 0. || b == 0.,
+                    "SPICE expression underflow"
+                );
+                result
+            }
         }
     } else if let Some(rest) = s.strip_prefix('-') {
         -rec(rest)?
@@ -65,10 +71,23 @@ fn eval(expr: &str, params: &Params, depth: usize) -> Result<f64> {
 }
 
 fn substitute(line: &str, params: &Params) -> Result<String> {
+    substitute_at(line, params, 0)
+}
+
+fn substitute_at(line: &str, params: &Params, mut physical: usize) -> Result<String> {
+    let model = line.split_whitespace().next() == Some(".MODEL");
     let mut s = line;
     let mut out = String::new();
     while let Some((head, tail)) = s.split_once('{') {
-        let (expr, r) = tail.split_once('}').context("Unclosed expression")?;
+        physical += head.matches('\n').count();
+        let (expr, r) = tail
+            .split_once('}')
+            .with_context(|| format!("Unclosed expression at line {physical}"))?;
+        ensure!(
+            !model || head.trim_end().ends_with('='),
+            "Expected literal .MODEL identifiers at line {physical}"
+        );
+
         // A braced value is one operand. Concatenating digits here
         // would silently turn e.g. {R}2 into a different exponent.
         ensure!(
@@ -81,7 +100,12 @@ fn substitute(line: &str, params: &Params) -> Result<String> {
             "Missing operator around {{{expr}}}"
         );
         out.push_str(head);
-        out += &format!("{:E}", eval(expr, params, 0)?);
+        let value =
+            eval(expr, params, 0).with_context(|| format!("Expression at line {physical}"))?;
+        out += &format!("{value:E}");
+        let continuation = expr.matches('\n').count();
+        physical += continuation;
+        out.extend(std::iter::repeat_n('\n', continuation));
         s = r;
     }
     out.push_str(s);
@@ -120,24 +144,29 @@ struct Sub {
     pins: Vec<String>,
     globals: Params,
     defaults: Vec<(String, String)>,
-    body: Vec<String>,
+    body: Vec<Statement>,
+    line: usize,
 }
 #[derive(Default)]
 struct Library {
     subs: BTreeMap<String, Sub>,
-    output: Vec<String>,
+    output: Vec<Statement>,
     count: usize,
     bytes: usize,
 }
 
 impl Library {
-    fn push(&mut self, s: String) -> Result<()> {
+    fn push(&mut self, s: String, line: usize, scope: &str) -> Result<()> {
         self.bytes += s.len();
         ensure!(
             self.bytes <= 1024 * 1024 && self.output.len() < 8192,
             "Expanded library too large"
         );
-        self.output.push(s);
+        self.output.push(Statement {
+            text: s,
+            line,
+            scope: scope.into(),
+        });
         Ok(())
     }
 
@@ -191,20 +220,38 @@ impl Library {
         let body = sub.body.clone();
         let local = body
             .iter()
-            .filter_map(|line| line.strip_prefix(".MODEL ")?.split_whitespace().next())
+            .filter_map(|line| {
+                let mut tokens = line.text.split_whitespace();
+                (tokens.next()? == ".MODEL")
+                    .then(|| tokens.next())
+                    .flatten()
+            })
             .collect::<BTreeSet<_>>();
         let mut ids = BTreeSet::new();
-        for line in &body {
-            if let Some(rest) = line.strip_prefix(".PARAM ") {
-                assign(&rest.split_whitespace().collect::<Vec<_>>(), &mut params)?;
+        for statement in &body {
+            let line = &statement.text;
+            let nline = statement.line;
+            if line.split_whitespace().next() == Some(".PARAM") {
+                assign(
+                    &line.split_whitespace().skip(1).collect::<Vec<_>>(),
+                    &mut params,
+                )
+                .with_context(|| format!("{name} .PARAM at line {nline}"))?;
                 continue;
             }
-            let line = substitute(line, &params)?;
+            let line = substitute_at(line, &params, nline).with_context(|| {
+                format!(
+                    "{name} · {} at line {nline}",
+                    line.split_whitespace()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            })?;
             let mut args = line.split_whitespace().collect::<Vec<_>>();
             let id = args.remove(0);
             if id == ".MODEL" {
-                let key = args.first().context("Missing model name")?;
-                self.push(format!(".MODEL {prefix}{key} {}", args[1..].join(" ")))?;
+                self.push(line, nline, &prefix)?;
                 continue;
             }
             ident(id)?;
@@ -245,18 +292,23 @@ impl Library {
             if kind == 'B' && depth > 0 {
                 bail!("Nested behavioral source {id} needs explicit flattening")
             }
-            self.push(format!("{kind}{prefix}{id} {nodes} {}", tail.join(" ")))?;
+            self.push(
+                format!("{kind}{prefix}{id} {nodes} {}", tail.join(" ")),
+                nline,
+                "",
+            )?;
         }
         Ok(())
     }
 }
 
-pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
+pub(super) fn flatten(lines: Vec<Statement>) -> Result<Vec<Statement>> {
     let mut lib = Library::default();
     let mut global = Params::new();
     let mut active: Option<String> = None;
     for line in lines {
-        let upper = line.to_ascii_uppercase();
+        let upper = line.text.to_ascii_uppercase();
+        let nline = line.line;
         ensure!(
             !upper.contains("__CF"),
             "Reserved internal SPICE identifier"
@@ -272,7 +324,11 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
                 );
                 active = None;
             } else {
-                lib.subs.get_mut(name).unwrap().body.push(args.join(" "))
+                lib.subs.get_mut(name).unwrap().body.push(Statement {
+                    text: upper,
+                    line: nline,
+                    scope: String::new(),
+                })
             }
         } else if cmd == ".SUBCKT" {
             let end = args
@@ -281,11 +337,16 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
                 .unwrap_or(args.len());
             ensure!((4..=34).contains(&end), "Expected 2–32 terminals");
             let defaults = assignments(&args[end..])?;
+            ensure!(
+                lib.subs.len() < 64,
+                "Split this model library (64 definitions maximum)"
+            );
             let sub = Sub {
                 pins: args[2..end].iter().map(|s| s.to_string()).collect(),
                 globals: global.clone(),
                 defaults,
                 body: vec![],
+                line: nline,
             };
             ensure!(
                 lib.subs.insert(args[1].into(), sub).is_none(),
@@ -293,17 +354,28 @@ pub(super) fn flatten(lines: Vec<String>) -> Result<Vec<String>> {
             );
             active = Some(args[1].into());
         } else if cmd == ".PARAM" {
-            assign(&args[1..], &mut global)?
+            assign(&args[1..], &mut global).with_context(|| format!(".PARAM at line {nline}"))?
         } else {
-            lib.push(substitute(&upper, &global)?)?
+            lib.push(
+                substitute_at(&upper, &global, nline).with_context(|| {
+                    format!(
+                        "{} at line {nline}",
+                        args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
+                    )
+                })?,
+                nline,
+                "",
+            )?
         }
     }
     ensure!(active.is_none(), "Missing .ENDS");
     for name in lib.subs.keys().cloned().collect::<Vec<_>>() {
         let pins = lib.subs[&name].pins.clone();
-        lib.push(format!(".SUBCKT {name} {}", pins.join(" ")))?;
-        lib.instance(&name, &pins, &[], 0)?;
-        lib.push(".ENDS".into())?;
+        let line = lib.subs[&name].line;
+        lib.push(format!(".SUBCKT {name} {}", pins.join(" ")), line, "")?;
+        lib.instance(&name, &pins, &[], 0)
+            .with_context(|| format!(".SUBCKT {name} at line {line}"))?;
+        lib.push(".ENDS".into(), line, "")?;
     }
     Ok(lib.output)
 }
