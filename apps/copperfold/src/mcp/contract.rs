@@ -328,7 +328,7 @@ pub(super) fn validate(name: &str, args: &Map<String, Value>) -> Result<(), Stri
     object(&tool.input_schema, args)
 }
 
-fn object(spec: &Map<String, Value>, args: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn object(spec: &Map<String, Value>, args: &Map<String, Value>) -> Result<(), String> {
     if let Some(required) = spec.get("required").and_then(Value::as_array) {
         for field in required {
             if !args.contains_key(field.as_str().unwrap()) {

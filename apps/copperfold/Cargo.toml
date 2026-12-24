@@ -10,6 +10,7 @@ license.workspace = true
 digikey-production = []
 
 [dependencies]
+schemars = { version = "1.2.3", features = ["uuid1"] }
 csv = "1.4.0"
 jiff = { version="1.0.3", default-features=false, features=["tz-system","tzdb-zoneinfo"] }
 eda-engine = { path = "../../crates/eda-engine" }

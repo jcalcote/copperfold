@@ -8,7 +8,7 @@ use eda_model::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Instance {
     pub unit: Option<u16>,
@@ -23,7 +23,7 @@ impl Instance {
         self == &Self::default()
     }
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
     pub physical: Id,
@@ -40,6 +40,11 @@ pub struct Section {
     revision: String,
 }
 impl Section {
+    pub fn datasheet_sha256(&self) -> Option<String> {
+        let pdf = &self.symbol.import.as_ref()?.datasheet_pdf;
+        (!pdf.is_empty()).then(|| format!("{:x}", Sha256::digest(pdf)))
+    }
+
     pub fn label(&self) -> String {
         self.symbol.unit.map_or_else(String::new, |u| u.label())
     }
@@ -62,6 +67,40 @@ fn digest(data: &impl Serialize) -> String {
 }
 
 impl Package {
+    /// Include the full package. A common terminal may be supplied by a
+    /// different section. A later addition or deletion also changes the stamp.
+    pub fn datasheet_stamp(&self) -> String {
+        let sheets = self
+            .sections
+            .iter()
+            .filter_map(|(n, s)| Some((*n, s.datasheet_sha256()?)))
+            .collect::<Vec<_>>();
+        if sheets.is_empty() {
+            "none".into()
+        } else {
+            digest(&sheets)
+        }
+    }
+
+    fn check_evidence(&self, b: &Binding) -> Result<()> {
+        if let Model::Spice(m) = &b.model
+            && m.asset
+                .contents
+                .starts_with("* Copperfold forward estimate · package PDFs ")
+        {
+            let expected = format!(
+                "* Copperfold forward estimate · package PDFs {} · ",
+                self.datasheet_stamp()
+            );
+            ensure!(
+                m.asset.contents.starts_with(&expected),
+                "{} · embedded datasheet changed · refit from current evidence",
+                b.reference
+            );
+        }
+        Ok(())
+    }
+
     pub fn units_for(&self, pin: &str) -> impl Iterator<Item = u16> + '_ {
         let key = pin.to_owned();
         self.sections
@@ -309,6 +348,7 @@ impl Targets {
                 .packages
                 .get(&b.reference)
                 .with_context(|| format!("{name} missing or ambiguous · check designator"))?;
+            pkg.check_evidence(b)?;
             let now = pkg.link(b);
             ensure!(
                 old.physical == now.physical && old.components == now.components,
@@ -330,6 +370,7 @@ impl Targets {
         let Some(pkg) = self.packages.get(name) else {
             return Ok(());
         };
+        pkg.check_evidence(b)?;
         let opts = &b.instance;
         ensure!(
             !opts.package || (opts.unit.is_none() && !opts.excluded),

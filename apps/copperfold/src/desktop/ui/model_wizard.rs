@@ -568,57 +568,95 @@ impl Wizard {
                 "Adjusted parameters · Restore returns to latest fit",
             );
         }
-        ui.label(format!(
-            "Fit samples · RMS {:.6} mV · relative RMS {:.6}% · {:.4}…{:.4} mA",
-            r.rms_mv,
-            r.rms_percent,
-            r.range[0] * 1000.,
-            r.range[1] * 1000.
-        ));
-        ui.weak("Forward only. Switching, reverse bias, capacitance and thermal behavior unknown.");
-        if !r.points.iter().any(|p| p.withheld) {
-            ui.colored_label(Color32::ORANGE, "No independent check data");
-        }
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            egui::Grid::new("residuals")
-                .spacing(vec2(12., 2.))
-                .striped(true)
-                .show(ui, |ui| {
-                    for label in [
-                        "Sample",
-                        "I (mA)",
-                        "Measured (V)",
-                        "Predicted (V)",
-                        "Error (mV)",
-                        "Error (%)",
-                    ] {
-                        ui.strong(label);
-                    }
-                    ui.end_row();
-                    for p in r.points {
-                        ui.label(if p.extrapolated {
-                            "Check · extrapolated"
-                        } else if p.withheld {
-                            "Check"
-                        } else {
-                            "Fit"
-                        });
-                        let delta = p.predicted - p.voltage;
-                        for n in [
-                            p.current * 1000.,
-                            p.voltage,
-                            p.predicted,
-                            delta * 1000.,
-                            delta * 100. / p.voltage,
-                        ] {
-                            ui.monospace(format!("{n:.6}"));
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+        residuals(ui, r);
         Ok(())
     }
+}
+
+/// Read only the saved model. Wizard validation checks source integrity
+/// before the caller caches the recipe. Never overwrite adjusted parameters.
+pub(super) fn show_evidence(ui: &mut egui::Ui, recipe: &Recipe) -> Result<()> {
+    let Family::Forward { curve, adjusted } = &recipe.family else {
+        anyhow::bail!("Expected forward diode evidence")
+    };
+    let diode = Diode::parse(adjusted)?;
+    let report = curve.evaluate(diode)?;
+    ui.strong("Forward-bias Diode Current");
+    ui.label(format!(
+        "{} · revision {} · {}",
+        curve.reference, curve.revision, curve.page_figure
+    ));
+    ui.label(format!("{} · {} °C", curve.conditions, curve.temperature));
+    ui.add(
+        egui::Label::new(format!(
+            "Source axes · Vd ({}) · Id ({}) · {}",
+            curve.volts, curve.amps, recipe.description
+        ))
+        .wrap(),
+    );
+    ui.label(format!(
+        "Embedded model · IS {} A · N {} · RS {} Ω",
+        adjusted[0], adjusted[1], adjusted[2]
+    ));
+    ui.weak("Linear overlay of the embedded model before instance overrides. Check points were excluded from fitting.");
+    plot(ui, &report, diode);
+    residuals(ui, report);
+    Ok(())
+}
+
+fn residuals(ui: &mut egui::Ui, r: Report) {
+    ui.label(format!(
+        "Fit samples · RMS {:.6} mV · relative RMS {:.6}% · {:.4}…{:.4} mA",
+        r.rms_mv,
+        r.rms_percent,
+        r.range[0] * 1000.,
+        r.range[1] * 1000.
+    ));
+    ui.weak("Forward only. Switching, reverse bias, capacitance and thermal behavior unknown.");
+    if !r.points.iter().any(|p| p.withheld) {
+        ui.colored_label(Color32::ORANGE, "No independent check data");
+    }
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        // The Dashboard wraps ordinary labels. A sign or decimal must
+        // stay with its digits, even when scrolling to the last columns.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        egui::Grid::new("residuals")
+            .spacing(vec2(12., 2.))
+            .striped(true)
+            .show(ui, |ui| {
+                for label in [
+                    "Sample",
+                    "I (mA)",
+                    "Measured (V)",
+                    "Predicted (V)",
+                    "Error (mV)",
+                    "Error (%)",
+                ] {
+                    ui.strong(label);
+                }
+                ui.end_row();
+                for p in r.points {
+                    ui.label(if p.extrapolated {
+                        "Check · extrapolated"
+                    } else if p.withheld {
+                        "Check"
+                    } else {
+                        "Fit"
+                    });
+                    let delta = p.predicted - p.voltage;
+                    for n in [
+                        p.current * 1000.,
+                        p.voltage,
+                        p.predicted,
+                        delta * 1000.,
+                        delta * 100. / p.voltage,
+                    ] {
+                        ui.monospace(format!("{n:.6}"));
+                    }
+                    ui.end_row();
+                }
+            });
+    });
 }
 fn field(ui: &mut egui::Ui, label: &str, text: &mut String) {
     ui.horizontal_wrapped(|ui| {
@@ -777,5 +815,66 @@ mod tests {
             w.params = w.curve.fit()?.fields();
         }
         Ok(())
+    }
+}
+
+#[test]
+fn s11_residual_headings_and_signed_values_stay_whole() {
+    for width in [390., 730.] {
+        let ctx = egui::Context::default();
+        let mut labels = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    residuals(
+                        ui,
+                        Report {
+                            range: [0.001, 0.02],
+                            rms_mv: 0.,
+                            rms_percent: 0.,
+                            points: vec![Prediction {
+                                voltage: 1.25,
+                                predicted: 1.21,
+                                current: 0.05,
+                                withheld: true,
+                                extrapolated: true,
+                            }],
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            labels.clear();
+            for s in out.shapes {
+                if let egui::Shape::Text(t) = s.shape {
+                    let text = t.galley.text();
+                    if !text.starts_with("Fit samples") && !text.starts_with("Forward only") {
+                        assert_eq!(t.galley.rows.len(), 1, "{width} · {text}");
+                        labels.insert(text.to_owned());
+                    }
+                }
+            }
+        }
+        assert!(
+            labels.contains("Sample") && labels.contains("50.000000"),
+            "{labels:?}"
+        );
+        if width > 700. {
+            for expected in [
+                "Measured (V)",
+                "Predicted (V)",
+                "Error (mV)",
+                "Error (%)",
+                "-40.000000",
+                "-3.200000",
+            ] {
+                assert!(labels.contains(expected), "{labels:?}");
+            }
+        }
     }
 }

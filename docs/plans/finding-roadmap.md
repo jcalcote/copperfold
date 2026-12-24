@@ -217,7 +217,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-202 | Exchange schematic coordinates | Schematic | Advanced | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-203 | Extend bus sections and links | Schematic | Advanced | Desirable | Large | M14 · Schematic wiring | - |
 | DC-283 | Report live schematic violations | Rules | Fundamental | Required | Large | M14 · Schematic wiring | - |
-| DC-390 | Wire readable agent circuits | Schematic | Advanced | Desirable | Large | M14 · Schematic wiring | - |
 | DC-008 | Number sheets by position | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-009 | Retarget one shared sheet | Schematic | Fundamental | Desirable | Large | M15 · Hierarchy and annotation | - |
 | DC-050 | Maintain document numbering | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
@@ -409,14 +408,13 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-106 | Verify MCP setup and permissions | Project | Advanced | Undecided | Medium | M31 · Automation and version history | - |
 | DC-107 | Switch active agent sessions | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |
 | DC-108 | Navigate and capture via MCP | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |
+| DC-409 | Inspect ERC details and filter findings via MCP | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |
 | DC-109 | Query compiled designs and script actions | Project | Advanced | Post-1.0 | Large | M31 · Automation and version history | - |
 | DC-111 | Verify agent-created symbols and pinouts | Project | Advanced | Undecided | Large | M31 · Automation and version history | - |
 | DC-112 | Audit drawing automation | Project | Verification | Undecided | Large | M31 · Automation and version history | - |
 | DC-113 | Persist job receipts | Project | Advanced | Desirable | Large | M31 · Automation and version history | - |
 | DC-150 | Select individual Git paths | Project | Usability | Desirable | Large | M31 · Automation and version history | - |
 | DC-151 | Browse arbitrary Git revisions | Project | Usability | Desirable | Large | M31 · Automation and version history | - |
-| DC-389 | Verify agent experiments and measurements | Project | Advanced | Desirable | Large | M31 · Automation and version history | - |
-| DC-391 | Review agent-extracted model evidence | Simulation | Advanced | Desirable | Large | M31 · Automation and version history | DC-143 |
 | DC-095 | Qualify physical probe constraints | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-096 | Check branch access and route probes | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-097 | Export tester programs | Manufacturing | Specialized | Post-1.0 | Large | M32 · Test and assembly | - |

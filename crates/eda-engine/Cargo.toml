@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+schemars = { version = "1.2.3", features = ["uuid1"] }
 base64 = "0.22.1"
 svg2pdf = { version = "0.13", default-features = false, features = ["text","image"] }
 pdf-writer = "0.12"

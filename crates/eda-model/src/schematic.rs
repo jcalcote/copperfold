@@ -713,7 +713,9 @@ pub enum ElectricalType {
     Unspecified,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub enum SpiceEncoding {
     #[default]
     #[serde(rename = "UTF-8")]
@@ -734,7 +736,7 @@ impl SpiceEncoding {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpiceAsset {
     #[serde(default, skip_serializing_if = "SpiceEncoding::is_utf8")]

@@ -6,6 +6,8 @@
 
 ## Starting points
 
+[S11 agent review](../verification/012-s11.md#acceptance) · 2026-12-24 · [Shared schematic and experiment operations](../specs/012-s11.md). Local wiring advice, engine experiments and proposed model review. Extended ERC queries remain open under DC-409.
+
 - Copperfold specifications — [simulation](../specs/simulation.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — Simulation Dashboard
 

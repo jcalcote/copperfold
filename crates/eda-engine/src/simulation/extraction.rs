@@ -6,14 +6,14 @@ use spice::{LIMIT, SpiceAsset, analysis_number as number};
 pub const MAX_POINTS: usize = 256;
 const VT: f64 = 1.380649e-23 * 300.15 / 1.602176634e-19;
 
-#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
     pub voltage: String,
     pub current: String,
     pub withheld: bool,
 }
-#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Curve {
     pub reference: String,

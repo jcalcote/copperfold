@@ -180,3 +180,7 @@ In Output Expressions enable probes for the waves you need. For example db(v(OUT
 Run a study or press F9. Lock a result in the Dashboard before changing a value to compare it with the next run. Use the tabs below the plots to switch charts. Right-click a wave name to copy it, switch charts, then paste into a compatible plot. Use separate cursors for the two traces. Derived and copied traces do not identify live schematic nodes. Abort retains completed passes and reports missing ones.
 
 Save the result document separately from the setup. Reopen it from Generated → Simulation Documents. File → Export → Chart → All includes source samples outside the current plotted selection. Choose Complex to keep captured phase where available. Keep the native document to retain editing state and cursor positions.
+
+## Agent-assisted simulation
+
+Follow the [MCP walkthrough](mcp.md) and [S11 contract](012-s11.md). Check the actual wiring and the intended pin groups separately. Verify the setup again after editing. Use the returned run identifier and pass to inspect the saved samples in that session. For a missing diode model, supply attributed forward measurements with explicit scales, units and withheld checks. Inspect the estimate and mapped terminals in Edit Model before applying it. The estimate covers the measured forward bias conditions only. [Decision 0159](../adr/0159-agent-simulation.md)

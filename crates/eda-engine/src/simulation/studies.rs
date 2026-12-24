@@ -19,7 +19,7 @@ impl Analysis {
         }
     }
 }
-#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Spacing {
     Linear,
     #[default]
@@ -27,7 +27,7 @@ pub enum Spacing {
     Octave,
 }
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Method {
     #[default]
     Default,
@@ -35,7 +35,7 @@ pub enum Method {
     Trapezoidal,
 }
 
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Advanced {
     pub globals: Vec<spice::Setting>,
@@ -124,7 +124,7 @@ pub(super) fn temperature(t: f64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DcRow {
     pub enabled: bool,

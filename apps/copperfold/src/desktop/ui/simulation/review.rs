@@ -112,6 +112,14 @@ impl Proposal {
         }
     }
     fn validate(&self, part: &Part, targets: &sim::Targets) -> anyhow::Result<&Binding> {
+        // Do not silently refresh a pending physical proposal when Edit
+        // Model drops its link for editing. Require a fresh handoff instead.
+        if let Some((_, old)) = &self.original
+            && matches!(&old.model, Model::Spice(m) if !m.reviewed)
+            && let Err(e) = targets.check_link(old)
+        {
+            anyhow::bail!("{e} · discard this pending model and request a new assignment")
+        }
         anyhow::ensure!(!self.stale, "Source changed or missing · reselect");
         if let Some(e) = self.generic.blocked() {
             anyhow::bail!("{e}")
@@ -1186,6 +1194,45 @@ mod tests {
         approve(&mut d.review, "D1");
         d.apply_review();
         assert!(d.setup.parts.is_empty());
+    }
+
+    #[test]
+    fn s11_edit_model_rechecks_pending_physical_link() -> anyhow::Result<()> {
+        let mut project = eda_engine::fixture::power_io();
+        let (parts, targets) = sim::schematic_targets(&project);
+        let asset = sim::spice::discover("d.lib", ".model DTEST D(IS=1p N=1.8)")?.remove(0);
+        let mut b = Binding {
+            reference: "D2".into(),
+            positive: String::new(),
+            negative: String::new(),
+            instance: Default::default(),
+            model: Model::Spice(Box::new(sim::spice::Assignment {
+                asset,
+                pins: vec!["2".into(), "1".into()],
+                reviewed: false,
+            })),
+        };
+        targets.track(&mut b);
+        let mut d = Dashboard {
+            parts,
+            targets,
+            ..Default::default()
+        };
+        d.setup.parts.push(b);
+        d.begin_review("D2");
+        approve(&mut d.review, "D2");
+        let approved = d.review.changes(&d.parts, &d.targets, &d.setup)?;
+        d.targets.check_link(&approved[0])?;
+        project
+            .schematic
+            .components
+            .iter_mut()
+            .find(|c| c.designator == "D2")
+            .unwrap()
+            .id = eda_model::Id::new_v4();
+        let (parts, targets) = sim::schematic_targets(&project);
+        assert!(d.review.changes(&parts, &targets, &d.setup).is_err());
+        Ok(())
     }
 
     #[test]

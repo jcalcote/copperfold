@@ -16,7 +16,7 @@ pub struct Wave {
 pub fn ordered(x: &[f64]) -> bool {
     x.len() > 1 && (x.windows(2).all(|p| p[0] < p[1]) || x.windows(2).all(|p| p[0] > p[1]))
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Minimum,
     #[default]
@@ -55,7 +55,7 @@ impl Kind {
         }
     }
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Measurement {
     pub enabled: bool,

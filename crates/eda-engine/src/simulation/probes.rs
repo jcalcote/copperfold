@@ -2,14 +2,14 @@
 use super::*;
 
 /// Absent on legacy sensors which also acquire power during DC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PinMode {
     Current,
     Power,
     Both,
 }
 
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProbeStyle {
     pub alias: String,
@@ -18,7 +18,7 @@ pub struct ProbeStyle {
     pub hide_value: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProbeDisplay {
     pub styles: BTreeMap<String, ProbeStyle>,

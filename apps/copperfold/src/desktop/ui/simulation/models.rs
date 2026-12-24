@@ -176,6 +176,7 @@ pub(super) fn suggested(name: &str, part: &Part, targets: &sim::Targets) -> Bind
 #[derive(Default)]
 pub(super) struct Draft {
     text: Vec<String>,
+    evidence: Option<(String, Box<sim::extraction::Recipe>)>,
     pub(super) files: Files,
     pending: Option<Import>,
     export: Option<Result<String, String>>,
@@ -645,6 +646,40 @@ fn mapping(ui: &mut egui::Ui, b: &mut Binding, part: &Part, draft: &mut Draft) {
         m.asset.encoding.label()
     ))
     .on_hover_text(format!("SHA-256 {}", m.asset.sha256));
+    if def.kind() == "D"
+        && m.asset
+            .contents
+            .lines()
+            .any(|line| line.starts_with("* Copperfold extraction v1 "))
+    {
+        egui::CollapsingHeader::new("Model Wizard · Curve evidence")
+            .id_salt(("curve", &m.asset.sha256))
+            .show(ui, |ui| {
+                if draft
+                    .evidence
+                    .as_ref()
+                    .is_none_or(|(hash, _)| hash != &m.asset.sha256)
+                {
+                    match sim::extraction::Recipe::reopen(&m.asset) {
+                        Ok(recipe) => {
+                            draft.evidence = Some((m.asset.sha256.clone(), Box::new(recipe)))
+                        }
+                        Err(e) => {
+                            ui.colored_label(
+                                Color32::ORANGE,
+                                format!("Evidence unavailable · {e:#}"),
+                            );
+                            return;
+                        }
+                    }
+                }
+                if let Some((_, recipe)) = &draft.evidence
+                    && let Err(e) = super::super::model_wizard::show_evidence(ui, recipe)
+                {
+                    ui.colored_label(Color32::ORANGE, format!("Evidence unavailable · {e:#}"));
+                }
+            });
+    }
     ui.collapsing("View SPICE source", |ui| {
         if ui.button("Save model as…").clicked() {
             draft.export = crate::desktop::library::save_model(&m.asset);
@@ -847,4 +882,99 @@ fn vendor_export_status_is_separate_from_assignment_validation() {
         };
         assert!(draft.blocked().is_none());
     }
+}
+
+#[test]
+fn s11_edit_model_curve_overlay_preserves_adjustment_and_review() -> anyhow::Result<()> {
+    use sim::extraction::{Curve, Family, Recipe};
+    let mut curve = Curve {
+        reference: "Synthetic".into(),
+        revision: "C".into(),
+        page_figure: "Fig. 2".into(),
+        conditions: "Forward".into(),
+        temperature: "27".into(),
+        volts: "V".into(),
+        amps: "mA".into(),
+        ..Default::default()
+    };
+    curve.points=curve.csv(b"V,mA,check\n0.718170275,0.01,0\n0.769384214,0.03,0\n0.825668413,0.1,0\n0.935839559,1,0\n1.072740705,10,0\n1.279671091,50,1")?;
+    let recipe = Recipe {
+        name: "CF_FORWARD".into(),
+        description: "voltage linear · current log".into(),
+        family: Family::Forward {
+            curve,
+            adjusted: ["2e-12".into(), "1.8".into(), "3.5".into()],
+        },
+    };
+    let asset = recipe.preview(&recipe.source()?)?;
+    let mut b = Binding {
+        reference: "D2".into(),
+        instance: Default::default(),
+        positive: String::new(),
+        negative: String::new(),
+        model: Model::Spice(Box::new(Assignment {
+            asset,
+            pins: vec!["2".into(), "1".into()],
+            reviewed: false,
+        })),
+    };
+    let before = b.clone();
+    let part = Part {
+        value: "D".into(),
+        pins: [("1".into(), "GND".into()), ("2".into(), "A".into())].into(),
+    };
+    let mut draft = Draft::default();
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut frame = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420., 1200.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                mapping(ui, &mut b, &part, &mut draft);
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                }
+                _ => None,
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    frame(vec![]);
+    let labels = frame(vec![]);
+    let pos = labels["Model Wizard · Curve evidence"];
+    assert!(!labels.contains_key("Calculated"));
+    for pressed in [true, false] {
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    frame(vec![]);
+    let labels = frame(vec![]);
+    for label in [
+        "Calculated",
+        "Measured",
+        "Error (mV)",
+        "Check · extrapolated",
+        "Synthetic · revision C · Fig. 2",
+    ] {
+        assert!(labels.contains_key(label), "{labels:?}");
+    }
+    assert!(labels.keys().any(|k| k.contains("RS 3.5 Ω")));
+    assert_eq!(before, b);
+    Ok(())
 }

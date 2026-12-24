@@ -1,3 +1,4 @@
+mod assist;
 mod contract;
 mod strict;
 use anyhow::Result;
@@ -28,6 +29,7 @@ struct UpdateReview {
 #[derive(Clone)]
 struct EdaMcp {
     client: Client,
+    assist: std::sync::Arc<std::sync::Mutex<assist::Session>>,
     update_review: std::sync::Arc<std::sync::Mutex<Option<UpdateReview>>>,
     routing: std::sync::Arc<std::sync::Mutex<Option<RoutingSession>>>,
 }
@@ -897,7 +899,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.mechanical_report","Report board and fitted component bounding boxes, missing models and potential mechanical conflicts in mm for the output variant.",vec![]),
         ("eda.simulation_parts","List compiled part values, pins, simulation nets and available SPICE definition names.",vec![]),
         ("eda.simulation_models","Get proposed unreviewed SPICE assignments with source, digest and terminal order for one physical part.",vec!["reference"]),
-        ("eda.simulation_fit_diode","Generate an unreviewed SPICE diode asset and estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
+        ("eda.simulation_fit_diode","Legacy two-point approximation, no series resistance or independent checks. Prefer simulation_fit_curve. Generate an unreviewed SPICE diode asset and estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),
         ("eda.simulation_run","Run a typed simulation setup against the current schematic without saving it. No raw SPICE accepted.",vec!["setup"]),
         ("eda.project_git_status","Read saved Git status, branches and local history for the attached project.",vec![]),
         ("eda.project_git_compare","Compare the editor design to a full Git commit ID.",vec!["commit"]),
@@ -1067,7 +1069,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.release_publish","Publish reviewed files to the new local destination.",vec!["expected_revision","token"]),
         ("eda.release_cancel","Discard staged release.",vec!["expected_revision","token"]),
         ("eda.outputs_generate", "Generate selected container files and revision manifest into destination at expected_revision.", vec!["expected_revision", "destination"]),
-    ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).collect()
+    ].into_iter().map(|(name, description, required)| Tool::new(name, description, schema(name, &required))).chain(assist::tools()).collect()
 }
 
 fn arg_id(args: &Map<String, Value>, name: &str) -> Result<Id, String> {
@@ -1354,6 +1356,16 @@ impl EdaMcp {
         }
     }
     fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
+        if let Some(tool) = assist::find(name) {
+            contract::object(&tool.input_schema, &args)?;
+            return self
+                .assist
+                .lock()
+                .map_err(|_| "Reconnect MCP")?
+                .call(&self.client, name, Value::Object(args))
+                .map(CallToolResult::structured)
+                .map_err(|e| format!("{e:#}"));
+        }
         // Serialize preview and consumption. Even malformed calls retire the old review.
         let mut slot = if matches!(
             name,
@@ -1894,7 +1906,7 @@ impl ServerHandler for EdaMcp {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title("Copperfold"))
-            .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every edit requires expected_revision. Save calls accept an optional guard. The project owner serializes desktop and agent edits.")
+            .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every edit requires expected_revision. Save calls accept an optional guard. The project owner serializes desktop and agent edits. Use eda.schematic_inspect, place nearby parts with visible orthogonal wires and junctions, then eda.schematic_check and eda.erc_run. Use eda.simulation_inspect, simulation_verify, simulation_experiment and simulation_measure in order. For missing diode models use simulation_fit_curve then simulation_draft only by request. Approval belongs to the engineer in Edit Model.")
     }
 
     async fn list_tools(
@@ -1966,6 +1978,7 @@ pub async fn run(path: &Path, mode: &str) -> Result<()> {
     let server = EdaMcp {
         client: client.clone(),
         routing: Default::default(),
+        assist: Default::default(),
         update_review: Default::default(),
     };
     if preparing {
@@ -2090,6 +2103,7 @@ mod save_tests {
             let mcp = EdaMcp {
                 client: Client::attach(&path)?,
                 routing: Default::default(),
+                assist: Default::default(),
                 update_review: Default::default(),
             };
             Ok((host, mcp))
@@ -2167,6 +2181,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         let review = || invoke(&mcp, "eda.drc_review", json!({}));
@@ -2215,6 +2230,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         let review = || invoke(&mcp, "eda.drc_review", json!({}));
@@ -2258,6 +2274,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         let mut spec = eda_engine::generic::family("electro").unwrap().draft();
@@ -2331,6 +2348,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         let spec = eda_engine::generic::family("r").unwrap().draft();
@@ -2390,6 +2408,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         for query in [Value::Null, json!(17)] {
@@ -2465,6 +2484,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         let family = &invoke(&mcp, "eda.generic_search", json!({"query":"electro"}))["parts"][0];
@@ -2544,6 +2564,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         invoke(
@@ -2582,6 +2603,7 @@ mod save_tests {
                 EdaMcp {
                     client,
                     routing: Default::default(),
+                    assist: Default::default(),
                     update_review: Default::default(),
                 },
                 path,
@@ -2700,6 +2722,7 @@ mod save_tests {
         let mcp = EdaMcp {
             client: Client::attach(&path)?,
             routing: Default::default(),
+            assist: Default::default(),
             update_review: Default::default(),
         };
         let r = desktop.request(Operation::AddDocument {

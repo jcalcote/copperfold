@@ -10,7 +10,7 @@ pub struct Parameter {
 }
 
 /// A sequence (rather than a JSON object) makes duplicate keys detectable.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setting {
     pub name: String,

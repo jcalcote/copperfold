@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 /// Native length: one ten-thousandth of a mil (2.54 nanometres).
 pub const NATIVE_UNITS_PER_MIL: i64 = 10_000;
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, Deserialize,
+)]
 pub struct Point {
     pub x: i64,
     pub y: i64,

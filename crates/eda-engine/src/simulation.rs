@@ -390,7 +390,7 @@ fn compiled_targets(s: &ProjectState, mut circuit: Circuit) -> (Catalog, Targets
     (parts, targets)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
     pub source: String,
@@ -422,7 +422,7 @@ impl Fit {
         Ok((saturation, n))
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     #[serde(default, skip_serializing_if = "Instance::legacy")]
@@ -432,7 +432,7 @@ pub struct Binding {
     pub negative: String,
     pub model: Model,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Model {
     Resistor,
     Capacitor,
@@ -478,7 +478,7 @@ impl Binding {
         })
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Source {
     pub drive: Drive,
@@ -514,7 +514,19 @@ impl Default for Source {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
 pub enum Analysis {
     #[default]
     OperatingPoint,
@@ -522,7 +534,9 @@ pub enum Analysis {
     Transient,
     Ac,
 }
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(deny_unknown_fields)]
 pub struct PinProbe {
     pub reference: String,
@@ -536,7 +550,7 @@ impl PinProbe {
         format!("I({}-{}) [A]", self.reference, self.pin)
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DcCheck {
     pub trace: String,
@@ -553,7 +567,7 @@ pub struct Comparison {
     pub passed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
     /// None retains the single-analysis behavior of earlier setups.

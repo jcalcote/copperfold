@@ -6,6 +6,8 @@
 
 ## Starting points
 
+[S11 agent review](../verification/012-s11.md#acceptance) · 2026-12-24 · [Shared schematic and experiment operations](../specs/012-s11.md). Local wiring advice, engine experiments and proposed model review. Extended ERC queries remain open under DC-409.
+
 - Copperfold specifications — [version control](../specs/version-control.md) · [session](../specs/session.md) · [mcp](../specs/mcp.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W12, W13 for Copperfold agent integration
 - Compare [open-design MCP tasks](../specs/retro-14-session.md) against public AD documentation checked 2026-12-21. Track local background ownership and transaction guards separately. Agent actions alone do not demonstrate coverage of human collaboration features.

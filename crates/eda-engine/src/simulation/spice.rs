@@ -15,7 +15,7 @@ pub const EXTENSIONS: &[&str] = &[
     "lib", "mod", "mdl", "ckt", "sub", "cir", "sp", "spi", "spice", "model",
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
     pub asset: SpiceAsset,

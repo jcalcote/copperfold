@@ -4,7 +4,9 @@
 use super::*;
 use crate::{channels, connectivity::CompiledNet};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(default, deny_unknown_fields)]
 pub struct Scope {
     pub document: Option<Id>,

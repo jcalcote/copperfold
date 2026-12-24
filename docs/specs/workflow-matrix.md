@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Agent-assisted experiments · 2026-12-24
+
+SIM-001–005 · DC-389–391 · [A1–6 and public references](012-s11.md) · [acceptance](../verification/012-s11.md#acceptance)
+
+- **Design.** Compare compiled pins with intended groups, distinguish a local label-only path from an electrical fault, undo the additions and verify prior geometry. Change the divider, reject obsolete results, redo, save and reopen. Check the 5 V supply sweep, AC bypass and forward diode against independent calculations.
+- **Interaction.** Use the local [MCP sequence](mcp.md) for inspect, edit, verify, experiment and measure. Review proposed evidence and mapping on X11 and native Wayland. Exercise cancellation, explicit approval, stale input and reopen. The agent handoff is Copperfold-specific. Extended ERC and highlighting remain DC-409/108. No automatic extraction from a PDF or sign-off of a fitted device.
+
 ## Variation and saved simulation data · 2026-12-24
 
 [H1–8 and public references](012-s10.md) · [review and acceptance](../verification/012-s10.md#acceptance) · SIM-003/004/005

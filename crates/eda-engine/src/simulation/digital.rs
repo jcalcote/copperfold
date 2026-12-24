@@ -1,7 +1,7 @@
 //! Compile synchronized binary words to the same PWL sources as single GPIOs.
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bus {
     pub nets: Vec<String>,

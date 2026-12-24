@@ -7,7 +7,7 @@ use measurements::{Measurement, Outcome, Wave};
 // when global definitions reuse earlier results (a*a, b*b, ...).
 const MAX_UNIT_BYTES: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Output {
     pub enabled: bool,

@@ -256,6 +256,12 @@ pub fn ambiguous_crossing(state: &ProjectState, sheet: Id, point: Point) -> bool
         })
 }
 
+/// Physical contact only, including repeated occurrences. Never follow
+/// matching names, shared package pins, bus links or sheet interfaces.
+pub fn drawn_islands(state: &ProjectState) -> Vec<CompiledNet> {
+    compile_islands(&crate::channels::expanded(state), false)
+}
+
 pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     compile_islands(&crate::channels::expanded(state), true)
 }

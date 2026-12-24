@@ -290,3 +290,71 @@ Call `eda.drc_set_waiver` with that revision as `expected_revision`, one unique 
 - For `eda.constraints_set`, use project with project_id, or net with the **PCB** ID and a width rule. Supply a decimal string and millimeter or mil. The older stored scalar uses mm or mil.
 - For `eda.constraints_replace`, preserve unrelated rows in the complete replacement. SOURCE_WIDTHS uses native units. A source_net row uses the **compiled** ID as both scope and sole member. A class uses its own UUID and a list of compiled members.
 - Use the current expected_revision for each mutation. Save the source, propose, validate and execute the enabled ECO rows. Check effective settings with `eda.pcb_resolve_rules` for the PCB ID and layer. Save the board to retain transferred changes.
+
+## Agent-assisted capture and simulation · 2026-12-24
+
+[S11 contract](012-s11.md). These local tools read the active owner's snapshot, including unsaved edits. Keep the returned `project_revision` and `project_id` with each report. Pass that revision as `expected_revision` where required. Reinspect after edits, undo or redo. Inspection and verification require neither a solver nor network access.
+
+### Draw and check
+
+1. Call `eda.schematic_inspect` with no arguments. Choose a source `sheet_id` and, for a repeated channel, its listed `occurrence`. Inspect again with those filters. Coordinates, grid and branch points use native units (10,000 per mil). Wires, labels including power ports, explicit junctions, sheet symbols, ports and buses are editable source geometry. The drawings map resolves compiled drawing IDs to source IDs. Each component includes its source record. Edits to shared sources affect their other occurrences.
+2. Choose an existing symbol and footprint via document queries or use `eda.generic_search` and `eda.generic_preview` to choose a resistor. Place with `eda.schematic_add_component` or `eda.schematic_put_generic`. For a divider, set values to 3k and 1k. Inspect the transformed pin positions before wiring. Optional `endpoints` restricts the pin list and nets, retaining the sheet geometry. Use compiled `component_id` plus `symbol_pin_id` or an unambiguous `reference` plus string `pin`. A net index identifies a group only within that snapshot.
+3. Use `eda.schematic_place_wire` with orthogonal vertices ending on the actual anchors. Join short runs at a shared tap and place a named label on the wire. Use `eda.schematic_place_junction` for an intended junction at a crossing, and power ports for supply rails. Inspect at sheet and pin scales for overlap and visible endpoints.
+4. Call `eda.schematic_check` with the sheet and optional occurrence. For the isolated tap use `"groups":[[{"reference":"R1","pin":"2"},{"reference":"R2","pin":"1"}]]`. Supply disjoint groups of complete expected membership. Use singleton groups for pins expected to have no peers. `matches` and `findings` describe actual compiled membership, including unexpected remote pins. Check their identities when reviewing a hierarchical interface. Unknown pins, splits and unexpected joins require correction or revised expectations. Run `eda.erc_run` separately and filter its locations on the client.
+5. Review `readability` separately. On the checked nets a pair of visible pins on the same occurrence within 1,200 mil by Manhattan distance can share a net solely through labels on disconnected islands, including stubs. This advisory compares the compiler's contact graph before logical joins. It exempts nets involving hidden pins, sheet interfaces, resolved buses, power ports, common supply names (GND, AGND, DGND, PGND, VCC, VDD, VSS, VEE, VBAT, AVDD, DVDD) or numeric voltage rails. Inspect other rail names manually. No automatic rerouting, label removal or text collision detection.
+6. Revise with `eda.schematic_set_component_values`, `eda.schematic_set_wire_vertices` or ordinary label and junction edits. Keep each transaction ID. Undo in reverse with `eda.history_undo`, redo in order with `eda.history_redo` and compare fresh geometry and membership. Use guarded `eda.project_save_all` after review.
+
+### Verify, run and retrieve
+
+Use `eda.simulation_inspect` with an optional native `setup` object, e.g. `{"setup":{"scope":{"document":"<sheet UUID>","occurrence":"<tab UUID>"}}}`. Omit occurrence for the root sheet. Inspect connected pins, part values, physical and simulation-only sections, available models and terminal order in `details`. Check `assignments`, skipped parts and circuit notes. Always check the polarity of suggestions.
+
+Pass the complete native setup to `eda.simulation_verify` with the revision. For example, on routed Power IO read [the sweep setup](../../fixtures/simulation/power-io-sweep.edasim) as a JSON object. For the new divider, with VDD and GND rails and TAP as the midpoint, use this setup.
+
+```json
+{
+  "parts": [
+    {"reference":"R1","positive":"1","negative":"2","model":"Resistor"},
+    {"reference":"R2","positive":"1","negative":"2","model":"Resistor"}
+  ],
+  "sources":[{"positive":"VDD","negative":"GND","dc":5}],
+  "probes":["TAP"],
+  "currents":[{"reference":"R1","pin":"1"}],
+  "analysis":"OperatingPoint"
+}
+```
+
+If `enabled` is supplied, list each selected analysis exactly once. Use strings for analysis and primitive model names such as `"Ac"` and `"Resistor"`. Native points contain only integer `x` and `y`. Check findings and warnings. A ready circuit can omit unmodeled loads or have electrical findings. Solver availability is checked on execution. A failed verification has no usable token. Send the returned `verification` and revision to `eda.simulation_experiment` once. The tool regenerates the numeric inputs and checks them before solving. No deck argument is accepted. The independent legacy `eda.simulation_run` still returns its original inline results.
+
+For a completed experiment use `eda.simulation_measure` with the revision, `run_id`, exact `analysis` key and zero-based `pass` from `studies[analysis].passes`. Read `plot.axis`, `plot.varied`, traces, units, phase in degrees, comparisons, limit readings, violations and `chart` waves and measurements. Positive pin current enters the pin. The divider should give 1.25 V and 1.25 mA. Change R2 to 3k, verify again and expect 2.5 V and about 0.8333 mA. An exceeded limit is a result. A failed analysis or measurement gives no complete run.
+
+One verification, one completed experiment and one pending curve proposal can be retained per stdio connection. Verification replaces the previous verification and run. An experiment consumes verification and supersedes the previous run. Measurement never reruns the solver. Edits, including edits during solve, invalidate earlier handles. Reconnects lose them. Submit setups up to 4 MiB and reduce output to fit 16 MiB per experiment. No history or file changes occur. Preserve evidence in the client if needed.
+
+### Estimate a forward diode
+
+Use the actual cited revision and identify page, figure, temperature, test conditions and both axis scales. Read physical forward voltage and current at each sample. On log axes convert tick positions to physical values first. Never submit pixels, logarithms or unseen data. Hold out independent readings before fitting. Use 4 or more training samples spanning at least one current decade and one or more checks, 256 rows total at most. Use explicit units and positive values. The following example uses synthetic data for the Power IO D2 mapping. Supply the current `expected_revision` in addition to these fields and replace `setup` with the desired base setup, leaving D2 unassigned.
+
+```json
+{
+  "setup": {}, "reference":"D2", "pins":["2","1"],
+  "voltage_scale":"linear", "current_scale":"log",
+  "curve":{
+    "reference":"Copperfold synthetic forward characteristic",
+    "revision":"A", "page_figure":"page 1, figure 2",
+    "conditions":"Forward DC, 27 °C", "temperature":"27",
+    "volts":"V", "amps":"mA",
+    "points":[
+      {"voltage":"0.718170275","current":"0.01","withheld":false},
+      {"voltage":"0.825668413","current":"0.1","withheld":false},
+      {"voltage":"0.935839559","current":"1","withheld":false},
+      {"voltage":"0.993587504","current":"3","withheld":true},
+      {"voltage":"1.072740705","current":"10","withheld":false},
+      {"voltage":"1.189888651","current":"30","withheld":false},
+      {"voltage":"1.279671091","current":"50","withheld":true}
+    ]
+  }
+}
+```
+
+Call `eda.simulation_fit_curve`. The pins are anode then cathode. Inspect the normalized points, predicted minus measured residuals in volts, training range, held-out errors and extrapolation flags. IS is in amperes, N is dimensionless and RS is in ohms. This 27 °C estimate establishes no temperature, reverse, switching or manufacturer validation. The legacy `eda.simulation_fit_diode` uses only two points and assumes zero series resistance.
+
+Decline by discarding the proposal. Refit to replace it. Only when the engineer requests review, call `eda.simulation_draft` with the revision, unchanged `proposal` object and `request_review:true`. Handoff consumes the proposal. It checks the physical link and returns a new, unreviewed `draft` setup. The client can save it to a **new** .cfsim. Never overwrite existing work. Load the copy in the Dashboard. In Edit Model expand **Model Wizard · Curve evidence** above View SPICE source. Compare the cited axes with the normalized linear overlay and the table of held-out checks and residuals. The view uses saved parameters before instance overrides and makes no edits. Check the source and terminal mapping, then cancel or explicitly review and Apply. Save and reopen to verify the assignment. Refit after evidence, mapping or target changes. Sections report the SHA-256 digest of an embedded datasheet when available. The estimate binds all embedded package PDFs, including their absence. A change requires a fresh fit. The engineer must check whether the cited material matches those files and whether external references are current. Setup inputs and embedded source text are snapshots. The review flag in a client-supplied setup records a caller assertion and cannot authenticate a human reviewer.

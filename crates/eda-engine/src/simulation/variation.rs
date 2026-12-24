@@ -3,7 +3,7 @@
 use super::*;
 use spice::analysis_number as number;
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Grid {
     #[default]
     Linear,
@@ -11,7 +11,7 @@ pub enum Grid {
     Octave,
     List,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Row {
     pub enabled: bool,
@@ -35,14 +35,14 @@ impl Default for Row {
         }
     }
 }
-#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Distribution {
     #[default]
     Uniform,
     Gaussian,
     WorstCase,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Variation {
     pub temperature: bool,
