@@ -48,3 +48,13 @@ Track permission independently for each design and its embedded libraries, artwo
 ### 2026-12-20 · M10 repeat
 
 [Q4 results](0.10.0-m10.md#q4--independent-external-controls) separate the CM5 electrical baseline from a **blocked full archive**. Module1 STEP shell #57467 stops full import. IO-001, 0.13.0 migration follow-up should isolate the model topology in a redistributable test, compare with an independent STEP reader and retest the unmodified archive. Preserve explicit failure until resolved. The electrical copy excludes vendor models and cannot attest to assembly geometry.
+
+## Repeated placement retest
+
+2026-12-23 · [IO-001](../specs/kicad-project-import.md#repeated-placement-corrections--io-001--2026-12-23) · Linux debug CLI, disposable external directories. No external source assets in the repository.
+
+- A private repeated-sheet design failed on absolute footprint rule areas, then on assembly placeholders. Reimport after correction produced 160 matching multi-pin groups out of 160 on each side, empty ECO, no DRC findings and the four existing sheet-interface ERC findings. Independently reproduced by the owning session. Repeated after the STEP correction with unchanged import report.
+- CM5 IO Rev 2 with project-local models exposed a surface-only connector STEP used twice. Imported four sheets, 79 board footprints and 705 vias. Retired the input directory before save and reopen. Project data matched, 160 multi-pin groups matched, ECO was empty, DRC showed ten clearance findings and no opens. The previous independent 210-group comparison also included 50 singletons. This run did not repeat the XML comparison. One ERC warning for Module1B corresponds to the source anchor at (−71.12, 86.36) mm. The connector mesh remains unavailable. Both transforms and the original asset are retained, with a notice.
+- Independent static review found no blocker. Added the requested bottom copper test at −90° alongside the positive 90° case. Both use asymmetric keepouts. Additional tests distinguish fixed text from reference placeholders, verify rejection of changed geometry and restrictions, and check that an open-shell asset reopens with both placements and no fabricated solids.
+
+Follow-up [DC-384 and DC-385](../plans/deferred-capabilities.md) cover individual assembly reference layouts and surface-only model display. Neither prevents electrical import. Workspace build, formatting, all-target warnings-denied Clippy and 1,682 tests passed with 33 ignored. The added bottom-side check also passed its focused rerun and Clippy.

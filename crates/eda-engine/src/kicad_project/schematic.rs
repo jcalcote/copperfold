@@ -1080,8 +1080,22 @@ fn check_repeated_footprint(
         );
     }
     notices.extend(part.notices);
-    let shared = local_geometry(shared.clone())?;
-    let current = local_geometry(part.footprint)?;
+    let mut shared = local_geometry(shared.clone())?;
+    let mut current = local_geometry(part.footprint)?;
+    // Fab reference placeholders are annotations, not fixed graphics.
+    // Compare copies only. The library retains the first occurrence.
+    if shared.details.drawings != current.details.drawings {
+        for candidate in [&mut shared, &mut current] {
+            candidate.details.drawings.retain(|path| {
+                !(matches!(path.layer.as_str(), "F.Fab" | "B.Fab")
+                    && path.text.as_deref() == Some("${REFERENCE}"))
+            });
+        }
+        notices.insert(format!(
+            "{} has a different assembly reference annotation. The shared footprint uses {first_ref}’s Fab reference layout. Review assembly drawing labels.",
+            fp.reference
+        ));
+    }
     let lengths = |f: &eda_model::Footprint| {
         f.pads
             .iter()

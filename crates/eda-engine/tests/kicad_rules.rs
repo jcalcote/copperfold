@@ -2413,3 +2413,120 @@ fn incomplete_connections_are_optional_persistent_and_do_not_change_airwires() {
         assert!(e.snapshot().pcb.board.routing.planning.check_incomplete);
     }
 }
+
+#[test]
+fn repeated_footprint_zones_are_local_before_comparison_and_placement() {
+    use eda_model::Point;
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap();
+    let zone = |x: u32| {
+        format!(
+        "(zone (layer F.Cu)(keepout(tracks not_allowed)(vias not_allowed)(pads allowed)(copperpour not_allowed)(footprints allowed))
+        (polygon(pts(xy {x}.25 49.5)(xy {x}.75 49.5)(xy {x}.75 49.75)(xy {x}.25 49.75))))"
+    )
+    };
+    let both = template
+        .replace("(at 50 50 90)", &format!("(at 50 50 90){}", zone(50)))
+        .replace("(at 60 50 90)", &format!("(at 60 50 90){}", zone(60)));
+    fs::write(&board, &both).unwrap();
+    let (s, _) = convert_project(&pro).unwrap();
+    let out = dir.path().join("native/Dual.cfproj");
+    save_all(&out, &s).unwrap();
+    let s = load_project(&out).unwrap();
+    let areas = eda_engine::keepout::placed(&s);
+    assert_eq!(areas.len(), 2);
+    for area in areas {
+        let c = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.id == area.owner)
+            .unwrap();
+        let fp = s
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)
+            .unwrap();
+        assert_eq!(
+            fp.keepouts[0].polygon[0],
+            Point::new(native_um(500), -native_um(250))
+        );
+        assert_eq!(
+            area.contour[0],
+            Point::new(c.position.x + native_um(250), c.position.y + native_um(500))
+        );
+        assert!(fp.keepouts[0].tracks && fp.keepouts[0].vias && fp.keepouts[0].pours);
+        assert!(!fp.keepouts[0].pads && !fp.keepouts[0].footprints);
+    }
+    // Mirror the second occurrence and rotate it the opposite way. The
+    // rule must end up on bottom copper and on the other side of its origin.
+    let (first, rest) = both.rsplit_once(" (footprint ").unwrap();
+    let (second, tail) = rest.split_once("(gr_rect").unwrap();
+    let bottom = second
+        .replace("F.", "B.")
+        .replace("(at 60 50 90)", "(at 60 50 -90)")
+        .replace("(at 1 0 90)", "(at -1 0 -90)")
+        .replace("(at -1 0)", "(at 1 0)")
+        .replace("60.25", "59.75")
+        .replace("60.75", "59.25");
+    fs::write(&board, format!("{first} (footprint {bottom}(gr_rect{tail}")).unwrap();
+    let (mirrored, _) = convert_project(&pro).unwrap();
+    let back = mirrored.pcb.components.iter().find(|c| c.bottom).unwrap();
+    let area = eda_engine::keepout::placed(&mirrored)
+        .into_iter()
+        .find(|a| a.owner == back.id)
+        .unwrap();
+    assert_eq!(area.layers, Layer::BottomCopper.bit());
+    assert_eq!(
+        area.contour[0],
+        Point::new(
+            back.position.x - native_um(250),
+            back.position.y + native_um(500)
+        )
+    );
+    for different in [
+        both.replace("60.75", "60.76"),
+        both.replacen("vias not_allowed", "vias allowed", 1),
+    ] {
+        fs::write(&board, different).unwrap();
+        let err = convert_project(&pro)
+            .err()
+            .expect("incompatible repeated keepout");
+        assert!(format!("{err:#}").contains("footprint geometry"), "{err:#}");
+    }
+}
+
+#[test]
+fn repeated_fab_reference_differences_are_reported_but_fixed_text_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&board).unwrap();
+    let label =
+        r#"(fp_text user "${REFERENCE}" (at 0 1 90)(layer F.Fab)(effects(font(size 1 1))))"#;
+    for other in ["".to_owned(), label.replace("1 90", "1 270")] {
+        let input = template
+            .replace("(at 50 50 90)", &format!("(at 50 50 90){label}"))
+            .replace("(at 60 50 90)", &format!("(at 60 50 90){other}"));
+        fs::write(&board, &input).unwrap();
+        let (s, report) = convert_project(&pro).unwrap();
+        assert!(
+            report
+                .notices
+                .iter()
+                .any(|n| n.contains("different assembly reference"))
+        );
+        assert!(s.footprints.footprints.iter().any(|f| {
+            f.details
+                .drawings
+                .iter()
+                .any(|p| p.text.as_deref() == Some("${REFERENCE}"))
+        }));
+        fs::write(&board, input.replace("${REFERENCE}", "FIXED")).unwrap();
+        let err = convert_project(&pro).err().expect("fixed text mismatch");
+        assert!(format!("{err:#}").contains("footprint geometry"), "{err:#}");
+    }
+}

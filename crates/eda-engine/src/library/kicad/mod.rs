@@ -244,7 +244,23 @@ impl Package {
             additional_placements: transforms,
         };
         if count > 1 {
-            crate::mechanical::decode(&model).context("Invalid repeated STEP model")?;
+            if let Err(error) = crate::mechanical::decode(&model) {
+                // Surface-only STEP is a valid project attachment, but it has
+                // no volume for clearance checks. Retain every placement and
+                // let the mechanical scene keep reporting the missing solid.
+                if self.placement.is_some()
+                    && matches!(
+                        error.downcast_ref::<stepmesh::Error>(),
+                        Some(stepmesh::Error::OpenShell { .. })
+                    )
+                {
+                    notices.push(format!(
+                        "Embedded STEP {name} ({count} placements) cannot be rendered: {error}. No solid for 3D clearance or STEP export."
+                    ));
+                } else {
+                    return Err(error.context("Invalid repeated STEP model"));
+                }
+            }
             notices.push(format!("Retains {count} placements of STEP model {name}"));
         } else {
             notices.push(format!("Retains STEP model {name}"));
@@ -743,6 +759,47 @@ fn unflip(node: &mut Node) -> Result<()> {
     }
     Ok(())
 }
+// Placed KiCad rule areas use board coordinates, unlike local pad positions.
+// Subtract in source units before rounding to the native grid. Otherwise two
+// translated copies can differ by one native unit. unflip handles the side.
+fn localize_zone(zone: &mut Node, at: &Node) -> Result<()> {
+    let turns = geometry::quarter(at.atom(3).unwrap_or("0"))?;
+    let number = |node: &Node, index| -> Result<f64> {
+        let raw = node.atom(index)?;
+        geometry::mm(raw)?; // Check the same range and syntax as other coordinates.
+        Ok(raw.parse()?)
+    };
+    let (ox, oy) = (number(at, 1)?, number(at, 2)?);
+    let mut pts = zone;
+    for tag in ["polygon", "pts"] {
+        let Node::List(items) = pts else {
+            bail!("invalid footprint zone")
+        };
+        pts = items
+            .iter_mut()
+            .find(|n| n.atom(0).ok() == Some(tag))
+            .with_context(|| format!("missing footprint zone {tag}"))?;
+    }
+    let Node::List(points) = pts else {
+        bail!("invalid keepout polygon")
+    };
+    for point in points.iter_mut().skip(1) {
+        ensure!(point.atom(0)? == "xy", "unsupported curved keepout edge");
+        let mut x = number(point, 1)? - ox;
+        let mut y = number(point, 2)? - oy;
+        // KiCad's positive Y points down. Preserve its nanometre precision.
+        for _ in 0..turns {
+            (x, y) = (-y, x);
+        }
+        let Node::List(pair) = point else {
+            unreachable!()
+        };
+        pair[1] = Node::Atom(format!("{x:.6}"));
+        pair[2] = Node::Atom(format!("{y:.6}"));
+    }
+    Ok(())
+}
+
 /// Reduce a placed footprint to local library coordinates. Board net
 /// and reference assignments belong to the placement, never to a reusable part.
 pub(crate) fn placed_part(
@@ -780,6 +837,9 @@ pub(crate) fn placed_part(
         }
         let mut field = field.clone();
         let bottom = placed.value("layer")? == "B.Cu";
+        if tag == "zone" {
+            localize_zone(&mut field, placed.one("at")?)?;
+        }
         if bottom {
             unflip(&mut field)?;
         }

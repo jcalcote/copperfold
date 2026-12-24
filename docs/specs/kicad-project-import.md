@@ -218,3 +218,11 @@ For mixed drills the two-layer comparator reads the source via process and layer
 ## Copper pair minimums · 2026-12-23
 
 [X06](retro-x06-spacing.md) requires an exact whole-micrometre value for an object pair. A 0.42 mm Pad/Via floor translates to 420 µm. A 0.2002 mm minimum cannot be represented in that field. Review and resolve flagged rules before relying on spacing. An unsupported scope or precision must never produce an approximate or broader rule. See [control imports](../verification/retro-x06-spacing.md).
+
+## Repeated placement corrections · IO-001 · 2026-12-23
+
+[Altium KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and [3D Bodies](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies) guide reporting and model embedding. The following rules are Copperfold translation choices. See [Q02](retro-q02-translation.md) and [C2f](cm5-c2.md).
+
+- Placed footprint keepout vertices in the tested KiCad 9 board use board coordinates. Subtract the footprint origin before native rounding, invert the quarter turn, then undo the side mirror and layer swap. Compare the resulting local shapes and restrictions. Standalone library coordinates and board-level zones use their own existing paths.
+- A repeated footprint may have different literal `${REFERENCE}` placeholder annotations on F.Fab or B.Fab. Share the first definition and report differing occurrences for assembly drawing review. Per-occurrence Fab layout overrides are unavailable. Keep fixed drawing text, technical artwork, copper and silkscreen checks intact. This exception does not change physical designator visibility.
+- For a project with repeated placements of the same STEP asset, retain an open-shell attachment and its transforms, and warn that the model has no usable solid. Report it as missing in the mechanical scene. Never invent volume or imply complete mechanical clearance or export. Keep malformed transforms, unrelated parse errors, distinct assets and expansion limits blocking. Standalone library acceptance is unchanged.

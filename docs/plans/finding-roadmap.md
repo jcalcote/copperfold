@@ -284,6 +284,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-384 | Preserve per-instance assembly reference layout | Drawings | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-001 | Reset preference branches | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
@@ -346,6 +347,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-164 | Inspect board sections | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-165 | Save presentation settings | PCB | Usability | Desirable | Medium | M27 · Board mechanics | - |
 | DC-166 | Support 3D input devices | PCB | Specialized | Post-1.0 | Medium | M27 · Board mechanics | - |
+| DC-385 | Preview surface-only STEP models | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-167 | Export presentation media | PCB | Specialized | Post-1.0 | Large | M27 · Board mechanics | - |
 | DC-322 | Configure native print devices | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-323 | Exchange spool files | Drawings | Specialized | Post-1.0 | Medium | M28 · Print workflow | - |

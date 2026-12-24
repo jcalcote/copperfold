@@ -242,6 +242,25 @@ fn repeated_step_bodies_roundtrip_clearance_and_export() {
     assert!(report.notices.iter().any(|n| n.contains("2 occurrences")));
     assert_eq!(Scene::build(&missing, None).unwrap().missing(), 2);
     let model = sample();
+    fs::write(&file, "not STEP").unwrap();
+    assert!(convert_project(&pro).is_err());
+    let open = model.contents.replace("CLOSED_SHELL(", "OPEN_SHELL(");
+    fs::write(&file, &open).unwrap();
+    let (surface, report) = convert_project(&pro).unwrap();
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("2 placements") && n.contains("cannot be rendered"))
+    );
+    let surface_path = tmp.path().join("surface/Surface.cfproj");
+    save_all(&surface_path, &surface).unwrap();
+    fs::remove_file(&file).unwrap();
+    let surface = load_project(&surface_path).unwrap();
+    let body = linked(&surface, surface.pcb.components[0].footprint_id).unwrap();
+    assert_eq!(body.contents, open);
+    assert_eq!(body.additional_placements.len(), 1);
+    assert_eq!(Scene::build(&surface, None).unwrap().missing(), 2);
     fs::write(&file, &model.contents).unwrap();
     let (s, _) = convert_project(&pro).unwrap();
     let path = tmp.path().join("Native.edaproj");
