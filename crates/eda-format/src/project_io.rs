@@ -1,3 +1,4 @@
+mod session;
 use crate::FormatError;
 use crate::cfb;
 use crate::history;
@@ -9,6 +10,7 @@ use crate::model_codec::{
 use eda_model::Id;
 use eda_model::{DocumentKind, DocumentRef, ProjectState};
 use serde::{Deserialize, Serialize};
+pub use session::SessionSaves;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1137,18 +1139,25 @@ fn native_bytes(
     mut doc: cfb::NativeDocument,
     root: &Path,
     state: &ProjectState,
-) -> Result<Vec<u8>, FormatError> {
+    session: Option<&mut SessionSaves>,
+) -> Result<(u64, Vec<u8>), FormatError> {
     if path.exists() {
-        let old = cfb::read(path)?;
+        let bytes = fs::read(path)?;
+        let old = cfb::read_bytes(&bytes)?;
         preserve_unknown(&old, &mut doc)?;
         if doc.kind == 1 {
             refresh_free_symbols(&mut doc, state)?;
         }
         if old == doc {
-            return Ok(fs::read(path)?);
+            return Ok((doc.revision, bytes));
+        }
+        if matches!(doc.kind, 1 | 2)
+            && let Some(session) = session
+        {
+            return session.render(state.manifest.id, path, root, old, bytes, doc);
         }
     }
-    cfb_bytes(&doc, root)
+    Ok((doc.revision, cfb_bytes(&doc, root)?))
 }
 
 /// When cloning, project-scoped PCB rules need the new project ID.
@@ -1158,7 +1167,7 @@ pub fn render_rebound_board(
     scratch_root: &Path,
     state: &ProjectState,
 ) -> Result<Vec<u8>, FormatError> {
-    native_bytes(original, encode_pcb(&state.pcb)?, scratch_root, state)
+    Ok(native_bytes(original, encode_pcb(&state.pcb)?, scratch_root, state, None)?.1)
 }
 
 fn save_bytes(
@@ -1241,7 +1250,7 @@ pub fn snapshot_bytes(
     if draft {
         doc.path = format!("{}.snapshot", Id::new_v4());
     }
-    let (_, _, bytes, _) = render_member(root, &doc, state, saved)?;
+    let (_, _, bytes, _) = render_member(root, &doc, state, saved, None)?;
     Ok(bytes)
 }
 
@@ -1250,13 +1259,14 @@ fn render_reference(
     reference: &DocumentRef,
     state: &ProjectState,
 ) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
-    render_member(root, reference, state, &state.manifest)
+    render_member(root, reference, state, &state.manifest, None)
 }
 fn render_member(
     root: &Path,
     reference: &DocumentRef,
     state: &ProjectState,
     saved: &eda_model::Manifest,
+    session: Option<&mut SessionSaves>,
 ) -> Result<(PathBuf, u64, Vec<u8>, bool), FormatError> {
     let path = document_path(root, reference, false)?;
     let mut doc = match reference.kind {
@@ -1342,12 +1352,8 @@ fn render_member(
     if doc.id != reference.id {
         return Err(FormatError::Invalid("document reference ID".into()));
     }
-    Ok((
-        path.clone(),
-        doc.revision,
-        native_bytes(&path, doc, root, state)?,
-        true,
-    ))
+    let (revision, bytes) = native_bytes(&path, doc, root, state, session)?;
+    Ok((path, revision, bytes, true))
 }
 
 /// Render a flat starter in a private, empty directory. The caller owns
@@ -1517,7 +1523,7 @@ pub fn save_documents(
     state: &ProjectState,
     ids: Option<&[Id]>,
 ) -> Result<(), FormatError> {
-    save_group(manifest_path, state, ids, &[], false)
+    save_group(manifest_path, state, ids, &[], false, None)
 }
 /// Resolve a first-save path. Every parent must already be a real directory.
 pub fn new_path(root: &Path, relative: &str) -> Result<PathBuf, FormatError> {
@@ -1576,6 +1582,16 @@ pub fn save_additions(
     ids: &[Id],
     new: &[Id],
 ) -> Result<(), FormatError> {
+    replace_additions(manifest, state, ids, new, None)
+}
+
+fn replace_additions(
+    manifest: &Path,
+    state: &ProjectState,
+    ids: &[Id],
+    new: &[Id],
+    session: Option<&mut SessionSaves>,
+) -> Result<(), FormatError> {
     validate_project(state)?;
     let root = manifest
         .parent()
@@ -1592,7 +1608,7 @@ pub fn save_additions(
             new_path(root, &doc.path)?;
         }
     }
-    save_group(manifest, state, Some(ids), new, false)
+    save_group(manifest, state, Some(ids), new, false, session)
 }
 
 /// Resume only when the live owner has checked the prior fingerprint and
@@ -1602,7 +1618,7 @@ pub fn resume_documents(
     state: &ProjectState,
     ids: &[Id],
 ) -> Result<(), FormatError> {
-    save_group(manifest, state, Some(ids), &[], true)
+    save_group(manifest, state, Some(ids), &[], true, None)
 }
 
 fn save_group(
@@ -1611,9 +1627,18 @@ fn save_group(
     ids: Option<&[Id]>,
     new: &[Id],
     resume: bool,
+    session: Option<&mut SessionSaves>,
 ) -> Result<(), FormatError> {
     let mut tickets = vec![];
-    let result = replace_group(&mut tickets, manifest_path, state, ids, new, resume);
+    let result = replace_group(
+        &mut tickets,
+        manifest_path,
+        state,
+        ids,
+        new,
+        resume,
+        session,
+    );
     // Each successful replacement has a durable private predecessor. Finish
     // the optional work even after a partial group, outside its write loop.
     for ticket in tickets {
@@ -1629,6 +1654,7 @@ fn replace_group(
     ids: Option<&[Id]>,
     new: &[Id],
     resume: bool,
+    mut session: Option<&mut SessionSaves>,
 ) -> Result<(), FormatError> {
     let includes = |id| ids.is_none_or(|ids| ids.contains(&id));
     let root = manifest_path
@@ -1646,7 +1672,13 @@ fn replace_group(
         if !includes(reference.id) {
             continue;
         }
-        let (path, revision, bytes, binary) = render_reference(root, reference, state)?;
+        let (path, revision, bytes, binary) = render_member(
+            root,
+            reference,
+            state,
+            &state.manifest,
+            session.as_deref_mut(),
+        )?;
         pending.push(Pending {
             id: reference.id,
             path,
@@ -1881,6 +1913,15 @@ pub fn save_one(
     state: &ProjectState,
     document_id: Id,
 ) -> Result<(), FormatError> {
+    replace_one(manifest_path, state, document_id, None)
+}
+
+fn replace_one(
+    manifest_path: &Path,
+    state: &ProjectState,
+    document_id: Id,
+    session: Option<&mut SessionSaves>,
+) -> Result<(), FormatError> {
     if !state.valid_drop_hosts() {
         return Err(FormatError::Invalid(
             "Invalid teardrop host geometry".into(),
@@ -1904,7 +1945,7 @@ pub fn save_one(
             .iter()
             .find(|reference| reference.id == document_id)
             .ok_or_else(|| FormatError::Invalid("unknown document ID".into()))?;
-        let (path, _, bytes, _) = render_reference(root, reference, state)?;
+        let (path, _, bytes, _) = render_member(root, reference, state, &state.manifest, session)?;
         (path, bytes, Some(reference.kind))
     };
     if path.try_exists()? && fs::read(&path)? == bytes {

@@ -957,6 +957,31 @@ fn release_after_undo_uses_the_unchanged_saved_revision() {
         assert_ne!(e.snapshot().pcb.revision, saved.pcb.revision);
         assert_eq!(e.saved_snapshot(), &saved);
     }
+    // Saving the edit before undo must also permit release from the tag.
+    let board = dir.path().join("power_io.edapcb");
+    let original = fs::read(&board).unwrap();
+    e.execute(
+        e.revision(),
+        SetStack {
+            stack: eda_model::stack::preset(4),
+        },
+    )
+    .unwrap();
+    e.publish_documents(&path, &[saved.pcb.id], true, false)
+        .unwrap();
+    assert_ne!(fs::read(&board).unwrap(), original);
+    e.execute(
+        e.revision(),
+        Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    e.publish_documents(&path, &[saved.pcb.id], false, false)
+        .unwrap();
+    assert_eq!(fs::read(&board).unwrap(), original);
+    assert_eq!(e.saved_snapshot(), &saved);
+    assert_ne!(e.snapshot().pcb.revision, saved.pcb.revision);
     let destination = dir.path().join("release");
     run(
         &path,

@@ -1,0 +1,30 @@
+# Undo and save · independent discovery
+
+Public Altium Designer documentation reviewed 2026-12-23. Desktop schematic editor with a tracked, open sheet. No live observation or video timestamps.
+
+1. **Move.** Click, hold and drag the component. A selected group moves together. Always Drag controls whether attached wiring follows, and Ctrl temporarily reverses the setting. Edit » Move and the Active Bar also offer Move, Drag and precise X/Y selection offsets. [Placement and editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques)
+2. **Unsaved status.** The Projects panel shows Open/Modified and an asterisk beside the sheet. Its editor tab also gains an asterisk. Saved state and version-control status have separate indicators. [Managing project documents](https://www.altium.com/documentation/altium-designer/managing-project-documents)
+3. **Save.** File » Save, Ctrl+S, Quick Access Bar and editor toolbar save the active document. The Projects panel offers Save on the open document’s context menu and a focused-item button. An ungrouped modified tab also offers Save. Saving a project alone excludes its sheets. Local save clears the unsaved indication. A changed Workspace file shows Modified in version control pending separate publication. [Saving projects and documents](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+4. **Undo and revise.** The schematic editor documents Ctrl+Z for Undo and Ctrl+Y for Redo. Restoration of the prior position, renewed unsaved indication relative to the first save, and a second Ctrl+S are the expected scenario. These sources do not explicitly establish undo retention across Save or exact status transitions for this sequence. [Schematic editor shortcuts](https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors)
+5. **Recovery.** Projects panel document context menu » History & Version Control » Revert Local Modifications discards **all** local changes to that document, restores its base revision and can return Modified to No modification. This is a separate recovery path from undoing one move. [Saving projects and documents](https://www.altium.com/documentation/altium-designer/saving-projects-documents)
+6. **Unknowns.** No public guarantee found that undo followed by save restores byte-identical content, removes a Git diff, suppresses unrelated file writes, or restores an exact VCS icon immediately. Treat clean tracked content after reversing the sole edit as a local engineering requirement. Verify independently that unrelated edits survive and that reopening restores the original position and connected geometry.
+
+## Review and baseline
+
+Independent design comparison accepted 212aa03f. Items 1 and 2 map to U1 §3, item 3 to §§1 and 3, and item 4 to §§1–3. Item 5 is explicitly a separate recovery path. Item 6 motivates byte equality, unrelated changes and negative controls. Session, resource and persistence requirements in §2 are independent local safeguards. No claim about exact Altium timing.
+
+Before changes, disposable tracked Power IO at b844eb12 with local history excluded. Private KWin at 1920×1080, 1×, on X11 and native Wayland. Drag F1 horizontally, Ctrl+S, Ctrl+Z, Ctrl+S. Both backends gave the same sequence of SHA-256 prefixes for power_io.edasch, 6435272d11a14a37 → 79d818ac2101307c → 1aedcdbaa9695486. Git still reported the sheet modified. Independent CFB inspection on X11 found identical Main data and different header and integrity streams. Two history archives remained. Captures uorig.
+
+## Desktop and Git
+
+PRJ-001 and COL-001. On clean fixture copies and both backends the same drag at (826,404) to (851,404) and Ctrl+S changed just the active sheet. Ctrl+Z restored the component, red outline and tab and tree asterisks, with Git still modified. Ctrl+S removed both asterisks, returned the checkmark and produced the original bytes. Ctrl+Y and save produced the identical edited bytes. One further Undo and Save produced the identical original again. Git blobs f005c2c0 → d1ff4dfd → f005c2c0 → d1ff4dfd → f005c2c0. Compared files with cmp, checked the unchanged index, found both byte sequences in four ZIP archives and reopened with clean ERC. Captures ufirst and uend. Independent review inspected all supplied states across uorig and ufirst. Other Save entry points were not individually replayed.
+
+Repeated with the previous edit already on disk and uncommitted at open. Moving F1 and saving followed by Undo and Save restored d1ff4dfd on each backend. Git correctly kept the gold slash. During the extra redo loop the fixed-delay harness sampled a write still in progress. Excluded that intermediate capture and verified final bytes after waiting for completion. Neither workflow involved reading HEAD to replace a document.
+
+## Review findings
+
+At a53bb225 the reviewer found Save All with an added pending sheet skipped both recording and restoring the existing root. PRJ-001/003. Added the same session-aware rendering to membership publication. Compare the starting file and an intermediate label edit, with the new sheet present on the first or the reversed save. Verify the new reference survives and the existing sheet alone returns to its earlier bytes.
+
+At 1223a174 the reviewer independently reproduced both corrected mixed saves, plus unaffected rename and discard. The new assertion also exposed DC-383. On fixtures without drawings, adding a document appends a reference while loading can sort the document vector by UUID. The regression sorts that vector only for comparison. It still compares all records, revisions, display order and addition order. No runtime ordering changes.
+
+Final 94334432 passed independent review including three focused repeat runs. Formatting, locked workspace build, warnings-denied all-target Clippy, 1671 tests passed with 33 ignored, MCP, X11 and native Wayland smoke passed. The corrected test also passed focused Clippy. Document naming changes remain a separate milestone.

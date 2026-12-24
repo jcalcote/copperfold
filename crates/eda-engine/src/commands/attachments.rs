@@ -552,6 +552,11 @@ impl Engine {
             || project_io::save_one(project, &next, next.manifest.id),
         )?;
         if design {
+            for file in &self.saved.manifest.documents {
+                if !next.manifest.documents.iter().any(|d| d.id == file.id) {
+                    self.saves.forget(file.id);
+                }
+            }
             self.undo.clear();
             self.redo.clear();
         }

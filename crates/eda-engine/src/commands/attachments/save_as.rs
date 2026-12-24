@@ -542,6 +542,7 @@ impl Engine {
             path.display()
         );
         let parent = installed_parent.context("Missing staged manifest")?;
+        self.saves.forget(id);
         self.saved = saved;
         update(&mut self.state);
         for h in self.undo.iter_mut().chain(&mut self.redo) {

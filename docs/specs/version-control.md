@@ -45,3 +45,7 @@ Read native blobs directly from the tagged commit. Generate in a temporary sibli
 [Review contract](retro-t05-git.md) and [Linux checks](../verification/retro-t05-git.md). F5 refreshes local state. The last known tracking status can be stale until Fetch. Check the history author, project paths and both status columns. Resolve staged deletions with surviving working files outside Copperfold before committing. Cancel clears the comment.
 
 Push shows the destination and outgoing revision. A changed review requires refresh. Pull obtains the incoming revision before confirmation and checks the remote tip again before fast-forwarding. A missing remote branch or an unavailable remote can therefore stop the action even with cached history. A conflict choice applies to the reviewed stages only. A tagged release checks source files including attachments against the extracted revision. Git status alone cannot establish equality.
+
+## Reversing a saved edit
+
+[U1](011-undo.md) and [ADR 0151](../adr/0151-native-undo-save.md) distinguish in-memory revision guards from saved bytes. With a project sheet or PCB open, save an edit, undo and save again. If the restored bytes match the index and no staged change remains, the tracked file is clean. An originally modified file stays modified. Copperfold does not change the index. Separate history ZIPs may appear in repositories without matching ignore rules.

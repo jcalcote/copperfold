@@ -237,6 +237,7 @@ impl Engine {
             marker.clear()
         }).err().map(|e|format!("Manifest published. Verify {details} and resolve .eda/rename.intent before continuing · {e}"));
         let publication = installed.map(|parent| attachments::Publication { parent, stamp });
+        self.saves.forget(id);
         self.saved = saved;
         update(&mut self.state);
         for item in self.undo.iter_mut().chain(&mut self.redo) {

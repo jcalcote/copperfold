@@ -1101,6 +1101,7 @@ pub struct PreparedDiscard {
 }
 
 pub struct Engine {
+    saves: eda_format::project_io::SessionSaves,
     drafts: [bool; 2],
     pending: std::collections::BTreeMap<Id, bool>,
     pending_plots: membership::DraftPlots,
@@ -1115,6 +1116,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(state: ProjectState) -> Self {
         Self {
+            saves: Default::default(),
             drafts: [false; 2],
             pending: Default::default(),
             pending_plots: Default::default(),
@@ -1488,6 +1490,40 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// Publish from the live owner. Only the saved snapshot adopts an
+    /// earlier file's revision. Undo and optimistic edits use the live stamps.
+    pub fn publish_documents(
+        &mut self,
+        manifest: &std::path::Path,
+        ids: &[Id],
+        single: bool,
+        resume: bool,
+    ) -> Result<(), eda_format::FormatError> {
+        let restored = self
+            .saves
+            .publish(manifest, &self.state, ids, single, resume)?;
+        self.mark_saved(ids);
+        self.apply_saved_revisions(&restored);
+        Ok(())
+    }
+
+    fn apply_saved_revisions(&mut self, restored: &std::collections::HashMap<Id, u64>) {
+        let saved = &mut self.saved;
+        if let Some(&revision) = restored.get(&saved.pcb.id) {
+            saved.pcb.revision = revision;
+        }
+        if let Some(&revision) = restored.get(&saved.schematic.id) {
+            saved.schematic.revision = revision;
+        }
+        for sheet in &mut saved.schematic.sheets {
+            if let Some((id, stamp)) = &mut sheet.file
+                && let Some(&revision) = restored.get(id)
+            {
+                *stamp = revision;
+            }
+        }
     }
 
     pub fn mark_saved(&mut self, ids: &[Id]) {

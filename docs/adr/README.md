@@ -153,3 +153,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0148](0148-document-guides.md) | Preview pane collapse and insertion before committing a document drop. |
 | [0149](0149-layer-width-inheritance.md) | Keep shared preferred widths intact under a stronger local minimum. |
 | [0150](0150-waiver-evidence.md) | Resolve individual waivers before filtering and preserve review attribution with the reason. |
+| [0151](0151-native-undo-save.md) | Preserve native bytes when saving a reversed schematic or PCB edit. |

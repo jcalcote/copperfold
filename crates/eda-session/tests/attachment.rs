@@ -11,6 +11,8 @@ fn one_owner_and_stale_client_edit() {
     let manifest = folder.join("power_io.edaproj");
     let state = fixture::power_io();
     save_all(&manifest, &state).expect("fixture save");
+    let file = folder.join("power_io.edasch");
+    let original = std::fs::read(&file).unwrap();
     let host = Host::start(&manifest, SessionMode::Background).expect("start host");
     assert!(matches!(
         Host::start(&manifest, SessionMode::Visible),
@@ -70,6 +72,17 @@ fn one_owner_and_stale_client_edit() {
     };
     assert_eq!(tip.origin, eda_engine::undo::Origin::Mcp);
     let desktop = Client::attach_as(&manifest, eda_engine::undo::Origin::Desktop).unwrap();
+    let save = || {
+        let result = client
+            .request(Operation::SaveDocument {
+                document_id: state.schematic.id,
+            })
+            .unwrap();
+        assert_eq!(result.error_code, None);
+        std::fs::read(&file).unwrap()
+    };
+    let edited = save();
+    assert_ne!(edited, original);
     let undo = desktop
         .execute(
             result.project_revision,
@@ -80,6 +93,8 @@ fn one_owner_and_stale_client_edit() {
         .unwrap();
     assert!(undo.error_code.is_none());
     assert_eq!(actions(&client), [None, Some(tip.clone())]);
+    assert_eq!(save(), original);
+    assert!(host.desktop_files().current);
     let redo = desktop
         .execute(
             undo.project_revision,
@@ -90,7 +105,12 @@ fn one_owner_and_stale_client_edit() {
         .unwrap();
     assert!(redo.error_code.is_none());
     assert_eq!(actions(&client), [Some(tip), None]);
-    client.request(Operation::SaveAll).expect("save");
+    assert_eq!(
+        client.request(Operation::SaveAll).expect("save").error_code,
+        None
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), edited);
+    assert!(host.desktop_files().current);
     drop(host);
     std::fs::remove_dir_all(folder).expect("cleanup");
 }

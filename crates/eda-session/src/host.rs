@@ -1,7 +1,6 @@
 use crate::ipc::{Operation, Release, Request, Response, read_line_bounded, socket_name};
 use crate::owner::{OwnerError, OwnerRecord, ProjectOwner, SessionMode};
 use eda_engine::{checks, eco, export, queries, vcs};
-use eda_format::project_io::{save_documents, save_one};
 use eda_model::ProjectRevision;
 use interprocess::local_socket::{ListenerOptions, prelude::*};
 use std::io::{self, Write};
@@ -1158,13 +1157,6 @@ fn dispatch_editor(
     request: Request,
     resume: bool,
 ) -> Response {
-    let publish = |state: &eda_model::ProjectState, ids: &[eda_model::Id]| {
-        if resume {
-            eda_format::project_io::resume_documents(manifest_path, state, ids)
-        } else {
-            save_documents(manifest_path, state, Some(ids))
-        }
-    };
     let revision = engine.revision();
     if let Operation::AddJobDefault {
         expected_revision,
@@ -1785,7 +1777,7 @@ fn dispatch_editor(
             if let Err(error) = engine.validate_library_save(&save) {
                 return Response::error(request.request_id, revision, "LinkedLibraries", error);
             }
-            if let Err(error) = publish(engine.snapshot(), &save) {
+            if let Err(error) = engine.publish_documents(manifest_path, &save, false, resume) {
                 return Response::error(
                     request.request_id,
                     revision,
@@ -1793,7 +1785,6 @@ fn dispatch_editor(
                     error.to_string(),
                 );
             }
-            engine.mark_saved(&save);
             if !defer
                 && let Some(next) = restored
                 && let Err(error) = engine.commit_discard_as(next, request.origin)
@@ -1847,15 +1838,12 @@ fn dispatch_editor(
         Operation::RenameDocument { .. } => unreachable!(),
         Operation::SaveAll => {
             let dirty: Vec<_> = engine.dirty_documents().iter().copied().collect();
-            match publish(engine.snapshot(), &dirty) {
-                Ok(()) => {
-                    engine.mark_saved(&dirty);
-                    Response::ok(
-                        request.request_id,
-                        revision,
-                        serde_json::json!({"saved":true}),
-                    )
-                }
+            match engine.publish_documents(manifest_path, &dirty, false, resume) {
+                Ok(()) => Response::ok(
+                    request.request_id,
+                    revision,
+                    serde_json::json!({"saved":true}),
+                ),
                 Err(error) => Response::error(
                     request.request_id,
                     revision,
@@ -1874,20 +1862,12 @@ fn dispatch_editor(
             if let Err(error) = engine.validate_library_save(&group) {
                 return Response::error(request.request_id, revision, "LinkedLibraries", error);
             }
-            let saved = if group.len() == 1 {
-                save_one(manifest_path, engine.snapshot(), document_id)
-            } else {
-                save_documents(manifest_path, engine.snapshot(), Some(&group))
-            };
-            match saved {
-                Ok(()) => {
-                    engine.mark_saved(&group);
-                    Response::ok(
-                        request.request_id,
-                        revision,
-                        serde_json::json!({"saved_document_id":document_id}),
-                    )
-                }
+            match engine.publish_documents(manifest_path, &group, true, false) {
+                Ok(()) => Response::ok(
+                    request.request_id,
+                    revision,
+                    serde_json::json!({"saved_document_id":document_id}),
+                ),
                 Err(error) => Response::error(
                     request.request_id,
                     revision,

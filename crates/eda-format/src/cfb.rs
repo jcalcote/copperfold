@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::FormatError;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Field {
     pub id: u16,
     pub wire_type: u8,
@@ -14,7 +14,7 @@ pub struct Field {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Record {
     pub tag: u16,
     pub required: bool,

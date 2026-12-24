@@ -613,7 +613,10 @@ impl Engine {
         candidate.mark_saved(&group);
         project_io::validate_project(&candidate.saved)?;
         if !group.is_empty() {
-            project_io::save_additions(path, &candidate.state, &group, &new)?;
+            let restored = self
+                .saves
+                .publish_additions(path, &candidate.state, &group, &new)?;
+            candidate.apply_saved_revisions(&restored);
         }
         if defer_discard && drop_group {
             // The published manifest excludes drafts. Keep them live until

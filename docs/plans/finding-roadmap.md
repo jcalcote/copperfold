@@ -398,6 +398,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-374 | Configure and paginate schedules | Drawings | Advanced | Desirable | Large | M30 · Drawing editing | - |
 | DC-376 | Validate archival PDF and job variants | Drawings | Advanced | Post-1.0 | Large | M30 · Drawing editing | - |
 | DC-377 | Verify history with relative project paths | Project | Verification | Undecided | Medium | M31 · Automation and version history | - |
+| DC-383 | Compare membership order after adding a sheet | Project | Verification | Undecided | Medium | M31 · Automation and version history | - |
 | DC-106 | Verify MCP setup and permissions | Project | Advanced | Undecided | Medium | M31 · Automation and version history | - |
 | DC-107 | Switch active agent sessions | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |
 | DC-108 | Navigate and capture via MCP | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |

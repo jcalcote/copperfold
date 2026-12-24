@@ -444,3 +444,7 @@ Board/Data field 12 stores optional booleans `locked` and `members_locked` in ea
 ### Free-document history contention
 
 [0.11.0 M01](011-m01.md) · 2026-12-23. Preserve the exclusive editor lease and archive overwritten bytes before replacement. Transient allocation contention can append an ordered retry marker under the existing free writer lease. The background worker retries index and replay locks for bounded periods, respecting predecessor order. Persistent failure retains the backup and reports a warning. Save As starts the new target's history independently.
+
+### Reusing a saved native version
+
+[U1](011-undo.md) and [ADR 0151](../adr/0151-native-undo-save.md) apply to project schematic and PCB documents. The owner keeps the first file bytes per edited member and records compact revision and digest information for subsequent saved versions. After updating dependent data, a content lookup suggests a candidate. Require a digest match and complete decoded document equality at the candidate revision before reusing it. Preserve exact original storage dates if present. Use existing publication, backup and recovery controls. The saved snapshot adopts the persisted version. Live stamps continue advancing.
