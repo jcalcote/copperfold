@@ -85,7 +85,10 @@ pub(crate) fn reserve_recovery(paths: &[PathBuf]) -> Result<Recovery> {
             }
         }
     }
-    // Keep the handles alive alongside the identity locks.
+    // The identity and path locks span recovery. Windows cannot retire
+    // the journal directory while its children have open data handles.
+    #[cfg(windows)]
+    files.clear();
     Ok(Recovery {
         _locks: locks,
         _files: files,

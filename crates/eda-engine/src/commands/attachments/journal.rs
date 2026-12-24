@@ -106,9 +106,12 @@ pub fn recover<T>(project: &Path, reserve: impl FnOnce(&[PathBuf]) -> Result<T>)
         sync(member.parent().unwrap())?;
         fs::remove_file(staged)?;
     }
+    retire(&dir)
+}
+fn retire(dir: &Path) -> Result<()> {
     // Retire atomically so a restart can distinguish completed cleanup.
     let retired = dir.with_file_name(format!("membership-{}", Id::new_v4()));
-    fs::rename(&dir, &retired)?;
+    fs::rename(dir, &retired)?;
     sync(dir.parent().unwrap())?;
     fs::remove_file(retired.join("intent"))?;
     fs::remove_dir(retired)?;
@@ -161,11 +164,44 @@ pub(super) fn publish(
     };
     stage(&temp.path().join("intent"), &serde_json::to_vec(&intent)?)?;
     sync(temp.path())?;
-    check(temp.path())?;
+    // Save As reserves the staged identities until adoption. Windows
+    // cannot move a directory containing those open children. Acquire
+    // the reservations at the final journal path before publishing links.
     ensure!(fs::read(project)? == before, "Manifest changed");
+    let directory_id = same_file::Handle::from_path(temp.path())?;
     fs::rename(temp.path(), &dir)?;
+    let _ = temp.keep();
+    sync(parent)?;
+    let staged = (0..if delete { 0 } else { intent.names.len() })
+        .map(|i| dir.join(i.to_string()))
+        .chain([dir.join("intent")])
+        .map(|p| Ok((same_file::Handle::from_path(&p)?, p)))
+        .collect::<Result<Vec<_>>>()?;
+    if let Err(error) = check(&dir) {
+        // No links have been published yet. A competing creator may have
+        // linked a staged file, so never roll back member names here.
+        ensure!(
+            same_file::Handle::from_path(&dir)? == directory_id
+                && staged
+                    .iter()
+                    .all(|(id, p)| same_file::Handle::from_path(p).is_ok_and(|now| &now == id)),
+            "Journal changed during reservation. Inspect {}: {error:#}",
+            dir.display()
+        );
+        for (id, p) in staged {
+            drop(id);
+            if p != dir.join("intent") {
+                fs::remove_file(p)?;
+            }
+        }
+        drop(directory_id);
+        retire(&dir)?;
+        return Err(error);
+    }
+    drop(staged);
+    drop(directory_id);
     let commit = (|| -> Result<()> {
-        sync(parent)?;
+        ensure!(fs::read(project)? == before, "Manifest changed");
         for (i, name) in intent.names.iter().enumerate() {
             let p = relative(root, name)?;
             ensure!(independent(&p, project)?, "Ownership changed · {name}");
@@ -214,6 +250,30 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_reservation_keeps_a_competing_link() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("Test.cfproj");
+        let other = root.path().join("competitor.txt");
+        fs::write(&project, b"original")?;
+        let result = publish(
+            &project,
+            b"original",
+            b"updated",
+            (vec![], vec![("competitor.txt".into(), b"content".to_vec())]),
+            vec![],
+            |dir| {
+                fs::hard_link(dir.join("0"), &other)?;
+                bail!("occupied")
+            },
+            || unreachable!(),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "occupied");
+        assert_eq!(fs::read(other)?, b"content");
+        assert!(!pending(&project));
+        Ok(())
+    }
+
     #[test]
     fn mixed_restart_reserves_complete_batch_on_both_sides_of_commit() -> Result<()> {
         for committed in [false, true] {

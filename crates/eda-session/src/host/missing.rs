@@ -238,6 +238,8 @@ pub struct Choice {
 }
 impl Choice {
     fn new(project: &Path, name: &str, action: Action, summary: String) -> Result<Self> {
+        recovery::safe(project)?;
+        let project = project.canonicalize()?;
         let p = project.with_file_name(name);
         recovery::safe(&p)?;
         let mut dir = p.parent().context("Missing directory")?;
@@ -253,7 +255,7 @@ impl Choice {
             ));
         }
         Ok(Self {
-            project: project.into(),
+            project,
             name: name.into(),
             action,
             summary,
@@ -270,9 +272,13 @@ impl Choice {
         )
     }
     pub fn file(project: &Path, name: &str, source: &Path) -> Result<Self> {
+        recovery::safe(project)?;
+        recovery::safe(source)?;
+        let project_path = project.canonicalize()?;
+        let reviewed = attachments::Addition::review(&project_path, source.into())?;
+        let source = reviewed.source.as_path();
         let input = Input::read(source)?;
-        let _ = attachments::Addition::review(project, source.into())?;
-        let path = project.with_file_name(name);
+        let path = project_path.with_file_name(name);
         ensure!(
             eda_format::native::same_type(&path, source),
             "Choose a file of the same type"
@@ -291,6 +297,11 @@ impl Choice {
     }
     pub fn update(project: &Path, name: &str, source: &Path) -> Result<Self> {
         let mut c = Self::file(project, name, source)?;
+        let project = c.project.as_path();
+        let Action::File(input) = &c.action else {
+            unreachable!()
+        };
+        let source = input.path.as_path();
         if let Ok(tail) = source.strip_prefix(project.parent().unwrap())
             && source != project.with_file_name(name)
         {
@@ -353,6 +364,9 @@ impl Host {
     /// A member can disappear and return between two UI polls. Only
     /// explicit Add Existing should treat an external replacement as repair.
     pub fn replacement_name(&self, source: &Path) -> Option<String> {
+        recovery::safe(source).ok()?;
+        let normalized = crate::lease::normalized(source);
+        let source = normalized.as_path();
         let engine = self.engine.lock().unwrap();
         let path = &self.record.manifest_path;
         let manifest = &engine.saved_snapshot().manifest;

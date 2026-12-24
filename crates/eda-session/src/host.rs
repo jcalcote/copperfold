@@ -1075,6 +1075,11 @@ fn dispatch(
         }
         let result = (|| -> anyhow::Result<()> {
             let path = path?;
+            #[cfg(windows)]
+            let path = {
+                eda_format::recovery::safe(&path)?;
+                crate::lease::normalized(&path)
+            };
             let mut leases = vec![];
             let saved = engine.saved_snapshot().clone();
             let publication = engine.publish_snapshot(

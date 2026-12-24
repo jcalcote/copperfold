@@ -12,6 +12,9 @@ pub struct Reviewed {
 }
 impl Reviewed {
     pub fn read(path: &Path) -> Result<Self> {
+        eda_format::recovery::safe(path)?;
+        let canonical = path.canonicalize()?;
+        let path = canonical.as_path();
         let setup = default_setup(path)?;
         Ok(Self {
             manifest: Source::read(path)?,

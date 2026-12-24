@@ -307,7 +307,15 @@ mod tests {
         assert_eq!(fs::read(&old)?, b"foreign");
         fs::write(&old, b"initial")?;
         let away = temp.path().join("away");
+        // Move the pinned file out first. Windows only permits the
+        // parent move once there are no open children.
+        let held = temp.path().join("held");
+        fs::rename(&old, &held)?;
+        let other = temp.path().join("other");
+        fs::rename(plan.new_path(), &other)?;
         fs::rename(&folder, &away)?;
+        fs::rename(&held, away.join(old.file_name().unwrap()))?;
+        fs::rename(&other, away.join(plan.new_path().file_name().unwrap()))?;
         fs::create_dir(&folder)?;
         for p in [&old, plan.new_path()] {
             fs::hard_link(away.join(p.file_name().unwrap()), p)?;

@@ -709,9 +709,14 @@ pub fn restore_missing(
         same_file::Handle::from_path(stage.path())? == id && fs::read(stage.path())? == bytes,
         "Changed stage"
     );
+    // Keep a shared identity through publication without leaving a writable
+    // descriptor behind for the subsequent Windows link-count inspection.
+    let reader = same_file::Handle::from_path(stage.path())?;
+    ensure!(reader == id, "Changed stage");
+    drop(id);
     stage.persist_noclobber(path)?;
     super::rename::sync(path)?;
-    Ok(id)
+    Ok(reader)
 }
 
 pub fn check_repaired(old: &ProjectState, next: &ProjectState) -> Result<Vec<String>> {
