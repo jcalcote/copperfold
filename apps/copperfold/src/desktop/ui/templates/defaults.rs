@@ -1665,6 +1665,7 @@ mod tests {
         engine.execute(engine.revision(), Command::Undo { transaction_id })?;
         project_io::save_all(&dest, engine.snapshot())?;
         assert_eq!(fs::read(&path)?, bytes);
+        drop(review); // Release the template file before taking its directory offline.
         fs::rename(&source, tmp.path().join("moved"))?;
         let state = project_io::load_project(&dest)?;
         assert!(

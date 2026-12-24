@@ -428,7 +428,10 @@ impl Engine {
                         "Already a member · {}",
                         item.path
                     );
-                    if dest != *src {
+                    // The caller may have reviewed an ordinary drive path
+                    // before handing it to a Windows host with a verbatim
+                    // project root. Compare in the host's path namespace.
+                    if dest != checked.source {
                         reserve(&dest)?;
                         project_io::new_path(root, &item.path)?;
                         copies.push((src.clone(), item.path.clone(), item.stamp.clone()));

@@ -856,8 +856,9 @@ mod tests {
             let next = c
                 .publish(&a, |_| {})
                 .with_context(|| source.display().to_string())?;
-            let before = c.source.state;
-            drop((a, next));
+            let before = c.source.state.clone();
+            // Release the preview's pinned child files before moving the source folder.
+            drop((c, a, next));
             fs::rename(dir, root.path().join("offline"))?;
             let copy = load_project(&dest)?;
             assert_eq!(copy.schematic, before.schematic);

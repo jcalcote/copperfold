@@ -2150,6 +2150,9 @@ mod tests {
         let (disk, pending) = message
             .split_once("Still marked modified in the editor pending retry: ")
             .unwrap();
+        // Native display paths may use backslashes for nested documents.
+        let disk = disk.replace('\\', "/");
+        let pending = pending.replace('\\', "/");
         assert!(disk.contains(&format!("{} (saved)", items[0].path)));
         assert!(disk.contains(&format!("{} (unsaved)", items[1].path)));
         assert!(items.iter().all(|item| pending.contains(&item.path)));
