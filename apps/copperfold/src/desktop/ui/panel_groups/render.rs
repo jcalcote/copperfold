@@ -704,9 +704,8 @@ impl DockState {
             Goal::Edge(side) => {
                 ["Dock left", "Dock right", "Dock top", "Dock bottom"][side].to_owned()
             }
-            Goal::Split(t, side) => format!(
-                "Split {} · {}",
-                t.label(),
+            Goal::Split(_, side) => format!(
+                "Split frame · {}",
                 ["left", "right", "above", "below"][side]
             ),
             Goal::Join(t, after) => format!(

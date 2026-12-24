@@ -947,6 +947,71 @@ mod tests {
         }
     }
     #[test]
+    fn splitting_a_frame_keeps_its_tabs_together_across_activation_and_reopen() {
+        for side in 0..4 {
+            let mut d = DockState {
+                editor: Editor::Project(Some(Tab::Pcb)),
+                ..Default::default()
+            };
+            d.reveal(Messages);
+            d.reveal(Navigator);
+            let original = d.layout.hosts[0].tree.clone().unwrap();
+            assert!(
+                d.layout
+                    .relocate(Tree::stack(vec![Messages]), Goal::Split(Projects, side))
+            );
+            let incoming = side % 2;
+            let Tree::Split { children, .. } = d.layout.hosts[0].tree.as_ref().unwrap() else {
+                panic!("expected a split frame")
+            };
+            assert_eq!(children[1 - incoming], original);
+            assert_eq!(children[incoming], Tree::stack(vec![Messages]));
+            for tab in [Projects, Pcb, Navigator] {
+                d.reveal(tab);
+                assert!(d.showing(tab) && d.showing(Messages));
+            }
+            d.layout = serde_json::from_slice(&serde_json::to_vec(&d.layout).unwrap()).unwrap();
+            d.layout.validate().unwrap();
+            assert!(d.showing(Navigator) && d.showing(Messages));
+            assert!(
+                d.layout
+                    .relocate(Tree::stack(vec![Messages]), Goal::Join(Pcb, true))
+            );
+            let Tree::Tabs { tabs, active } = d.visible(0).unwrap() else {
+                panic!("expected a single frame")
+            };
+            assert_eq!(tabs, [Projects, Navigator, Pcb, Messages]);
+            assert_eq!(active, Messages);
+        }
+    }
+    #[test]
+    fn bottom_frame_accepts_a_peer_beside_messages() {
+        let mut d = DockState {
+            editor: Editor::Project(Some(Tab::Pcb)),
+            ..Default::default()
+        };
+        d.reveal(Messages);
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Projects]), Goal::Join(Messages, true))
+        );
+        assert_eq!(
+            d.visible(3),
+            Some(Tree::Tabs {
+                tabs: vec![Messages, Projects],
+                active: Projects
+            })
+        );
+        d.reveal(Messages);
+        assert!(!d.showing(Projects));
+        assert!(
+            d.layout
+                .relocate(Tree::stack(vec![Projects]), Goal::Split(Messages, 1))
+        );
+        assert!(d.showing(Messages) && d.showing(Projects));
+        d.layout.validate().unwrap();
+    }
+    #[test]
     fn split_retab_close_and_reverse_reopen_preserve_latent_members() {
         let mut d = DockState {
             editor: Editor::Project(Some(Tab::Schematic)),

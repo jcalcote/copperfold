@@ -204,3 +204,18 @@ The baseline lacked panel feedback over empty canvas. Moving a detached caption 
 - X11 and native Wayland passed the held Messages preview, lower-half release, schematic insert cue, right split, Escape and four-edge sweep. Projects joined Navigator on release on both. The exposed workspace edges show handles. A panel body offers directional splits where the tile has room. The source stays in place during preview.
 - Native KWin Wayland also passed **Move to Separate Window** and **Float in Main Window** from the caption menus. Native X11 keeps its existing independent windows. Physical second monitors, mixed scaling, Windows, macOS, and continuous motion between separate Wayland windows remain unverified. Separate Wayland panel windows require the menu to return to in-workspace drag.
 - Independent static recheck cleared the blocking findings. A final snap correction uses visible frames and excludes separate windows of unknown position. Locked workspace gates passed with 1,685 tests and 33 ignored. Rebuilt the debug executable, repeated 13 panel tests, formatting, warnings-denied Clippy and desktop gestures after the snap correction. MCP and both Linux desktop smoke tests passed. Local captures under target/retro/visual/{x,w}/dock6 and w/dock7.
+
+## Frame ownership
+
+2026-12-23 · [PA3](../specs/retro-03-panels.md#frame-ownership--pa3--2026-12-23) · ENV-001 · W11. Reviewed [Working with Panels](https://www.altium.com/documentation/altium-designer/working-with-panels), grouping and moving. This is a public-documentation comparison. Independent static review found no blockers.
+
+The existing layout already stored only panel IDs as tabs. The old split badge named the first eligible panel, which could be inactive. The revised cue identifies the frame and direction. Frame operations now handle splitting and tab insertion separately. The preliminary Messages exception was withdrawn. The panel ID used to find a target cannot become a parent.
+
+| Routed Power IO exercise | KWin X11 | Native KWin Wayland |
+| --- | --- | --- |
+| Run batch DRC, drag Projects by name onto the middle of the bottom frame, click Messages | Peer tabs, Messages activated | Peer tabs, Messages activated |
+| Drag the Projects tab to the right split, then return Projects to the left group | Both visible, then bottom frame collapsed to Messages | Both visible, then bottom frame collapsed to Messages |
+| Drag Messages below the left group, switch Navigator, PCB and Projects | Split frame cue, Messages stays visible | Split frame cue, Messages stays visible |
+| Close, reopen, switch from schematic to PCB | Split restored, PCB tab returned | Split restored, PCB tab returned |
+
+Disposable copies and isolated profiles only. Evidence under target/retro/visual/{x,w}/frame1. Regression tests cover all four sides, tab order, retained hidden members, reverse insertion and layout serialization. Existing caption-group, floating and popup paths use the same receiving code. Their alternate gestures, Windows and macOS were not repeated here.

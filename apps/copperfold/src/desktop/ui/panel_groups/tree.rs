@@ -62,6 +62,38 @@ impl Tree {
             }
         }
     }
+    // Only a frame can receive a drop. Tabs contain PanelTab values, never
+    // another tree. A side drop preserves the entire original stack.
+    fn split_frame(&mut self, moving: Self, side: usize) {
+        debug_assert!(matches!(self, Self::Tabs { .. }));
+        let mut children = Box::new([self.clone(), moving]);
+        if side.is_multiple_of(2) {
+            children.swap(0, 1)
+        }
+        *self = Self::Split {
+            across: side < 2,
+            ratio: 0.5,
+            children,
+        };
+    }
+    fn merge_tabs(&mut self, moving: Self, placement: Option<(PanelTab, bool)>) {
+        let Self::Tabs { tabs, active } = self else {
+            unreachable!("expected a tab frame")
+        };
+        let at = placement.map_or(tabs.len(), |(anchor, after)| {
+            tabs.iter()
+                .position(|p| *p == anchor)
+                .expect("anchor belongs to frame")
+                + usize::from(after)
+        });
+        let incoming = moving.tabs();
+        *active = if let Self::Tabs { active, .. } = moving {
+            active
+        } else {
+            incoming[0]
+        };
+        tabs.splice(at..at, incoming);
+    }
     pub(in crate::desktop::ui) fn activate(&mut self, t: PanelTab) {
         if let Self::Tabs { active, .. } = self.stack_mut(t) {
             *active = t
@@ -337,34 +369,15 @@ impl Layout {
             target.tree = Some(moving);
             return true;
         };
-        let anchor = match goal {
-            Goal::Join(t, _) | Goal::Split(t, _) => t,
-            _ => root.tabs()[0],
-        };
-        let node = root.stack_mut(anchor);
-        if let Goal::Split(_, side) = goal {
-            let mut children = Box::new([node.clone(), moving]);
-            if side % 2 == 0 {
-                children.swap(0, 1)
-            }
-            *node = Tree::Split {
-                across: side < 2,
-                ratio: 0.5,
-                children,
-            };
-        } else if let Tree::Tabs { tabs, active } = node {
-            let at = match goal {
-                Goal::Join(t, after) => {
-                    tabs.iter().position(|p| *p == t).unwrap() + usize::from(after)
-                }
-                _ => tabs.len(),
-            };
-            *active = if let Tree::Tabs { active, .. } = moving {
-                active
-            } else {
-                members[0]
-            };
-            tabs.splice(at..at, members);
+        // Resolve the receiving frame only after removing the source. A
+        // panel ID locates a stack even when its siblings have collapsed.
+        match goal {
+            Goal::Split(anchor, side) => root.stack_mut(anchor).split_frame(moving, side),
+            Goal::Join(anchor, after) => root
+                .stack_mut(anchor)
+                .merge_tabs(moving, Some((anchor, after))),
+            Goal::Edge(_) => root.stack_mut(root.active()).merge_tabs(moving, None),
+            Goal::Float(_) => unreachable!("a new floating host starts empty"),
         }
         true
     }
