@@ -178,6 +178,9 @@ impl Windows {
         self.focus = Some(p.host);
     }
     fn destination_at(&self, v: ViewKey, id: Id, p: Pos2) -> Option<Destination<'_>> {
+        if id == MAIN && self.covered.iter().any(|r| r.contains(p)) {
+            return None;
+        }
         let t = self
             .targets
             .iter()
@@ -192,6 +195,9 @@ impl Windows {
             split: None,
         };
         if t.before.is_some() {
+            if let Some(projected) = self.projection(v, t, None) {
+                dest.preview = projected.preview;
+            }
             return Some(dest);
         }
         if let Some(projected) = self.projection(v, t, None) {
@@ -233,12 +239,11 @@ impl Destination<'_> {
         let blue = Color32::from_rgb(97, 178, 251);
         let base = Color32::from_rgb(38, 54, 73);
         let t = self.target;
+        super::super::drop_feedback::highlight(painter, self.preview);
         if t.before.is_some() {
             painter.vline(t.rect.left() + 1., t.rect.y_range(), (3., blue));
             return "Insert";
         }
-        painter.rect_filled(self.preview, 2., blue.gamma_multiply(0.23));
-        painter.rect_stroke(self.preview, 2., (2., blue), egui::StrokeKind::Inside);
         let tile = |r: Rect, on: bool| {
             painter.rect_filled(
                 r,
@@ -276,10 +281,17 @@ impl Destination<'_> {
                 (2., Color32::WHITE),
             );
         }
-        if self.split.is_some() {
-            "Split"
-        } else {
-            "Stack"
+        match self
+            .marks
+            .iter()
+            .find(|(r, _)| r.contains(point))
+            .map(|(_, s)| s)
+        {
+            Some(Side::Left) => "Split left",
+            Some(Side::Right) => "Split right",
+            Some(Side::Top) => "Split above",
+            Some(Side::Bottom) => "Split below",
+            None => "Stack as tab",
         }
     }
 }
@@ -383,6 +395,16 @@ impl Windows {
         } else if surface.area.contains(p) {
             "Cancel"
         } else {
+            if let Some(desktop) = surface.desktop {
+                // Clip the requested frame to our own surface. Final placement
+                // belongs to the window manager, especially across monitors.
+                let preview = super::detached_bounds(Some(p + desktop.min.to_vec2()));
+                let r = Rect::from_min_size(
+                    egui::pos2(preview[0], preview[1]) - desktop.min.to_vec2(),
+                    vec2(preview[2], preview[3]),
+                );
+                super::super::drop_feedback::highlight(&painter, r);
+            }
             "New window · release over editor to dock"
         };
         let guide = dest
@@ -503,6 +525,34 @@ mod tests {
             })
             .collect();
     }
+    #[test]
+    fn insertion_highlights_the_destination_pane_and_preserves_the_tab_marker() {
+        let (mut w, _) = setup();
+        let moving = Free(Id::new_v4());
+        let peer = Free(Id::new_v4());
+        let mut host = Host::new(MAIN, peer);
+        host.insert(host.current, moving, None);
+        let region = host.current;
+        w.hosts = vec![host];
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(900., 600.));
+        layout(&mut w, area);
+        w.targets.insert(
+            0,
+            Target {
+                host: MAIN,
+                region,
+                rect: Rect::from_min_size(Pos2::ZERO, vec2(80., 24.)),
+                before: Some(peer),
+            },
+        );
+        let dest = w.destination_at(moving, MAIN, pos2(10., 10.)).unwrap();
+        assert_eq!(dest.preview, area);
+        assert_eq!(dest.target.before, Some(peer));
+        assert!(dest.split.is_none());
+        w.covered.push(area);
+        assert!(w.destination_at(moving, MAIN, pos2(10., 10.)).is_none());
+    }
+
     #[test]
     fn projected_guides_match_committed_layout_after_collapse_and_nested_moves() {
         let area = Rect::from_min_size(Pos2::ZERO, vec2(1050., 640.));

@@ -468,6 +468,8 @@ impl Session<'_> {
         };
         w.targets.clear();
         w.chrome.clear();
+        w.covered.clear();
+        w.covered.extend(self.files().docks.local_frames());
         w.draw_host(ui, MAIN, self, &mut bar);
         let blocked = !ui.is_enabled()
             || self.files().review.is_some()

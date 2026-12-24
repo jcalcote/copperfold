@@ -187,3 +187,20 @@ Final harness d48f0370 on a0a652c. Architect run target/visual-uowu18ua produced
 The initial workspace run reported contention on a .retry file in publication_roundtrip_and_local_history. Three isolated repeats and the complete unchanged suite passed. See target/retro/visual8/{initial,focused,tests}. Cause unconfirmed. If repeated, investigate file lock lifetime in the next free-document history verification. No changes to history behavior or tests.
 
 Locked workspace build, fmt, Clippy with warnings denied, 1459 tests passed, 33 ignored. MCP, Linux desktop X11 and KWin (test compositor without lock screen), Windows GNU check, 142 workflows and 86 rule pairs passed.
+
+## Landing feedback
+
+2026-12-23 · W11, ENV-001 and ENV-002 · [PA3–4](../specs/retro-03-panels.md) and [V5b–c](../specs/visual-v5.md). Derived from the public chapters linked there. No installed Altium comparison. Use two private copies of routed Power IO under KWin X11 and native KWin Wayland, each on an isolated 1920 × 1080 display.
+
+1. Open the PCB, run batch DRC, hold Messages over the board, then over Projects and its lower quarter. Expect a float frame, grouping marker, then a lower tile. Release. Compare the new tile to its outline including space vacated by the bottom dock. Extract the tab and rejoin the upper group.
+2. Drag the schematic by its document tab over the PCB tab, outside the window and back onto the right guide. Check the insertion line, new-window cue and resulting right pane. Cancel a subsequent panel drag with Escape.
+3. Float Projects by dragging its name over the sheet. Grab the floating caption, visit the four edges, return to the sidebar and release. Expect the indicated edge to track the pointer independently of the original float position.
+4. On Wayland, check the alternate native window entry from the caption menu.
+
+The baseline lacked panel feedback over empty canvas. Moving a detached caption to the left edge on Wayland could select an unrelated target near the original panel. The renderer subtracted one window's local origin from a point in another. The independent review also found partial target enumeration, pre-collapse shading, popup bounds, overlap ordering, faded-panel focus and editor drops behind floats. The implementation uses the last complete geometry pass for immediate native previews and current geometry at release. Local floating panels follow egui layer order. No design command or document write is involved.
+
+### Results
+
+- X11 and native Wayland passed the held Messages preview, lower-half release, schematic insert cue, right split, Escape and four-edge sweep. Projects joined Navigator on release on both. The exposed workspace edges show handles. A panel body offers directional splits where the tile has room. The source stays in place during preview.
+- Native KWin Wayland also passed **Move to Separate Window** and **Float in Main Window** from the caption menus. Native X11 keeps its existing independent windows. Physical second monitors, mixed scaling, Windows, macOS, and continuous motion between separate Wayland windows remain unverified. Separate Wayland panel windows require the menu to return to in-workspace drag.
+- Independent static recheck cleared the blocking findings. A final snap correction uses visible frames and excludes separate windows of unknown position. Locked workspace gates passed with 1,685 tests and 33 ignored. Rebuilt the debug executable, repeated 13 panel tests, formatting, warnings-denied Clippy and desktop gestures after the snap correction. MCP and both Linux desktop smoke tests passed. Local captures under target/retro/visual/{x,w}/dock6 and w/dock7.

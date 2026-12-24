@@ -148,6 +148,12 @@ impl<T: Clone + PartialEq> Host<T> {
         })
     }
 }
+fn detached_bounds(point: Option<Pos2>) -> [f32; 4] {
+    let Some(p) = point else {
+        return [120., 110., 960., 680.];
+    };
+    [p.x - 80., p.y - 25., 960., 680.]
+}
 impl Host<ViewKey> {
     fn new(id: Id, v: ViewKey) -> Self {
         let tree = Tree::tabs(v);
@@ -155,7 +161,7 @@ impl Host<ViewKey> {
             id,
             current: tree.leaves()[0].0,
             tree,
-            bounds: [120., 110., 960., 680.],
+            bounds: detached_bounds(None),
         }
     }
     fn active(&self) -> ViewKey {
@@ -206,6 +212,7 @@ pub(super) struct Windows {
     drag: Option<drag::Drag>,
     targets: Vec<Target>,
     chrome: Vec<(Id, Rect)>,
+    covered: Vec<Rect>,
     focus: Option<Id>,
     arrange: HashMap<Id, Rect>,
     relocate: HashMap<Id, (Rect, u8)>,
@@ -468,10 +475,7 @@ impl Windows {
             self.prune(|k| k != v);
             let id = Id::new_v4();
             let mut h = Host::new(id, v);
-            if let Some(p) = position {
-                h.bounds[0] = p.x - 80.;
-                h.bounds[1] = p.y - 25.
-            }
+            h.bounds = detached_bounds(position);
             self.hosts.push(h);
             self.remember.insert(kind.into(), id);
             self.focus = Some(id);

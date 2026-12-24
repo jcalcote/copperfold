@@ -139,6 +139,12 @@ pub(in crate::desktop::ui) struct Host {
     pub size: f32,
     pub bounds: [f32; 4],
     pub maximized: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separate: bool,
+    #[serde(skip)]
+    pub local: Option<Rect>,
+    #[serde(skip)]
+    pub passthrough: bool,
     #[serde(skip)]
     pub hidden: bool,
     #[serde(skip)]
@@ -156,6 +162,9 @@ impl Host {
             size,
             bounds: [80., 80., 360., 500.],
             maximized: false,
+            separate: false,
+            local: None,
+            passthrough: false,
             hidden: false,
             id: 0,
             launch: None,

@@ -282,20 +282,29 @@ impl DockState {
         };
         let i = self.layout.index(t);
         let host = &self.layout.hosts[i];
-        let window = if i < 4 {
+        let window = if i < 4 || host.local.is_some() {
             egui::ViewportId::ROOT
         } else {
             surface::panel_id(host.id)
         };
         self.focused && self.showing(t) && window == viewport
     }
+    pub(super) fn local_frames(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.layout
+            .hosts
+            .iter()
+            .skip(4)
+            .filter(|h| !self.hidden && !h.hidden && !h.passthrough)
+            .filter_map(|h| h.local)
+    }
     pub(super) fn covers(&self, pos: Pos2) -> bool {
-        !self.full
-            && self.popups.iter().enumerate().any(|(i, popup)| {
-                popup.open
-                    && !self.layout.hosts[i].pinned
-                    && popup.area.is_some_and(|area| area.contains(pos))
-            })
+        self.local_frames().any(|r| r.contains(pos))
+            || (!self.full
+                && self.popups.iter().enumerate().any(|(i, popup)| {
+                    popup.open
+                        && !self.layout.hosts[i].pinned
+                        && popup.area.is_some_and(|area| area.contains(pos))
+                }))
     }
     pub fn projects_floating(&self) -> bool {
         self.layout.index(Projects) >= 4

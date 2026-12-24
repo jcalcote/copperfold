@@ -99,6 +99,7 @@ mod alignment;
 mod annotation;
 mod drawing;
 mod drill_plots;
+mod drop_feedback;
 mod exchange;
 mod missing;
 mod pad_masks;
