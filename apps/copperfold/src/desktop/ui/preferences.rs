@@ -145,6 +145,12 @@ impl Default for WheelBindings {
     }
 }
 impl WheelBindings {
+    pub(super) fn chart_action(&self, m: egui::Modifiers) -> Option<usize> {
+        let bits = u8::from(m.ctrl) | u8::from(m.shift) << 1 | u8::from(m.alt) << 2;
+        [self.vertical, self.horizontal, self.zoom]
+            .iter()
+            .position(|&n| n == bits)
+    }
     fn valid(&self) -> bool {
         let mut bindings = [self.vertical, self.horizontal, self.zoom, self.layer];
         bindings.sort_unstable();

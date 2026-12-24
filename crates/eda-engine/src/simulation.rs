@@ -1,9 +1,11 @@
 //! Small simulation test benches. Build numeric SPICE statements exclusively
 //! from the compiled schematic and typed options. Never interpolate project text.
 pub mod analysis;
+pub mod data;
 pub mod expressions;
 pub mod measurements;
 pub mod studies;
+pub mod variation;
 use studies::{Advanced, DcRow, Spacing};
 pub mod digital;
 pub mod drives;
@@ -543,7 +545,8 @@ pub struct DcCheck {
     pub source: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Comparison {
     pub check: DcCheck,
     pub simulated: f64,
@@ -580,6 +583,8 @@ pub struct Setup {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bus_files: BTreeMap<usize, String>,
     pub sweep: Option<analysis::Sweep>,
+    #[serde(skip_serializing_if = "variation::Variation::base")]
+    pub variation: variation::Variation,
     pub limits: Vec<analysis::Limit>,
     pub dc_checks: Vec<DcCheck>,
     pub parts: Vec<Binding>,
@@ -630,6 +635,7 @@ impl Default for Setup {
             bus_files: Default::default(),
             waveforms: vec![],
             sweep: None,
+            variation: Default::default(),
             limits: vec![],
             parts: vec![],
             ground: "GND".into(),
@@ -784,6 +790,9 @@ fn compile_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
     finish_deck(parts, s)
 }
 fn finish_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
+    if s.variation.active() {
+        return s.variation.prepare(parts, s).context("Study compatibility");
+    }
     if s.analysis == Analysis::DcSweep {
         return studies::dc(parts, s);
     }
@@ -793,6 +802,9 @@ fn finish_deck(parts: &Catalog, s: &Setup) -> Result<Deck> {
     prepare_one(parts, s, s.advanced.temp()?)
 }
 fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
+    prepare_at(parts, s, temp, &BTreeMap::new())
+}
+fn prepare_at(parts: &Catalog, s: &Setup, temp: f64, local: &BTreeMap<usize, f64>) -> Result<Deck> {
     ensure!(
         !s.parts.is_empty() && s.parts.len() <= 1000,
         "Select 1–1000 models"
@@ -1001,6 +1013,14 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
                 .map(|(k, (pin, net))| terminal(pin, net, &format!("t{k}")))
                 .collect::<Vec<_>>();
             text += &d.emit(i, &terminals);
+            if let Some(t) = local.get(&i) {
+                ensure!(
+                    d.kind() == "D",
+                    "Only primitive diode temperature supported"
+                );
+                text.pop();
+                text += &format!(" TEMP={t:e}\n");
+            }
             ensure!(text.len() <= 4 * 1024 * 1024, "Simulation deck too large");
             continue;
         }
@@ -1034,7 +1054,10 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
                     "Review {} datasheet fit and polarity",
                     b.reference
                 );
-                format!(".model dm{i} D(IS={sat:e} N={n:e})\nD{i} {a} {z} dm{i}\n")
+                let setting = local
+                    .get(&i)
+                    .map_or(String::new(), |t| format!(" TEMP={t:e}"));
+                format!(".model dm{i} D(IS={sat:e} N={n:e})\nD{i} {a} {z} dm{i}{setting}\n")
             }
         };
     }
@@ -1296,52 +1319,60 @@ fn prepare_one(parts: &Catalog, s: &Setup, temp: f64) -> Result<Deck> {
     })
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plot {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operating: Option<OperatingReadings>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Plot>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub varied: BTreeMap<String, f64>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub readings: Vec<analysis::Reading>,
     pub comparisons: Vec<Comparison>,
     pub axis: Vec<f64>,
     pub traces: Vec<Trace>,
     pub analysis: Analysis,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trace {
     pub label: String,
     pub values: Vec<f64>,
     pub phase_deg: Vec<f64>,
 }
+pub fn solver() -> std::path::PathBuf {
+    std::env::var_os("COPPERFOLD_NGSPICE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| {
+                    p.with_file_name("simulation")
+                        .join(format!("ngspice{}", std::env::consts::EXE_SUFFIX))
+                })
+                .filter(|p| p.is_file())
+        })
+        .unwrap_or_else(|| "ngspice".into())
+}
 impl Deck {
-    fn solve(&self) -> Result<Plot> {
+    fn solve(&self, cancel: &analysis::Progress) -> Result<Plot> {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let raw = path.join("plot.raw");
         let log = path.join("log");
         fs::write(path.join("test.cir"), &self.text)?;
-        let exe = std::env::var_os("COPPERFOLD_NGSPICE")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .map(|p| {
-                        p.with_file_name("simulation")
-                            .join(format!("ngspice{}", std::env::consts::EXE_SUFFIX))
-                    })
-                    .filter(|p| p.is_file())
-            })
-            .unwrap_or_else(|| "ngspice".into());
+        ensure!(!cancel.cancelled(), "Aborted");
+        let exe = solver();
         let mut cmd = Command::new(exe);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd
             .current_dir(path)
             .args(["-n", "-b", "-r", "plot.raw", "test.cir"])
@@ -1357,11 +1388,17 @@ impl Deck {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if start.elapsed() > Duration::from_secs(20)
+            if cancel.cancelled()
+                || start.elapsed() > Duration::from_secs(20)
                 || raw.metadata().is_ok_and(|m| m.len() > 64 * 1024 * 1024)
             {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
+                ensure!(!cancel.cancelled(), "Aborted");
                 bail!("Simulation exceeded time or data limit")
             }
             std::thread::sleep(Duration::from_millis(15));

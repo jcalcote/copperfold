@@ -51,7 +51,8 @@ impl Setup {
 
 /// Values reserved for schematic annotations. Never populate the captured
 /// waveform list or satisfy a requested check from these additional sensors.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OperatingReadings {
     pub volts: BTreeMap<String, f64>,
     pub outward: BTreeMap<String, f64>,

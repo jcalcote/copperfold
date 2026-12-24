@@ -116,7 +116,7 @@ impl Advanced {
         Ok(options)
     }
 }
-fn temperature(t: f64) -> Result<()> {
+pub(super) fn temperature(t: f64) -> Result<()> {
     ensure!(
         t > -273.15 && t <= 1000.,
         "Invalid simulation temperature · above −273.15 to 1000 °C"
@@ -145,7 +145,7 @@ impl Default for DcRow {
     }
 }
 impl DcRow {
-    fn grid(&self) -> Result<Vec<f64>> {
+    pub(super) fn grid(&self) -> Result<Vec<f64>> {
         let intervals = (self.to - self.from) / self.step;
         ensure!(
             self.step.is_finite() && (1. - 1e-10..256.).contains(&intervals),
@@ -351,45 +351,6 @@ pub(super) fn dc(parts: &Catalog, s: &Setup) -> Result<Deck> {
     }
     root.context("No DC samples")
 }
-impl Deck {
-    pub(super) fn run_dc(&self) -> Result<Plot> {
-        let start = Instant::now();
-        let mut curves = Vec::new();
-        for (i, deck) in std::iter::once(self).chain(&self.more).enumerate() {
-            ensure!(
-                start.elapsed() < Duration::from_secs(60),
-                "DC sweep time limit reached"
-            );
-            let mut p = deck
-                .solve()
-                .with_context(|| format!("DC point {}", i + 1))?;
-            p.operating = None;
-            p.analysis = Analysis::DcSweep;
-            if i % self.dc_axis.len() == 0 {
-                p.axis.clone_from(&self.dc_axis);
-                p.varied.clone_from(&deck.varied);
-                curves.push(p);
-            } else {
-                let curve = curves.last_mut().unwrap();
-                for t in p.traces {
-                    let prior = curve
-                        .traces
-                        .iter_mut()
-                        .find(|v| v.label == t.label)
-                        .context("DC output changed")?;
-                    prior.values.extend(t.values);
-                }
-            }
-        }
-        for curve in &mut curves {
-            self.read_limits(curve)?;
-        }
-        let mut root = curves.remove(0);
-        root.more = curves;
-        Ok(root)
-    }
-}
-
 impl Setup {
     pub fn warnings(&self, a: Analysis) -> Vec<String> {
         let mut warnings = vec![];

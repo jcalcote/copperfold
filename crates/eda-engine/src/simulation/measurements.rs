@@ -3,7 +3,8 @@
 use super::*;
 use spice::analysis_number as number;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Wave {
     pub name: String,
     pub x: Vec<f64>,
@@ -84,14 +85,16 @@ impl Default for Measurement {
         }
     }
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outcome {
     pub name: String,
     pub source: String,
     pub kind: Kind,
     pub reading: Result<Reading, String>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reading {
     pub value: f64,
     pub unit: String,

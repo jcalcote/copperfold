@@ -611,7 +611,7 @@ fn general(ui: &mut egui::Ui, view: &View, curves: &[Curve]) {
     }
     ui.weak("Interpolated between sampled points · drag A/B tabs");
 }
-fn tick(value: f64) -> String {
+pub(super) fn tick(value: f64) -> String {
     if value == 0. {
         "0".into()
     } else if (0.01..10000.).contains(&value.abs()) {

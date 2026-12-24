@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, VecDeque};
 pub(super) struct Studies {
     pub one: Option<Analysis>,
     pub running: Option<Analysis>,
+    progress: std::sync::Arc<sim::analysis::Progress>,
+    expected: usize,
     queue: VecDeque<(Analysis, sim::Deck)>,
     pub results: BTreeMap<Analysis, Plot>,
     status: BTreeMap<Analysis, String>,
@@ -24,12 +26,16 @@ impl Studies {
 }
 impl Dashboard {
     pub(super) fn start_studies(&mut self, one: Option<Analysis>) {
-        self.invalidate();
         let studies = one.map_or_else(|| self.setup.analyses(), |a| [a].into());
+        if !self.data.allow_run(&studies) {
+            return;
+        }
+        self.invalidate();
         let prepared = self.verify_now(studies);
         if prepared.is_empty() {
             return;
         }
+        self.data.begin_run();
         for (a, result) in prepared {
             match result {
                 Ok(deck) => {
@@ -51,12 +57,53 @@ impl Dashboard {
         if let Some((a, deck)) = self.studies.queue.pop_front() {
             self.studies.running = Some(a);
             self.studies.status.insert(a, "Running…".into());
-            self.worker = Some(std::thread::spawn(move || deck.run()));
+            self.studies.progress = Default::default();
+            self.studies.expected = deck.expected();
+            let progress = self.studies.progress.clone();
+            let mut setup = self.setup.clone();
+            setup.analysis = a;
+            let active = self.targets.active_setup(&setup).map(|setup| {
+                let catalog = setup
+                    .parts
+                    .iter()
+                    .filter(|b| !b.instance.excluded)
+                    .filter_map(|b| self.parts.get_key_value(&b.reference))
+                    .map(|(k, p)| (k.clone(), p.clone()))
+                    .collect();
+                (setup, catalog)
+            });
+            let design = self.data.identity.clone();
+            let project = self.circuit.project.clone();
+            self.worker = Some(std::thread::spawn(move || {
+                let (setup, catalog) = active?;
+                let mut passes = vec![];
+                let result = deck.run_into(&progress, &mut passes);
+                if passes.is_empty() {
+                    result?;
+                    anyhow::bail!("No samples")
+                }
+                Ok(sim::data::Capture {
+                    project,
+                    design,
+                    setup,
+                    catalog,
+                    passes,
+                    expected: deck.expected(),
+                    failure: result.err().map(|e| format!("{e:#}")),
+                    decks: deck.inputs(),
+                    date: jiff::Timestamp::try_from(std::time::SystemTime::now())?
+                        .to_zoned_datetime(jiff::tz::TimeZone::system())
+                        .strftime("%Y-%m-%d %H:%M:%S")
+                        .to_string(),
+                    solver: sim::solver().display().to_string(),
+                })
+            }));
         } else {
+            self.data.end_run();
             let mut messages = vec![];
             for (a, status) in &self.studies.status {
                 let line = format!("{} · {status}", a.title());
-                if status.starts_with("Failed") || !self.setup.warnings(*a).is_empty() {
+                if !status.starts_with("Complete") || !self.setup.warnings(*a).is_empty() {
                     messages.push(line.clone());
                 }
                 self.circuit.details.insert(0, line);
@@ -85,16 +132,52 @@ impl Dashboard {
             return;
         };
         let status = match result {
-            Ok(p) => {
-                self.studies.results.insert(a, p);
-                let mut parts = vec!["Complete".to_owned()];
-                parts.extend(self.setup.warnings(a));
-                parts.join(" · ")
+            Ok(capture) => {
+                let mut status = capture.status();
+                if capture.failure.is_none() {
+                    let mut passes = capture.passes.clone();
+                    let mut plot = passes.remove(0);
+                    plot.more = passes;
+                    self.studies.results.insert(a, plot);
+                    for w in self.setup.warnings(a) {
+                        status += &format!(" · {w}")
+                    }
+                }
+                self.data.accept(capture, true);
+                self.page = 2;
+                status
             }
-            Err(e) => format!("Failed · {e:#}"),
+            Err(e) => format!("Failed · no data · {e:#}"),
         };
         self.studies.status.insert(a, status);
         self.next_study();
+    }
+    pub(super) fn stop_worker(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.studies.progress.cancel();
+            self.studies.queue.clear();
+            if let Ok(Ok(capture)) = worker.join() {
+                self.data.accept(capture, false);
+            }
+            self.studies.running = None;
+            self.data.end_run();
+        }
+    }
+    pub(super) fn progress_ui(&mut self, ui: &mut egui::Ui) {
+        ui.spinner();
+        ui.label(format!(
+            "{} · {} / {}",
+            self.studies.running.unwrap_or_default().title(),
+            self.studies.progress.completed(),
+            self.studies.expected
+        ));
+        if ui.button("Abort").clicked() {
+            self.studies.progress.cancel();
+            for (a, _) in self.studies.queue.drain(..) {
+                self.studies.status.insert(a, "Aborted · no data".into());
+            }
+            self.message = "Stopping simulation…".into();
+        }
     }
     fn install_plot(&mut self, plot: Plot) {
         self.phase = false;
@@ -258,6 +341,7 @@ impl Dashboard {
                 ui.add_space(4.);
             });
         }
+        self.variation_settings(ui);
         ui.horizontal_wrapped(|ui| {
             if ui.link("Sweep / Monte Carlo").clicked() {
                 self.page = 1;

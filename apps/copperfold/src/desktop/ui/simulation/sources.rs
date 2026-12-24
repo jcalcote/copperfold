@@ -57,6 +57,11 @@ fn sweep(i: usize) -> String {
     format!("Source {} DC", i + 1)
 }
 
+pub(super) fn variation_target(setup: &Setup, i: usize) -> bool {
+    let key = sweep(i);
+    setup.variation.rows.iter().any(|r| r.target == key)
+        || setup.variation.overrides.contains_key(&key)
+}
 pub(super) fn dependency(setup: &Setup, i: usize) -> Option<&'static str> {
     let label = trace(i);
     if let Some(source) = setup.sources.get(i) {
@@ -68,6 +73,11 @@ pub(super) fn dependency(setup: &Setup, i: usize) -> Option<&'static str> {
         {
             return Some("Source in use · change the current controller first.");
         }
+    }
+    if variation_target(setup, i) {
+        return Some(
+            "Source in use · change the Parameter Sweep row or remove its Monte Carlo override first.",
+        );
     }
     if setup.dc.iter().any(|r| r.target == sweep(i)) {
         return Some("Source in use · change the DC Sweep target first.");
@@ -105,6 +115,14 @@ fn source_count(setup: &Setup) -> usize {
 
 fn remap(setup: &mut Setup, old: usize, new: usize) {
     let key = trace(old);
+    for r in &mut setup.variation.rows {
+        if r.target == sweep(old) {
+            r.target = sweep(new)
+        }
+    }
+    if let Some(value) = setup.variation.overrides.remove(&sweep(old)) {
+        setup.variation.overrides.insert(sweep(new), value);
+    }
     for r in &mut setup.dc {
         if r.target == sweep(old) {
             r.target = sweep(new);
@@ -425,4 +443,28 @@ mod bus_edits {
         d.edit_bus(1, Some(bus(&["B", "C"])));
         assert_eq!(d.setup.buses.len(), 1);
     }
+}
+
+#[test]
+fn variation_references_keep_original_source_slots() {
+    let mut d = Dashboard::default();
+    d.setup.sources.push(Source {
+        positive: "in".into(),
+        ..Default::default()
+    });
+    d.setup.variation.rows.push(sim::variation::Row {
+        target: sweep(1),
+        enabled: false,
+        ..Default::default()
+    });
+    d.setup.variation.overrides.insert(sweep(1), None);
+    d.remove_source(1);
+    assert_eq!(d.setup.sources.len(), 2);
+    d.remove_source(0);
+    assert_eq!(d.setup.sources.len(), 1);
+    assert_eq!(d.setup.variation.rows[0].target, sweep(0));
+    assert_eq!(d.setup.variation.overrides.get(&sweep(0)), Some(&None));
+    d.setup.variation.rows.clear();
+    d.remove_source(0);
+    assert_eq!(d.setup.sources.len(), 1);
 }

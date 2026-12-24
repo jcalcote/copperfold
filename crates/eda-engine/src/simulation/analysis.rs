@@ -34,7 +34,8 @@ pub struct Limit {
     pub min: f64,
     pub max: f64,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reading {
     pub trace: String,
     pub minimum: f64,
@@ -171,31 +172,84 @@ impl Plot {
         self.comparisons.iter().all(|v| v.passed) && self.readings.iter().all(|v| v.passed)
     }
 }
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[derive(Default)]
+pub struct Progress {
+    stop: AtomicBool,
+    complete: AtomicUsize,
+}
+impl Progress {
+    pub fn cancel(&self) {
+        self.stop.store(true, Ordering::Release)
+    }
+    pub fn cancelled(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+    pub fn completed(&self) -> usize {
+        self.complete.load(Ordering::Acquire)
+    }
+}
 impl Deck {
+    pub fn expected(&self) -> usize {
+        (self.more.len() + 1) / self.dc_axis.len().max(1)
+    }
+    pub fn inputs(&self) -> Vec<String> {
+        std::iter::once(self)
+            .chain(&self.more)
+            .map(|d| d.text.clone())
+            .collect()
+    }
     pub fn run(&self) -> Result<Plot> {
-        if !self.dc_axis.is_empty() {
-            return self.run_dc();
-        }
+        let mut plots = vec![];
+        self.run_into(&Progress::default(), &mut plots)?;
+        let mut first = plots.remove(0);
+        first.more = plots;
+        Ok(first)
+    }
+    /// A failed solve leaves only fully sampled passes for inspection.
+    pub fn run_into(&self, progress: &Progress, plots: &mut Vec<Plot>) -> Result<()> {
         let start = Instant::now();
-        let mut first = self.single()?;
-        let mut samples = first.axis.len() * first.traces.len();
-        for (i, d) in self.more.iter().enumerate() {
+        let mut samples = 0;
+        let mut curve: Option<Plot> = None;
+        let width = self.dc_axis.len().max(1);
+        for (i, d) in std::iter::once(self).chain(&self.more).enumerate() {
             ensure!(
                 start.elapsed() < Duration::from_secs(60),
                 "Sweep time limit reached"
             );
-            let plot = d.single().with_context(|| format!("Pass {}", i + 2))?;
+            let mut plot = d
+                .solve(progress)
+                .with_context(|| format!("Pass {} · sample {}", i / width + 1, i % width + 1))?;
             samples += plot.axis.len() * plot.traces.len();
             ensure!(samples <= 8_000_000, "Too many sweep samples");
-            first.more.push(plot);
+            plot.varied.clone_from(&d.varied);
+            if width > 1 {
+                plot.operating = None;
+                plot.analysis = Analysis::DcSweep;
+                if let Some(prior) = &mut curve {
+                    for t in plot.traces {
+                        prior
+                            .traces
+                            .iter_mut()
+                            .find(|v| v.label == t.label)
+                            .context("DC output changed")?
+                            .values
+                            .extend(t.values);
+                    }
+                } else {
+                    plot.axis.clone_from(&self.dc_axis);
+                    curve = Some(plot);
+                }
+                if (i + 1) % width != 0 {
+                    continue;
+                }
+                plot = curve.take().unwrap();
+            }
+            self.read_limits(&mut plot)?;
+            plots.push(plot);
+            progress.complete.store(plots.len(), Ordering::Release);
         }
-        Ok(first)
-    }
-    fn single(&self) -> Result<Plot> {
-        let mut p = self.solve()?;
-        p.varied.clone_from(&self.varied);
-        self.read_limits(&mut p)?;
-        Ok(p)
+        Ok(())
     }
     pub(super) fn read_limits(&self, p: &mut Plot) -> Result<()> {
         for l in &self.limits {

@@ -1191,6 +1191,13 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Variation and saved simulation data · 2026-12-24
+
+[H1–8 and public references](012-s10.md) · [review and acceptance](../verification/012-s10.md#acceptance) · SIM-003/004/005
+
+- **Design check.** Six Cartesian divider points in both directions, negative DC tolerance and fixed 1 kΩ, ten Gaussian draws and deterministic CLI/MCP comparisons. Tested both filter corners, the 20 µs transient period, 10/12/14 V relay sweeps and 240/120 Ω load exports against calculated values. Interrupted pass 3 of 4 and restored the incomplete document offline.
+- **Interaction check.** X11 and native Wayland. Run from headers and F9, Abort during simulation, Lock, Save As, double-click generated data, compare rerun, right-click waveform for A/B and drag, Copy/Paste across charts and File → Export → Chart → All. See linked evidence for corrections and unexercised routes. Remaining advanced studies DC-148, digital DC-149 and chart work DC-404–408 in M20.
+
 ## Analysis and measurements · 2026-12-24
 
 [A1–7, amendments and reference links](012-s09.md) · [review and acceptance](../verification/012-s09.md#acceptance) · SIM-003/004/005

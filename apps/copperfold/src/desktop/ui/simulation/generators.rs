@@ -271,6 +271,12 @@ impl Draft {
             }
             next.stimuli.insert(n.clone(), signal);
         }
+        for (i, src) in next.sources.iter().enumerate() {
+            ensure!(
+                !sources::variation_target(&next, i) || src.enabled && src.dc_only(),
+                "Change the Parameter Sweep or Monte Carlo target first"
+            );
+        }
         if let Some(sweep) = &next.sweep {
             for (i, src) in next.sources.iter().enumerate() {
                 ensure!(

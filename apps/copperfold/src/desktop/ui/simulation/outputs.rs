@@ -9,7 +9,7 @@ pub(super) struct Editor {
     study: Analysis,
     row: usize,
     new: bool,
-    draft: Output,
+    pub(super) draft: Output,
     measurements: bool,
     x: bool,
     category: usize,
@@ -334,6 +334,28 @@ impl Dashboard {
     }
 }
 impl Editor {
+    pub(super) fn captured(a: Analysis, row: usize, draft: Output) -> Self {
+        Self {
+            study: a,
+            row,
+            new: false,
+            draft,
+            measurements: false,
+            x: false,
+            category: 0,
+        }
+    }
+    pub(super) fn captured_form(&mut self, ui: &mut egui::Ui, s: &Setup, rows: &[Output]) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.measurements, false, "Expression");
+            ui.selectable_value(&mut self.measurements, true, "Measurements");
+        });
+        if self.measurements {
+            rules(ui, &mut self.draft, rows)
+        } else {
+            self.form(ui, s, rows)
+        }
+    }
     fn form(&mut self, ui: &mut egui::Ui, s: &Setup, rows: &[Output]) {
         ui.strong("Wave Setup");
         let mut append = None;

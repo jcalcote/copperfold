@@ -267,9 +267,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-394 | Extract additional characteristic curves | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-395 | Style and filter simulation drives | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-396 | Control sources through four terminals and nonlinear functions | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
-| DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
-| DC-147 | Compare saved result documents | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-148 | Extend parameter and variation sweeps | Simulation | Advanced | Post-1.0 | Large | M20 · Simulation studies | - |
 | DC-149 | Run event-driven digital studies | Simulation | Specialized | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-398 | Refine schematic probe previews and interactive acquisition | Simulation | Advanced | Desirable | Medium | M20 · Simulation studies | - |
@@ -278,6 +276,11 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-401 | Simulation measurement catalog | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-402 | Extended solver options | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-403 | Locate the first invalid dependency in global formulas | Simulation | Usability | Desirable | Small | M20 · Simulation studies | - |
+| DC-404 | Advanced chart and source editing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
+| DC-405 | SimData document and navigation preferences | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
+| DC-406 | SimData WDF interchange | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
+| DC-407 | Simulation chart printing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
+| DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-114 | Import standalone boards and sheets | Project | Fundamental | Desirable | Large | M21 · Migration | - |
 | DC-115 | Convert independent KiCad libraries | Project | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-116 | Read legacy KiCad designs | Project | Specialized | Post-1.0 | Large | M21 · Migration | - |

@@ -104,6 +104,16 @@ impl Dashboard {
             if self.revision.is_some() {
                 self.message = "Circuit changed · Update verification".into();
             }
+            let mut design = full.clone();
+            design.revision = 0;
+            for page in &mut design.sheets {
+                if let Some((_, r)) = &mut page.file {
+                    *r = 0
+                }
+            }
+            self.data.identity =
+                sim::data::digest(&(s.manifest.id, &design, &self.parts, &s.manifest.variants))
+                    .unwrap_or_default();
             self.revision = revision;
             self.invalidate();
         }

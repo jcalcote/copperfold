@@ -10,6 +10,13 @@ impl Dashboard {
     }
 
     pub(in crate::desktop::ui) fn confirm_leave(&mut self) -> bool {
+        self.stop_worker();
+        if !self.data.confirm() {
+            return false;
+        }
+        self.confirm_setup()
+    }
+    fn confirm_setup(&mut self) -> bool {
         if !self.dirty() {
             return true;
         }
@@ -29,7 +36,7 @@ impl Dashboard {
         }
     }
     pub(super) fn open_setup(&mut self, path: PathBuf) {
-        if self.confirm_leave() {
+        if self.confirm_setup() {
             self.read(path);
         }
     }
@@ -75,7 +82,10 @@ impl Dashboard {
     }
 
     pub(super) fn check_saved_studies(&self) -> anyhow::Result<()> {
-        if self.setup.sweep.is_some() || !self.setup.limits.is_empty() {
+        if self.setup.variation.active()
+            || self.setup.sweep.is_some()
+            || !self.setup.limits.is_empty()
+        {
             for (a, result) in self.prepare_studies(self.setup.analyses()) {
                 result.map_err(|e| anyhow::anyhow!("{} · {e:#}", a.title()))?;
             }

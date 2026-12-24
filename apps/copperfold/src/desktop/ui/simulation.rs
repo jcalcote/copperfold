@@ -3,10 +3,12 @@ use super::*;
 mod analysis;
 mod charts;
 mod circuit;
+mod data;
 mod fields;
 mod generators;
 mod outputs;
 mod studies;
+mod variation;
 pub(super) use generators::GENERICS;
 mod files;
 mod libraries;
@@ -60,7 +62,9 @@ pub(super) struct Dashboard {
     page: usize,
     message: String,
     load_error: Option<String>,
-    worker: Option<std::thread::JoinHandle<anyhow::Result<Plot>>>,
+    worker: Option<std::thread::JoinHandle<anyhow::Result<sim::data::Capture>>>,
+    pub(in crate::desktop::ui) data: data::Editor,
+    study_settings: Option<usize>,
     studies: studies::Studies,
     invalid_studies: Vec<String>,
     charts: charts::Views,
@@ -105,8 +109,10 @@ impl DesktopApp {
         }
         self.simulation.open = self.free.docks.opened(PanelTab::Simulation);
         let d = &mut self.simulation;
+        d.data.project.clone_from(&self.client.record.manifest_path);
         if !d.open
             && d.editor.request.is_none()
+            && !d.data.active
             && !d.initialized
             && d.requested.is_none()
             && !d.inspecting
@@ -171,6 +177,15 @@ impl DesktopApp {
             self.variants.active,
             self.revision,
         );
+        d.poll_study();
+        if d.worker.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(70));
+            if !d.open {
+                surface::tool("Simulation progress")
+                    .resizable(false)
+                    .show(ctx, |ui| d.progress_ui(ui));
+            }
+        }
         if let Some(name) = d.editor.request.take() {
             if !d.source_pending() {
                 self.bar_tool(Tool::Select);
@@ -239,7 +254,7 @@ impl DesktopApp {
                 return;
             }
         }
-        if !d.open && d.requested.is_none() {
+        if !d.open && d.requested.is_none() && d.locate.is_none() {
             return;
         }
         d.focus_model();
@@ -250,6 +265,7 @@ impl DesktopApp {
                 .as_ref()
                 .unwrap_or(&s.schematic);
             if let Some((id, channel, at)) = d.marker_location(full, &label) {
+                d.data.active = false;
                 d.open = false;
                 self.free.docks.layout.set_open(PanelTab::Simulation, false);
                 d.hidden = false;
@@ -428,11 +444,12 @@ impl Dashboard {
         result
     }
     fn invalidate(&mut self) {
+        self.stop_worker();
         self.studies.reset();
         self.charts = Default::default();
         self.plot = None;
         self.pass = 0;
-        self.worker = None;
+
         self.measured.clear();
         self.sample = 0;
         self.trace = 0;
@@ -625,11 +642,7 @@ impl Dashboard {
             }
 
             if self.worker.is_some() {
-                ui.spinner();
-                ui.label(format!(
-                    "Running {}…",
-                    self.studies.running.unwrap_or_default().title()
-                ));
+                self.progress_ui(ui);
                 ui.ctx().request_repaint_after(Duration::from_millis(80));
             }
             if ui.link("Messages").clicked() {
@@ -1065,9 +1078,12 @@ impl Dashboard {
         }
     }
     fn results(&mut self, ui: &mut egui::Ui) {
+        self.result_rows(ui);
         self.result_tabs(ui);
         let Some(p) = &self.plot else {
-            ui.label("Run a simulation to see results.");
+            if !self.data.has_results() {
+                ui.label("Run a simulation to see results.");
+            }
             return;
         };
         analysis::passes(

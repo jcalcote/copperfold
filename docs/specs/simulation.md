@@ -172,3 +172,11 @@ Pin current is positive inward. DC and transient pin power use the selected refe
 DC Sweep uses the first two enabled parameters. The first controls X, the second gives one curve per value. The inclusive grid stops on its last full step. Transient initial conditions start at ngspice's first actual sample. Advanced Settings can override passive values for this experiment using global names such as {3*base}. SPICE entry uses m or M for milli and meg for mega. Physical values and the BOM are unchanged.
 
 In Output Expressions enable probes for the waves you need. For example db(v(OUT)/v(IN)) measures AC transfer and phase(v(OUT)/v(IN)) gives degrees. Select the desired legend, choose Wave → Cursor A, or right-click a wave name. Repeat for B. Drag the tabs, inspect the signed difference in Sim Data and use Cursor Off on a tab to clear it. Add persistent rules on Measurements. Extrapolation outside acquired data is unavailable. Preserve the setup separately from captures.
+
+## S10 · Variation and Simulation Data
+
+[Compare runs](012-s10.md) · [capture policy](../adr/0158-simulation-data.md). In Analysis Setup & Run select one variation mode and open its Settings. Use Parameter Sweep to combine several parameters. Monte Carlo varies the selected groups with a reproducible seed. Worst Case samples tolerance endpoints independently and does not enumerate every corner. Exclusions and fixed values are separate. Review actual conditions before interpreting differences.
+
+Run a study or press F9. Lock a result in the Dashboard before changing a value to compare it with the next run. Use the tabs below the plots to switch charts. Right-click a wave name to copy it, switch charts, then paste into a compatible plot. Use separate cursors for the two traces. Derived and copied traces do not identify live schematic nodes. Abort retains completed passes and reports missing ones.
+
+Save the result document separately from the setup. Reopen it from Generated → Simulation Documents. File → Export → Chart → All includes source samples outside the current plotted selection. Choose Complex to keep captured phase where available. Keep the native document to retain editing state and cursor positions.

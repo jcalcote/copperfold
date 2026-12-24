@@ -1469,6 +1469,7 @@ impl DesktopApp {
         }
     }
     fn select_tab(&mut self, tab: Tab) {
+        self.simulation.data.active = false;
         if tab == Tab::Stackup {
             self.sync_stack();
         } else if self.document_id(tab).is_none() {
@@ -2050,6 +2051,7 @@ impl DesktopApp {
                     self.new_group_button(ui);
                 });
                 if free::menu(ui){self.pick_files();}
+                if ui.button("Open Simulation Data…").clicked(){self.simulation.data.choose();ui.close()}
                 ui.separator();
                 if ui.button((surface::gutter("Open Project"),"Open Project…")).clicked() {
                     ui.close();
@@ -2755,6 +2757,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.variant_project_tree(ui);
                     self.member_tree(ui);
                     self.drc_tree(ui);
+                    self.simulation_documents(ui);
                     self.validated_tree(ui);
                 });
             }
@@ -8640,6 +8643,7 @@ impl eframe::App for DesktopApp {
             && !self.show_project_options
             && ui.is_enabled()
             && ui.memory(|m| m.top_modal_layer().is_none())
+            && !self.simulation.data.active
             && !self.navigation_keys(ui)
             && self.free.windows.main_editor_input(ui)
         {
@@ -8679,6 +8683,10 @@ impl eframe::App for DesktopApp {
         }
         if !self.free.windows.main_full() {
             egui::Panel::top("menu").show(ui, |ui| {
+                if self.simulation.data.active {
+                    self.simulation.data.menu(ui);
+                    return;
+                }
                 if let Some(i) = self.flow.active {
                     self.requirement_toolbar(ui, i);
                     return;
@@ -8742,7 +8750,9 @@ impl eframe::App for DesktopApp {
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            self.design_space(ui);
+            if !self.data_workspace(ui) {
+                self.design_space(ui);
+            }
         });
         if self.free.active.is_some() {
             ui.ctx().request_repaint();
