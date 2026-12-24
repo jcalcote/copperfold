@@ -34,9 +34,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.10.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.10.0) adds named Output Jobs, CAM inspection and local manufacturing packages. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.10.0.md) · [Screenshots](docs/images/desktop/README.md)
+[0.11.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.11.0) adds live checks for open track stubs, room-based unrouting and optional checks for marginal copper connections. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.11.0.md) · [Screenshots](docs/images/desktop/README.md)
 
-Try a writable copy of **Power IO/power_io.edaproj**. Right-click the project and choose **Project Releaser** to prepare and review a local package.
+Open a writable copy of **Power IO/power_io.cfproj** and double-click the PCB in Projects. Choose **Tools → Design Rule Check**, enable **Online DRC**, then enable **Online** for **Manufacturing → Net Antennae**. Follow the [Power IO exercise](docs/releases/0.11.0.md#try-live-checking-on-power-io) to see a live warning appear and clear.
 
 ## Get started
 
@@ -46,16 +46,16 @@ Try a writable copy of **Power IO/power_io.edaproj**. Right-click the project an
 
 Choose the archive for Windows x86-64, Linux x86-64 or Apple silicon macOS. Extract the entire archive into a writable folder and open Copperfold. Keep the bundled ngspice simulator with the application. The Windows executable is unsigned and Windows 11 Smart App Control may block it.
 
-Choose **New Project…** to start from scratch. The location you select is the parent folder for the new project directory. Choose **Open Project…** to open an existing `.edaproj`.
+Choose **New Project…** to start from scratch. The location you select is the parent folder for the new project directory. Choose **Open Project…** to open an existing `.cfproj` or legacy `.edaproj`.
 
 | To try… | Open in the extracted folder |
 | --- | --- |
-| Comparing eight physical channels, a bus and an SPI harness | **Channel Demo/controller.edaproj** |
-| Routing four signals across a four-layer board | **Bus Demo/bus.edaproj** |
-| Following signals across Sheet1 and Receiver | **Hierarchical Bus/bus.edaproj** |
-| A completed two-layer board | **Power IO/power_io.edaproj** |
-| A small LED circuit | **Catalog Power IO/design.edaproj** |
-| An AC simulation | **Generic RC/rc.edaproj** |
+| Comparing eight physical channels, a bus and an SPI harness | **Channel Demo/controller.cfproj** |
+| Routing four signals across a four-layer board | **Bus Demo/bus.cfproj** |
+| Following signals across Sheet1 and Receiver | **Hierarchical Bus/bus.cfproj** |
+| A completed two-layer board | **Power IO/power_io.cfproj** |
+| A small LED circuit | **Catalog Power IO/design.cfproj** |
+| An AC simulation | **Generic RC/rc.cfproj** |
 | The offline library catalog | **Generic Components.html** |
 
 ### Run from source
