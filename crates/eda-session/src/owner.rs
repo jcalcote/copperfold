@@ -78,7 +78,10 @@ fn record_path(manifest_path: &Path) -> Result<PathBuf, OwnerError> {
 }
 
 pub fn read_record(manifest_path: &Path) -> Result<OwnerRecord, OwnerError> {
-    let path = record_path(manifest_path)?;
+    read_record_at(&record_path(manifest_path)?)
+}
+
+fn read_record_at(path: &Path) -> Result<OwnerRecord, OwnerError> {
     if !path.exists() {
         return Err(OwnerError::RecordUnavailable);
     }
@@ -276,8 +279,11 @@ fn project_lock_scope_releases_even_with_inherited_descriptor() {
 
 impl ProjectOwner {
     pub(crate) fn verify(&self) -> anyhow::Result<()> {
+        // A case-only rename can change canonical spelling before switch().
+        // Verify the credential at its published address throughout the move.
         anyhow::ensure!(
-            read_record(&self.manifest_path)?.token == self.record.token
+            self.advertised
+                && read_record_at(&self.record_path)?.token == self.record.token
                 && same_file::Handle::from_file(self._lock.0.try_clone()?)?
                     == same_file::Handle::from_path(
                         self.manifest_path.with_file_name(".eda/owner.lock")
@@ -316,4 +322,25 @@ impl ProjectOwner {
         self.record_path = path;
         self.record = record;
     }
+}
+
+#[test]
+fn owner_verifies_published_record_until_rename_switch() -> anyhow::Result<()> {
+    let root = std::env::temp_dir().join(format!("rename-{}", Id::new_v4()));
+    let old = root.join("Source.cfproj");
+    let new = root.join("source.cfproj");
+    eda_format::project_io::save_all(&old, &eda_engine::fixture::project_only("Source"))?;
+    let mut owner = ProjectOwner::acquire(&old, SessionMode::Visible)?;
+    fs::rename(&old, &new)?;
+    let staged = owner.stage_record(&new.canonicalize()?)?;
+    owner.switch(staged);
+    owner.verify()?;
+    assert_eq!(read_record(&new)?, owner.record);
+    let mut replacement = owner.record.clone();
+    replacement.token = Id::new_v4();
+    fs::write(&owner.record_path, serde_json::to_vec(&replacement)?)?;
+    assert!(owner.verify().is_err());
+    drop(owner);
+    fs::remove_dir_all(root)?;
+    Ok(())
 }
