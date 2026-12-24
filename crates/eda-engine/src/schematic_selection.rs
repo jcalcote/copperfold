@@ -611,6 +611,42 @@ fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(
     points
 }
 
+/// Aliases directly on a moving pin travel together. A wire, junction,
+/// terminal or stationary pin makes the node part of the fixed drawing.
+pub(crate) fn pin_labels(
+    state: &ProjectState,
+    sheet: Id,
+    moving: &HashSet<Id>,
+) -> Vec<eda_model::NetLabel> {
+    let sch = &state.schematic;
+    let mut owners = HashSet::new();
+    let mut fixed = HashSet::new();
+    let labels: HashSet<_> = sch.labels.iter().map(|l| l.id).collect();
+    for (point, id) in anchors(state, sch, sheet) {
+        if moving.contains(&id) {
+            owners.insert(point);
+        } else if !labels.contains(&id) {
+            fixed.insert(point);
+        }
+    }
+    sch.labels
+        .iter()
+        .filter(|l| {
+            l.sheet_id == sheet
+                && !crate::bus::indexed(&l.name)
+                && owners.contains(&l.position)
+                && !fixed.contains(&l.position)
+                && !sch.wires.iter().any(|w| {
+                    w.sheet_id == sheet
+                        && w.vertices
+                            .windows(2)
+                            .any(|pair| on_segment(l.position, pair[0], pair[1]))
+                })
+        })
+        .cloned()
+        .collect()
+}
+
 struct Contact {
     site: Point,
     free_tip: Option<(Id, bool)>,
@@ -755,6 +791,15 @@ pub(crate) fn plan(
     }
     let mut selected: HashSet<_> = ids.iter().copied().collect();
     let mut changed = ids.to_vec();
+    if keep && !block.components.is_empty() {
+        let moving = block.components.iter().map(|c| c.id).collect();
+        for label in pin_labels(s, sheet, &moving) {
+            if selected.insert(label.id) {
+                changed.push(label.id);
+                block.labels.push(label);
+            }
+        }
+    }
     if keep && !block.wires.is_empty() {
         for label in routing::carried_labels(s, sheet, &selected, ids) {
             selected.insert(label.id);

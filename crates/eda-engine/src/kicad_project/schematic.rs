@@ -9,6 +9,8 @@ use eda_model::{
 
 #[derive(Clone, Default, Serialize)]
 pub struct Conversion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schematic: Option<SchematicReview>,
     #[serde(skip_serializing_if = "LayerMapping::empty")]
     pub layers: LayerMapping,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -29,22 +31,48 @@ pub struct Conversion {
     pub occurrences: usize,
     pub components: usize,
     pub nets: Vec<Vec<(String, String)>>,
+    #[serde(skip)]
+    pub(crate) singletons: BTreeMap<(String, String), String>,
     pub notices: BTreeSet<String>,
+}
+
+fn valid_pin_number(number: &str) -> bool {
+    !number.is_empty() && number.trim() == number && !number.contains(char::is_control)
 }
 
 // KiCad also embeds global power symbols under project-specific library
 // names. An ordinary part named GND is insufficient evidence of a power port.
-fn power_stock<'a>(part: &'a PlacedSymbol, doc: &Node) -> Result<Option<&'a str>> {
+fn power_stock<'a>(
+    part: &'a PlacedSymbol,
+    doc: &Node,
+    placed: &Node,
+) -> Result<Option<(&'a str, bool)>> {
     let stock = part.lib_id.strip_prefix("power:");
-    if stock.is_none() && (!part.reference.starts_with('#') || !part.footprint.is_empty()) {
+    if !part.reference.starts_with('#') || !part.footprint.is_empty() {
         return Ok(None);
     }
+    let mut declared = placed.children("pin");
+    let placed_pin = declared.next().map(|pin| pin.atom(1)).transpose()?;
+    ensure!(
+        placed_pin.is_none_or(valid_pin_number),
+        "Invalid placed power pin number"
+    );
+    ensure!(
+        declared.next().is_none(),
+        "Power symbol {} declares multiple pins",
+        part.lib_id
+    );
     let mut definitions = doc
         .children("lib_symbols")
         .flat_map(|l| l.children("symbol"))
         .filter(|n| n.atom(1).ok() == Some(part.embedded_symbol.as_str()));
     let Some(def) = definitions.next() else {
-        return Ok(stock);
+        ensure!(
+            part.embedded_symbol == part.lib_id,
+            "Missing embedded symbol {}",
+            part.embedded_symbol
+        );
+        return Ok(stock.map(|name| (name, false)));
     };
     ensure!(
         definitions.next().is_none(),
@@ -55,34 +83,58 @@ fn power_stock<'a>(part: &'a PlacedSymbol, doc: &Node) -> Result<Option<&'a str>
         return Ok(None);
     }
     let power = def.one("power")?;
-    ensure!(
-        power.items().len() == 1 || (power.items().len() == 2 && power.atom(1)? == "global"),
-        "Local power symbol {} needs sheet-specific scope",
-        part.lib_id
-    );
+    let local = match power.items().len() {
+        1 => false,
+        2 if power.atom(1)? == "global" => false,
+        2 if power.atom(1)? == "local" => true,
+        _ => bail!("Invalid power scope for {}", part.lib_id),
+    };
     // An embedded definition overrides the library prefix. Never promote
     // a supply input to an ERC driver based on a name alone.
-    let pins: Vec<_> = def
+    let mut pins = def
         .children("symbol")
-        .flat_map(|s| s.children("pin"))
-        .collect();
+        .flat_map(|body| body.children("pin").map(move |pin| (body, pin)));
+    let (body, pin) = pins.next().context("Missing embedded power pin")?;
+    let (unit, style) = kicad::unit_style(body)?;
     ensure!(
-        pins.len() == 1 && xy(pins[0].one("at")?)? == Point::default(),
-        "Expected one power pin at origin for {}",
+        def.children("pin").next().is_none()
+            && pins.next().is_none()
+            && unit <= 1
+            && style <= 1
+            && source_nm(pin)? == Point::default(),
+        "Expected one active power pin at origin for {}",
         part.lib_id
     );
+    if placed_pin.is_some() || pin.children("number").next().is_some() {
+        let field = pin.one("number")?;
+        let number = field.atom(1)?;
+        ensure!(
+            valid_pin_number(number)
+                && field
+                    .items()
+                    .iter()
+                    .skip(2)
+                    .all(|n| n.atom(0).ok() == Some("effects")),
+            "Invalid embedded power pin number"
+        );
+        ensure!(
+            placed_pin.is_none_or(|v| v == number),
+            "Power pin disagrees with embedded definition"
+        );
+    }
     let name = part.lib_id.rsplit(':').next().unwrap_or_default();
     let expected = if name.eq_ignore_ascii_case("PWR_FLAG") {
+        ensure!(!local, "Invalid local power flag");
         "power_out"
     } else {
         "power_in"
     };
     ensure!(
-        pins[0].atom(1)? == expected,
+        pin.atom(1)? == expected,
         "Expected {expected} for {}",
         part.lib_id
     );
-    Ok(Some(name))
+    Ok(Some((name, local)))
 }
 
 fn power_style(stock: &str, notices: &mut BTreeSet<String>) -> eda_model::schematic::PowerStyle {
@@ -183,14 +235,56 @@ fn paper_size(paper: &Node) -> Result<Option<(i64, i64)>> {
     }))
 }
 
-fn bus_style(
+fn rgb(source: &Node, notices: &mut BTreeSet<String>) -> Result<Option<[u8; 3]>> {
+    if source.children("color").next().is_none() {
+        return Ok(None);
+    }
+    let c = source.one("color")?;
+    ensure!(c.items().len() == 5, "Expected RGB and opacity");
+    let alpha = c.atom(4)?.parse::<f64>()?;
+    ensure!((0.0..=1.0).contains(&alpha), "Invalid schematic opacity");
+    let rgb = [
+        c.atom(1)?.parse()?,
+        c.atom(2)?.parse()?,
+        c.atom(3)?.parse()?,
+    ];
+    if alpha == 0. && rgb == [0; 3] {
+        return Ok(None);
+    }
+    if alpha != 1. {
+        notices
+            .insert("Replaced transparent or translucent schematic color with opaque RGB".into());
+    }
+    Ok(Some(rgb))
+}
+
+fn text_color(node: &Node, notices: &mut BTreeSet<String>) -> Result<Option<[u8; 3]>> {
+    let mut color = None;
+    for source in std::iter::once(node)
+        .chain(node.children("effects"))
+        .chain(node.children("effects").flat_map(|e| e.children("font")))
+    {
+        if let Some(value) = rgb(source, notices)? {
+            ensure!(
+                color.is_none() || color == Some(value),
+                "Conflicting text colors"
+            );
+            color = Some(value);
+        }
+    }
+    Ok(color)
+}
+
+fn line_style(
     w: &Node,
     default: u32,
     notices: &mut BTreeSet<String>,
 ) -> Result<(u32, Option<[u8; 3]>)> {
-    let Some(stroke) = w.children("stroke").next() else {
+    if w.children("stroke").next().is_none() {
         return Ok((default, None));
     };
+    let stroke = w.one("stroke")?;
+    let kind = if default == 0 { "wire" } else { "bus" };
     let mut width = default;
     if let Ok(value) = stroke.value("width") {
         let um = value.parse::<f64>()? * 1000.;
@@ -198,31 +292,16 @@ fn bus_style(
             width = um.round() as u32;
         } else if um != 0. {
             notices.insert(format!(
-                "Unsupported bus width {value} mm replaced by {default} µm"
+                "Unsupported {kind} width {value} mm replaced by the native default"
             ));
         }
     }
-    if let Ok(kind) = stroke.value("type")
-        && !matches!(kind, "solid" | "default")
+    if let Ok(pattern) = stroke.value("type")
+        && !matches!(pattern, "solid" | "default")
     {
-        notices.insert(format!("Replaced bus stroke {kind} with solid"));
+        notices.insert(format!("Replaced {kind} stroke {pattern} with solid"));
     }
-    let mut color = None;
-    if let Some(c) = stroke.children("color").next() {
-        let alpha = c.atom(4)?.parse::<f64>()?;
-        let rgb = [
-            c.atom(1)?.parse()?,
-            c.atom(2)?.parse()?,
-            c.atom(3)?.parse()?,
-        ];
-        if alpha != 0. || rgb != [0; 3] {
-            color = Some(rgb);
-            if alpha != 1. {
-                notices.insert("Replaced translucent bus stroke with opaque RGB".into());
-            }
-        }
-    }
-    Ok((width, color))
+    Ok((width, rgb(stroke, notices)?))
 }
 fn drawing(
     state: &mut ProjectState,
@@ -339,9 +418,10 @@ fn drawing(
             connectivity::valid_wire(&vertices),
             "Unsupported wire geometry {vertices:?}"
         );
+        let (width, color) = line_style(w, 0, notices)?;
         s.wires.push(Wire {
-            width_um: None,
-            color: Default::default(),
+            width_um: (width != 0).then_some(width as u16),
+            color,
             id: Id::new_v4(),
             sheet_id: id,
             vertices,
@@ -354,7 +434,7 @@ fn drawing(
             .children("xy")
             .map(xy)
             .collect::<Result<Vec<_>>>()?;
-        let (width_um, color) = bus_style(w, 400, notices)?;
+        let (width_um, color) = line_style(w, 400, notices)?;
         let line = Bus {
             id: Id::new_v4(),
             sheet_id: id,
@@ -408,7 +488,7 @@ fn drawing(
         {
             vertices.reverse()
         }
-        let (width_um, color) = bus_style(w, 200, notices)?;
+        let (width_um, color) = line_style(w, 200, notices)?;
         let line = Bus {
             id: Id::new_v4(),
             sheet_id: id,
@@ -428,7 +508,7 @@ fn drawing(
             );
             s.labels.push(NetLabel {
                 style: Default::default(),
-                color: Default::default(),
+                color: text_color(label, notices)?,
                 id: Id::new_v4(),
                 sheet_id: id,
                 position: at(label)?,
@@ -469,7 +549,11 @@ pub(super) fn symbol_transform(instance: &Node) -> Result<(i32, Option<&str>)> {
 // absolute position by one grid unit. Match source coordinates before
 // rounding, never the nearest native pin or the PCB's net assignment.
 fn source_nm(node: &Node) -> Result<Point> {
-    let at = node.one("at")?;
+    let at = if node.atom(0)? == "xy" {
+        node
+    } else {
+        node.one("at")?
+    };
     let nm = |i| -> Result<i64> {
         let v = at.atom(i)?.parse::<f64>()? * 1e6;
         ensure!(v.is_finite() && v.abs() < 1e12, "Invalid KiCad coordinate");
@@ -516,7 +600,11 @@ impl PinAnchors {
         Ok(())
     }
     fn marker(&self, node: &Node) -> Result<Point> {
-        let pt = at(node)?;
+        let pt = if node.atom(0)? == "xy" {
+            xy(node)?
+        } else {
+            at(node)?
+        };
         Ok(self
             .0
             .get(&source_nm(node)?)
@@ -780,9 +868,34 @@ impl Source {
             let position = at(node)?;
             let (angle, mirror) = symbol_transform(node)
                 .with_context(|| format!("Invalid symbol transform on {}", part.reference))?;
-            if let Some(stock) = power_stock(part, doc)? {
+            if let Some((stock, local)) = power_stock(part, doc, node)? {
+                ensure!(
+                    part.unit == 1
+                        && (node.children("unit").next().is_none() || node.scalar("unit")? == "1"),
+                    "Expected a single power unit"
+                );
+                let mut color = None;
+                let definition = doc
+                    .children("lib_symbols")
+                    .flat_map(|lib| lib.children("symbol"))
+                    .find(|d| d.atom(1).ok() == Some(&part.embedded_symbol));
+                for property in definition
+                    .into_iter()
+                    .chain([node])
+                    .flat_map(|d| d.children("property"))
+                    .filter(|p| p.atom(1).is_ok_and(|k| k.eq_ignore_ascii_case("Value")))
+                {
+                    color = text_color(property, notices)?.or(color);
+                }
+                if local {
+                    notices.insert(format!("Local supply {} represented by a sheet-local label without a global power glyph.",part.value));
+                }
                 use eda_model::schematic::{PowerPort, PowerStyle};
-                let style = power_style(stock, notices);
+                let style = if local {
+                    PowerStyle::Positive
+                } else {
+                    power_style(stock, notices)
+                };
                 ensure!(
                     style == PowerStyle::Flag
                         || (!crate::bus::indexed(&part.value)
@@ -803,7 +916,7 @@ impl Source {
                 let flag = style == PowerStyle::Flag;
                 state.schematic.labels.push(NetLabel {
                     style: Default::default(),
-                    color: Default::default(),
+                    color,
                     id: Id::new_v4(),
                     sheet_id: id,
                     position,
@@ -812,8 +925,8 @@ impl Source {
                     } else {
                         part.value.clone()
                     },
-                    global: !flag,
-                    power: Some(PowerPort {
+                    global: !flag && !local,
+                    power: (!local).then_some(PowerPort {
                         mirrored: mirror.is_some(),
                         hide_name: false,
                         caption_rotation: None,
@@ -887,21 +1000,46 @@ impl Source {
             packages.insert(uuid, c.physical_id());
         }
         let schematic = &mut state.schematic;
-        for (label, node) in schematic.labels[label_start..].iter_mut().zip(markers) {
-            let adjusted = anchors.marker(node)?;
-            if label.position != adjusted
-                && !schematic
-                    .wires
-                    .iter()
-                    .filter(|w| w.sheet_id == id)
-                    .any(|w| {
-                        w.vertices
-                            .windows(2)
-                            .any(|v| connectivity::on_segment(label.position, v[0], v[1]))
-                    })
+        // A source contact can round differently as an absolute coordinate
+        // and as symbol origin plus pin offset. Use the *same source point*
+        // to resolve every vertex, including ends on the repeated drawing.
+        for (wire, node) in schematic
+            .wires
+            .iter_mut()
+            .filter(|w| w.sheet_id == id)
+            .zip(doc.children("wire"))
+        {
+            for (vertex, point) in wire
+                .vertices
+                .iter_mut()
+                .zip(node.one("pts")?.children("xy"))
             {
-                label.position = adjusted;
+                *vertex = anchors.marker(point)?;
             }
+            ensure!(
+                connectivity::valid_wire(&wire.vertices),
+                "Wire collapses at native resolution"
+            );
+        }
+        for (label, node) in schematic.labels[label_start..].iter_mut().zip(markers) {
+            label.position = anchors.marker(node)?;
+        }
+        for node in doc.children("junction") {
+            let old = at(node)?;
+            for junction in schematic
+                .junctions
+                .iter_mut()
+                .filter(|j| j.sheet_id == id && j.position == old)
+            {
+                junction.position = anchors.marker(node)?;
+            }
+        }
+        for label in &state.schematic.labels[label_start..] {
+            ensure!(
+                !connectivity::ambiguous_crossing(state, id, label.position),
+                "Label or power symbol {} at an unjoined wire crossing requires an explicit junction",
+                label.name
+            );
         }
         for marker in doc.children("no_connect") {
             let point = anchors.marker(marker)?;
@@ -1358,14 +1496,42 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
     }
     let exact = connectivity::power_names(&state);
     let mut names = BTreeMap::new();
+    // Imported drawings use the legacy name compiler, which joins every
+    // local label matching a hidden supply anywhere in the project. KiCad
+    // requires an exact same-sheet supply or global identifier for that join.
+    let mut global_sites: BTreeSet<_> = state
+        .schematic
+        .labels
+        .iter()
+        .filter(|l| l.global)
+        .map(|l| (l.sheet_id, &l.name))
+        .collect();
+    let mut hidden = BTreeMap::new();
+    let symbols: BTreeMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
+    for component in &state.schematic.components {
+        let Some(symbol) = symbols.get(&component.symbol_id) else {
+            continue;
+        };
+        for name in symbol.pins.iter().filter_map(|p| p.hidden_net.as_ref()) {
+            let key = connectivity::name_key(name, &exact);
+            if let Some(previous) = hidden.insert(key, name) {
+                ensure!(
+                    previous == name,
+                    "Hidden supplies {previous} and {name} would merge by case"
+                );
+            }
+            global_sites.insert((component.sheet_id, name));
+        }
+    }
     for label in state.schematic.labels.iter().filter(|l| !l.is_power_flag()) {
-        ensure!(
-            label.power.is_none()
-                || !connectivity::ambiguous_crossing(&state, label.sheet_id, label.position),
-            "Power port {} at an unjoined wire crossing requires an explicit junction",
-            label.name
-        );
         let key = connectivity::name_key(&label.name, &exact);
+        if let Some(supply) = hidden.get(&key) {
+            ensure!(
+                global_sites.contains(&(label.sheet_id, &label.name)) && *supply == &label.name,
+                "Label {} would merge with hidden supply {supply} across scope or case. Rename one identifier and rescan.",
+                label.name
+            );
+        }
         for scope in [Some(label.sheet_id), None]
             .into_iter()
             .take(if label.global { 2 } else { 1 })
@@ -1401,7 +1567,24 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         "Duplicate physical references"
     );
     let mut nets = vec![];
+    let mut singletons = BTreeMap::new();
+    let marked: BTreeSet<_> = physical
+        .schematic
+        .components
+        .iter()
+        .flat_map(|c| c.part_options.no_connect.iter().map(move |p| (c.id, p)))
+        .collect();
     for net in connectivity::compile(&physical) {
+        if let ([pin], [name]) = (net.pins.as_slice(), net.names.as_slice())
+            && !pin.hidden
+            && pin.electrical_type != eda_model::ElectricalType::NoConnect
+            && !marked.contains(&(pin.component_id, &pin.number))
+        {
+            singletons.insert(
+                (refs[&pin.component_id].clone(), pin.number.clone()),
+                name.clone(),
+            );
+        }
         let mut pins: Vec<_> = net
             .pins
             .iter()
@@ -1460,6 +1643,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
     let result = Conversion {
+        schematic: Some(SchematicReview::analyze(&state)),
         library_summary: None,
         input: source.kind,
         generated: state
@@ -1483,6 +1667,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         occurrences: report.sheets.len(),
         components: identities.len(),
         nets,
+        singletons,
         notices,
     };
     state.manifest.set_workflow(false);

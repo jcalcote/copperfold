@@ -211,7 +211,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-066 | Place targeted ERC exceptions | Schematic | Fundamental | Required | Medium | M14 · Schematic wiring | - |
 | DC-067 | Configure port and entry checks | Schematic | Fundamental | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-182 | Adjust schematic drag behavior | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
-| DC-416 | Rotate a part with directly attached labels | Schematic | Fundamental | Required | Medium | M14 · Schematic wiring | - |
+| DC-418 | Separate labels sharing a pin anchor | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-186 | Highlight connected sheet objects | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-187 | Configure automatic junctions | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-188 | Edit schematic lists | Schematic | Usability | Desirable | Large | M14 · Schematic wiring | - |
@@ -290,7 +290,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-384 | Preserve per-instance assembly reference layout | Drawings | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-413 | Choose schematic conversion behavior | Schematic | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-414 | Review testpoint and font conversion | PCB | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-415 | Preserve two-net clearance scope | Rules | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |

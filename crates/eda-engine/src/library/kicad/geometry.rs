@@ -89,7 +89,7 @@ pub(super) fn quarter(angle: &str) -> Result<i32> {
     );
     Ok((degrees.rem_euclid(360.) / 90.) as i32)
 }
-pub(super) fn unit_style(unit: &Node) -> Result<(u16, u16)> {
+pub(crate) fn unit_style(unit: &Node) -> Result<(u16, u16)> {
     let mut suffix = unit.atom(1)?.rsplitn(3, '_');
     let style = suffix.next().context("missing body style")?.parse()?;
     let unit = suffix.next().context("missing unit number")?.parse()?;

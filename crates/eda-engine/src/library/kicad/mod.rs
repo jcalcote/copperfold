@@ -10,7 +10,7 @@ use eda_model::{
     Id, Symbol,
     schematic::{ImportOrigin, StepModel},
 };
-pub(crate) use geometry::sheet_note;
+pub(crate) use geometry::{sheet_note, unit_style};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 

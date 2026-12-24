@@ -14,8 +14,10 @@ use std::{
 };
 
 mod mapping;
+mod schematic;
 
 const LOG: &str = "KiCad import.txt";
+#[derive(Clone)]
 struct Preview {
     state: ProjectState,
     report: Conversion,
@@ -191,6 +193,10 @@ fn messages(r: &Conversion) -> String {
         };
         lines.push(format!("{role}{} · {description}", file.display()));
     }
+    if let Some(review) = &r.schematic {
+        lines.push(Page::Schematic.title().into());
+        lines.extend(review.effects.iter().cloned());
+    }
     mapping::append_log(&mut lines, &r.layers);
     // Default conservatively to review. Never demote a new loss notice by omission.
     let advisory = |n: &str| {
@@ -257,6 +263,7 @@ enum Page {
     Libraries,
     Analysis,
     Output,
+    Schematic,
     Mapping,
     Review,
     Publishing,
@@ -270,6 +277,7 @@ impl Page {
             Self::Libraries => "KiCad Library Files",
             Self::Analysis => "Log of Analyzing",
             Self::Output => "General Import Options",
+            Self::Schematic => "Schematic Import Options",
             Self::Mapping => "Current Board Layer Mapping",
             Self::Review => "Review Conversion",
             Self::Publishing => "Saving Project",
@@ -291,6 +299,7 @@ pub(super) struct ImportWizard {
     companions: Vec<(PathBuf, bool)>,
     schematic_only: bool,
     mapping: mapping::Editor,
+    analysis: Option<Arc<Preview>>,
     repair: bool,
     accept_micro: bool,
     pending: Option<JoinHandle<Result<Preview>>>,
@@ -411,13 +420,23 @@ impl ImportWizard {
                 self.page = Page::Analysis;
             }
             Page::Analysis if self.preview.is_some() => self.page = Page::Output,
-            Page::Output if self.has_board() => {
+            Page::Output
+                if self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| p.report.schematic.is_some()) =>
+            {
+                self.analysis
+                    .get_or_insert_with(|| self.preview.clone().unwrap());
+                self.page = Page::Schematic;
+            }
+            Page::Output | Page::Schematic if self.has_board() => {
                 self.mapping
                     .source
                     .get_or_insert_with(|| self.preview.clone().unwrap());
                 self.page = Page::Mapping;
             }
-            Page::Output => self.page = Page::Review,
+            Page::Output | Page::Schematic => self.page = Page::Review,
             Page::Mapping if self.mapping.pending.is_none() && !self.mapping.choosing => {
                 self.page = Page::Review
             }
@@ -440,9 +459,14 @@ impl ImportWizard {
             Page::Mapping => {
                 self.mapping.pending = None;
                 self.mapping.choosing = false;
-                Page::Output
+                if self.analysis.is_some() {
+                    Page::Schematic
+                } else {
+                    Page::Output
+                }
             }
-            Page::Review => Page::Output,
+            Page::Review if self.analysis.is_some() => Page::Schematic,
+            Page::Review | Page::Schematic => Page::Output,
             Page::Output => Page::Analysis,
             Page::Analysis => {
                 // A rescan also starts a fresh scroll, tree and text undo history.
@@ -450,6 +474,7 @@ impl ImportWizard {
                 self.focused = false;
                 self.preview = None;
                 self.mapping = Default::default();
+                self.analysis = None;
                 self.destination.clear();
                 self.repair = false;
                 self.accept_micro = false;
@@ -528,7 +553,10 @@ impl ImportWizard {
             ui.add_space(4.);
             let enabled = egui::Frame::group(ui.style())
                 .fill(
-                    if matches!(page, Page::Source | Page::Libraries | Page::Output) {
+                    if matches!(
+                        page,
+                        Page::Source | Page::Libraries | Page::Output | Page::Schematic
+                    ) {
                         ui.visuals().panel_fill
                     } else {
                         ui.visuals().extreme_bg_color
@@ -621,6 +649,15 @@ impl ImportWizard {
                 }
             }
             Page::Output => self.output_page(ui),
+            // A rejection adds an error row above the controls. Keep
+            // keyboard focus on the same option when that row appears.
+            Page::Schematic => {
+                ui.scope_builder(
+                    egui::UiBuilder::new().scope_id(ui.make_persistent_id("schematic-options")),
+                    |ui| self.schematic_page(ui),
+                )
+                .inner
+            }
             Page::Mapping => self.mapping_page(ui),
             Page::Review | Page::Complete => self.review(ui),
             Page::Publishing => {
@@ -1200,7 +1237,11 @@ mod tests {
         let edited = dir.path().join("my project");
         wizard.destination = edited.display().to_string();
         wizard.next();
+        assert_eq!(wizard.page, Page::Schematic);
+        wizard.next();
         assert_eq!(wizard.page, Page::Review);
+        wizard.back();
+        assert_eq!(wizard.page, Page::Schematic);
         wizard.back();
         assert_eq!(wizard.page, Page::Output);
         wizard.back();
@@ -1291,6 +1332,10 @@ mod tests {
         }
         assert!(found);
         render(&mut wizard, Some((egui::Key::Enter, true)));
+        assert_eq!(wizard.page, Page::Schematic);
+        render(&mut wizard, Some((egui::Key::Enter, true)));
+        assert_eq!(wizard.page, Page::Schematic);
+        wizard.next();
         assert_eq!(wizard.page, Page::Mapping);
         render(&mut wizard, Some((egui::Key::Enter, true)));
         assert_eq!(wizard.page, Page::Mapping);

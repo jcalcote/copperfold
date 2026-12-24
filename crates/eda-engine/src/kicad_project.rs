@@ -1301,6 +1301,8 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
 
 mod edges;
 mod layers;
+mod options;
+pub use options::{SchematicOptions, SchematicReview, configure_schematic};
 mod layout;
 pub use layers::{LayerMapping, MappingRow, remap_layers};
 mod policy;

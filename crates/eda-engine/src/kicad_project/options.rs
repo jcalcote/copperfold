@@ -1,0 +1,202 @@
+//! Apply schematic choices to an analyzed snapshot. No source files are consulted.
+use super::*;
+use eda_model::{ElectricalType, ProjectState};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SchematicOptions {
+    pub force_passive: bool,
+    pub recognize_power: bool,
+    pub use_colors: bool,
+}
+
+impl Default for SchematicOptions {
+    fn default() -> Self {
+        Self {
+            force_passive: false,
+            recognize_power: true,
+            use_colors: true,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct SchematicReview {
+    pub options: SchematicOptions,
+    pub effects: Vec<String>,
+    // Capture before merging independent library selections. Include unplaced
+    // units of the design's packages, even where no component refers to them.
+    #[serde(skip)]
+    definitions: BTreeSet<Id>,
+}
+
+impl SchematicReview {
+    pub(super) fn analyze(state: &ProjectState) -> Self {
+        let mut definitions: BTreeSet<_> = state
+            .schematic
+            .components
+            .iter()
+            .map(|c| c.symbol_id)
+            .collect();
+        let families: BTreeSet<_> = state
+            .symbols
+            .symbols
+            .iter()
+            .filter(|s| definitions.contains(&s.id))
+            .filter_map(|s| s.unit.map(|u| u.family))
+            .collect();
+        definitions.extend(
+            state
+                .symbols
+                .symbols
+                .iter()
+                .filter(|s| s.unit.is_some_and(|u| families.contains(&u.family)))
+                .map(|s| s.id),
+        );
+        let mut review = Self {
+            options: SchematicOptions::default(),
+            effects: vec![],
+            definitions,
+        };
+        review.describe(state);
+        review
+    }
+    fn describe(&mut self, source: &ProjectState) {
+        let options = self.options;
+        let mut pins = Vec::new();
+        for symbol in &source.symbols.symbols {
+            if self.definitions.contains(&symbol.id) {
+                for pin in symbol.pins.iter().filter(|p| eligible(p)) {
+                    pins.push(format!(
+                        "{}.{} ({:?})",
+                        symbol.name, pin.number, pin.electrical_type
+                    ));
+                }
+            }
+        }
+        let schematic = &source.schematic;
+        let ports: Vec<_> = schematic
+            .labels
+            .iter()
+            .filter(|l| l.power.is_some() && !l.is_power_flag())
+            .map(|l| l.name.as_str())
+            .collect();
+        let flags = schematic
+            .labels
+            .iter()
+            .filter(|l| l.is_power_flag())
+            .count();
+        let wires = schematic.wires.iter().filter(|w| w.color.is_some()).count();
+        let labels = schematic
+            .labels
+            .iter()
+            .filter(|l| l.color.is_some())
+            .count();
+        let buses = |entry| {
+            schematic
+                .sheets
+                .iter()
+                .flat_map(|s| &s.buses)
+                .filter(|b| b.entry == entry && b.color.is_some())
+                .count()
+        };
+        let on = |v| if v { "On" } else { "Off" };
+        let mut lines = vec![
+            format!("Force passive pin types · {} · {} of {} eligible definition pins changed", on(options.force_passive), if options.force_passive {pins.len()} else {0}, pins.len()),
+            "Applies to all placements and channels. Hidden pins, NoConnect, power identifiers and separate library files retain their types.".into(),
+            format!("Recognize Power Ports · {} · {} of {} global symbols replaced by global labels · {flags} local ERC flags retained", on(options.recognize_power), if options.recognize_power {0} else {ports.len()}, ports.len()),
+            format!("Use KiCad colors · {} · RGB {} on {wires} wires, {labels} labels, {} buses and {} entries",on(options.use_colors), if options.use_colors {"retained"} else {"reset to native defaults"}, buses(false), buses(true)),
+            "External themes, symbol artwork colors and unsupported per-object styling are omitted. A power name color applies to the entire glyph.".into()
+        ];
+        if options.force_passive {
+            lines.push("Warning · Passive pins can suppress ERC conflicts and change driver checks. Validate the project before PCB update.".into());
+        }
+        if !ports.is_empty() {
+            lines.push(format!("Global power names · {}", ports.join(", ")));
+        }
+        if !pins.is_empty() {
+            lines.push(format!("Eligible source pins · {}", pins.join(", ")));
+        }
+        self.effects = lines;
+    }
+}
+
+fn eligible(pin: &eda_model::schematic::Pin) -> bool {
+    !pin.hidden
+        && pin.hidden_net.is_none()
+        && !matches!(
+            pin.electrical_type,
+            ElectricalType::NoConnect | ElectricalType::Passive
+        )
+}
+
+/// Always pass the original analysis, including any independent libraries.
+pub fn configure_schematic(
+    source: &ProjectState,
+    analysis: &Conversion,
+    options: SchematicOptions,
+) -> Result<(ProjectState, Conversion)> {
+    let mut report = analysis.clone();
+    let review = report
+        .schematic
+        .as_mut()
+        .context("No schematic in this selection")?;
+    ensure!(
+        review.options == SchematicOptions::default(),
+        "Use the original schematic analysis"
+    );
+    review.options = options;
+    review.describe(source);
+    let mut state = source.clone();
+    if options.force_passive {
+        for symbol in &mut state.symbols.symbols {
+            if review.definitions.contains(&symbol.id) {
+                for pin in symbol.pins.iter_mut().filter(|p| eligible(p)) {
+                    pin.electrical_type = ElectricalType::Passive;
+                    pin.required = true;
+                }
+            }
+        }
+    }
+    let schematic = &mut state.schematic;
+    if !options.recognize_power {
+        for label in &mut schematic.labels {
+            if !label.is_power_flag()
+                && let Some(port) = label.power.take()
+            {
+                label.style.rotation = port.rotation;
+            }
+        }
+    }
+    if !options.use_colors {
+        for w in &mut schematic.wires {
+            w.color = None;
+        }
+        for l in &mut schematic.labels {
+            l.color = None;
+        }
+        for b in schematic.sheets.iter_mut().flat_map(|s| &mut s.buses) {
+            b.color = None;
+        }
+    }
+    // The compiler returns stable ordering by object ID. Keep names and
+    // every physical pin and drawing identity, including pinless islands.
+    let topology = |s: &ProjectState| {
+        crate::connectivity::compile(s)
+            .into_iter()
+            .map(|n| {
+                let pins: Vec<_> = n
+                    .pins
+                    .into_iter()
+                    .map(|p| (p.component_id, p.symbol_pin_id))
+                    .collect();
+                (n.names, n.drawing_ids, pins)
+            })
+            .collect::<Vec<_>>()
+    };
+    ensure!(
+        topology(source) == topology(&state),
+        "These settings would change connections. Check differently cased supply names or retain power recognition"
+    );
+    eda_format::project_io::validate_project(&state)?;
+    Ok((state, report))
+}

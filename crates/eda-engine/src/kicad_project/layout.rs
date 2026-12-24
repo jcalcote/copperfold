@@ -197,6 +197,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         "Ambiguous PCB net names"
     );
     let mut assignments = BTreeMap::new();
+    let mut isolated = BTreeSet::new();
     let world = |n: &Node| -> Result<Point> {
         let p = xy(n)?;
         Ok(Point::new(p.x - origin.x, p.y - origin.y))
@@ -401,6 +402,20 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 "Inconsistent repeated pad assignment at {name}.{number}"
             );
             if let Some(id) = p.net_id {
+                // ECO names a single isolated terminal even when the source
+                // board has no assignment. Never bind any source copper to it.
+                if !loose
+                    && key.is_none()
+                    && let Some(net) = report.singletons.get(&(name.to_owned(), number.to_owned()))
+                    && board
+                        .nets
+                        .iter()
+                        .any(|n| n.id == id && &n.name == net && n.member_pad_ids == [p.id])
+                {
+                    isolated.insert(p.id);
+                    report.notices.insert(format!("{name}.{number}: unassigned source pad becomes isolated single-pad net {net} from the schematic. No routing assigned."));
+                    continue;
+                }
                 let key = key.with_context(|| format!("Missing PCB net at {name}.{number}"))?;
                 ensure!(
                     nets.insert(key, id).is_none_or(|old| old == id),
@@ -771,6 +786,12 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     );
     layers::describe(&state, &mut report);
     let findings = crate::checks::drc(&state);
+    ensure!(
+        !findings.iter().any(|f| f.rule_id == "DRC_CLEARANCE"
+            && f.measured.is_some_and(|m| m <= 0)
+            && f.object_ids.iter().any(|id| isolated.contains(id))),
+        "Unassigned singleton pad touches other copper"
+    );
     summarize_board(&state, &mut report, &findings);
     state.manifest.set_workflow(false);
     Ok((state, report))

@@ -3117,3 +3117,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design K1–3 | Independently parsed asymmetric four-layer films and drill set. Offline paired and loose swaps, width edit, undo/redo, matching ECO and preserved findings. Locks for partial drills and scoped rules. DC-417 retains independent mechanical layer editing. |
 | Interaction K1–3 | [Guide p.12](https://files.resources.altium.com/sites/default/files/2022-11/Migration%20Guide%20KiCad%20Layout%20to%20Altium%20Designer-2.pdf#page=12), REF-57. X11 and native Wayland. File → Import Wizard, layer grid with pointer and keyboard, Escape, reset, Back, acknowledgement and completion. Destination editor and lock feedback are independent choices. No published alternate entry established. |
+
+## M6 schematic migration
+
+2026-12-24 · IO-001/002 · DC-413/416 · [Contract](013-m06.md) · [Review](../verification/013-m06.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Evidence and gaps |
+| --- | --- |
+| Design S2–5 | KiCad 10.0.6 XML versus native pin membership, repeated RETURN scope, shared VCC, changed ERC, saved colors, empty ECO, connected rotation and physical assignments after offline reopen. DC-418 retains coincident text. DC-175 separate OrCAD/xDX graphics remain outside this import. |
+| Interaction S1–5 | [Guide p.11](https://files.resources.altium.com/sites/default/files/2022-11/Migration%20Guide%20KiCad%20Layout%20to%20Altium%20Designer-2.pdf#page=11) and [editing preferences](https://www.altium.com/documentation/altium-designer/preferences/schematic). X11 and native Wayland. File → Import Wizard, toggle, Back, completion, Project → Validate PCB Project, drag body with Space, Edit → Move → Drag, Escape, Undo/Redo and reopen. Native passive option defaults off to preserve electrical roles. |

@@ -16,6 +16,8 @@
 
 [M5 layer mapping](../verification/013-m05.md) · [Acceptance](../specs/workflow-matrix.md#m5-layer-mapping) · 2026-12-24. IO-001/002. Safe inner artwork exchange with fixed physical stack. DC-417 covers independent mechanical layers.
 
+[M6 schematic migration](../verification/013-m06.md) · [Acceptance](../specs/workflow-matrix.md#m6-schematic-migration) · 2026-12-24. IO-001/002. Source colors, role and power options, local and global supplies, connected rotation. DC-418 tracks overlapping aliases.
+
 ## Starting points
 
 [External board regression inventory](../verification/external-boards.md)

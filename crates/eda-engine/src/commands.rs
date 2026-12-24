@@ -2765,6 +2765,11 @@ pub fn transform_component_with_options(
     });
     let original_nets = crate::schematic_selection::islands(state, &Default::default());
     let original_schematic = state.schematic.clone();
+    let attached = crate::schematic_selection::pin_labels(
+        state,
+        sheet_id,
+        &std::collections::HashSet::from([component_id]),
+    );
     let component = state
         .schematic
         .components
@@ -2774,7 +2779,7 @@ pub fn transform_component_with_options(
     component.position = position;
     component.rotation = rotation;
     component.mirrored = mirrored;
-    let changed = refit_pins(
+    let mut changed = refit_pins(
         state,
         component_id,
         sheet_id,
@@ -2783,6 +2788,12 @@ pub fn transform_component_with_options(
         wiring,
         snap_grid_native,
     );
+    for label in &mut state.schematic.labels {
+        if attached.iter().any(|old| old.id == label.id) {
+            label.position = moved_pins[&label.position];
+            changed.push(label.id);
+        }
+    }
     if crate::schematic_selection::islands(state, &Default::default()) != original_nets {
         state.schematic = original_schematic;
         return Err(EngineError::ConnectivityChanged);
