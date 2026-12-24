@@ -13,7 +13,7 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-23.
+The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-24.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
@@ -37,6 +37,8 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 [0.11.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.11.0) adds live checks for open track stubs, room-based unrouting and optional checks for marginal copper connections. The archive includes ngspice, six projects and an offline component atlas. [Release notes](docs/releases/0.11.0.md) · [Screenshots](docs/images/desktop/README.md)
 
 Open a writable copy of **Power IO/power_io.cfproj** and double-click the PCB in Projects. Choose **Tools → Design Rule Check**, enable **Online DRC**, then enable **Online** for **Manufacturing → Net Antennae**. Follow the [Power IO exercise](docs/releases/0.11.0.md#try-live-checking-on-power-io) to see a live warning appear and clear.
+
+The [0.12.0 candidate](docs/releases/0.12.0.md) adds two simulation examples. Until publication, [generate the examples locally](docs/verification/012-replay.md).
 
 ## Get started
 
@@ -84,7 +86,7 @@ In a project’s **SCH Library**, **Place** targets the most recently active ope
 
 ### Explore Power IO
 
-Power IO has 17 parts and seven nets on a 50 × 30 mm board. The checkout examples below keep their older filenames. In the 0.11.0 archive use `power_io.cfproj`, `power_io.cfpcb` and `fabrication.cfoutjob` instead. On Linux or macOS, run the following commands in one shell.
+Power IO has 17 parts and seven nets on a 50 × 30 mm board. The checkout examples below keep their older filenames. In archives from 0.11.0 onward use `power_io.cfproj`, `power_io.cfpcb` and `fabrication.cfoutjob` instead. On Linux or macOS, run the following commands in one shell.
 
 ```sh
 board_dir=$(mktemp -d)
@@ -139,11 +141,15 @@ Open **Channel Demo/controller.cfproj** and double-click **Interfaces.cfsch**. C
 
 ## Simulate a circuit
 
-Open **Generic RC/rc.cfproj** from the 0.11.0 package or `rc.edaproj` in a copy of [generic_rc](fixtures/generic_rc). Press **F9** on Sheet1, select **OUT [V]** and set **Sample** to **30**. At 1 kHz the low-pass filter passes about 0.847 V of the 1 V AC input.
+Open **Generic RC/rc.cfproj** from the download or `rc.edaproj` in a copy of [generic_rc](fixtures/generic_rc). Press **F9** on Sheet1, select **OUT [V]** and set **Sample** to **30**. At 1 kHz the low-pass filter passes about 0.847 V of the 1 V AC input.
 
 ![Generic RC schematic with an output probe and the Simulation Dashboard showing 0.846733 V at 1 kHz](docs/images/desktop/rc-sweep.png)
 
-For a design of your own, open **Simulate → Simulation Dashboard** to select models and sources. Use **Simulate → Place Probe** on a wire or pin. Press **F9** to run an operating point, transient response or AC sweep. Only selected models participate.
+In the 0.12.0 preview, open **Filter/Filter.cfproj** and press **F9**. In **AC Sweep**, use the two waveform cursors to find the −3 dB point near 20.1 kHz. For a hierarchical example, open **Relay/Relay.cfproj**, open **Channel.cfsch** and press **F9**. Check the second supply step for a **LOAD** plateau near 11.995 V. Both are simulation exercises with virtual parts.
+
+For a design of your own, open **Simulate → Simulation Dashboard** to select models and sources. Use **Simulate → Place Probe** on a wire or pin. Press **F9** to run an operating point, DC sweep, transient response or AC sweep. Save the experiment in a `.cfsim` file. Save a Simulation Data document separately as `.cfsdf` to reopen its results. Lock a baseline before changing the circuit.
+
+An MCP client can check intended wiring against the schematic, verify a setup and measure a specific run. Review any proposed diode model against its source curve and withheld samples before applying it. The fit covers forward DC at 27 °C.
 
 Power IO includes an AC bypass example. Use **Open setup…** to try a [three-terminal divider](fixtures/simulation/power-io-divider.edasim), [supply sweep](fixtures/simulation/power-io-sweep.edasim) or [digital buffer](fixtures/simulation/power-io-logic.edasim). [Simulation and SPICE model guide](docs/specs/simulation.md)
 

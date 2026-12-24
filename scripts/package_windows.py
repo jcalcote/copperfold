@@ -2,6 +2,7 @@
 """Package the local x64 Windows release and a writable routed Power IO fixture."""
 import argparse
 import hashlib
+import os
 import pathlib
 import tomllib
 import subprocess
@@ -53,6 +54,21 @@ def examples():
             yield f"{folder}/{name}", content
     yield "Power IO/power_io.cfsim", (ROOT / "fixtures/simulation/power-io-bypass.edasim").read_bytes()
     yield "Generic RC/rc.cfsim", (ROOT / "fixtures/generic_rc/rc.edasim").read_bytes()
+    # Use the same circuits that pass the numerical integration tests. Only
+    # emit project documents, never local sessions, history or solver output.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, COPPERFOLD_REPLAY_DIR=str(pathlib.Path(tmp).resolve()))
+        subprocess.run(["cargo", "test", "--locked", "-q", "-p", "eda-engine",
+                        "--test", "simulation_replay", "replay_projects", "--", "--exact"],
+                       cwd=ROOT, env=env, check=True)
+        for name in ("Filter", "Relay"):
+            directory = pathlib.Path(tmp) / name
+            for extension in ("cfproj", "cfsim"):
+                if not (directory / f"{name}.{extension}").is_file():
+                    raise ValueError(f"Missing generated {name}.{extension}")
+            for document in sorted(directory.glob("*.cf*")):
+                if document.is_file():
+                    yield f"{name}/{document.name}", document.read_bytes()
     # Generate outside staging so session metadata cannot enter the archive.
     for demo, example, flags in (("Bus Demo", "bus_reference", []),
                                  ("Hierarchical Bus", "bus_reference", ["--hierarchical"]),

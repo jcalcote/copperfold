@@ -112,7 +112,11 @@ Press **3** from PCB layout to inspect the assembly and **2** to return. Missing
 
 ## Simulate a circuit
 
-Use **Generic RC/rc.cfproj** from the archive. Keep the bundled simulation folder beside the executable. Source builds need ngspice available on PATH. Check model terminal order and the reference node. A symbol or footprint can exist without a usable SPICE model.
+Copperfold runs ngspice. Verify terminal order, numerical units and any unsupported vendor syntax before trusting a result. In 0.12.0 a setup lives in a project-side `.cfsim` file. Save the waveform document separately as `.cfsdf` and lock a baseline before comparing revisions. Keep the project and the result files together. A compile mask scopes explicit validation and simulation. Manufacturing checks still see the entire design.
+
+Press **F9** in **Filter/Filter.cfproj** for transient and frequency response plots. In **Relay/Relay.cfproj**, open **Channel.cfsch** to try a repeated circuit and a supply sweep. Virtual parts let you run these examples without footprints. Replace them with real devices before laying out a board.
+
+For a simpler example, use **Generic RC/rc.cfproj** from the archive. Keep the bundled simulation folder beside the executable. Source builds need ngspice available on PATH. Check model terminal order and the reference node. A symbol or footprint can exist without a usable SPICE model.
 
 Use **Simulate → Place Probe**, click a wire for voltage or a modeled pin for current, then press **F9**. An operating point gives individual readings. Choose a transient or AC analysis for a graph. Save the setup separately as an `.cfsim` file. Only supported model syntax can be imported.
 

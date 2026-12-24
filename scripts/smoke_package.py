@@ -103,6 +103,26 @@ def verify(archive):
         i = min(range(len(data["axis"])), key=lambda j: abs(data["axis"][j] - 1000))
         assert abs(data["axis"][i] - 1000) < 0.01
         assert abs(volts["values"][i] - 0.84673) < 0.00001
+        def simulate(name):
+            return json.loads(subprocess.check_output(
+                [exe, "cli", f"{name}/{name}.cfproj", "simulate"],
+                cwd=folder, env=env, timeout=90))
+
+        def at(plot, label, point):
+            i = min(range(len(plot["axis"])), key=lambda j: abs(plot["axis"][j] - point))
+            return next(t for t in plot["traces"] if t["label"] == label)["values"][i]
+
+        studies = simulate("Filter")["studies"]
+        ac = studies["Ac"]["plot"]
+        transient = studies["Transient"]["plot"]
+        assert len(ac["axis"]) == 701 and abs(at(ac, "OUT [V]", 20000) - 0.71) < 0.02
+        assert abs(at(transient, "IN [V]", 5e-6) - 5) < 0.02
+        relay = simulate("Relay")
+        for feed, plot in zip((10, 12, 14), [relay, *relay["more"]], strict=True):
+            for net in ("LOAD", "LOAD_Two"):
+                assert abs(at(plot, net + " [V]", 0.035) - feed * 240 / 240.1) < 1e-5
+                assert abs(at(plot, net + " [V]", 0.070)) < 1e-5
+        print("Bundled ngspice passed the filter and both relay channels.")
         for design in ("Power IO/power_io.cfproj", "Catalog Power IO/design.cfproj", rc):
             for action in ("erc", "drc", "save", "eco"):
                 raw = subprocess.check_output([exe, "cli", design, action], cwd=folder, timeout=45)
