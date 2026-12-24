@@ -6,6 +6,7 @@ These specifications turn the Altium Designer clone goal into observable behavio
 
 | Specification | Status | Scope |
 | --- | --- | --- |
+| [Migration](013-m01.md) | [0.13.0 milestones](../plans/0.13.0.md) | Import Wizard, conversion fidelity, portability and independent checks |
 | [Print and Draftsman](technical-documentation.md) | 0.9.0 | Direct printing, linked technical drawings, PDF output, templates and automation |
 | [Component management](component-management.md) | P4A–P11 | Part Choices, library revisions, sourcing and evidence |
 | [Reference sources and comparison boundary](reference-provenance.md) | Project research boundary | Public-document provenance and gate before any live Altium product/output use. |

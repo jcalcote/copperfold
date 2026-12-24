@@ -3072,3 +3072,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | W11 · ENV-001/002 · [PA3–4](retro-03-panels.md) and [V5b–c](visual-v5.md) | Preview resulting panel topology after removal, project document insertion, exclude covered editor targets and preserve layout on Escape. | [Power IO caption and tab drags](../verification/visual.md#landing-feedback), X11 and native Wayland, 2026-12-23. Alternate native panel windows use the compositor on Wayland. |
 | W11 · ENV-001 · [PA3 frame ownership](retro-03-panels.md#frame-ownership--pa3--2026-12-23) | Tab groups stay together through a split, activation, collapse and layout restore. Verified all four directions in tests. | [Power IO on X11 and native Wayland](../verification/visual.md#frame-ownership), 2026-12-23. Drag by name and tab, check peer and directional cues, switch tabs and reopen. |
 | W11 · ENV-001 · [PA2–4 tab ownership](retro-03-panels.md#tab-ownership-by-display-mode) | One frame strip or edge rail. A standalone float has no strip and rejects grouping. Preserves detached groups and legacy singleton layouts. | [Power IO, 2026-12-23](../verification/visual.md#tab-ownership-by-display-mode). X11 and Wayland pin, hover, click, dismiss, float, cancel, redock, group and detach together. |
+
+## M1 migration baseline
+
+2026-12-24 · IO-001–006 · [Audit, source map and replay](../verification/013-migration-audit.md) · [Reviews](../verification/013-m01.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Evidence and gaps |
+| --- | --- |
+| Design | Linux CLI Dual reopened after source retirement, one exact multi-contact group, empty ERC, DRC and ECO. Missing child and equal-count contact swap rejected before publication. Inspection lacked a mismatch diagnostic (DC-412). |
+| Interaction | [KiCad chapter](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57 mapped to preexisting [Q01](../verification/retro-q01-wizard.md) and open choices DC-413/414. Audit only. No new desktop verification or new format claim. |
