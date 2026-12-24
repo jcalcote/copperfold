@@ -2,6 +2,10 @@
 
 The [retrospective register](deferred-capabilities.md) supplies the user impact, evidence, owner and closure check for each DC number. This is the working queue for the [release roadmap](road-to-1.0.md). A milestone groups related tasks around one demonstrable result. It can span several releases. Numbering suggests work order within a topic. Pull a later topic forward when its release comes up, subject to prerequisites. Owners retain their original review assignments.
 
+## 0.12.0 simulation scope
+
+[Sequence](0.12.0.md) · [Audit](../verification/012-s01-audit.md). Review all 18 original M19–20 assignments, plus library revision, global variables and solver settings. M31 and M14 contribute repeatable agent experiments and readable local circuits. The five additions DC-386–390 are separate from the historical counts below. Specialist work retains its classification until independently retested.
+
 ## Proposed 0.11.0 scope
 
 Revise an already routed multilayer board. Start with controlled Power IO cases and repeat the relevant operations on a disposable CM5 carrier copy. Capture the starting connectivity, violations and protected copper so pre-existing differences are visible. Use synthetic fixtures for edge conditions the boards lack.
@@ -214,6 +218,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-202 | Exchange schematic coordinates | Schematic | Advanced | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-203 | Extend bus sections and links | Schematic | Advanced | Desirable | Large | M14 · Schematic wiring | - |
 | DC-283 | Report live schematic violations | Rules | Fundamental | Required | Large | M14 · Schematic wiring | - |
+| DC-390 | Wire readable agent circuits | Schematic | Advanced | Desirable | Large | M14 · Schematic wiring | - |
 | DC-008 | Number sheets by position | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-009 | Retarget one shared sheet | Schematic | Fundamental | Desirable | Large | M15 · Hierarchy and annotation | - |
 | DC-050 | Maintain document numbering | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
@@ -269,6 +274,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-145 | Expose supplier model parameters | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-146 | Extend model dialects | Simulation | Advanced | Post-1.0 | Architectural | M19 · Simulation models | - |
 | DC-157 | Guide SPICE model creation | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
+| DC-386 | Revise installed simulation models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-134 | Configure studies and cursors | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-135 | Add specialist analyses | Simulation | Advanced | Post-1.0 | Architectural | M20 · Simulation studies | - |
 | DC-137 | Place probes through alternate routes | Simulation | Usability | Desirable | Medium | M20 · Simulation studies | - |
@@ -276,6 +282,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-147 | Compare saved result documents | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-148 | Extend parameter and variation sweeps | Simulation | Advanced | Post-1.0 | Large | M20 · Simulation studies | - |
 | DC-149 | Run event-driven digital studies | Simulation | Specialized | Post-1.0 | Architectural | M20 · Simulation studies | - |
+| DC-387 | Share simulation variables | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
+| DC-388 | Diagnose convergence and tune solver settings | Simulation | Advanced | Desirable | Large | M20 · Simulation studies | - |
 | DC-114 | Import standalone boards and sheets | Project | Fundamental | Desirable | Large | M21 · Migration | - |
 | DC-115 | Convert independent KiCad libraries | Project | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-116 | Read legacy KiCad designs | Project | Specialized | Post-1.0 | Large | M21 · Migration | - |
@@ -410,6 +418,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-113 | Persist job receipts | Project | Advanced | Desirable | Large | M31 · Automation and version history | - |
 | DC-150 | Select individual Git paths | Project | Usability | Desirable | Large | M31 · Automation and version history | - |
 | DC-151 | Browse arbitrary Git revisions | Project | Usability | Desirable | Large | M31 · Automation and version history | - |
+| DC-389 | Verify agent experiments and measurements | Project | Advanced | Desirable | Large | M31 · Automation and version history | - |
 | DC-095 | Qualify physical probe constraints | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-096 | Check branch access and route probes | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-097 | Export tester programs | Manufacturing | Specialized | Post-1.0 | Large | M32 · Test and assembly | - |

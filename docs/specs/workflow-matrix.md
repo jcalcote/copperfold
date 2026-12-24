@@ -1191,6 +1191,10 @@ Linux x86-64, software rendering on isolated X11. [Altium public signal-layer po
 - **Import interaction.** Exercised File → Import Wizard, source path entry, Next, notices, disabled Finish until acknowledging three microvias, optional link, Finish and opening PCB1 in the saved project. Repeated after introducing background preview. Alternate entries, browse and cancellation during processing unverified.
 - **Zoom result and interaction.** On the imported PCB, exercised Shift+PgUp, Shift+PgDn and Ctrl+PgDn at the canvas. Shift uses reversible 1.05× steps around the cursor. Plain PgUp/PgDn use 1.5× and remain unverified by keyboard. Exact Altium step factors unverified. No model mutation.
 
+## Simulation retrospective · 2026-12-23
+
+SIM-001 through SIM-005 · [S1 inventory and ordered checks](../verification/012-s01-audit.md) · [review](../verification/012-s01.md). Compare results against independent calculations, including edits and rejected inputs. Separately replay the documented placement, dashboard, plot and recovery interactions on both Linux backends. These are planned checks for [S2–S12](../plans/0.12.0.md). Prior evidence below retains its original limits.
+
 ## Simulation Dashboard · 2026-12-13
 
 Linux x86-64, isolated X11 desktop, Fedora ngspice 47. [Altium verification and preparation](https://www.altium.com/documentation/altium-designer/circuit-simulation/verifying-preparing-project) and [run commands](https://www.altium.com/documentation/altium-designer/circuit-simulation/configuring-running) reviewed 2026-12-13. [Implementation and limitations](simulation.md)

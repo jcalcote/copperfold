@@ -11,6 +11,8 @@
 
 [M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
 
+[S1 audit](../verification/012-s01-audit.md) · 2026-12-23 · [0.12.0 sequence](../plans/0.12.0.md) covers the five tasks and related open findings. No status change from desk review.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
