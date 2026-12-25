@@ -67,7 +67,7 @@ pub(super) fn prepare(state: &mut ProjectState, kind: Input) {
 
 // Match the complete fields, including bare legacy flags. Reading only the
 // first coordinates or skipping non-list tokens could fabricate a new route.
-fn validate_route(item: &Node, tag: &str) -> Result<()> {
+pub(super) fn validate_route(item: &Node, tag: &str) -> Result<()> {
     let mut seen = BTreeSet::new();
     for field in item.items().iter().skip(1) {
         let key = match field {

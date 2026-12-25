@@ -1,4 +1,5 @@
 //! Materialize the schematic ECO before associating source artwork with native nets.
+mod subgrid;
 use super::*;
 use crate::{eco, geometry::rotate};
 use eda_model::{Layer, Point, ProjectState, Track, Via, pcb::MountingHole};
@@ -467,16 +468,22 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             }
         })
     };
+    let mut joins = subgrid::Joins::default();
+    let mut retained = Vec::new();
     for n in doc.children("segment") {
         let layer = copper_layer(n.scalar("layer")?).context("Unsupported track layer")?;
         ensure!(
             board.board.layers().contains(&layer),
             "Track outside layer stack"
         );
-        ensure!(
-            world(n.one("start")?)? != world(n.one("end")?)?,
-            "Zero-length track"
-        );
+        let ends = [world(n.one("start")?)?, world(n.one("end")?)?];
+        let net_id = net(n)?;
+        let width = length(n, "width")?;
+        if ends[0] == ends[1] {
+            joins.add(n, ends[0], net_id, layer, width)?;
+            continue;
+        }
+        retained.push((n, layer, ends));
         let id = Id::new_v4();
         if let Ok(uuid) = n.value("uuid") {
             objects.insert(uuid.to_owned(), vec![id]);
@@ -485,10 +492,13 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             locked: copper_locked(n)?,
             id,
             layer,
-            net_id: net(n)?,
-            width: length(n, "width")?,
-            vertices: vec![world(n.one("start")?)?, world(n.one("end")?)?],
+            net_id,
+            width,
+            vertices: ends.to_vec(),
         });
+    }
+    for (n, layer, ends) in retained {
+        joins.witness(n, layer, ends, ends)?;
     }
     for n in doc.children("arc") {
         let layer = copper_layer(n.scalar("layer")?).context("Unsupported arc layer")?;
@@ -523,16 +533,17 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             locked: copper_locked(n)?,
             ..Default::default()
         };
+        ensure!(arc.valid(), "Cannot preserve copper arc endpoints");
+        let path = arc.path();
         ensure!(
-            arc.valid()
-                && arc
-                    .path()
-                    .last()
-                    .is_some_and(|p| p.x.abs_diff(end.x) <= 2 && p.y.abs_diff(end.y) <= 2),
+            path.last()
+                .is_some_and(|p| p.x.abs_diff(end.x) <= 2 && p.y.abs_diff(end.y) <= 2),
             "Cannot preserve copper arc endpoints"
         );
+        joins.witness(n, layer, [start, end], [path[0], *path.last().unwrap()])?;
         board.board.primitives.push(arc);
     }
+    joins.review(&doc, &mut report)?;
     for n in doc.children("gr_text") {
         let layer = n.value("layer")?;
         if !layer.ends_with(".Cu") && !matches!(layer, "F.SilkS" | "B.SilkS") {
@@ -756,6 +767,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     }
     read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
     read_masks(&mut state, &doc)?;
+    joins.check_contacts(&state)?;
     state.output_job.gerber_layers = [
         "top_copper",
         "bottom_copper",

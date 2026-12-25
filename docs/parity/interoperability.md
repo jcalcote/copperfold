@@ -32,6 +32,8 @@
 
 [M7 board migration](../verification/013-m07.md) · [Acceptance](../specs/workflow-matrix.md#m7-board-migration) · 2026-12-24. IO-001/002. Exact testpoint designators and font, physical captions, named clearances and differential constraints. Review scope and precision notices before routing.
 
+[M8 mechanical migration](../verification/013-m08.md) · [Acceptance](../specs/workflow-matrix.md#m8-mechanical-migration) · 2026-12-24. IO-004 and IO-001. Verified preview-only surface placements and retained route joins. DC-419 tracks multiple distinct assets per footprint.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

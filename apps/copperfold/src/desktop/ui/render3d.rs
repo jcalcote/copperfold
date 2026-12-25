@@ -347,6 +347,51 @@ pub(super) fn canvas(
 mod tests {
     use super::*;
     #[test]
+    fn trimmed_sheet_picks_both_sides_and_leaves_hole_clear() {
+        use eda_engine::mechanical::{decode, read};
+        let model = decode(
+            &read(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/mechanical/sheet.step"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let owner = Some(Id::new_v4());
+        let surfaces = [Surface {
+            layer: Layer::Body,
+            owner,
+            triangles: model.meshes().next().unwrap().clone(),
+        }];
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for tilt in [0., std::f64::consts::PI] {
+                for show in [true, false] {
+                    let mut camera = Camera {
+                        tilt,
+                        yaw: 0.,
+                        ..Default::default()
+                    };
+                    camera.show[Layer::Body as usize] = show;
+                    let frame = Frame::draw(ui, [400, 300], camera, model.bounds(), &surfaces);
+                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 300.));
+                    for (x, material) in [(0., false), (2., true), (-2., true)] {
+                        let pos = frame.project(rect, [x, 0., 1.]);
+                        assert_eq!(
+                            frame.triangle(rect, pos, &surfaces).is_some(),
+                            show && material
+                        );
+                        assert_eq!(
+                            frame.pick(rect, pos, &surfaces).and_then(|(_, id)| id),
+                            if show && material { owner } else { None }
+                        );
+                    }
+                }
+            }
+        });
+        output.textures_delta.clear();
+    }
+    #[test]
     fn orbit_anchor_tracks_board_and_falls_back_at_edge() {
         let bounds = [[0., 0., -1.6], [50., 30., 0.]];
         for perspective in [false, true] {

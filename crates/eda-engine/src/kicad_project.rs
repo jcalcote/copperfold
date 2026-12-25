@@ -816,14 +816,13 @@ impl LibrarySource for Source {
         if part.footprint.details.mounting_hole {
             origin.spice_models.clear();
         }
-        if let Some(model) = &origin.step_model
-            && model.additional_placements.is_empty()
-            && let Err(error) = crate::mechanical::decode(model)
-        {
-            part.notices.push(format!(
-                "{}: embedded STEP {} cannot be rendered: {error}",
-                fp.reference, model.name
-            ));
+        for note in &mut part.notices {
+            if note.starts_with("STEP ")
+                || note.starts_with("Embedded STEP ")
+                || note.starts_with("Model reference outside")
+            {
+                *note = format!("{} · {note}", fp.reference);
+            }
         }
         origin.parameters = fields;
         Ok(part)

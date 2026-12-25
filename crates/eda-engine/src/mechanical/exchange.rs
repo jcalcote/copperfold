@@ -295,7 +295,11 @@ impl Scene {
             let board = w.product("PCB", &[solid]);
             w.place(root, board, "PCB", identity)
         }
-        for part in self.parts.iter().filter(|p| p.bounds.is_some()) {
+        for part in self
+            .parts
+            .iter()
+            .filter(|p| p.bounds.is_some() && !p.preview_only)
+        {
             let c = s
                 .pcb
                 .components
@@ -303,6 +307,7 @@ impl Scene {
                 .find(|c| c.id == part.id)
                 .context("Refresh 3D view before export")?;
             if let Some(m) = linked(s, c.footprint_id) {
+                ensure!(!decode(m)?.preview_only(), "Refresh 3D view before export");
                 let placements = placements(m)?;
                 if placements.iter().all(|p| p.scale == [1.; 3])
                     && let Some(child) = *cache

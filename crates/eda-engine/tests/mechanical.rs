@@ -741,3 +741,286 @@ fn isometric_uses_drawing_variant_face_and_linear_paper_scale() {
     d.sheets[0].items[0].iso_variant = Some(Id::new_v4());
     assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
 }
+
+fn sheet() -> StepModel {
+    StepModel {
+        contents: include_str!("../../../fixtures/mechanical/sheet.step").into(),
+        name: "sheet.step".into(),
+        placement: String::new(),
+        additional_placements: vec!["(offset (xyz 0 0 2))".into()],
+    }
+}
+
+#[test]
+fn trimmed_sheet_is_never_a_solid() {
+    let model = sheet();
+    let mesh = decode(&model).unwrap();
+    assert!(mesh.preview_only() && mesh.solids.is_empty());
+    assert!(mesh.package_step("sheet").is_err());
+    assert_eq!(mesh.surface_faces, 1);
+    assert_eq!(mesh.bounds(), [[-3., -2., 1.], [3., 2., 1.]]);
+    let area: f64 = mesh
+        .meshes()
+        .flatten()
+        .map(|[a, b, c]| ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2.)
+        .sum();
+    assert!((area - 20.).abs() < 1e-6);
+    let changed = |from: &str, to: &str| StepModel {
+        contents: model.contents.replace(from, to),
+        ..model.clone()
+    };
+    assert_eq!(
+        decode(&changed(".MILLI.", ".CENTI.")).unwrap().bounds(),
+        [[-30., -20., 10.], [30., 20., 10.]]
+    );
+    assert!(
+        decode(&changed("OPEN_SHELL", "CLOSED_SHELL"))
+            .unwrap()
+            .preview_only()
+    );
+    for bad in [
+        changed("OPEN_SHELL", "UNSUPPORTED_SHELL"),
+        changed("(#7)", "(#7,#7)"),
+        changed("(#7)", "(#404)"),
+        changed("FACE_BOUND(", "UNSUPPORTED_BOUND("),
+        changed("DATA;", "DATA;#1000=MANIFOLD_SOLID_BREP('',#6);"),
+        changed("DATA;", "DATA;#1000=ADVANCED_FACE('',(#8),#10,.T.);"),
+    ] {
+        assert!(decode(&bad).is_err());
+    }
+    let mut mixed = sample();
+    mixed.contents = mixed.contents.replace(
+        "DATA;",
+        "DATA;#999999=SHELL_BASED_SURFACE_MODEL('',(#999998));",
+    );
+    assert!(decode(&mixed).is_err());
+}
+
+#[test]
+fn repeated_sheet_migration_and_alignment_history() {
+    use eda_engine::{
+        kicad_project::convert_project,
+        mechanical::{linked, measure::closest},
+    };
+    use std::{fs, path::Path};
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("input");
+    fs::create_dir(&src).unwrap();
+    for f in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules"))
+        .unwrap()
+    {
+        let f = f.unwrap();
+        fs::copy(f.path(), src.join(f.file_name())).unwrap();
+    }
+    let pro = src.join("Dual.kicad_pro");
+    let pcb = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&pcb).unwrap();
+    let write = |models: &str| {
+        fs::write(&pcb, template.replace("(pad A", &format!("{models}(pad A"))).unwrap()
+    };
+    fs::write(src.join("sheet.step"), sheet().contents).unwrap();
+    fs::write(src.join("solid.step"), sample().contents).unwrap();
+    for bad in [
+        "(model sheet.step hide)",
+        "(model sheet.step (hide yes))",
+        "(model solid.step)(model sheet.step)(model sheet.step)(model missing.step)",
+    ] {
+        write(bad);
+        assert!(convert_project(&pro).is_err());
+    }
+    write("(model sheet.step)(model sheet.step(offset(xyz 0 0 2)))");
+    let (state, review) = convert_project(&pro).unwrap();
+    for reference in ["D1", "D2"] {
+        assert!(
+            review
+                .notices
+                .iter()
+                .any(|n| n.contains(reference) && n.contains("Surface preview only")),
+            "{:?}",
+            review.notices
+        );
+    }
+    let path = tmp.path().join("native/Panel.cfproj");
+    save_all(&path, &state).unwrap();
+    fs::remove_dir_all(src).unwrap();
+    let moved = tmp.path().join("moved");
+    fs::rename(path.parent().unwrap(), &moved).unwrap();
+    let path = moved.join("Panel.cfproj");
+    let state = load_project(&path).unwrap();
+    let fp = state.pcb.components[0].footprint_id;
+    let original = linked(&state, fp).unwrap().clone();
+    assert_eq!(original, sheet());
+    let scene = Scene::build(&state, None).unwrap();
+    let report = scene.report();
+    assert_eq!(report["preview_only"], 2);
+    assert_eq!(report["preview_only_occurrences"], 4);
+    assert_eq!(report["solid_components"], 0);
+    assert_eq!(report["solid_coverage_complete"], false);
+    assert_eq!(scene.missing(), 0);
+    let bodies = scene
+        .surfaces
+        .iter()
+        .filter(|s| s.layer == Layer::Body)
+        .collect::<Vec<_>>();
+    let [a, b] = closest(&bodies[0].triangles, &bodies[1].triangles).unwrap();
+    assert!((b[2] - a[2] - 2.).abs() < 0.001);
+    let mut engine = Engine::new(state);
+    let apply = |e: &mut Engine, model| {
+        e.execute(
+            e.revision(),
+            Command::SetStepModel {
+                footprint: fp,
+                model,
+            },
+        )
+    };
+    assert!(apply(&mut engine, Some(sample())).is_err());
+    let mut aligned = original.clone();
+    aligned.placement = "(offset (xyz 1 0 5))(scale (xyz 2 1 1))(rotate (xyz 0 0 90))".into();
+    apply(&mut engine, Some(aligned.clone())).unwrap();
+    let tx = engine.undo_tip().unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(linked(engine.snapshot(), fp), Some(&original));
+    engine
+        .execute(engine.revision(), Command::Redo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(linked(engine.snapshot(), fp), Some(&aligned));
+    save_all(&path, engine.snapshot()).unwrap();
+    let state = load_project(&path).unwrap();
+    assert_eq!(linked(&state, fp), Some(&aligned));
+    let revised = Scene::build(&state, None).unwrap();
+    for (was, now) in scene.parts.iter().zip(&revised.parts) {
+        assert_eq!(was.occurrences[1], now.occurrences[1]);
+        let [lo, hi] = now.occurrences[0];
+        assert!(
+            (hi[0] - lo[0] - 12.).abs() < 0.001
+                && (hi[1] - lo[1] - 4.).abs() < 0.001
+                && (hi[2] - 6.).abs() < 0.001
+        );
+    }
+    apply(&mut engine, None).unwrap();
+    assert_eq!(linked(engine.snapshot(), fp), Some(&original));
+}
+
+#[test]
+fn sheets_are_omitted_even_when_scaled_and_mounted_on_back() {
+    let mut state = board();
+    let mut c = state.pcb.components[0].clone();
+    let mut fp = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == c.footprint_id)
+        .unwrap()
+        .clone();
+    state.pcb.components.truncate(1);
+    let mut preview = sheet();
+    preview.placement = "(scale (xyz 2 1 1))".into();
+    fp.id = Id::new_v4();
+    fp.details.step = Some(preview);
+    c.footprint_id = fp.id;
+    c.id = Id::new_v4();
+    c.designator = "Sheet1".into();
+    c.bottom = true;
+    state.footprints.footprints.push(fp.clone());
+    state.pcb.components.push(c.clone());
+    fp.id = Id::new_v4();
+    fp.details.step = Some(sample());
+    c.footprint_id = fp.id;
+    c.id = Id::new_v4();
+    c.designator = "Solid1".into();
+    state.footprints.footprints.push(fp);
+    state.pcb.components.push(c);
+    for _ in 0..2 {
+        state.pcb.components.reverse();
+        let scene = Scene::build(&state, None).unwrap();
+        assert_eq!(scene.missing(), 1);
+        assert_eq!(scene.report()["solid_components"], 1);
+        let preview = scene.previews().next().unwrap();
+        assert_eq!(preview.bounds.unwrap()[0][2], -scene.rules[0] - 3.);
+        let (contents, facets) = scene.step(&state).unwrap();
+        assert!(scene.export_summary(facets.len()).contains("Sheet1 ×2"));
+        assert!(
+            scene
+                .export_summary(facets.len())
+                .contains("Omitted 1 preview-only component (")
+        );
+        assert!(!contents.contains("Sheet1") && !contents.contains("SHELL_BASED_SURFACE_MODEL"));
+        assert_eq!(
+            decode(&StepModel {
+                contents,
+                ..sample()
+            })
+            .unwrap()
+            .solids
+            .len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn surface_in_geometric_set_blocks_sheet_preview_and_solid_export() {
+    for (mut asset, representation, axis) in [
+        (sheet(), "MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(", "#11"),
+        (sample(), "ADVANCED_BREP_SHAPE_REPRESENTATION('',(", "#12"),
+    ] {
+        assert!(asset.contents.contains(representation));
+        let base = asset
+            .contents
+            .replace(representation, &format!("{representation}#999,"));
+        let with_member = |member: &str| {
+            base.replace(
+                "DATA;",
+                &format!(
+                    "DATA;
+#999=GEOMETRIC_SET('',(#998));
+#998={member};
+#997=PLANE('',{axis});
+#996=CARTESIAN_POINT('',(0.,0.,0.));
+#995=CARTESIAN_POINT('',(1.,0.,0.));
+#994=POLYLINE('',(#996,#995));
+#993=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#994);"
+                ),
+            )
+        };
+        asset.contents = with_member("COMPOSITE_CURVE('',(#993),.F.)");
+        let model = decode(&asset).unwrap();
+        assert_eq!(model.preview_only(), axis == "#11");
+        asset.contents =
+            with_member("RECTANGULAR_TRIMMED_SURFACE('',#997,100.,110.,200.,220.,.T.,.T.)");
+        let error = decode(&asset).err().unwrap().to_string();
+        assert!(
+            error.contains("RECTANGULAR_TRIMMED_SURFACE") && error.contains("geometric set"),
+            "{error}"
+        );
+        let mut state = board();
+        state.pcb.components.truncate(1);
+        let fp = state.pcb.components[0].footprint_id;
+        state
+            .footprints
+            .footprints
+            .iter_mut()
+            .find(|f| f.id == fp)
+            .unwrap()
+            .details
+            .step = Some(asset);
+        let scene = Scene::build(&state, None).unwrap();
+        assert_eq!(scene.report()["solid_coverage_complete"], false);
+        assert_eq!(scene.missing(), 1);
+        let (contents, faceted) = scene.step(&state).unwrap();
+        assert!(faceted.is_empty());
+        assert_eq!(
+            decode(&StepModel {
+                contents,
+                ..sample()
+            })
+            .unwrap()
+            .solids
+            .len(),
+            1
+        );
+    }
+}

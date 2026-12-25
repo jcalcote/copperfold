@@ -127,11 +127,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
             let (data, approx) = scene.step(&s)?;
             eda_engine::mechanical::save_new(Path::new(file), &data)?;
             eprintln!("{}", eda_engine::mechanical::STEP_LIMITS);
-            eprintln!(
-                "{} missing, {} faceted components",
-                scene.missing(),
-                approx.len()
-            );
+            eprintln!("{}", scene.export_summary(approx.len()));
         }
         println!("{}", serde_json::to_string_pretty(&scene.report())?);
         return Ok(());

@@ -190,11 +190,14 @@ pub fn package_model(p: &PhysicalPackage) -> Result<Model> {
         };
         solids.push(lead);
     }
-    Ok(Model { solids })
+    Ok(Model {
+        solids,
+        ..Default::default()
+    })
 }
 
 impl Model {
     pub fn bounds(&self) -> Bounds {
-        bounds(self.solids.iter().flatten().flatten().copied())
+        bounds(self.meshes().flatten().flatten().copied())
     }
 }

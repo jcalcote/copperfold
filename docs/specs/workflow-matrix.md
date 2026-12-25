@@ -3135,3 +3135,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Three-net and differential controls compared with KiCad CLI 10.0.6. Placement-specific Fab captions followed rotation in Draftsman PDF. Native reopen, MCP stage/side reports and independently parsed legends confirm only the assigned reference changed. Rule-specific unsupported precision requires manual review. |
 | Interaction | [KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57 p.11. File → Import Wizard, General → PCB Import Options → mapping → review → completion, Tools → Testpoint Manager. Linux X11 and native Wayland. Explicit stage and portable fonts. No alternate menu, Windows or macOS verification. |
+
+### M8 mechanical migration
+
+2026-12-24 · IO-004/001/002 · DC-385 · [Contract](013-m08.md) · [Review](../verification/013-m08.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Reopened CM5 IO and synthetic sheet. Verified transformed bounds and occurrence count, incomplete coverage warnings, solid STEP omissions and eight disclosed sub-grid copper joins against independent readers. Multiple distinct assets per footprint rejected (DC-419). Surface preview does not certify mechanical fit. |
+| Interaction | [3D Bodies](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies), [STEP](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/mechanical-data-import-export) and REF-09/57. File → Import Wizard, 3, Top, material pick vs hole, Shift+Z, primary offset and Save All. Linux X11 and native Wayland including constrained editor. Floating editor substitutes for Properties. Desktop file chooser for solid exchange, alignment tools, Windows and macOS unverified here. |

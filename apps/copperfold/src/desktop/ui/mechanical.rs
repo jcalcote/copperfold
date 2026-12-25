@@ -47,13 +47,32 @@ fn export(s: &ProjectState, scene: &Scene) -> String {
         Ok(approx)
     }) {
         Ok(a) => format!(
-            "Saved {} · {} missing · {} faceted components · {}",
+            "Saved {} · {} · {}",
             path.display(),
-            scene.missing(),
-            a.len(),
+            scene.export_summary(a.len()),
             mech::STEP_LIMITS
         ),
         Err(e) => e.to_string(),
+    }
+}
+fn body_status(p: &mech::Part) -> String {
+    if !p.fitted {
+        "DNP".into()
+    } else if p.preview_only {
+        format!("Surface preview ×{} · {}", p.occurrences.len(), p.model)
+    } else {
+        p.model.clone()
+    }
+}
+fn body_details(ui: &mut egui::Ui, p: &mech::Part) {
+    if p.preview_only {
+        ui.label(format!(
+            "{} trimmed faces per placement · no solid clearance or STEP export",
+            p.surface_faces
+        ));
+    }
+    for (i, [low, high]) in p.occurrences.iter().enumerate() {
+        ui.label(format!("#{} XYZ mm · {:.3?} to {:.3?}", i + 1, low, high));
     }
 }
 fn component_menu(
@@ -77,15 +96,13 @@ fn component_menu(
                 .max_height(310.)
                 .show(ui, |ui| {
                     for p in &scene.parts {
-                        let text = format!(
-                            "{}   {}   {}",
-                            p.name,
-                            p.package,
-                            if p.fitted { &p.model } else { "DNP" }
-                        );
+                        let text = format!("{}   {}   {}", p.name, body_status(p), p.package);
                         if (!*only_missing || p.fitted && p.bounds.is_none())
                             && text.to_lowercase().contains(&query)
-                            && ui.button(text).clicked()
+                            && ui
+                                .add(egui::Button::new(text).wrap())
+                                .on_hover_ui(|ui| body_details(ui, p))
+                                .clicked()
                         {
                             picked = Some(p.id);
                             ui.close();
@@ -224,25 +241,20 @@ impl DesktopApp {
                 self.selection.replace(Some(id));
             }
             if let Some(p) = selected {
-                if let Some(m) =
-                    mech::linked(s, p.footprint).filter(|m| !m.additional_placements.is_empty())
-                {
-                    ui.label(format!(
-                        "{} STEP placements · edit in source footprint",
-                        1 + m.additional_placements.len()
-                    ));
-                } else if ui.button("3D Body…").clicked() {
+                if ui.button("3D Body…").clicked() {
                     v.editor = Some(BodyEditor::new(
                         p.footprint,
                         mech::linked(s, p.footprint).cloned(),
                         rev,
                     ));
                 }
-                ui.label(if p.fitted { &p.model } else { "Not fitted" });
+                ui.label(body_status(p))
+                    .on_hover_ui(|ui| body_details(ui, p));
             }
             egui::containers::menu::MenuButton::new(format!(
-                "Checks · {} missing · {} warnings",
+                "Checks · {} missing · {} previews · {} warnings",
                 scene.missing(),
+                scene.previews().count(),
                 scene.issues.len()
             ))
             .config(
@@ -286,11 +298,17 @@ impl DesktopApp {
                 ui.separator();
                 let fitted = scene.parts.iter().filter(|p| p.fitted).count();
                 ui.label(format!(
-                    "{} of {fitted} fitted references modeled · revision {}",
-                    fitted - scene.missing(),
-                    rev.sequence
+                    "{fitted} fitted · {} solid · {} preview only · {} missing",
+                    fitted - scene.missing() - scene.previews().count(),
+                    scene.previews().count(),
+                    scene.missing()
                 ));
                 ui.label("Bounding boxes only · missing models unchecked");
+                if scene.previews().next().is_some() {
+                    ui.label(
+                        "Incomplete solid coverage · surface previews omitted from STEP export",
+                    );
+                }
                 egui::ScrollArea::vertical()
                     .max_height(280.)
                     .show(ui, |ui| {
@@ -300,14 +318,25 @@ impl DesktopApp {
                         for p in scene
                             .parts
                             .iter()
-                            .filter(|p| p.fitted && p.bounds.is_none())
+                            .filter(|p| p.fitted && (p.preview_only || p.bounds.is_none()))
                         {
                             if ui
-                                .button(format!("{} · {} · {}", p.name, p.package, p.model))
+                                .add(
+                                    egui::Button::new(format!(
+                                        "{} · {} · {}",
+                                        p.name,
+                                        body_status(p),
+                                        p.package
+                                    ))
+                                    .wrap(),
+                                )
                                 .clicked()
                             {
                                 self.selection.replace(Some(p.id));
                                 ui.close()
+                            }
+                            if p.preview_only {
+                                body_details(ui, p);
                             }
                         }
                     });
@@ -324,7 +353,12 @@ impl DesktopApp {
             v.visible = v.camera.show;
         }
         if !v.message.is_empty() {
-            ui.label(&v.message);
+            egui::ScrollArea::vertical()
+                .id_salt("mechanical-message")
+                .max_height(70.)
+                .show(ui, |ui| {
+                    ui.label(&v.message);
+                });
         }
         v.measure.status(ui);
         v.camera.selected = self.selection.single();
@@ -383,6 +417,7 @@ impl DesktopApp {
                 surface::tool("3D Body")
                     .open(&mut open)
                     .default_width(480.)
+                    .vscroll(true)
                     .show(ui.ctx(), |ui| {
                         let affected = scene
                             .parts
@@ -549,6 +584,9 @@ impl DesktopApp {
                 Ok(scene) => export(s, &scene),
                 Err(e) => e.to_string(),
             };
+            if self.mechanical.active {
+                self.mechanical.message.clone_from(&self.status);
+            }
         }
     }
 }
@@ -585,8 +623,17 @@ impl BodyEditor {
         }
     }
     pub fn edit(&mut self, ui: &mut egui::Ui, fp: &eda_model::Footprint) {
+        let repeated = self
+            .model
+            .as_ref()
+            .is_some_and(|m| !m.additional_placements.is_empty());
+        if repeated {
+            ui.label("Preview and edit placement 1 only. Other placements stay fixed. Replace the model in the source footprint.");
+        }
         ui.horizontal(|ui| {
-            if ui.button("Load STEP…").clicked()
+            if ui
+                .add_enabled(!repeated, egui::Button::new("Load STEP…"))
+                .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("STEP", &["step", "stp"])
                     .pick_file()
@@ -628,6 +675,9 @@ impl BodyEditor {
                 return;
             }
         };
+        if model.preview_only() {
+            ui.label("Surface preview only · no solid clearance or STEP export");
+        }
         let mut p = Placement::parse(&m.placement).unwrap_or_default();
         let old = p;
         for (row, fields) in [
@@ -650,7 +700,7 @@ impl BodyEditor {
             self.error = "Invalid STEP transform · previous values kept".into();
             return;
         }
-        let points = || model.solids.iter().flatten().flatten().copied();
+        let points = || model.meshes().flatten().flatten().copied();
         let b = mech::bounds(points().map(|v| p.apply(v)));
         ui.horizontal_wrapped(|ui| {
             if ui.button("Seat lowest face").clicked() {
@@ -739,8 +789,7 @@ impl BodyEditor {
             owner: None,
             layer: Layer::Body,
             triangles: model
-                .solids
-                .iter()
+                .meshes()
                 .flatten()
                 .map(|t| t.map(|x| p.apply(x)))
                 .collect(),

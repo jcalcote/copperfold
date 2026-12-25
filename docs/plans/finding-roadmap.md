@@ -212,6 +212,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-067 | Configure port and entry checks | Schematic | Fundamental | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-182 | Adjust schematic drag behavior | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-418 | Separate labels sharing a pin anchor | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
+| DC-419 | Retain multiple distinct models per footprint | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-186 | Highlight connected sheet objects | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-187 | Configure automatic junctions | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-188 | Edit schematic lists | Schematic | Usability | Desirable | Large | M14 · Schematic wiring | - |
@@ -351,7 +352,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-164 | Inspect board sections | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-165 | Save presentation settings | PCB | Usability | Desirable | Medium | M27 · Board mechanics | - |
 | DC-166 | Support 3D input devices | PCB | Specialized | Post-1.0 | Medium | M27 · Board mechanics | - |
-| DC-385 | Preview surface-only STEP models | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-167 | Export presentation media | PCB | Specialized | Post-1.0 | Large | M27 · Board mechanics | - |
 | DC-322 | Configure native print devices | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-323 | Exchange spool files | Drawings | Specialized | Post-1.0 | Medium | M28 · Print workflow | - |

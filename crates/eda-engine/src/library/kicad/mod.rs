@@ -253,24 +253,31 @@ impl Package {
             placement,
             additional_placements: transforms,
         };
-        if count > 1 {
-            if let Err(error) = crate::mechanical::decode(&model) {
-                // Surface-only STEP is a valid project attachment, but it has
-                // no volume for clearance checks. Retain every placement and
-                // let the mechanical scene keep reporting the missing solid.
-                if self.placement.is_some()
-                    && matches!(
+        if count > 1 || self.placement.is_some() {
+            match crate::mechanical::decode(&model) {
+                Ok(asset) if asset.preview_only() => {
+                    notices.push(format!(
+                        "STEP {name} ({count} placements) · Surface preview only. Bounding box screening, no solid clearance or STEP export."
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    // Project import historically retains single unavailable meshes
+                    // and repeated attachments rejected for open solid shells.
+                    let open = matches!(
                         error.downcast_ref::<stepmesh::Error>(),
                         Some(stepmesh::Error::OpenShell { .. })
-                    )
-                {
+                    );
+                    if self.placement.is_none() || (count > 1 && !open) {
+                        return Err(error.context("Invalid repeated STEP model"));
+                    }
                     notices.push(format!(
                         "Embedded STEP {name} ({count} placements) cannot be rendered: {error}. No solid for 3D clearance or STEP export."
                     ));
-                } else {
-                    return Err(error.context("Invalid repeated STEP model"));
                 }
             }
+        }
+        if count > 1 {
             notices.push(format!("Retains {count} placements of STEP model {name}"));
         } else {
             notices.push(format!("Retains STEP model {name}"));
@@ -284,6 +291,17 @@ pub(crate) fn model_reference(fp: &Node) -> Result<Option<&str>> {
         return Ok(None);
     };
     let name = first.atom(1)?;
+    for model in fp.children("model") {
+        ensure!(
+            !model
+                .items()
+                .iter()
+                .skip(2)
+                .any(|n| matches!(n,Node::Atom(tag) if tag=="hide"))
+                && (model.children("hide").next().is_none() || model.scalar("hide")? == "no"),
+            "Hidden 3D model unsupported. Unhide or remove {name} in the source footprint before importing"
+        );
+    }
     let count = fp.children("model").count();
     ensure!(
         count <= crate::mechanical::MAX_PLACEMENTS,
@@ -306,11 +324,10 @@ pub(crate) fn model_reference(fp: &Node) -> Result<Option<&str>> {
         }
         for model in fp.children("model") {
             ensure!(
-                model
-                    .items()
-                    .iter()
-                    .skip(2)
-                    .all(|n| matches!(n.atom(0), Ok("at" | "offset" | "scale" | "rotate"))),
+                model.items().iter().skip(2).all(|n| matches!(
+                    n.atom(0),
+                    Ok("at" | "offset" | "scale" | "rotate" | "hide")
+                )),
                 "Unsupported repeated model field for {name}"
             );
         }

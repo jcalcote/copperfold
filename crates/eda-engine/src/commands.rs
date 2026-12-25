@@ -4630,11 +4630,15 @@ fn apply_reporting(
         }
         Command::AcquireResistor { part } => crate::sourcing::acquire(state, *part),
         Command::SetStepModel { footprint, model } => {
-            if crate::mechanical::linked(state, footprint)
-                .is_some_and(|m| !m.additional_placements.is_empty())
+            if let Some(previous) = crate::mechanical::linked(state, footprint)
+                && !previous.additional_placements.is_empty()
+                && let Some(next) = &model
+                && (previous.contents != next.contents
+                    || previous.name != next.name
+                    || previous.additional_placements != next.additional_placements)
             {
                 return Err(EngineError::LibraryImport(
-                    "Edit repeated STEP placements in the source footprint".into(),
+                    "Only primary alignment can change here. Replace repeated STEP models in the source footprint".into(),
                 ));
             }
             if let Some(m) = &model {

@@ -4,6 +4,7 @@ mod exchange;
 pub mod measure;
 pub use exchange::{STEP_LIMITS, save_new};
 mod package;
+mod sheet;
 use crate::library::authoring::{length, mesh};
 use anyhow::{Context, Result, ensure};
 use eda_model::{BoardComponent, Id, ProjectState, schematic::StepModel};
@@ -119,9 +120,19 @@ pub fn read(path: &Path) -> Result<StepModel> {
         placement: String::new(),
     })
 }
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Model {
     pub solids: Vec<Vec<Tri>>,
+    sheets: Vec<Vec<Tri>>,
+    pub surface_faces: usize,
+}
+impl Model {
+    pub fn meshes(&self) -> impl Iterator<Item = &Vec<Tri>> {
+        self.solids.iter().chain(&self.sheets)
+    }
+    pub fn preview_only(&self) -> bool {
+        !self.sheets.is_empty()
+    }
 }
 pub(crate) const MAX_PLACEMENTS: usize = 64;
 fn placements(m: &StepModel) -> Result<Vec<Placement>> {
@@ -138,7 +149,7 @@ pub fn decode(m: &StepModel) -> Result<Arc<Model>> {
     let count = placements(m)?.len();
     let model = decode_asset(m)?;
     ensure!(
-        model.solids.iter().map(Vec::len).sum::<usize>() <= 500000 / count,
+        model.meshes().map(Vec::len).sum::<usize>() <= 500000 / count,
         "Repeated STEP bodies exceed mesh limit"
     );
     Ok(model)
@@ -152,6 +163,25 @@ fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
     if let Some((_, hit)) = CACHE.lock().unwrap().iter().find(|(k, _)| k == &key) {
         return Ok(hit.clone());
     }
+    let model = Arc::new(match sheet::preview(m.contents.as_bytes())? {
+        Some(sheet) => sheet,
+        None => solid_model(m)?,
+    });
+    let mut cache = CACHE.lock().unwrap();
+    cache.push((key, model.clone()));
+    while cache.len() > 32
+        || cache
+            .iter()
+            .flat_map(|(_, m)| m.meshes())
+            .map(Vec::len)
+            .sum::<usize>()
+            > 500000
+    {
+        cache.remove(0);
+    }
+    Ok(model)
+}
+fn solid_model(m: &StepModel) -> Result<Model> {
     let parse = |linear_deflection, angular_deflection| {
         stepmesh::read_step(
             m.contents.as_bytes(),
@@ -175,7 +205,7 @@ fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
                     .all(|x| x.is_finite() && x.abs() < 1e6)),
         "Missing or invalid STEP solid"
     );
-    let model = Arc::new(Model {
+    Ok(Model {
         solids: parsed
             .solids
             .into_iter()
@@ -186,20 +216,8 @@ fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
                     .collect()
             })
             .collect(),
-    });
-    let mut cache = CACHE.lock().unwrap();
-    cache.push((key, model.clone()));
-    while cache.len() > 32
-        || cache
-            .iter()
-            .flat_map(|(_, m)| &m.solids)
-            .map(Vec::len)
-            .sum::<usize>()
-            > 500000
-    {
-        cache.remove(0);
-    }
-    Ok(model)
+        ..Default::default()
+    })
 }
 pub(crate) fn possible_conflict(a: Bounds, b: Bounds, gap: f64) -> bool {
     let d: V = std::array::from_fn(|i| (a[0][i] - b[1][i]).max(b[0][i] - a[1][i]));
@@ -238,7 +256,9 @@ pub struct Part {
     pub model: String,
     pub fitted: bool,
     pub bounds: Option<Bounds>,
-    pub(crate) occurrences: Vec<Bounds>,
+    pub occurrences: Vec<Bounds>,
+    pub preview_only: bool,
+    pub surface_faces: usize,
 }
 pub struct Scene {
     contours: Vec<board::Area>,
@@ -312,6 +332,7 @@ pub(crate) fn footprint_model(
             "Package envelope".into(),
             Arc::new(Model {
                 solids: vec![mesh(&p.envelope)],
+                ..Default::default()
             }),
             vec![Placement::default()],
         ));
@@ -328,6 +349,7 @@ pub(crate) fn footprint_model(
         "Custom".into(),
         Arc::new(Model {
             solids: bodies.iter().map(mesh).collect(),
+            ..Default::default()
         }),
         vec![Placement::default()],
     ))
@@ -375,6 +397,8 @@ impl Scene {
                 fitted,
                 bounds: None,
                 occurrences: vec![],
+                preview_only: false,
+                surface_faces: 0,
             };
             if fitted
                 && let Some(alt) = variant
@@ -390,10 +414,12 @@ impl Scene {
                     Err(e) => part.model = e.to_string(),
                     Ok((name, model, placements)) => {
                         part.model = name.clone();
+                        part.preview_only = model.preview_only();
+                        part.surface_faces = model.surface_faces;
                         let start = surfaces.len();
                         for p in placements {
                             let first = surfaces.len();
-                            for solid in &model.solids {
+                            for solid in model.meshes() {
                                 surfaces.push(Surface {
                                     layer: Layer::Body,
                                     owner: Some(c.id),
@@ -447,6 +473,36 @@ impl Scene {
             issues,
         })
     }
+    pub fn visible_bounds(&self) -> Bounds {
+        bounds(
+            self.bounds
+                .into_iter()
+                .chain(self.parts.iter().filter_map(|p| p.bounds).flatten()),
+        )
+    }
+    pub fn previews(&self) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter(|p| p.preview_only)
+    }
+    pub fn export_summary(&self, faceted: usize) -> String {
+        let mut message = format!("{} missing · {faceted} faceted components", self.missing());
+        if self.previews().next().is_some() {
+            let omitted = self
+                .previews()
+                .map(|p| format!("{} ×{}", p.name, p.occurrences.len()))
+                .collect::<Vec<_>>();
+            message.push_str(&format!(
+                " · Omitted {} preview-only {} (surface without solid) · {}",
+                omitted.len(),
+                if omitted.len() == 1 {
+                    "component"
+                } else {
+                    "components"
+                },
+                omitted.join(", ")
+            ));
+        }
+        message
+    }
     pub fn report(&self) -> serde_json::Value {
         let mut missing = std::collections::BTreeMap::new();
         for p in self.parts.iter().filter(|p| p.fitted && p.bounds.is_none()) {
@@ -459,7 +515,13 @@ impl Scene {
             "variant_id":self.variant,
             "fitted":self.parts.iter().filter(|p|p.fitted).count(),
             "modeled":self.parts.iter().filter(|p|p.bounds.is_some()).count(),
-            "screening":"Bounding boxes only. Missing models are unchecked.",
+            "preview_only":self.previews().count(),
+            "preview_only_occurrences":self.previews().map(|p|p.occurrences.len()).sum::<usize>(),
+            "solid_components":self.parts.iter().filter(|p|p.bounds.is_some() && !p.preview_only).count(),
+            "body_occurrences":self.parts.iter().map(|p|p.occurrences.len()).sum::<usize>(),
+            "solid_coverage_complete":self.missing()==0 && self.previews().next().is_none(),
+            "screening":"Bounding boxes only. Missing models unchecked. Preview-only surfaces have no solid coverage and are omitted from STEP export.",
+            "visible_mm":self.visible_bounds(),
             "rules_mm":{"thickness":self.rules[0],"height":self.rules[1],"clearance":self.rules[2]},
             "board_mm":self.bounds,"components":self.parts,"missing":self.missing(),
             "missing_by_package":missing,"possible_conflicts":self.issues

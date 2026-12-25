@@ -461,3 +461,67 @@ fn contradictory_board_and_legacy_inputs_are_rejected() {
         assert!(err.to_string().contains("save in modern KiCad"));
     }
 }
+
+#[test]
+fn subgrid_copper_joins_need_exact_source_and_physical_witnesses() {
+    let dir = isolated();
+    let path = dir.path().join("join.kicad_pcb");
+    let pcb = include_str!("../../../fixtures/mechanical/join.kicad_pcb");
+    let import = |text: &str| {
+        fs::write(&path, text).unwrap();
+        convert_project(&path)
+    };
+    let (state, report) = import(pcb).unwrap();
+    let id = "806c1718-0e49-442b-aabe-c878ec442f2f";
+    let note = report.notices.iter().find(|n| n.contains(id)).unwrap();
+    assert!(
+        note.contains("Normalized sub-grid track")
+            && note.contains("51000001")
+            && note.contains("51000002")
+    );
+    let saved = dir.path().join("out/join.cfproj");
+    save_all(&saved, &state).unwrap();
+    let reopened = load_project(&saved).unwrap();
+    assert_eq!(state.pcb, reopened.pcb);
+    assert!(reopened.pcb.tracks.is_empty());
+    let arcs = reopened
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|p| p.routed && p.arc())
+        .collect::<Vec<_>>();
+    assert_eq!(arcs.len(), 2);
+    assert_eq!(arcs[0].points[3], arcs[1].points[2]);
+    assert_eq!(arcs[0].path().last(), arcs[1].path().first());
+    assert!(checks::drc(&reopened).is_empty());
+    let straight = pcb
+        .replace("(arc ", "(segment ")
+        .replace("(mid 50 49) ", "")
+        .replace("(mid 52 51) ", "");
+    assert_eq!(import(&straight).unwrap().0.pcb.tracks.len(), 2);
+    let extra = |object: &str| format!("{} {object})", pcb.trim_end().strip_suffix(')').unwrap());
+    for bad in [
+        pcb.replace("51.000002", "51.0000010"),
+        pcb.replacen("(width 0.3)", "(width 0.300001)", 1),
+        pcb.replacen("(width 0.3) (layer F.Cu)", "(width 0.3) (layer B.Cu)", 1),
+        pcb.replacen("(net 1)", "(net 2)", 1),
+        pcb.replace("(segment ", "(segment locked "),
+        pcb.replace("(segment ", "(segment (locked yes) "),
+        pcb.replace("(uuid ", "(unknown 1) (uuid "),
+        pcb.replace("(mid 52 51)", "(mid 52 50)"),
+        pcb.replace("(arc (start 51.000002", "(arc (start 51.000003"),
+        pcb.replace("(arc (start 51.000002", "(arc (start 51.001"),
+        pcb.replace("(width 0.3)", "(width 0.000002)"),
+        pcb.replace(
+            "  (arc (start 51.000002 50) (mid 52 51) (end 53 50) (width 0.3) (layer F.Cu) (net 1))",
+            "",
+        ),
+        extra(&format!(
+            "(group A (uuid 5648fae3-bef7-40c2-b705-30dd5122307d) (members {id}))"
+        )),
+        extra("(segment (start 51 49) (end 51 51) (width 0.3) (layer F.Cu) (net 2))"),
+    ] {
+        assert!(import(&bad).is_err(), "unexpectedly accepted {bad}");
+    }
+}
