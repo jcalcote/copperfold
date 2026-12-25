@@ -463,6 +463,11 @@ pub enum Command {
         label_id: Id,
         style: eda_model::schematic::LabelStyle,
     },
+    MoveStyledLabel {
+        label_id: Id,
+        position: Coordinate,
+        style: eda_model::schematic::LabelStyle,
+    },
     PlaceStyledLabel {
         sheet_id: Id,
         position: Coordinate,
@@ -4197,6 +4202,23 @@ fn apply_reporting(
                 .ok_or(EngineError::UnknownId)?
                 .width_um = width_um;
             Ok((vec![wire_id], vec![state.schematic.id], vec![]))
+        }
+        Command::MoveStyledLabel {
+            label_id,
+            position,
+            style,
+        } => {
+            // Commit both the drop and its previewed appearance in one history item.
+            let position = position.to_native()?;
+            let result = apply(state, Command::SetLabelStyle { label_id, style })?;
+            let label = state
+                .schematic
+                .labels
+                .iter_mut()
+                .find(|l| l.id == label_id)
+                .ok_or(EngineError::UnknownId)?;
+            label.position = position;
+            Ok(result)
         }
         Command::SetLabelStyle { label_id, style } => {
             if !style.valid() {

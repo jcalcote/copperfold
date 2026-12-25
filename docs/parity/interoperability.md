@@ -38,6 +38,8 @@
 
 [M8b mechanical drawings](../verification/013-m08b.md) · [Acceptance](../specs/workflow-matrix.md#m8b-mechanical-drawings) · 2026-12-24. IO-001/002/005. Named and paired drawing layers, independent artwork and isolated print. See DC-417.
 
+[M8c shared label anchors](../verification/013-m08c.md) · [Acceptance](../specs/workflow-matrix.md#m8c-shared-label-anchors) · 2026-12-24. IO-001. Automatic and manual label justification with connected editing and independent PDF bounds.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

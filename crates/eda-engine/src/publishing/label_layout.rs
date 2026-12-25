@@ -1,6 +1,7 @@
-//! Net label justification in design millimetres, before page or camera transforms.
+//! Shared, sheet-local caption geometry in millimetres, before camera/page transforms.
 use super::*;
-use eda_model::schematic::NetLabel;
+use eda_model::NetLabel;
+use std::collections::HashMap;
 
 type Bounds = [XY; 2];
 fn bounds(a: XY, b: XY) -> Bounds {
@@ -9,89 +10,354 @@ fn bounds(a: XY, b: XY) -> Bounds {
         [a[0].max(b[0]), a[1].max(b[1])],
     ]
 }
-fn overlaps(a: Bounds, b: Bounds, margin: f64) -> bool {
-    (0..2).all(|i| a[0][i] < b[1][i] + margin && a[1][i] + margin > b[0][i])
+fn expand([a, b]: Bounds, m: f64) -> Bounds {
+    [a.map(|v| v - m), b.map(|v| v + m)]
+}
+fn overlaps(a: Bounds, b: Bounds) -> bool {
+    (0..2).all(|i| a[0][i] < b[1][i] && a[1][i] > b[0][i])
+}
+fn width(text: &str, h: f64) -> f64 {
+    text.chars().map(schematic::advance).sum::<f64>() * h
 }
 
-/// Keep one accumulator per sheet and visit labels in source order. This
-/// avoids depending on the raster font, view clipping or the output subset.
+// Bound both bucket fanout on huge lines and the search radius on packed sheets.
+fn cells(b: Bounds) -> Option<impl Iterator<Item = (i64, i64)>> {
+    let [[x, y], [u, v]] = b.map(|p| p.map(|n| (n / 16.).floor() as i64));
+    ((u - x + 1).saturating_mul(v - y + 1) <= 64)
+        .then(|| (x..=u).flat_map(move |i| (y..=v).map(move |j| (i, j))))
+}
+#[derive(Default)]
+struct Ink {
+    buckets: HashMap<(i64, i64), Vec<usize>>,
+    all: Vec<(Bounds, u8)>,
+    large: Vec<usize>,
+}
+impl Ink {
+    fn reserve(&mut self, rect: Bounds, weight: u8) {
+        let i = self.all.len();
+        self.all.push((rect, weight));
+        if let Some(keys) = cells(rect) {
+            for key in keys {
+                self.buckets.entry(key).or_default().push(i);
+            }
+        } else {
+            self.large.push(i);
+        }
+    }
+    fn cost(&self, b: Bounds) -> u8 {
+        let mut cost = 0;
+        let mut check = |i: usize| {
+            let (r, w) = self.all[i];
+            if overlaps(b, r) {
+                cost = cost.max(w);
+            }
+            cost == 3
+        };
+        if let Some(keys) = cells(b) {
+            for i in self
+                .large
+                .iter()
+                .chain(keys.filter_map(|k| self.buckets.get(&k)).flatten())
+            {
+                if check(*i) {
+                    break;
+                }
+            }
+        } else {
+            (0..self.all.len()).any(check);
+        }
+        cost
+    }
+    fn sheet(state: &ProjectState, id: Id, preview: Option<&NetLabel>) -> Self {
+        let mut ink = Self::default();
+        let sch = &state.schematic;
+        let mut line = |points: &[Point], radius: f64| {
+            for pair in points.windows(2) {
+                ink.reserve(expand(bounds(xy(pair[0]), xy(pair[1])), radius), 1);
+            }
+        };
+        for w in sch.wires.iter().filter(|w| w.sheet_id == id) {
+            line(&w.vertices, f64::from(w.width_um.unwrap_or(250)) / 2000.);
+        }
+        for b in sch
+            .sheets
+            .iter()
+            .filter(|s| s.id == id)
+            .flat_map(|s| &s.buses)
+        {
+            line(&b.vertices, f64::from(b.width_um) / 2000.);
+        }
+        let leads = crate::alignment::PinLeads::new(sch);
+        let symbols: HashMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
+        for c in sch.components.iter().filter(|c| c.sheet_id == id) {
+            let Some(sym) = symbols.get(&c.symbol_id) else {
+                continue;
+            };
+            let at = |p| xy(crate::connectivity::pin_position(c, p));
+            let corners = crate::alignment::symbol_body_corners(sym);
+            let body = bounds(at(corners[0]), at(corners[2]));
+            ink.reserve(body, 2);
+            let mut obstacles = Vec::new();
+            for pin in sym.pins.iter().filter(|p| !p.hidden) {
+                let [x, y] = at(pin.position);
+                obstacles.push([x - 0.2, y - 0.2, x + 0.2, y + 0.2]);
+                for (end, r) in leads.at(id, crate::connectivity::pin_position(c, pin.position)) {
+                    let [[a, b], [u, v]] = expand(bounds([x, y], xy(end)), r);
+                    obstacles.push([a, b, u, v]);
+                }
+                let lead = pin.shoulder().map(at).or_else(|| {
+                    sym.artwork
+                        .iter()
+                        .rev()
+                        .find_map(|g| match g.vertices.as_slice() {
+                            [p, q] if !g.filled && *p == pin.position => Some(at(*q)),
+                            _ => None,
+                        })
+                });
+                let [u, v] = lead.unwrap_or([
+                    x.clamp(body[0][0], body[1][0]),
+                    y.clamp(body[0][1], body[1][1]),
+                ]);
+                // Union of on-screen and printed lead captions, in local axes
+                // running from shoulder to pin. Numbers can overhang short leads.
+                let vertical = (x - u).abs() < (y - v).abs();
+                let delta = if vertical { y - v } else { x - u };
+                let local = |along: f64, across: f64| {
+                    let d = along * delta.signum();
+                    if vertical {
+                        [u + across, v + d]
+                    } else {
+                        [u + d, v + across]
+                    }
+                };
+                if !pin.number.is_empty() {
+                    let end = (delta.abs() - 0.35).max(0.22 + width(&pin.number, 1.9));
+                    let [[a, b], [u, v]] = bounds(local(0.2, -2.45), local(end, 0.));
+                    ink.reserve([[a, b], [u, v]], 2);
+                    obstacles.push([a, b, u, v]);
+                }
+                if lead.is_some()
+                    && (pin.lead.is_some() || sym.pin_name_offset.is_some())
+                    && !pin.name.is_empty()
+                    && pin.name != "~"
+                {
+                    let d = sym.pin_name_offset.unwrap_or(200_000) as f64 * MM;
+                    let n = pin.name.chars().count() as f64 * 1.05;
+                    let w = width(&pin.name, 1.85);
+                    ink.reserve(
+                        bounds(
+                            local(-d - n.max(w), -1.25),
+                            local(-d + (w - n).max(0.), 1.25),
+                        ),
+                        2,
+                    );
+                }
+            }
+            // Automatic reference and value captions can shift sideways at a pin.
+            let o = &c.part_options;
+            let reference = state.symbols.displayed_reference(sym, &c.designator, false);
+            let [[x, y], [_, bottom]] = body;
+            for (hidden, name, offset, top, h) in [
+                (
+                    o.hide_designator,
+                    reference.as_str(),
+                    o.designator_offset,
+                    y - 3.1,
+                    2.25,
+                ),
+                (
+                    o.hide_value,
+                    c.value.as_str(),
+                    o.value_offset,
+                    bottom + 0.4,
+                    2.,
+                ),
+            ] {
+                if hidden || name.is_empty() {
+                    continue;
+                }
+                let w = width(name, h) * 1.06;
+                if let Some(d) = offset {
+                    let mid = at(d);
+                    ink.reserve(expand([mid, mid], (w / 2.).max(h)), 2);
+                } else {
+                    let end = top + 1.3 * h;
+                    let left =
+                        crate::alignment::caption_left([x, top, x + w, end], &obstacles, 0.45);
+                    ink.reserve([[left, top], [left + w, end]], 2);
+                    obstacles.push([left, top, left + w, end]);
+                }
+            }
+        }
+        for l in sch
+            .labels
+            .iter()
+            .filter(|l| preview.is_none_or(|p| p.id != l.id))
+            .chain(preview)
+            .filter(|l| l.sheet_id == id)
+        {
+            if let Some(p) = l.power {
+                let a = xy(l.position);
+                ink.reserve(expand([a, a], 3.), 2);
+                if !p.hide_name {
+                    let r = (360 - p.rotation % 360) % 360;
+                    let [dx, dy] = p
+                        .caption_offset
+                        .map(|q| xy(crate::geometry::rotate(q, r, p.mirrored)))
+                        .unwrap_or_else(|| {
+                            use eda_model::schematic::PowerStyle::*;
+                            let v: f64 = if matches!(p.style, Positive | Negative | Bar | Flag) {
+                                -4.
+                            } else {
+                                4.
+                            };
+                            let t = f64::from(r).to_radians();
+                            [-v * t.sin(), v * t.cos()]
+                        });
+                    let mid = [a[0] + dx, a[1] + dy];
+                    ink.reserve(expand([mid, mid], width(&l.name, 2.2).max(2.)), 2);
+                }
+            } else if let Some(fixed) = l.style.fixed() {
+                let text = crate::bus::Harness::fields(&l.name).map(|h| h.caption());
+                let p = LabelPlacement::new(
+                    state,
+                    l,
+                    text.as_deref().unwrap_or(l.caption()),
+                    fixed,
+                    0.,
+                );
+                ink.reserve(p.bounds(l), 3);
+            }
+        }
+        ink
+    }
+}
+
+/// Visit automatic captions in document order. Manual captions are indexed first.
 #[derive(Default)]
 pub struct LabelLayout {
-    placed: Vec<Bounds>,
+    sheets: HashMap<Id, Ink>,
 }
-
+#[derive(Clone, Copy, Debug)]
 pub struct LabelPlacement {
     pub right: bool,
     pub gap: f64,
     pub width: f64,
     pub height: f64,
+    pub origin: XY,
+    pub anchor: [u8; 2],
 }
-
-impl LabelLayout {
-    pub fn place(&mut self, state: &ProjectState, label: &NetLabel, text: &str) -> LabelPlacement {
-        let sheet = label.sheet_id;
-        let style = label.style;
-        let height = f64::from(style.height_um.unwrap_or(2000)) / 1000.;
-        let width = text.chars().map(schematic::advance).sum::<f64>() * height;
-        let gap = if crate::bus::indexed(&label.name) {
+impl LabelPlacement {
+    fn new(state: &ProjectState, l: &NetLabel, text: &str, anchor: [u8; 2], offset: f64) -> Self {
+        let height = f64::from(l.style.height_um.unwrap_or(2000)) / 1000.;
+        let width = width(text, height);
+        let gap = if crate::bus::indexed(&l.name) {
             state
                 .schematic
                 .sheets
                 .iter()
-                .filter(|s| s.id == sheet)
+                .filter(|s| s.id == l.sheet_id)
                 .flat_map(|s| &s.buses)
-                .filter(|b| !b.entry && crate::bus::hit(b, label.position))
-                .map(|b| f64::from(b.width_um) / 2000.)
+                .filter(|b| !b.entry && crate::bus::hit(b, l.position))
+                .map(|b| f64::from(b.width_um) / 2000. + 0.15)
                 .fold(0., f64::max)
         } else {
             0.
         };
-        let [x, y] = xy(label.position);
-        let world = |u: f64, v: f64| match style.rotation {
+        Self {
+            right: false,
+            gap,
+            width,
+            height,
+            origin: [0.; 2],
+            anchor,
+        }
+        .aligned(anchor, offset)
+    }
+    fn aligned(mut self, anchor: [u8; 2], offset: f64) -> Self {
+        self.anchor = anchor;
+        self.right = anchor[0] == 2;
+        self.origin = [
+            -f64::from(anchor[0]) * self.width / 2.
+                + (1. - f64::from(anchor[0])) * offset.min(self.height * 0.14 + 0.18),
+            -f64::from(anchor[1]) * self.height / 2.
+                + (1. - f64::from(anchor[1])) * (self.gap + offset),
+        ];
+        self
+    }
+    fn bounds(self, l: &NetLabel) -> Bounds {
+        let [x, y] = xy(l.position);
+        let world = |u: f64, v: f64| match l.style.rotation {
             90 => [x - v, y + u],
             180 => [x - u, y - v],
             270 => [x + v, y - u],
             _ => [x + u, y + v],
         };
-        let rect = |right| {
-            let u = if right { -width } else { 0. };
-            let v = if style.below { gap } else { -height - gap };
-            bounds(world(u, v), world(u + width, v + height))
-        };
-        let cost = |r| {
-            let mut cost = 3 * self.placed.iter().filter(|o| overlaps(r, **o, 0.)).count();
-            for w in state.schematic.wires.iter().filter(|w| w.sheet_id == sheet) {
-                for segment in w.vertices.windows(2) {
-                    if overlaps(r, bounds(xy(segment[0]), xy(segment[1])), -0.12) {
-                        cost += 2;
-                    }
-                }
-            }
-            for c in state
-                .schematic
-                .components
-                .iter()
-                .filter(|c| c.sheet_id == sheet)
-            {
-                if let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id) {
-                    let corners = crate::alignment::symbol_body_corners(symbol);
-                    let at = |p| xy(crate::connectivity::pin_position(c, p));
-                    if overlaps(r, bounds(at(corners[0]), at(corners[2])), 0.13) {
-                        cost += 5;
-                    }
-                }
-            }
-            cost
-        };
-        let right = style
-            .right
-            .unwrap_or_else(|| cost(rect(true)) < cost(rect(false)));
-        self.placed.push(rect(right));
-        LabelPlacement {
-            right,
-            gap,
-            width,
-            height,
+        let [a, b] = self.origin;
+        let margin = self.height * 0.12 + 0.055;
+        expand(
+            bounds(world(a, b), world(a + self.width, b + self.height)),
+            margin,
+        )
+    }
+}
+
+impl LabelLayout {
+    pub fn preview(state: &ProjectState, label: &NetLabel) -> LabelPlacement {
+        let mut layout = Self::default();
+        layout.sheets.insert(
+            label.sheet_id,
+            Ink::sheet(state, label.sheet_id, Some(label)),
+        );
+        for l in state
+            .schematic
+            .labels
+            .iter()
+            .take_while(|l| l.id != label.id)
+            .filter(|l| {
+                l.sheet_id == label.sheet_id && l.power.is_none() && l.style.fixed().is_none()
+            })
+        {
+            let text = crate::bus::Harness::fields(&l.name).map(|h| h.caption());
+            layout.place(state, l, text.as_deref().unwrap_or(l.caption()));
         }
+        layout.place(state, label, label.caption())
+    }
+    pub fn place(&mut self, state: &ProjectState, l: &NetLabel, text: &str) -> LabelPlacement {
+        if let Some(a) = l.style.fixed() {
+            return LabelPlacement::new(state, l, text, a, 0.);
+        }
+        let ink = self
+            .sheets
+            .entry(l.sheet_id)
+            .or_insert_with(|| Ink::sheet(state, l.sheet_id, None));
+        let [x, y] = l.style.preferred();
+        let base = LabelPlacement::new(state, l, text, [x, y], 0.);
+        let mut best = (u8::MAX, base);
+        let left = if x == 2 { 2 } else { 0 };
+        let bottom = if y == 0 { 0 } else { 2 };
+        let corners = [
+            [left, bottom],
+            [2 - left, bottom],
+            [left, 2 - bottom],
+            [2 - left, 2 - bottom],
+        ];
+        let gap = 0.18 + base.height * 0.14;
+        // Keep the original location if clear. Allow a small inset on a wire,
+        // then use adjacent quadrants before adding rows to a compact stack.
+        let candidates = std::iter::once(base).chain((0..=8).flat_map(|row| {
+            corners.map(|a| base.aligned(a, gap + f64::from(row) * (base.height + 2. * gap)))
+        }));
+        for candidate in candidates {
+            let cost = ink.cost(candidate.bounds(l));
+            if cost < best.0 {
+                best = (cost, candidate)
+            }
+            if cost == 0 {
+                break;
+            }
+        }
+        ink.reserve(best.1.bounds(l), 3);
+        best.1
     }
 }

@@ -84,6 +84,7 @@ impl Command {
             Self::PlaceWithCaptions { .. } => "Place component",
             Self::ReviewAnnotation { .. } | Self::AnnotateSchematic { .. } => "Annotate schematic",
             Self::SetWireWidth { .. } => "Wire width",
+            Self::MoveStyledLabel { .. } => "Move net label",
             Self::SetLabelStyle { .. } => "Label appearance",
             Self::PlaceStyledLabel { .. } => "Place net label",
             Self::CutWire { .. } | Self::BreakWire { .. } => "Break wire",

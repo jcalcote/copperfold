@@ -4,6 +4,47 @@ use eda_model::{
     schematic::{PowerPort, PowerStyle},
 };
 
+pub(super) struct Drag {
+    source: NetLabel,
+    offset: Vec2,
+    pub(super) style: LabelStyle,
+}
+
+// The anchor follows sheet X/Y. Keep glyphs readable for either reflection.
+pub(super) fn orientation_keys(ui: &egui::Ui, style: &mut LabelStyle) {
+    ui.input(|i| {
+        if i.modifiers.command || i.modifiers.ctrl {
+            return;
+        }
+        if i.key_pressed(egui::Key::Space) {
+            style.rotation = (style.rotation + if i.modifiers.shift { 90 } else { 270 }) % 360;
+        }
+        if i.key_pressed(egui::Key::X) {
+            style.reflect(true);
+        }
+        if i.key_pressed(egui::Key::Y) {
+            style.reflect(false);
+        }
+    });
+}
+
+fn hotspot(p: &egui::Painter, at: Pos2, connected: bool) {
+    for axis in [Vec2::X, Vec2::Y] {
+        p.line_segment(
+            [at - axis * 12., at + axis * 12.],
+            Stroke::new(1., Color32::from_gray(100)),
+        );
+    }
+    let color = if connected {
+        Color32::from_rgb(235, 20, 20)
+    } else {
+        Color32::from_gray(185)
+    };
+    for delta in [Vec2::new(4., 4.), Vec2::new(4., -4.)] {
+        p.line_segment([at - delta, at + delta], Stroke::new(2., color));
+    }
+}
+
 pub(super) struct LabelDraft {
     source: NetLabel,
     name: String,
@@ -153,17 +194,6 @@ impl DesktopApp {
                 return;
             }
         }
-        if label.power.is_none() {
-            let mut style = label.style;
-            style_controls(ui, &mut style);
-            if style != label.style {
-                self.execute(Command::SetLabelStyle {
-                    label_id: label.id,
-                    style,
-                });
-                return;
-            }
-        }
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
             let clean = draft.name == draft.source.name
@@ -178,6 +208,15 @@ impl DesktopApp {
                 }
                 return;
             }
+        }
+        ui.label("Anchor X (mm)");
+        ui.text_edit_singleline(&mut draft.x);
+        ui.label("Anchor Y (mm)");
+        ui.text_edit_singleline(&mut draft.y);
+        ui.weak("Override either coordinate with a mil or mm suffix.");
+        let mut style = label.style;
+        if label.power.is_none() {
+            rotation_controls(ui, &mut style);
         }
         if label.is_power_flag() {
             ui.label("ERC only · no net name");
@@ -197,11 +236,22 @@ impl DesktopApp {
             draft.name.clone_from(&label.name);
             field.surrender_focus();
         }
-        ui.label("Anchor X (mm)");
-        ui.text_edit_singleline(&mut draft.x);
-        ui.label("Anchor Y (mm)");
-        ui.text_edit_singleline(&mut draft.y);
-        ui.weak("Override either coordinate with a mil or mm suffix.");
+        if label.power.is_none() {
+            style_controls(ui, &mut style);
+            if style != label.style {
+                // Advance only our own acknowledged edit. Pending coordinates
+                // survive, and any other source change still trips the guard.
+                if self.execute_result(Command::SetLabelStyle {
+                    label_id: label.id,
+                    style,
+                }) && let Some(draft) = &mut self.label_draft
+                    && draft.source == *label
+                {
+                    draft.source.style = style;
+                }
+                return;
+            }
+        }
         let position = position(draft);
         let valid = !draft.name.trim().is_empty()
             && position.is_some()
@@ -240,6 +290,102 @@ impl DesktopApp {
         }
     }
 
+    fn drag_hotspot(
+        &self,
+        state: &ProjectState,
+        view: &View,
+        anchor: Pos2,
+        source: &NetLabel,
+    ) -> Option<Point> {
+        if !self.preferences.wiring.electrical {
+            None
+        } else if eda_engine::bus::indexed(&source.name) {
+            buses::snap(state, view, anchor, self.grid)
+        } else {
+            schematic_hotspot_radius(
+                state,
+                view,
+                anchor,
+                self.snap_step(),
+                Some(source.id),
+                f32::from(self.preferences.wiring.radius.clamp(1, 64)),
+            )
+        }
+    }
+
+    // The editor owns a disposable frame snapshot. Project only the label list
+    // for this paint, preserving order so all automatic captions see the same
+    // reservations as after the drop. Restore before selection, snap or edits.
+    pub(super) fn paint_label_trial(
+        &self,
+        painter: &egui::Painter,
+        state: &mut ProjectState,
+        view: &View,
+        pointer: Option<Pos2>,
+    ) -> captions::SheetHits {
+        let draw = |s: &ProjectState| self.paint_sheet(painter, s, view, &self.selection);
+        let Some(pointer) = pointer.filter(|p| view.rect.contains(*p)) else {
+            return draw(state);
+        };
+        let Some(sheet) = state.schematic.sheets.first().map(|s| s.id) else {
+            return draw(state);
+        };
+        let (index, mut label, anchor, attached) = if let Some(d) = &self.label_drag {
+            let Some(i) = state.schematic.labels.iter().position(|l| l == &d.source) else {
+                return draw(state);
+            };
+            let anchor = pointer + d.offset;
+            let mut trial = d.source.clone();
+            trial.style = d.style;
+            (
+                Some(i),
+                trial,
+                anchor,
+                self.drag_hotspot(state, view, anchor, &d.source),
+            )
+        } else if self.tool == Tool::Label
+            && self.power_port.is_none()
+            && !self.placement_paused
+            && !self.command_help
+        {
+            (
+                None,
+                NetLabel {
+                    id: Id::nil(),
+                    sheet_id: sheet,
+                    position: Point::default(),
+                    style: self.label_style,
+                    name: self.label.clone(),
+                    power: None,
+                    global: false,
+                    color: None,
+                },
+                pointer,
+                self.wire_hotspot(state, view, pointer),
+            )
+        } else {
+            return draw(state);
+        };
+        let point = attached.unwrap_or_else(|| view.native(anchor, self.snap_step()));
+        label.position = point;
+        let connected = attached.is_some()
+            && !eda_engine::connectivity::ambiguous_crossing(state, sheet, point);
+        let hits = if let Some(i) = index {
+            let original = std::mem::replace(&mut state.schematic.labels[i], label);
+            let hits = draw(state);
+            state.schematic.labels[i] = original;
+            hits
+        } else {
+            state.schematic.labels.push(label);
+            let mut hits = draw(state);
+            state.schematic.labels.pop();
+            hits.labels.retain(|(id, _)| !id.is_nil());
+            hits
+        };
+        hotspot(painter, view.screen(point), connected);
+        hits
+    }
+
     pub(super) fn label_canvas(
         &mut self,
         ui: &egui::Ui,
@@ -275,7 +421,12 @@ impl DesktopApp {
                 );
                 return true;
             }
-            self.label_drag = Some((label.clone(), view.screen(label.position) - origin));
+            ui.ctx().request_repaint();
+            self.label_drag = Some(Drag {
+                source: label.clone(),
+                offset: view.screen(label.position) - origin,
+                style: label.style,
+            });
         }
         if !planting
             && self.next_drag_mode.is_some()
@@ -308,81 +459,62 @@ impl DesktopApp {
             }
             return false;
         };
-        let (name, anchor) = if let Some((label, offset)) = &self.label_drag {
-            if !state.schematic.labels.contains(label) || response.secondary_clicked() {
+        if let Some(d) = &self.label_drag {
+            // A release lost to a popup or focus change must never turn a held
+            // gesture into click-to-place on a later pointer move.
+            if ui.input(|i| {
+                !i.focused
+                    || i.key_pressed(egui::Key::Escape)
+                    || i.pointer.secondary_pressed()
+                    || !i.pointer.primary_down() && !i.pointer.primary_released()
+            }) || !state.schematic.labels.contains(&d.source)
+                || response.secondary_clicked()
+            {
                 self.label_drag = None;
                 return true;
             }
-            (label.name.as_str(), pointer + *offset)
-        } else if planting && !self.placement_paused && response.hovered() {
-            (self.label.as_str(), pointer)
-        } else {
-            return false;
-        };
-        let attached = if !self.preferences.wiring.electrical {
-            None
-        } else if eda_engine::bus::indexed(name) {
-            buses::snap(state, view, anchor, self.grid)
-        } else {
-            schematic_hotspot_radius(
-                state,
-                view,
-                anchor,
-                self.snap_step(),
-                self.label_drag.as_ref().map(|(l, _)| l.id),
-                f32::from(self.preferences.wiring.radius.clamp(1, 64)),
-            )
-        };
-        let mut point = attached.unwrap_or_else(|| view.native(anchor, self.snap_step()));
-        if planting && self.power_port.is_some() {
-            if ui.input(|i| i.modifiers.alt) {
-                let (origin, axis) = self.power_axis.get_or_insert((point, None));
-                lock_axis(&mut point, *origin, axis);
-            } else {
-                self.power_axis = None;
-            }
-        }
-        let at = view.screen(point);
-        let color = if attached == Some(point) {
-            Color32::from_rgb(15, 103, 55)
-        } else {
-            Color32::from_rgb(156, 56, 37)
-        };
-        painter.circle_stroke(at, 5., Stroke::new(1.5, color));
-        if let Some(port) = self
-            .label_drag
-            .as_ref()
-            .map_or(self.power_port, |(l, _)| l.power)
-        {
-            power_glyph(painter, at, view.camera.scale, port, name, color);
-        } else {
-            let style = self
-                .label_drag
-                .as_ref()
-                .map_or(self.label_style, |(l, _)| l.style);
-            let text = sheet_text(
-                painter,
-                name,
-                view.camera.scale * f32::from(style.height_um.unwrap_or(2000)) / 1000.,
-                color,
-            );
-            paint(painter, text, at, style, 0., color, |r| {
-                label_ink_penalty(r, state, view, &[]) as f32
-            });
-        }
-        if let Some((label, _)) = &self.label_drag {
-            if response.drag_stopped_by(egui::PointerButton::Primary) {
-                if label.position != point && response.rect.contains(pointer) {
-                    self.execute(Command::SetNetLabel {
+            if ui.input(|i| i.pointer.primary_released()) {
+                let anchor = pointer + d.offset;
+                let point = self
+                    .drag_hotspot(state, view, anchor, &d.source)
+                    .unwrap_or_else(|| view.native(anchor, self.snap_step()));
+                let label = &d.source;
+                if response.drag_stopped_by(egui::PointerButton::Primary)
+                    && (label.position != point || label.style != d.style)
+                    && response.rect.contains(pointer)
+                {
+                    self.execute(Command::MoveStyledLabel {
                         label_id: label.id,
-                        name: None,
-                        position: Some(coordinate(point)),
+                        position: coordinate(point),
+                        style: d.style,
                     });
                     self.label_draft = None;
                 }
                 self.label_drag = None;
             }
             return true;
+        }
+        if planting
+            && !self.placement_paused
+            && response.hovered()
+            && let Some(port) = self.power_port
+        {
+            let attached = self.wire_hotspot(state, view, pointer);
+            let mut point = attached.unwrap_or_else(|| view.native(pointer, self.snap_step()));
+            if ui.input(|i| i.modifiers.alt) {
+                let (origin, axis) = self.power_axis.get_or_insert((point, None));
+                lock_axis(&mut point, *origin, axis);
+            } else {
+                self.power_axis = None;
+            }
+            let at = view.screen(point);
+            let color = if attached == Some(point) {
+                Color32::from_rgb(15, 103, 55)
+            } else {
+                Color32::from_rgb(156, 56, 37)
+            };
+            painter.circle_stroke(at, 5., Stroke::new(1.5, color));
+            power_glyph(painter, at, view.camera.scale, port, &self.label, color);
         }
         false
     }
@@ -634,18 +766,15 @@ pub(super) fn increment(name: &mut String, step: u16) {
     }
 }
 
-pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
+pub(super) fn rotation_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
+    ui.label("Rotation");
     ui.horizontal_wrapped(|ui| {
         for n in [0, 90, 180, 270] {
             ui.selectable_value(&mut style.rotation, (360 - n) % 360, format!("{n}°"));
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        for (v, name) in [(None, "Auto"), (Some(false), "Left"), (Some(true), "Right")] {
-            ui.selectable_value(&mut style.right, v, name);
-        }
-    });
-    ui.checkbox(&mut style.below, "Below anchor");
+}
+pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
     ui.checkbox(&mut style.overline, "Negation (overline)");
     let mut height = style.height_um.unwrap_or(2000);
     if ui
@@ -659,38 +788,94 @@ pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
     {
         style.height_um = Some(height)
     }
+    ui.label("Justification");
+    ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width(82.);
+            ui.spacing_mut().item_spacing = Vec2::splat(2.);
+            let fixed = style.fixed();
+            for row in 0..3 {
+                ui.horizontal(|ui| {
+                    for col in 0..3 {
+                        let a = [col, row];
+                        let name = [
+                            "Top left",
+                            "Top center",
+                            "Top right",
+                            "Middle left",
+                            "Center",
+                            "Middle right",
+                            "Bottom left",
+                            "Bottom center",
+                            "Bottom right",
+                        ][usize::from(row * 3 + col)];
+                        let active = fixed == Some(a);
+                        let response = ui
+                            .add_sized([25., 23.], egui::Button::new("").selected(active))
+                            .on_hover_text(format!(
+                                "{name} · attach this point of the text to the net"
+                            ));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, active, name)
+                        });
+                        let center = response.rect.center();
+                        let color = ui
+                            .style()
+                            .interact_selectable(&response, active)
+                            .text_color();
+                        if a == [1, 1] {
+                            ui.painter().circle_filled(center, 2.7, color);
+                        } else {
+                            let dir =
+                                Vec2::new(f32::from(col) - 1., f32::from(row) - 1.).normalized();
+                            ui.painter().arrow(
+                                center - dir * 6.,
+                                dir * 12.,
+                                Stroke::new(1.6, color),
+                            );
+                        }
+                        if response.clicked() {
+                            style.justify(Some(a));
+                        }
+                    }
+                });
+            }
+        });
+        if ui
+            .selectable_label(style.fixed().is_none(), "Auto")
+            .on_hover_text("Use source preferences and avoid nearby text and symbols")
+            .clicked()
+        {
+            style.justify(None);
+        }
+    });
 }
 
 pub(super) fn paint(
     p: &egui::Painter,
-    text: SheetText,
+    mut text: SheetText,
     anchor: Pos2,
     style: LabelStyle,
-    gap: f32,
+    placement: eda_engine::publishing::LabelPlacement,
     color: Color32,
-    penalty: impl Fn(Rect) -> f32,
+    scale: f32,
 ) -> Rect {
     let angle = f32::from(style.rotation).to_radians();
     let rot = egui::emath::Rot2::from_angle(angle);
-    let size = text.size;
-    let layout = |right: bool| {
-        let origin = anchor
-            + rot
-                * Vec2::new(
-                    if right { -size.x } else { 0. },
-                    if style.below { gap } else { -size.y - gap },
-                );
-        (origin, Rect::from_two_pos(origin, origin + rot * size))
-    };
-    let (origin, rect) = layout(
-        style
-            .right
-            .unwrap_or_else(|| penalty(layout(true).1) < penalty(layout(false).1)),
-    );
+    let size = Vec2::new(placement.width as f32, placement.height as f32) * scale;
+    let [u, v] = placement.origin;
+    let origin = anchor + rot * Vec2::new(u as f32, v as f32) * scale;
+    let rect = Rect::from_two_pos(origin, origin + rot * size);
+    let width = text.shape.galley.size().x;
+    if width > size.x && size.x > 0. {
+        text.shape
+            .transform(egui::emath::TSTransform::from_scaling(size.x / width));
+    }
+    text.size = size;
     if style.overline {
         p.line_segment(
             [origin, origin + rot * Vec2::X * size.x],
-            Stroke::new(1., color),
+            Stroke::new((size.y * 0.065).max(1.), color),
         );
     }
     text.paint(p, origin, angle);
@@ -845,6 +1030,365 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lamp_hover_reflows_both_aliases_without_editing_or_duplicating() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Lamp.kicad_sch");
+        let channel = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/kicad_rules/Channel.kicad_sch"
+        ));
+        std::fs::write(
+            &source,
+            format!("{}))", channel.split_once("(instances").unwrap().0),
+        )
+        .unwrap();
+        let (mut s, _) = eda_engine::kicad_project::convert_project(&source).unwrap();
+        let path = dir.path().join("Lamp.cfproj");
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.preferences.wiring.electrical = true;
+        let revision = app.revision;
+        let initial = s.schematic.clone();
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 700.));
+        let view = View {
+            pcb_origin: None,
+            rect,
+            camera: Camera {
+                vertical: 1.,
+                center: Vec2::new(53., 50.),
+                scale: 32.,
+            },
+        };
+        let point = s.schematic.labels[0].position;
+        let pin = view.screen(point);
+        let render = |app: &DesktopApp, s: &mut ProjectState, pointer| {
+            let mut hits = vec![];
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    hits = app
+                        .paint_label_trial(ui.painter(), s, &view, pointer)
+                        .labels;
+                },
+            );
+            output.textures_delta.clear();
+            let captions = output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(t)
+                        if matches!(t.galley.text(), "VCC" | "LOCAL_ALIAS" | "NET") =>
+                    {
+                        Some((t.galley.text().to_owned(), t.pos, t.angle))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (hits, captions)
+        };
+        let original = render(&app, &mut s, None);
+        assert_eq!(original.1.len(), 2);
+        app.start_label();
+        app.label = "NET".into();
+        app.label_style.justify(Some([0, 0]));
+        let preview = render(&app, &mut s, Some(pin));
+        assert_eq!(preview.0.len(), 2);
+        assert_ne!(preview.0, original.0);
+        assert_eq!(preview.1.len(), 3);
+        assert_eq!(s.schematic, initial);
+        let mut placed = s.clone();
+        placed.schematic.labels.push(NetLabel {
+            id: Id::new_v4(),
+            name: app.label.clone(),
+            global: false,
+            style: app.label_style,
+            ..s.schematic.labels[0].clone()
+        });
+        let after = render(&app, &mut placed, None);
+        assert_eq!(preview.0, after.0[..2]);
+        assert_eq!(preview.1, after.1);
+        app.bar_tool(Tool::Select);
+        assert_eq!(render(&app, &mut s, Some(pin)), original);
+        let source = s.schematic.labels[1].clone();
+        let dest = pin + Vec2::new(180., 140.);
+        let mut moved = s.clone();
+        let label = &mut moved.schematic.labels[1];
+        label.style.justify(Some([1, 1]));
+        label.style.rotation = 270;
+        app.label_drag = Some(Drag {
+            source: source.clone(),
+            style: label.style,
+            offset: Vec2::ZERO,
+        });
+        label.position = view.native(dest, app.snap_step());
+        let projected = render(&app, &mut s, Some(dest));
+        assert_eq!(projected.1.len(), 2);
+        app.label_drag = None;
+        assert_eq!(projected, render(&app, &mut moved, None));
+        assert_eq!(render(&app, &mut s, None), original);
+        assert_eq!(s.schematic, initial);
+        assert_eq!(app.revision, revision);
+    }
+
+    #[test]
+    fn hotspot_cross_is_gray_when_free_and_red_when_connected() {
+        for connected in [true, false] {
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                hotspot(ui.painter(), Pos2::new(40., 40.), connected);
+            });
+            output.textures_delta.clear();
+            let lines: Vec<_> = output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::LineSegment { points, stroke } => {
+                        Some((points[1] - points[0], stroke))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lines.len(), 4);
+            assert!(lines[0].0.y == 0. && lines[1].0.x == 0.);
+            for (d, stroke) in &lines[2..] {
+                assert_eq!(d.x.abs(), d.y.abs());
+                assert!(stroke.width > lines[0].1.width);
+                assert_eq!(
+                    stroke.color,
+                    if connected {
+                        Color32::from_rgb(235, 20, 20)
+                    } else {
+                        Color32::from_gray(185)
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn held_label_consumes_reflection_and_escape_and_drops_in_one_edit() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Move.cfproj");
+        let mut s = eda_engine::fixture::power_io();
+        let l = s
+            .schematic
+            .labels
+            .iter_mut()
+            .find(|l| l.name == "IO_IN")
+            .unwrap();
+        l.style.justify(Some([0, 2]));
+        let source = l.clone();
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        let start = Pos2::new(200., 180.);
+        let end = start + Vec2::new(50., 50.);
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.editor_keys(ui);
+                    let (rect, response) =
+                        ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+                    let view = View {
+                        pcb_origin: None,
+                        rect,
+                        camera: Camera {
+                            vertical: 1.,
+                            center: Vec2::splat(40.),
+                            scale: 8.,
+                        },
+                    };
+                    let state = app.state.clone().unwrap();
+                    app.label_canvas(
+                        ui,
+                        &response,
+                        ui.painter(),
+                        &state,
+                        &view,
+                        &[(source.id, Rect::from_center_size(start, Vec2::splat(30.)))],
+                    );
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let key = |k| {
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key: k,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        for cancel in [true, false] {
+            frame(&mut app, vec![Event::PointerMoved(start)]);
+            frame(&mut app, vec![button(start, true)]);
+            frame(&mut app, vec![Event::PointerMoved(end)]);
+            assert!(app.label_drag.is_some());
+            if cancel {
+                frame(&mut app, key(Key::Space));
+                frame(&mut app, key(Key::X));
+                assert!(!egui::Popup::is_any_open(&ctx));
+                let style = app.label_drag.as_ref().unwrap().style;
+                assert_eq!((style.rotation, style.fixed()), (270, Some([0, 0])));
+                frame(&mut app, key(Key::Escape));
+                assert!(app.label_drag.is_none());
+            } else {
+                frame(&mut app, key(Key::Y));
+                let style = app.label_drag.as_ref().unwrap().style;
+                assert_eq!((style.rotation, style.fixed()), (0, Some([0, 0])));
+            }
+            frame(&mut app, vec![button(end, false)]);
+            frame(&mut app, vec![Event::PointerMoved(start)]);
+            assert!(app.label_drag.is_none());
+            let get = |app: &DesktopApp| {
+                app.client
+                    .snapshot()
+                    .unwrap()
+                    .schematic
+                    .labels
+                    .into_iter()
+                    .find(|l| l.id == source.id)
+                    .unwrap()
+            };
+            if !cancel {
+                let moved = get(&app);
+                assert_ne!(moved.position, source.position);
+                assert_eq!(
+                    (moved.style.rotation, moved.style.fixed()),
+                    (0, Some([0, 0]))
+                );
+                app.change_history(false);
+            }
+            assert_eq!(get(&app), source);
+        }
+    }
+
+    #[test]
+    fn justification_keeps_pending_coordinate_and_detects_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Style.cfproj");
+        let s = eda_engine::fixture::power_io();
+        let source = s
+            .schematic
+            .labels
+            .iter()
+            .find(|l| l.name == "IO_IN")
+            .unwrap();
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut DesktopApp, events| {
+            let state = app.state.clone().unwrap();
+            let label = state
+                .schematic
+                .labels
+                .iter()
+                .find(|l| l.id == source.id)
+                .unwrap();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(208., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.label_properties(ui, label),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let center = |frame: egui::FullOutput| {
+            frame.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Circle(c) if (c.radius - 2.7).abs() < 0.1 => Some(c.center),
+                _ => None,
+            })
+        };
+        let pos = center(frame(&mut app, vec![])).unwrap();
+        app.label_draft.as_mut().unwrap().y = "51".into();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(center(frame(&mut app, vec![])).is_some());
+        let draft = app.label_draft.as_ref().unwrap();
+        assert_eq!(draft.y, "51");
+        assert_eq!(draft.source.style.fixed(), Some([1, 1]));
+        assert_eq!(draft.source.position, source.position);
+        app.execute(Command::SetNetLabel {
+            label_id: source.id,
+            name: Some("OTHER".into()),
+            position: None,
+        });
+        assert!(center(frame(&mut app, vec![])).is_none());
+        assert_eq!(app.label_draft.as_ref().unwrap().y, "51");
+    }
+
+    #[test]
+    fn rotated_alias_hit_rect_and_center_are_independent_of_dpi() {
+        let state = eda_engine::fixture::power_io();
+        let mut l = state.schematic.labels[0].clone();
+        l.power = None;
+        l.name = "SENSE1234".into();
+        l.style.rotation = 270;
+        l.style.overline = true;
+        l.style.justify(Some([1, 1]));
+        let placement = eda_engine::publishing::LabelLayout::preview(&state, &l);
+        let anchor = Pos2::new(300., 300.);
+        for dpi in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(dpi);
+            ctx.run_ui(Default::default(), |ui| {
+                let p = ui.painter();
+                for scale in [3., 28.] {
+                    let text = sheet_text(
+                        p,
+                        l.caption(),
+                        scale * placement.height as f32,
+                        Color32::BLACK,
+                    );
+                    let r = paint(p, text, anchor, l.style, placement, Color32::BLACK, scale);
+                    assert!(r.center().distance(anchor) < 0.001);
+                    assert!((r.width() - scale * placement.height as f32).abs() < 0.001);
+                    assert!((r.height() - scale * placement.width as f32).abs() < 0.001);
+                }
+            })
+            .textures_delta
+            .clear();
+        }
+    }
 
     #[test]
     fn stock_rail_directions_and_caption_offsets_respect_rotation() {

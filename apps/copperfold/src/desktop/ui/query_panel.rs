@@ -542,6 +542,7 @@ impl DesktopApp {
             }
             | DeleteJunction { junction_id: id }
             | SetPowerPort { label_id: id, .. }
+            | MoveStyledLabel { label_id: id, .. }
             | SetLabelStyle { label_id: id, .. }
             | SetNetLabel { label_id: id, .. }
             | DeleteNetLabel { label_id: id }

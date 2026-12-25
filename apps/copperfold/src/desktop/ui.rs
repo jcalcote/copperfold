@@ -613,7 +613,7 @@ pub struct DesktopApp {
     label_draft: Option<net_labels::LabelDraft>,
     caption_drag: Option<captions::Drag>,
     caption_edit: captions::Editor,
-    label_drag: Option<(eda_model::NetLabel, Vec2)>,
+    label_drag: Option<net_labels::Drag>,
     net: Option<Id>,
     layer: Layer,
     width: String,
@@ -3622,9 +3622,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         if self.tab.is_schematic() && self.tool == Tool::Label {
-            if self.power_port.is_none() {
-                net_labels::style_controls(ui, &mut self.label_style);
-            }
             ui.strong(if self.power_port.is_some() {
                 "Power Port"
             } else {
@@ -3640,6 +3637,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     return;
                 }
             }
+            if self.power_port.is_none() {
+                net_labels::rotation_controls(ui, &mut self.label_style);
+            }
             ui.label("Net Name");
             let mut edit = egui::TextEdit::singleline(&mut self.label).show(ui);
             if std::mem::take(&mut self.focus_label_name) {
@@ -3652,6 +3652,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         end,
                     )));
                 edit.state.store(ui.ctx(), edit.response.id);
+            }
+            if self.power_port.is_none() {
+                net_labels::style_controls(ui, &mut self.label_style);
             }
             if !self.can_resume() {
                 ui.colored_label(
@@ -5666,19 +5669,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && response.hovered()
             && !ui.ctx().egui_wants_keyboard_input()
         {
-            ui.input(|i| {
-                let style = &mut self.label_style;
-                if i.key_pressed(egui::Key::Space) {
-                    style.rotation =
-                        (style.rotation + if i.modifiers.shift { 90 } else { 270 }) % 360
-                }
-                if i.key_pressed(egui::Key::X) {
-                    style.right = Some(!style.right.unwrap_or(false))
-                }
-                if i.key_pressed(egui::Key::Y) {
-                    style.below = !style.below
-                }
-            });
+            net_labels::orientation_keys(ui, &mut self.label_style);
         }
         if self.tool == Tool::Label
             && let Some(port) = &mut self.power_port
@@ -5988,7 +5979,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     );
                 }
             }
-            sheet_hits = self.paint_sheet(&painter, &state, &view, &self.selection);
+            sheet_hits = self.paint_label_trial(
+                &painter,
+                &mut state,
+                &view,
+                if self.label_drag.is_some() {
+                    response
+                        .interact_pointer_pos()
+                        .or_else(|| response.hover_pos())
+                } else {
+                    preview_pointer
+                },
+            );
             if self.tool == Tool::Label
                 && self.power_port.is_none()
                 && !self.placement_paused
@@ -6571,7 +6573,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 buses::connector(&painter, view.screen(q), buses::INK);
                 connection_hint(&painter, view.rect, pos, &h.caption());
             }
-            if matches!(self.tool, Tool::Wire | Tool::Label)
+            if (self.tool == Tool::Wire || self.tool == Tool::Label && self.power_port.is_some())
                 && let Some(p) = self.wire_hotspot(&state, &view, pos)
             {
                 let at = view.screen(p);
@@ -7755,6 +7757,18 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.label_drag.is_some() {
+            if ui.input(|i| {
+                i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed() || !i.focused
+            }) {
+                self.label_drag = None;
+                self.selection.origin = None;
+                self.status = "Net label move canceled".into();
+            } else if let Some(d) = &mut self.label_drag {
+                net_labels::orientation_keys(ui, &mut d.style);
+            }
+            return;
+        }
         if self.tab.is_schematic() && self.simulation.drive_keys(ui) {
             return;
         }
@@ -8625,7 +8639,8 @@ impl eframe::App for DesktopApp {
         self.free
             .docks
             .load_layouts(self.preferences.panels.autosave);
-        if !self.closing()
+        if self.label_drag.is_none()
+            && !self.closing()
             && self.preferences_dialog.draft.is_none()
             && self.component_editor.is_none()
             && !self.library_busy()
@@ -8634,7 +8649,10 @@ impl eframe::App for DesktopApp {
             self.window_keys(ui);
             self.free.docks.keys(ui, self.panel_editor());
         }
-        if self.component_editor.is_none() && !self.free.docks.projects_floating() {
+        if self.label_drag.is_none()
+            && self.component_editor.is_none()
+            && !self.free.docks.projects_floating()
+        {
             self.panel_keys(ui)
         }
         if self.free.active.is_some() {
@@ -8643,7 +8661,11 @@ impl eframe::App for DesktopApp {
         }
         let waiting_for_board =
             self.tab == Tab::Pcb && (self.preparing.is_some() || self.board_failed);
-        if self.component_editor.is_none()
+        if self.label_drag.is_some() {
+            if self.free.windows.main_editor_input(ui) {
+                self.editor_keys(ui);
+            }
+        } else if self.component_editor.is_none()
             && !self.library_busy()
             && self.styles.is_none()
             && !self.closing()
@@ -10566,7 +10588,7 @@ fn draw_schematic(
         } else {
             label_color
         };
-        let name = harness.as_deref().unwrap_or(&label.name);
+        let name = harness.as_deref().unwrap_or(label.caption());
         let placement = layout.place(state, label, name);
         let text = sheet_text(
             painter,
@@ -10581,10 +10603,15 @@ fn draw_schematic(
             text.paint(painter, origin, 0.);
             rect
         } else {
-            let gap = if harness.is_some() { gap.max(8.) } else { gap };
-            let mut style = label.style;
-            style.right = Some(placement.right);
-            net_labels::paint(painter, text, anchor, style, gap, label_color, |_| 0.)
+            net_labels::paint(
+                painter,
+                text,
+                anchor,
+                label.style,
+                placement,
+                label_color,
+                view.camera.scale,
+            )
         };
         placed_labels.push(rect);
         hit_rects.push((label.id, rect));

@@ -649,3 +649,107 @@ fn only_active_power_pins_with_unambiguous_numbers_are_identifiers() -> anyhow::
     }
     Ok(())
 }
+
+#[test]
+fn alias_orientation_matches_kicad_upright_text_and_handedness() -> anyhow::Result<()> {
+    for (angle, rotation) in [(0, 0), (90, 270), (180, 0), (270, 270)] {
+        for (justify, expected) in [
+            ("left bottom", [0, 2]),
+            ("right top", [2, 0]),
+            ("right", [2, 1]),
+            ("left", [0, 1]),
+        ] {
+            let text = lamp()
+                .replace(
+                    "(at 53 50 0)",
+                    &format!("(at 53 50 {angle})(effects(font(size 1.5 1.5))(justify {justify}))"),
+                )
+                .replace("LOCAL_ALIAS", "~{DATA12}");
+            let (s, _) = loose(&text)?;
+            let restored = reopen(&s);
+            assert_eq!(restored.schematic.labels, s.schematic.labels);
+            let aliases = &restored.schematic.labels;
+            assert_eq!(aliases[0].name, "VCC");
+            assert!(aliases[0].global && !aliases[1].global);
+            assert_eq!(aliases[1].name, "~{DATA12}");
+            assert_eq!(aliases[1].caption(), "DATA12");
+            assert!(aliases[1].style.overline);
+            for l in aliases {
+                assert_eq!(l.style.rotation, rotation);
+                assert_eq!(l.style.preferred(), expected);
+                assert_eq!(l.style.fixed(), None);
+                assert_eq!(l.style.height_um, Some(1500));
+            }
+        }
+    }
+    for bad in [
+        "(at 53 50 45)",
+        "(at 53 50 0)(effects(justify left right))",
+        "(at 53 50 0)(effects(font(size -1 -1)))",
+    ] {
+        assert!(loose(&lamp().replace("(at 53 50 0)", bad)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_last_alias_wins_even_when_matching_source_and_auto_restores() -> anyhow::Result<()> {
+    use eda_engine::publishing::LabelLayout;
+    let (mut s, _) = loose(&lamp())?;
+    assert_eq!(s.schematic.labels[0].style.preferred(), [0, 1]);
+    assert_eq!(s.schematic.labels[1].style.preferred(), [0, 2]);
+    for l in &mut s.schematic.labels {
+        l.style.preference = Some([0, 2]);
+        l.position = Coordinate {
+            x: "70".into(),
+            y: "50".into(),
+            unit: Unit::Millimeter,
+        }
+        .to_native()?;
+    }
+    let first = |s: &ProjectState| {
+        let l = &s.schematic.labels[0];
+        LabelLayout::preview(s, l).origin
+    };
+    let baseline = first(&s);
+    let label = &s.schematic.labels[1];
+    let id = label.id;
+    let mut style = label.style;
+    let mut e = Engine::new(s);
+    style.justify(Some([0, 2]));
+    let set = |style| Command::SetLabelStyle {
+        label_id: id,
+        style,
+    };
+    for invalid in [
+        eda_model::schematic::LabelStyle {
+            right: Some(true),
+            ..style
+        },
+        eda_model::schematic::LabelStyle {
+            height_um: Some(499),
+            ..style
+        },
+        eda_model::schematic::LabelStyle {
+            justification: Some([1, 3]),
+            ..style
+        },
+    ] {
+        let rev = e.revision();
+        assert!(e.execute(rev, set(invalid)).is_err());
+        assert_eq!(rev, e.revision());
+    }
+    e.execute(e.revision(), set(style))?;
+    let fixed = reopen(e.snapshot());
+    assert_eq!(fixed.schematic.labels[1].style, style);
+    assert_ne!(first(&fixed), baseline);
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })?;
+    assert_eq!(first(e.snapshot()), baseline);
+    e.execute(e.revision(), Command::Redo { transaction_id })?;
+    assert_eq!(first(e.snapshot()), first(&fixed));
+    style.justify(None);
+    e.execute(e.revision(), set(style))?;
+    assert_eq!(first(&reopen(e.snapshot())), baseline);
+    Ok(())
+}

@@ -1755,6 +1755,15 @@ impl PowerStyle {
     }
 }
 impl NetLabel {
+    /// Retain KiCad negation syntax in the electrical identifier.
+    pub fn caption(&self) -> &str {
+        self.name
+            .strip_prefix("~{")
+            .and_then(|n| n.strip_suffix('}'))
+            .filter(|n| !n.contains(['{', '}']))
+            .unwrap_or(&self.name)
+    }
+
     pub fn kind(&self) -> &'static str {
         if self.is_power_flag() {
             "Power Flag"
@@ -1884,6 +1893,12 @@ impl PageAppearance {
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LabelStyle {
+    /// Local column and row, each 0 (left/top), 1 (middle), or 2 (right/bottom).
+    /// An explicit selection overrides the source preference until Auto is restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub justification: Option<[u8; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preference: Option<[u8; 2]>,
     pub rotation: u16,
     pub right: Option<bool>,
     pub below: bool,
@@ -1891,11 +1906,47 @@ pub struct LabelStyle {
     pub overline: bool,
 }
 impl LabelStyle {
+    pub fn fixed(&self) -> Option<[u8; 2]> {
+        self.justification.or_else(|| {
+            self.right
+                .map(|r| [2 * u8::from(r), 2 * u8::from(!self.below)])
+        })
+    }
+    pub fn preferred(&self) -> [u8; 2] {
+        self.preference.unwrap_or([0, 2 * u8::from(!self.below)])
+    }
+    pub fn justify(&mut self, anchor: Option<[u8; 2]>) {
+        self.right = None;
+        self.below = false;
+        self.justification = anchor;
+    }
+    /// Reflect the attachment in sheet coordinates, keeping the text readable.
+    pub fn reflect(&mut self, horizontal: bool) {
+        let axis = usize::from(horizontal != self.rotation.is_multiple_of(180));
+        let flip = |mut a: [u8; 2]| {
+            a[axis] = 2 - a[axis];
+            a
+        };
+        if let Some(anchor) = self.fixed() {
+            self.justify(Some(flip(anchor)));
+        } else {
+            self.preference = Some(flip(self.preferred()));
+            self.below = false;
+        }
+    }
+
     pub fn plain(&self) -> bool {
         *self == Self::default()
     }
     pub fn valid(&self) -> bool {
         matches!(self.rotation, 0 | 90 | 180 | 270)
             && (500..=10000).contains(&self.height_um.unwrap_or(2000))
+            && ((self.justification.is_none() && self.preference.is_none())
+                || (self.right.is_none() && !self.below))
+            && [self.justification, self.preference]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .all(|n| n <= 2)
     }
 }

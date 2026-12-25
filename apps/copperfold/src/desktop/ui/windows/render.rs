@@ -636,6 +636,10 @@ impl Session<'_> {
         }
         match self {
             Self::Project(a) => {
+                if a.label_drag.is_some() {
+                    a.editor_keys(ui);
+                    return;
+                }
                 let editor = a.panel_editor();
                 a.free.docks.document_window = Some(id);
                 a.free.docks.keys(ui, editor);

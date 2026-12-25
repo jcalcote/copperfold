@@ -200,30 +200,26 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             }
             let text = crate::bus::Harness::fields(&l.name)
                 .map(|h| h.caption())
-                .unwrap_or_else(|| l.name.clone());
+                .unwrap_or_else(|| l.caption().to_owned());
             let LabelPlacement {
-                right,
-                gap,
+                origin: [left, top],
                 width,
                 height,
+                anchor,
+                ..
             } = layout.place(s, l, &text);
-            let anchor = if right { "end" } else { "start" };
+            let start = left + width * f64::from(anchor[0]) / 2.;
+            let anchor = ["start", "middle", "end"][usize::from(anchor[0])];
             let _ = write!(
                 p.svg,
                 r#"<g transform="translate({x} {y}) rotate({})" text-anchor="{anchor}">"#,
                 l.style.rotation
             );
-            let top = if l.style.below { gap } else { -height - gap };
             // An explicit stroke survives both SVG shaping and PDF conversion.
             if l.style.overline {
-                p.line(
-                    [0., top],
-                    [if right { -width } else { width }, top],
-                    &color,
-                    height * 0.065,
-                );
+                p.line([left, top], [left + width, top], &color, height * 0.065);
             }
-            p.text([0., top + height * 0.8], &text, height, &color);
+            p.text([start, top + height * 0.8], &text, height, &color);
             p.end();
         }
         for sym in &sheet.symbols {

@@ -305,6 +305,86 @@ fn line_style(
     }
     Ok((width, rgb(stroke, notices)?))
 }
+fn net_labels(doc: &Node) -> impl Iterator<Item = &Node> {
+    doc.items()
+        .iter()
+        .filter(|n| matches!(n.atom(0), Ok("label" | "global_label")))
+}
+
+// KiCad plots upright horizontal or bottom-to-top vertical glyphs. Handedness
+// comes from justification, even for angles 180 and 270 (CLI SVG, M8C).
+fn label_style(
+    label: &Node,
+    global: bool,
+    notices: &mut BTreeSet<String>,
+) -> Result<eda_model::schematic::LabelStyle> {
+    let location = label.one("at")?;
+    ensure!(
+        matches!(location.items().len(), 3 | 4),
+        "Invalid label location"
+    );
+    let angle = if location.items().len() == 4 {
+        location.atom(3)?.parse::<f64>()?.rem_euclid(360.)
+    } else {
+        0.
+    };
+    ensure!(angle % 90. == 0., "Invalid label rotation");
+    let mut anchor = if global { [0, 1] } else { [0, 2] };
+    let mut height = 1270;
+    if label.children("effects").next().is_some() {
+        let effects = label.one("effects")?;
+        anchor = [1, 1];
+        if effects.children("justify").next().is_some() {
+            let j = effects.one("justify")?;
+            for i in 1..j.items().len() {
+                let (axis, value) = match j.atom(i)? {
+                    "left" => (0, 0),
+                    "right" => (0, 2),
+                    "top" => (1, 0),
+                    "bottom" => (1, 2),
+                    _ => bail!("Unsupported net label justification"),
+                };
+                ensure!(anchor[axis] == 1, "Conflicting net label justification");
+                anchor[axis] = value;
+            }
+        }
+        if effects.children("font").next().is_some() {
+            let font = effects.one("font")?;
+            if font.children("size").next().is_some() {
+                let size = font.one("size")?;
+                let h = size.atom(1)?.parse::<f64>()?;
+                let w = size.atom(2)?.parse::<f64>()?;
+                ensure!(
+                    size.items().len() == 3 && (0.5..=10.).contains(&h) && w.is_finite() && w > 0.,
+                    "Invalid or unsupported label font size"
+                );
+                if h != w {
+                    notices.insert(
+                        "Net label text uses proportional width at the source height.".into(),
+                    );
+                }
+                height = (h * 1000.).round() as u16;
+            }
+        }
+    }
+    let name = label.atom(1)?;
+    let overline = name
+        .strip_prefix("~{")
+        .and_then(|n| n.strip_suffix('}'))
+        .is_some_and(|n| !n.is_empty() && !n.contains(['{', '}']));
+    ensure!(
+        overline || !name.contains('{'),
+        "Unsupported grouped KiCad bus"
+    );
+    Ok(eda_model::schematic::LabelStyle {
+        rotation: if angle % 180. == 0. { 0 } else { 270 },
+        preference: Some(anchor),
+        height_um: Some(height),
+        overline,
+        ..Default::default()
+    })
+}
+
 fn drawing(
     state: &mut ProjectState,
     id: Id,
@@ -502,23 +582,18 @@ fn drawing(
         ensure!(line.valid(), "Invalid bus entry geometry");
         page.buses.push(line);
     }
-    for tag in ["label", "global_label"] {
-        for label in doc.children(tag) {
-            ensure!(
-                !label.atom(1)?.contains('{'),
-                "Unsupported grouped KiCad bus"
-            );
-            s.labels.push(NetLabel {
-                style: Default::default(),
-                color: text_color(label, notices)?,
-                id: Id::new_v4(),
-                sheet_id: id,
-                position: at(label)?,
-                name: label.atom(1)?.into(),
-                power: None,
-                global: tag == "global_label",
-            });
-        }
+    for label in net_labels(doc) {
+        let global = label.atom(0)? == "global_label";
+        s.labels.push(NetLabel {
+            style: label_style(label, global, notices)?,
+            color: text_color(label, notices)?,
+            id: Id::new_v4(),
+            sheet_id: id,
+            position: at(label)?,
+            name: label.atom(1)?.into(),
+            power: None,
+            global,
+        });
     }
     Ok(())
 }
@@ -852,10 +927,7 @@ impl Source {
     ) -> Result<BTreeMap<Id, Id>> {
         let doc = &self.sheets[&sheet.file];
         let label_start = state.schematic.labels.len();
-        let mut markers = doc
-            .children("label")
-            .chain(doc.children("global_label"))
-            .collect::<Vec<_>>();
+        let mut markers = net_labels(doc).collect::<Vec<_>>();
         let mut anchors = PinAnchors::default();
         drawing(state, id, doc, notices)?;
         let mut packages = BTreeMap::new();

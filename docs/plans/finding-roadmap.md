@@ -210,7 +210,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-066 | Place targeted ERC exceptions | Schematic | Fundamental | Required | Medium | M14 · Schematic wiring | - |
 | DC-067 | Configure port and entry checks | Schematic | Fundamental | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-182 | Adjust schematic drag behavior | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
-| DC-418 | Separate labels sharing a pin anchor | Schematic | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-186 | Highlight connected sheet objects | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-187 | Configure automatic junctions | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-188 | Edit schematic lists | Schematic | Usability | Desirable | Large | M14 · Schematic wiring | - |
@@ -249,7 +248,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-319 | Transform styled text | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-320 | Evaluate text parameters | Schematic | Advanced | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-321 | Draw additional sheet primitives | Schematic | Fundamental | Desirable | Large | M16 · Schematic presentation | - |
-| DC-330 | Justify net labels | Schematic | Usability | Desirable | Small | M16 · Schematic presentation | - |
 | DC-047 | Preserve cross-project clipboard identity | Desktop | Fundamental | Required | Large | M17 · Reusable circuits | - |
 | DC-310 | Insert reusable PCB snippets | Schematic | Advanced | Desirable | Large | M17 · Reusable circuits | - |
 | DC-311 | Reuse snippets as hierarchy | Schematic | Advanced | Desirable | Large | M17 · Reusable circuits | - |

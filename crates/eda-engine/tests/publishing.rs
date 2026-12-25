@@ -1313,6 +1313,7 @@ fn explicit_net_label_overlines_render_at_each_rotated_anchor() {
             below,
             height_um: Some(4000),
             overline: true,
+            ..Default::default()
         };
         state.schematic.labels = vec![label.clone()];
         let render = |s: &ProjectState| {
@@ -2005,4 +2006,107 @@ fn field_values_are_literal_and_cannot_create_schedule_rows_or_columns() {
     }
     d.fields.insert("foo".into(), "White".into());
     pdf(&[d.render(&s, 0).unwrap()]).unwrap();
+}
+
+#[test]
+fn all_nine_label_anchors_use_local_axes_at_the_electrical_origin() {
+    let state = fixture::power_io();
+    let mut l = state.schematic.labels[0].clone();
+    l.power = None;
+    l.name = "WIDE_NET123".into();
+    for rotation in [0, 90, 180, 270] {
+        for col in 0..3 {
+            for row in 0..3 {
+                l.style.rotation = rotation;
+                l.style.justify(Some([col, row]));
+                for reflect in [None, Some(true), Some(false)] {
+                    if let Some(horizontal) = reflect {
+                        l.style.reflect(horizontal);
+                    }
+                    let p = LabelLayout::preview(&state, &l);
+                    let [a, b] = p.origin;
+                    let mid = [a + p.width / 2., b + p.height / 2.];
+                    let world = |[u, v]: [f64; 2]| match rotation {
+                        90 => [-v, u],
+                        180 => [-u, -v],
+                        270 => [v, -u],
+                        _ => [u, v],
+                    };
+                    let mut expected = world([
+                        (1. - f64::from(col)) * p.width / 2.,
+                        (1. - f64::from(row)) * p.height / 2.,
+                    ]);
+                    if let Some(horizontal) = reflect {
+                        expected[usize::from(!horizontal)] *= -1.;
+                        l.style.reflect(horizontal);
+                    }
+                    assert_eq!(world(mid), expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_label_stack_matches_preview_and_ignores_other_sheets() {
+    let mut state = fixture::power_io();
+    state.schematic.components.clear();
+    state.schematic.wires.clear();
+    let mut l = state.schematic.labels[0].clone();
+    l.power = None;
+    l.style = Default::default();
+    l.style.below = true;
+    l.style.overline = true;
+    l.name = "SENSE99".into();
+    state.schematic.labels = (0..5)
+        .map(|_| eda_model::NetLabel {
+            id: Id::new_v4(),
+            ..l.clone()
+        })
+        .collect();
+    let mut layout = LabelLayout::default();
+    let mut placed: Vec<[f64; 2]> = vec![];
+    for l in &state.schematic.labels {
+        let p = layout.place(&state, l, &l.name);
+        assert_eq!(p.origin, LabelLayout::preview(&state, l).origin);
+        let [x, y] = p.origin;
+        for &[u, v] in &placed {
+            assert!((x - u).abs() >= p.width + 0.1 || (y - v).abs() >= p.height + 0.1);
+        }
+        placed.push(p.origin);
+    }
+    assert_eq!(placed[0], [0., 0.]);
+    l.sheet_id = Id::new_v4();
+    assert_eq!(layout.place(&state, &l, &l.name).origin, placed[0]);
+}
+
+#[test]
+fn overlined_alias_stays_clear_of_bus_and_legacy_manual_edges_remain_fixed() {
+    let mut s = fixture::power_io();
+    s.schematic.components.clear();
+    s.schematic.wires.clear();
+    let mut l = s.schematic.labels[0].clone();
+    l.power = None;
+    l.sheet_id = s.schematic.sheets[0].id;
+    l.position = Point::new(0, 0);
+    l.name = "DATA[7..0]".into();
+    l.style = Default::default();
+    l.style.overline = true;
+    l.style.below = true;
+    s.schematic.labels.clear();
+    s.schematic.sheets[0].buses = vec![eda_model::schematic::Bus {
+        id: Id::new_v4(),
+        sheet_id: l.sheet_id,
+        entry: false,
+        width_um: 2000,
+        color: None,
+        vertices: vec![l.position, Point::new(25000000, 0)],
+    }];
+    let auto = LabelLayout::preview(&s, &l);
+    assert!(auto.origin[1] > 1.1);
+    l.style.right = Some(true);
+    let old = LabelLayout::preview(&s, &l);
+    assert_eq!(old.anchor, [2, 0]);
+    assert_eq!(old.origin[0], -old.width);
+    assert!(old.origin[1] >= 1.);
 }

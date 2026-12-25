@@ -290,6 +290,8 @@ impl Block {
             if let Some(power) = &mut label.power {
                 power.rotation = (360 - power.rotation % 360) % 360;
                 power.mirrored = !power.mirrored;
+            } else {
+                label.style.reflect(true);
             }
         }
         for p in self
@@ -333,6 +335,8 @@ impl Block {
                     return Err(EngineError::InvalidRotation);
                 }
                 power.rotation = (power.rotation + 360 - t.rotation) % 360;
+            } else {
+                label.style.rotation = (label.style.rotation + t.rotation % 360) % 360;
             }
         }
         for p in self

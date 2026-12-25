@@ -3162,3 +3162,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Repeated front and pre-flipped bottom footprints, paired user layers, drawings and fields. Checked named independent 1:1 print geometry against KiCad SVG and Gerbonara film equality. Malformed duplicate hide and fill blocked. Native text and chord approximation. |
 | Interaction | [Mechanical layers](https://www.altium.com/documentation/altium-designer/pcb/mechanical-layers). X11 and native Wayland wizard mapping, idle L, eyes, collapse, keyboard, conflicts and Escape, unlocked and locked deletion, undo, line placement and coordinate edit. Shift+R then L while moving twice, save, retire, print. See review for untested alternatives. |
+
+## M8C shared label anchors
+
+2026-12-24 · IO-001 · DC-330/418 · [Contract](013-m08c.md) · [Review](../verification/013-m08c.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Lamp VCC and LOCAL_ALIAS share K. Poppler bounds independently separated pin, aliases, reference and value. Connected rotations, mirror, no-connect, history and reopen. Automatic layout is local and bounded. Deliberate manual placement may overlap. |
+| Interaction | [Altium capture tutorial](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic). X11 and native Wayland. Wizard, zoom, select displaced name, center and rotate, Auto, connected drag, P N, Tab, 12V then GND by click and Enter, Esc, Ctrl+S, Ctrl+P. Light gray versus red cross, Space X cancellation and Y drop and undo. See review for unverified paths. |

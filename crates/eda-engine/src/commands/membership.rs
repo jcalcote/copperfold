@@ -721,6 +721,7 @@ impl Command {
             | Self::ReviewAnnotation { .. }
             | Self::AnnotateSchematic { .. }
             | Self::SetWireWidth { .. }
+            | Self::MoveStyledLabel { .. }
             | Self::SetLabelStyle { .. }
             | Self::PlaceStyledLabel { .. }
             | Self::CutWire { .. }
