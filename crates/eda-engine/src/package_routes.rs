@@ -49,6 +49,7 @@ fn hole(s: &mut ProjectState, n: Id, p: Point, l: Layer, dest: Layer) -> Result<
     }
     let id = Id::new_v4();
     s.pcb.vias.push(Via {
+        protection: eda_model::pcb::ViaProtection::inherited(),
         diameter_nm: Some(d.nm() as i64),
         drill_nm: Some(h.nm() as i64),
         micro: None,

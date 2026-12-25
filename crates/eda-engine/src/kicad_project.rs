@@ -90,6 +90,11 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
         path.display()
     );
     if kind == "kicad_pcb" {
+        if node.children("setup").next().is_none()
+            && let Node::List(fields) = &mut node
+        {
+            fields.push(Node::List(vec![Node::Atom("setup".into())]));
+        }
         validate_net_syntax(&node)?;
         names::board(&mut node).with_context(|| format!("Reading {}", path.display()))?;
     }
@@ -1352,7 +1357,7 @@ pub fn import_masks(state: &mut eda_model::ProjectState, path: &Path) -> Result<
         "Overlay requires a .kicad_pro project"
     );
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    read_masks(state, &pcb)
+    read_masks(state, &pcb, true)
 }
 fn zero_margin(node: &Node, key: &str) -> Result<()> {
     if node.children(key).next().is_some() {
@@ -1377,24 +1382,64 @@ fn hole_position(node: &Node) -> Result<(f64, f64)> {
     Ok((at.atom(1)?.parse()?, at.atom(2)?.parse()?))
 }
 
-fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
+fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node, overlay: bool) -> Result<()> {
     let (left, bottom) = board_origin(state, pcb)?;
     let setup = pcb.one("setup")?;
-    let flags = setup.one("tenting")?;
-    let mut tent = [false; 2];
-    for i in 1..flags.items().len() {
-        match flags.atom(i)? {
-            "front" if !tent[0] => tent[0] = true,
-            "back" if !tent[1] => tent[1] = true,
-            _ => bail!("Unsupported KiCad tenting setting"),
+    let (tent, _) = kicad::protection::setup(setup)?;
+    if overlay {
+        // Q05 transfers only a board-wide mask and registered holes. Never
+        // infer individual via identities from array order.
+        setup.one("tenting")?;
+        ensure!(
+            pcb.children("via")
+                .all(|v| v.children("tenting").next().is_none()),
+            "Per-via tenting overrides require manual review"
+        );
+        for owner in std::iter::once(setup).chain(pcb.children("via")) {
+            ensure!(
+                ["covering", "plugging", "capping", "filling"]
+                    .iter()
+                    .all(|key| owner.children(key).next().is_none()),
+                "This mask-only overlay cannot transfer via fabrication processes"
+            );
+        }
+        ensure!(
+            pcb.children("footprint")
+                .flat_map(|fp| fp.children("pad"))
+                .all(|pad| pad.children("tenting").next().is_none()
+                    && pad.children("padstack").next().is_none()),
+            "This mask-only overlay cannot transfer pad tenting"
+        );
+    }
+    if overlay {
+        zero_margin(setup, "pad_to_mask_clearance")?;
+    } else if setup.children("pad_to_mask_clearance").next().is_some() {
+        let value = setup.scalar("pad_to_mask_clearance")?;
+        let expansion = eda_model::units::parse_length(value, eda_model::Unit::Millimeter)
+            .context("Check setup pad_to_mask_clearance in mm")?;
+        ensure!(
+            expansion.unsigned_abs() <= 100_000_000,
+            "Check mask expansion range"
+        );
+        if expansion != 0 {
+            for rule_id in ["MASK_EXPANSION_TOP", "MASK_EXPANSION_BOTTOM"] {
+                for rules in [
+                    &mut state.manifest.constraints,
+                    &mut state.pcb.applied_constraints,
+                ] {
+                    rules.retain(|r| r.rule_id != rule_id || r.scope_kind != "project");
+                    rules.push(eda_model::project::Constraint {
+                        id: Id::new_v4(),
+                        rule_id: rule_id.into(),
+                        scope_kind: "project".into(),
+                        scope_id: state.manifest.id,
+                        value: value.to_owned(),
+                        unit: "mm".into(),
+                    });
+                }
+            }
         }
     }
-    ensure!(
-        pcb.children("via")
-            .all(|via| via.children("tenting").next().is_none()),
-        "Per-via tenting overrides require manual review"
-    );
-    zero_margin(setup, "pad_to_mask_clearance")?;
     use layout::mm;
     let mut faces = BTreeMap::new();
     for fp in pcb.children("footprint") {
@@ -1455,8 +1500,11 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
         h.mask_open = faces[&h.id];
     }
     state.pcb.board.via_tenting = tent;
-    for via in &mut state.pcb.vias {
-        via.tented = tent;
+    if overlay {
+        for via in &mut state.pcb.vias {
+            via.tented = tent;
+            via.protection.inherit_tenting = [true; 2];
+        }
     }
     state.pcb.revision += 1;
     Ok(())

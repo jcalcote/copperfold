@@ -345,6 +345,10 @@ pub enum Command {
         net_id: Option<Id>,
         count: Option<u16>,
     },
+    ResetViaTenting {
+        via_ids: Vec<Id>,
+        bottom: bool,
+    },
     SetViaTenting {
         via_ids: Vec<Id>,
         top: Option<bool>,
@@ -394,6 +398,9 @@ pub enum Command {
     ResolveDimensions {
         command: Box<Command>,
         delete: bool,
+    },
+    PlaceViaWithTenting {
+        item: eda_model::primitive::Primitive,
     },
     EditPrimitive {
         object_id: Option<Id>,
@@ -1897,7 +1904,9 @@ impl Engine {
         let mut next = self.state.clone();
         let direct_copper = matches!(
             &command,
-            Command::DrawStroke { .. } | Command::EditPrimitive { item: Some(_), .. }
+            Command::DrawStroke { .. }
+                | Command::PlaceViaWithTenting { .. }
+                | Command::EditPrimitive { item: Some(_), .. }
         );
         let automatic_plots = matches!(
             command,
@@ -3799,11 +3808,24 @@ fn apply_reporting(
             vec![state.manifest.id],
             vec![],
         )),
-        Command::SetViaTenting {
-            via_ids,
-            top,
-            bottom,
-        } => {
+        edit @ (Command::SetViaTenting { .. } | Command::ResetViaTenting { .. }) => {
+            let (via_ids, top, bottom, inherit) = match edit {
+                Command::SetViaTenting {
+                    via_ids,
+                    top,
+                    bottom,
+                } => (via_ids, top, bottom, false),
+                Command::ResetViaTenting { via_ids, bottom } => {
+                    let defaults = state.pcb.board.via_tenting;
+                    (
+                        via_ids,
+                        (!bottom).then_some(defaults[0]),
+                        bottom.then_some(defaults[1]),
+                        true,
+                    )
+                }
+                _ => unreachable!(),
+            };
             let ids: std::collections::HashSet<_> = via_ids.iter().copied().collect();
             if ids.is_empty() || ids.len() != via_ids.len() || (top.is_none() && bottom.is_none()) {
                 return Err(EngineError::InvalidGeometry);
@@ -3818,11 +3840,25 @@ fn apply_reporting(
             {
                 return Err(EngineError::UnknownId);
             }
+            for via in state.pcb.vias.iter().filter(|v| ids.contains(&v.id)) {
+                if via.locked {
+                    return Err(crate::copper_lock::LOCKED);
+                }
+                if top.is_some() && via.layer_mask & 1 == 0
+                    || bottom.is_some() && via.layer_mask & 2 == 0
+                {
+                    return Err(EngineError::SlideBlocked(
+                        "Selected via does not reach this face",
+                    ));
+                }
+            }
             for via in state.pcb.vias.iter_mut().filter(|v| ids.contains(&v.id)) {
                 if let Some(t) = top {
+                    via.protection.inherit_tenting[0] = inherit;
                     via.tented[0] = t;
                 }
                 if let Some(t) = bottom {
+                    via.protection.inherit_tenting[1] = inherit;
                     via.tented[1] = t;
                 }
             }
@@ -4018,7 +4054,16 @@ fn apply_reporting(
             vec![],
         )),
         Command::ResolveDimensions { .. } => Err(EngineError::InvalidGeometry),
-        Command::EditPrimitive { object_id, item } => {
+        edit @ (Command::PlaceViaWithTenting { .. } | Command::EditPrimitive { .. }) => {
+            let (object_id, item, explicit) = match edit {
+                Command::PlaceViaWithTenting { item }
+                    if item.kind == eda_model::primitive::Kind::Via =>
+                {
+                    (None, Some(item), true)
+                }
+                Command::EditPrimitive { object_id, item } => (object_id, item, false),
+                _ => return Err(EngineError::InvalidGeometry),
+            };
             let before = item
                 .as_ref()
                 .filter(|p| {
@@ -4040,7 +4085,7 @@ fn apply_reporting(
                             .iter()
                             .any(|v| Some(v.id) == object_id && Some(v.net_id) == p.net_id))
             });
-            let id = crate::primitive::edit(state, object_id, item)?;
+            let id = crate::primitive::edit(state, object_id, item, explicit)?;
             if requested {
                 if let Some(v) = state.pcb.vias.iter().find(|v| v.id == id) {
                     let limits = crate::checks::via::placed_settings(state, v);
@@ -7494,6 +7539,7 @@ fn apply_reporting(
                     )?;
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
+                        protection: eda_model::pcb::ViaProtection::inherited(),
                         diameter_nm,
                         drill_nm,
                         micro: None,

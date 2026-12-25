@@ -11,6 +11,13 @@ pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<
         .iter()
         .map(|c| (c.id, c.bottom))
         .collect();
+    let single: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .filter_map(|p| p.mask_side.map(|back| (p.id, back)))
+        .collect();
     let mut lands: HashMap<_, _> = state
         .pcb
         .pads
@@ -19,6 +26,13 @@ pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<
             let i = usize::from(
                 (layer == 2) ^ parents.get(&p.component_id).copied().unwrap_or_default(),
             );
+            if !paste
+                && single
+                    .get(&p.footprint_pad_id)
+                    .is_some_and(|back| usize::from(*back) != i)
+            {
+                return None;
+            }
             let value = match (&p.faces, paste) {
                 (Some(f), true) if f.no_paste => return None,
                 (Some(f), false) if f.tented[i] => return None,
@@ -41,7 +55,7 @@ pub(crate) fn margins(state: &ProjectState, layer: u64, paste: bool) -> HashMap<
     }
     if !paste {
         for via in &state.pcb.vias {
-            if !via.tented[side] {
+            if via.layer_mask & layer != 0 && !via.tented[side] {
                 lands.insert(via.id, None);
             }
         }

@@ -379,6 +379,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
             vertices: vec![at, Point::new(x + 100_000, at.y)],
         }),
         Primitive::Via => s.pcb.vias.push(eda_model::Via {
+            protection: Default::default(),
             diameter_nm: None,
             drill_nm: None,
             micro: None,
@@ -430,6 +431,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 });
             } else {
                 s.pcb.pads.push(eda_model::pcb::PcbPad {
+                    source_tenting: None,
                     faces: None,
                     id,
                     component_id: component,

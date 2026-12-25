@@ -1084,7 +1084,7 @@ impl DesktopApp {
                 .filter(|v| selected.contains(&v.id))
                 .collect();
             if vias.len() == ids.len() {
-                self.via_tenting(ui, &vias);
+                self.via_tenting(ui, &state.pcb.board, &vias);
             } else if tracks.len() + vias.len() != ids.len() {
                 ui.label("These objects have no shared editable property.");
             }

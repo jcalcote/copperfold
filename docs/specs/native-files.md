@@ -504,3 +504,17 @@ An image has a persistent instance UUID, original file bytes as standard base64,
 The [reader](../../crates/eda-model/src/schematic/graphic/raster.rs) limits an embedded file to 8 MiB, 8,192 pixels per axis and 16,777,216 pixels. Project limits are 1,024 images, three maximum base64 payloads in total and 33,554,432 pixels. Validate original content and size at ingest. Reject animated GIF and PNG, multi-page TIFF and unrecognized encodings. Icon resolutions are alternatives, with the largest PNG preferred. PCX support covers v5 RLE RGB. PNG, JPEG, BMP, static GIF, TIFF, PNM, TGA with footer and ICO are decoded locally. The PDF and print preview share a lossless RGBA PNG rendering with the frame geometry used on the canvas.
 
 [KiCad 10 density](013-m08k5.md) uses the horizontal resolution for both axes. For TIFF truncate the XResolution rational, then convert centimeters to inches and round for ResolutionUnit 3. Other units, including an absent unit, use the truncated value directly. For JPEG use the JFIF APP0 density even after a comment. EXIF alone does not override the 300 ppi default. The decoder requires a JPEG end marker and uses strict decoding. As with KiCad, some damaged entropy streams with an intact end marker still decode to plausible but incorrect pixels. The checksum detects subsequent changes to the stored bytes. It cannot establish the integrity of the original source.
+
+### Pad mask and via process provenance · 2026-12-25
+
+[M8L](013-m08l.md) adds required JSON fields on wire type 5. Omit default values. Older readers must reject documents containing these fields.
+
+| Record | Field | Meaning |
+| --- | --- | --- |
+| PCB Board 40 | 22 | Board process defaults. Covering and plugging each have two booleans in physical top, bottom order. Capping and filling each have one boolean. Absent defaults are off. |
+| PCB Via 45 | 17 | `inherit_tenting` flags for top and bottom, plus `process` in the same arrangement as board defaults. A null process value inherits. |
+| PCB Pad 42 | 13 | Optional source tenting pair in footprint-local front, back order. Null in a pair denotes inheritance. |
+| Library Pad 31 | 20 | Same source tenting pair for imported library pads. |
+| Library Pad 31 | 21 | One-sided plated land mask. True selects local back, false selects local front. Absent leaves ordinary aperture behavior intact. |
+
+Via fields 7 and 8 still express the effective tenting. Inherited faces must agree with board fields 4 and 5. With no field 17 both tenting flags are explicit, preserving old projects, and fabrication processes inherit. Editing a via, copying a routed channel and replaying history carry the choices with the via identity. Regenerate the schedule from current board state.

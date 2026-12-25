@@ -1337,6 +1337,56 @@ mod tests {
     }
 
     #[test]
+    fn via_protection_tab_traverses_properties_and_expands_only_on_canvas() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Pcb);
+        let ctx = egui::Context::default();
+        let vias = app
+            .state
+            .as_ref()
+            .unwrap()
+            .pcb
+            .vias
+            .iter()
+            .take(2)
+            .map(|v| v.id)
+            .collect::<Vec<_>>();
+        app.selection.ids = vias.clone();
+        app.free.docks.layout.hosts[1].pinned = true;
+        let frame = |app: &mut DesktopApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.panel_frame(ui);
+                    app.routing_keys(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        frame(&mut app, vec![]);
+        app.reveal(PanelTab::Properties);
+        frame(&mut app, vec![]);
+        assert!(app.free.docks.has_keyboard_focus());
+        assert_eq!(app.selection.ids, vias);
+        let focus = ctx.memory(|m| m.focused()).unwrap();
+        frame(&mut app, vec![key(Key::Tab)]);
+        assert_eq!(app.selection.ids, vias);
+        assert_ne!(ctx.memory(|m| m.focused()).unwrap(), focus);
+        frame(&mut app, vec![button(Pos2::new(500., 400.), true)]);
+        assert!(!app.free.docks.has_keyboard_focus());
+        frame(
+            &mut app,
+            vec![button(Pos2::new(500., 400.), false), key(Key::Tab)],
+        );
+        assert!(app.selection.ids.len() > vias.len());
+    }
+
+    #[test]
     fn projects_owns_page_until_a_design_row_opens() {
         let (_dir, mut app) = routed();
         let ctx = egui::Context::default();

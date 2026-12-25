@@ -534,6 +534,7 @@ impl DesktopApp {
             | SetDesignatorStroke {
                 component_ids: ids, ..
             }
+            | ResetViaTenting { via_ids: ids, .. }
             | SetViaTenting { via_ids: ids, .. } => self.targets_allowed(ids.iter().copied()),
             EditParameter {
                 component_id: id, ..

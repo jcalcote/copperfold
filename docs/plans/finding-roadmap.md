@@ -282,17 +282,16 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-426 | Preserve via fabrication choices | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-427 | Keep board text and variables | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-428 | Resolve footprint library identity | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |
 | DC-432 | Preserve zone semantics | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-449 | Resolve footprint zone connections | PCB | Fundamental | Required | Medium | M21 · Migration | DC-432 |
 | DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-438 | Import per-pad tenting | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-441 | Qualify transient recovery lock contention | Project | Fundamental | Required | Medium | M01 · Output and recovery checks | - |
 | DC-443 | Respect position file exclusion | Manufacturing | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
@@ -430,6 +429,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-013 | Qualify HDI spans and impedance | PCB | Advanced | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
 | DC-078 | Edit rigid-flex regions | PCB | Specialized | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
 | DC-089 | Import via templates | PCB | Advanced | Desirable | Medium | M33 · Advanced fabrication | - |
+| DC-448 | Author IPC-4761 via protection | PCB | Advanced | Desirable | Large | M33 · Advanced fabrication | - |
 | DC-288 | Model die and bond wires | Rules | Specialized | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
 | DC-231 | Automate pad escape | PCB | Advanced | Post-1.0 | Large | M34 · Routing automation | - |
 | DC-241 | Archive routing setup | PCB | Usability | Desirable | Small | M34 · Routing automation | - |

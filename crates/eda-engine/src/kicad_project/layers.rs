@@ -225,6 +225,10 @@ fn validate_scope(n: &Node, tag: &str) -> Result<()> {
                                 | "keep_end_layers"
                                 | "start_end_only"
                                 | "tenting"
+                                | "covering"
+                                | "plugging"
+                                | "capping"
+                                | "filling"
                         ),
                         "Unsupported via field {field}. Check via lands and drill span."
                     );
@@ -291,6 +295,11 @@ fn references(n: &Node, map: &mut LayerMapping) -> Result<()> {
         _ => (),
     }
     for child in n.items().iter().skip(1) {
+        if tag == "pad" && child.atom(0).ok() == Some("padstack") {
+            kicad::protection::pad(n)
+                .with_context(|| format!("Check pad {} padstack", n.atom(1).unwrap_or("?")))?;
+            continue;
+        }
         references(child, map)?;
     }
     Ok(())

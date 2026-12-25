@@ -82,6 +82,8 @@ pub struct Board {
     #[serde(default)]
     pub via_tenting: [bool; 2],
     #[serde(default)]
+    pub via_process: ViaProcess<bool>,
+    #[serde(default)]
     pub mounting_holes: Vec<MountingHole>,
 }
 
@@ -172,6 +174,9 @@ pub struct PadFaces {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PcbPad {
+    /// Source intent in footprint coordinates. Does not generate mask openings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tenting: Option<[Option<bool>; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faces: Option<PadFaces>,
     #[serde(default)]
@@ -215,6 +220,8 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Via {
+    #[serde(default)]
+    pub protection: ViaProtection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diameter_nm: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +241,33 @@ pub struct Via {
     pub diameter: i64,
     pub drill: i64,
     pub layer_mask: u64,
+}
+
+/// Through-span and physical face processes. An absent via choice uses the board value.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViaProcess<T> {
+    pub covering: [T; 2],
+    pub plugging: [T; 2],
+    pub filling: T,
+    pub capping: T,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViaProtection {
+    /// Old native values are explicit. New routes follow board defaults.
+    pub inherit_tenting: [bool; 2],
+    pub process: ViaProcess<Option<bool>>,
+}
+
+impl ViaProtection {
+    pub fn inherited() -> Self {
+        Self {
+            inherit_tenting: [true; 2],
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

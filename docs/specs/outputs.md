@@ -167,3 +167,11 @@ The manifest and any DRC and ERC JSON reports share one document revision vector
 ### Final paste separation
 
 [0.11.0 M01](011-m01.md) · 2026-12-23. Both direct and job Gerber generation reject newly touching or overlapping paste apertures after output rounding. Aperture sizes and locations round independently. Compare only enabled geometry on the same film. A native DRC minimum cannot guarantee a positive printed separation. Increase spacing or precision and regenerate. Existing native contact is still a design check.
+
+### Via process schedule · 2026-12-25
+
+[M8L](013-m08l.md) · [Resolution and handoff](../../crates/eda-engine/src/export/protection.rs)
+
+When any via requires covering, plugging, filling, capping or review of a requested treatment on an absent face, generate `via-process.csv` with Gerber, NC Drill and fabrication group output. The OutJob shows the schedule once in the affected folder’s planned contents even when multiple generators use it. The manifest records its size and digest. Use the schedule from the same output revision. Each positive choice carries the via UUID, X and Y in mm from CAM origin at output precision, drill diameter in mm, physical layer pair, drill technology, scope, feature, source and status. L1 is the top foil. Capping and filling apply to the span.
+
+Only **Required** rows request special processing. Confirm them with the fabricator. Tenting rows refer to the mask films, where other overlapping openings can still expose copper. A blind or buried via cannot receive a physical face treatment on a face it does not reach. An inherited positive choice there is **Inactive**. An explicit positive choice there is **Review required**. Neither issues a fabrication instruction. Confirm any treatment during subassembly separately. No IPC class, material or manufacturer capability is inferred.

@@ -36,6 +36,12 @@ impl Draft {
         Ok(r)
     }
     fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState, origin: Point) {
+        if eda_engine::export::protection::needs_review(s) {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                eda_engine::export::protection::WARNING,
+            );
+        }
         let b = &s.pcb.board;
         let r = &mut self.choices.registration;
         let scope = if self.direct.is_some() {

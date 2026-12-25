@@ -46,6 +46,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         fixed_copper: vec![],
         graphics: vec![],
         via_tenting: [false; 2],
+        via_process: Default::default(),
         legend: vec![],
         pours: Default::default(),
         id: Id::new_v4(),

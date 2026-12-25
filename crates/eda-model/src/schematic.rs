@@ -1832,6 +1832,11 @@ pub struct PadProcess {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tenting: Option<[Option<bool>; 2]>,
+    /// Single-sided mask on a plated land, true for the local back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_side: Option<bool>,
     #[serde(default, skip_serializing_if = "PadFrame::is_default")]
     pub frame: PadFrame,
     /// Package travel from pad to die, used to initialize placed timing pins.
@@ -1886,29 +1891,35 @@ impl PadFrame {
 }
 impl FootprintPad {
     pub fn valid_apertures(&self) -> bool {
-        self.corner_radius.is_none_or(|r| {
-            self.shape == PadShape::RoundedRectangle
-                && (0..=self.width.min(self.height) / 2).contains(&r)
-        }) && self.process.is_none_or(|process| {
-            (self.drill == 0 && matches!(self.layer_mask, 1 | 2)
-                || self.layer_mask == 3
-                    && ((process.mask == Aperture::Closed && process.paste == Aperture::Closed)
-                        || (self.drill > 0
-                            && process.mask == Aperture::Land
-                            && process.paste == Aperture::Land)))
-                && [process.mask, process.paste]
-                    .iter()
-                    .all(|opening| match *opening {
-                        Aperture::Window {
-                            width,
-                            height,
-                            radius,
-                        } => {
-                            width > 0 && height > 0 && (0..=width.min(height) / 2).contains(&radius)
-                        }
-                        _ => true,
-                    })
-        })
+        (self.mask_side.is_none()
+            || self.drill > 0 && self.layer_mask == 3 && self.process.is_none())
+            && self.corner_radius.is_none_or(|r| {
+                self.shape == PadShape::RoundedRectangle
+                    && (0..=self.width.min(self.height) / 2).contains(&r)
+            })
+            && self.process.is_none_or(|process| {
+                (self.drill == 0 && matches!(self.layer_mask, 1 | 2)
+                    || self.layer_mask == 3
+                        && ((process.mask == Aperture::Closed
+                            && process.paste == Aperture::Closed)
+                            || (self.drill > 0
+                                && process.mask == Aperture::Land
+                                && process.paste == Aperture::Land)))
+                    && [process.mask, process.paste]
+                        .iter()
+                        .all(|opening| match *opening {
+                            Aperture::Window {
+                                width,
+                                height,
+                                radius,
+                            } => {
+                                width > 0
+                                    && height > 0
+                                    && (0..=width.min(height) / 2).contains(&radius)
+                            }
+                            _ => true,
+                        })
+            })
     }
 }
 

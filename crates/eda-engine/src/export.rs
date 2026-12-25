@@ -1,3 +1,4 @@
+pub mod protection;
 mod registration;
 use eda_model::outputs::{Registration, Zeroes};
 pub(crate) use registration::{Cam, checked_footprints};
@@ -1470,6 +1471,9 @@ fn stage_set(
             }
         }
         let mut checks = BTreeMap::new();
+        if !is_pdf && let Some(name) = protection::planned_schedule(state, &order) {
+            add(name, protection::schedule(cam, state)?.as_bytes())?;
+        }
         if is_pdf {
             for (name, bytes) in crate::publishing::pdf_files(state, f, &profile)
                 .map_err(|e| ExportError::Documentation(e.to_string()))?

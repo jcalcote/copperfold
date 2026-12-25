@@ -108,6 +108,7 @@ fn existing_escape_and_obstacle() {
     s.pcb.tracks.push(stub.clone());
     let other = s.pcb.nets.iter().find(|n| n.id != net).unwrap().id;
     s.pcb.vias.push(Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,

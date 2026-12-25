@@ -40,6 +40,7 @@ pub(crate) fn edit(
     s: &mut ProjectState,
     object_id: Option<Id>,
     mut item: Option<Primitive>,
+    explicit_tenting: bool,
 ) -> Result<Id, EngineError> {
     let id = object_id.unwrap_or_else(Id::new_v4);
     if let Some(p) = &mut item {
@@ -101,7 +102,7 @@ pub(crate) fn edit(
                     ));
                 }
                 list.remove(i);
-                pcb.vias.push(named_via(p, mask));
+                pcb.vias.push(via_land(&p, mask));
             }
             Some(p) if p.kind == list[i].kind => list[i] = p,
             _ => return Err(EngineError::InvalidGeometry),
@@ -125,6 +126,13 @@ pub(crate) fn edit(
                         "Only ordinary through vias can be unassigned",
                     ));
                 }
+                if v.protection.process != Default::default()
+                    || pcb.board.via_process != Default::default()
+                {
+                    return Err(EngineError::SlideBlocked(
+                        "Unassigning would discard via fabrication settings",
+                    ));
+                }
                 pcb.vias.remove(i);
                 pcb.board.primitives.push(p);
                 return Ok(id);
@@ -139,6 +147,14 @@ pub(crate) fn edit(
             v.net_id = p.net_id.unwrap();
             v.diameter = p.width;
             v.drill = p.drill;
+            for side in 0..2 {
+                if v.tented[side] != p.tented[side] {
+                    if v.layer_mask & (1 << side) == 0 {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    v.protection.inherit_tenting[side] = false;
+                }
+            }
             v.tented = p.tented;
             v.locked = p.locked;
         } else {
@@ -148,7 +164,11 @@ pub(crate) fn edit(
         return Err(EngineError::UnknownId);
     } else if let Some(p) = item {
         if p.kind == Kind::Via && p.net_id.is_some() {
-            pcb.vias.push(named_via(p, mask));
+            let mut via = via_land(&p, mask);
+            via.protection.inherit_tenting = std::array::from_fn(|i| {
+                !explicit_tenting && via.tented[i] == pcb.board.via_tenting[i]
+            });
+            pcb.vias.push(via);
         } else {
             list.push(p)
         }
@@ -158,13 +178,14 @@ pub(crate) fn edit(
     Ok(id)
 }
 
-fn named_via(p: Primitive, mask: Option<u64>) -> eda_model::Via {
+pub(crate) fn via_land(p: &Primitive, mask: Option<u64>) -> eda_model::Via {
     eda_model::Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,
         id: p.id,
-        net_id: p.net_id.unwrap(),
+        net_id: p.net_id.unwrap_or_default(),
         position: p.points[0],
         diameter: p.width,
         drill: p.drill,
@@ -252,7 +273,7 @@ pub(crate) fn draw(
         {
             return Err(EngineError::InvalidGeometry);
         }
-        let id = edit(s, None, Some(item))?;
+        let id = edit(s, None, Some(item), false)?;
         let list = &mut s.pcb.board.primitives;
         let (last, others) = list.split_last_mut().unwrap();
         if let Some(prev) = previous.and_then(|v| others.iter().find(|o| o.id == v))

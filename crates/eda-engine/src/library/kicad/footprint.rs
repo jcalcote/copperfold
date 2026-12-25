@@ -217,6 +217,16 @@ fn polygon(node: &Node, owner: &str, kind: &str, index: usize) -> Result<SymbolS
 
 fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Result<FootprintPad> {
     let number = node.atom(1)?;
+    let source_tenting = super::protection::pad(node)?;
+    if super::protection::split(node) {
+        notice(notices, super::protection::SPLIT_NOTICE);
+    }
+    if source_tenting.is_some() {
+        notice(
+            notices,
+            "KiCad pad tenting is retained for inspection only. Mask layers control openings.",
+        );
+    }
     let custom = node.atom(3)? == "custom";
     if custom {
         ensure!(
@@ -258,6 +268,8 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
             matches!(
                 tag,
                 "at" | "size"
+                    | "tenting"
+                    | "padstack"
                     | "layers"
                     | "drill"
                     | "roundrect_rratio"
@@ -280,6 +292,15 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         .map(|i| layers.atom(i))
         .collect::<Result<_>>()?;
     names.sort();
+    ensure!(
+        !names.windows(2).any(|w| w[0] == w[1]),
+        "Duplicate pad layer"
+    );
+    let mask_side = match names.as_slice() {
+        ["*.Cu", "F.Mask"] => Some(false),
+        ["*.Cu", "B.Mask"] => Some(true),
+        _ => None,
+    };
     let front_stencil = names == ["*.Cu", "*.Mask", "F.Paste"];
     let (layer_mask, drill) = match node.atom(2)? {
         "smd" if names == ["B.Cu"] && node.children("drill").next().is_none() => (2, 0),
@@ -292,7 +313,13 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         {
             (1, 0)
         }
-        "thru_hole" if names == ["*.Cu", "*.Mask"] || names == ["*.Cu"] || front_stencil => {
+        "thru_hole"
+            if names == ["*.Cu", "*.Mask"]
+                || names == ["*.Cu"]
+                || names == ["*.Cu", "B.Mask", "F.Mask"]
+                || mask_side.is_some()
+                || front_stencil =>
+        {
             let hole = node.one("drill")?;
             let d = if let Some((w, h)) = slot_size(node)? {
                 w.min(h)
@@ -367,6 +394,8 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         "pad angle requires more than six decimal places"
     );
     Ok(FootprintPad {
+        source_tenting,
+        mask_side,
         frame: eda_model::schematic::PadFrame {
             rotation: rotation as u32 % 360_000_000,
             offset: copper_offset(node)?,
@@ -623,7 +652,10 @@ pub(super) fn footprint(
         .filter(|v| *v >= 10000000);
     let paste_margin = margin(fp, "solder_paste_margin")?;
     let mut occurrences = std::collections::HashMap::<String, usize>::new();
-    let mask_margin = margin(fp, "solder_mask_margin")?;
+    // Through 20240201 zero meant "inherit" at both override levels.
+    // Later formats can explicitly cancel a nonzero board or package margin.
+    let specified = |value: &i64| *value != 0 || version.is_some_and(|v| v > 20240201);
+    let mask_margin = margin(fp, "solder_mask_margin")?.filter(specified);
     for node in fp.items().iter().skip(2) {
         let tag = node.atom(0)?;
         // Validate before dispatch, including malformed layers beginning with F.Paste.
@@ -735,8 +767,8 @@ pub(super) fn footprint(
                     "unsupported nonplated mask layers"
                 );
                 let mask_expansion = margin(node, "solder_mask_margin")?
-                    .filter(|v| *v != 0)
-                    .or(mask_margin.filter(|v| *v != 0));
+                    .filter(specified)
+                    .or(mask_margin);
                 // mm() limits each operand to a signed 32-bit dimension.
                 let opening = diameter + 2 * mask_expansion.unwrap_or_default();
                 ensure!(
@@ -777,10 +809,7 @@ pub(super) fn footprint(
                 )
                 .with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?;
                 land.clearance = land.clearance.filter(|c| *c != 0).or(local_clearance);
-                land.mask_expansion = land
-                    .mask_expansion
-                    .filter(|v| *v != 0)
-                    .or(mask_margin.filter(|v| *v != 0));
+                land.mask_expansion = land.mask_expansion.filter(specified).or(mask_margin);
                 land.paste_expansion = land
                     .paste_expansion
                     .filter(|v| *v != 0)

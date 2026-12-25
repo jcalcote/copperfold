@@ -671,6 +671,7 @@ pub fn duplicate_vias(pcb: &eda_model::Pcb) -> Vec<&eda_model::Via> {
                 v.layer_mask,
                 v.micro,
                 v.tented,
+                v.protection,
                 v.testpoints,
             )) && !v.locked
         })

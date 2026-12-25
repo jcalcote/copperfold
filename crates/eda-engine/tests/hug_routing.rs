@@ -204,6 +204,7 @@ fn dragging_either_way_past_a_fixed_via_restores_the_line_in_all_eight_orientati
             track.vertices = vec![point(-2_000_000, 0), point(2_000_000, 0)];
             state.pcb.tracks = vec![track.clone()];
             state.pcb.vias = vec![eda_model::Via {
+                protection: Default::default(),
                 diameter_nm: None,
                 drill_nm: None,
                 micro: None,
@@ -501,6 +502,7 @@ fn corridor(count: usize) -> (ProjectState, Track) {
     let net = state.pcb.nets.iter().find(|n| n.id != t.net_id).unwrap().id;
     for i in 0..count {
         state.pcb.vias.push(eda_model::Via {
+            protection: Default::default(),
             diameter_nm: None,
             drill_nm: None,
             micro: None,

@@ -2,6 +2,7 @@
 pub(crate) mod drawing;
 mod footprint;
 mod models;
+pub(crate) mod protection;
 pub(crate) use models::local_models;
 pub(crate) mod fields;
 mod geometry;
@@ -872,6 +873,19 @@ fn localized_footprint(
             items.push(field.clone());
             continue;
         }
+        if tag == "pad" {
+            let flags = protection::pad(field).with_context(|| {
+                format!(
+                    "Check pad {}.{} fabrication settings",
+                    key,
+                    field.atom(1).unwrap_or("?")
+                )
+            })?;
+            ensure!(
+                flags.is_none() || field.atom(2)? != "np_thru_hole",
+                "Review tenting on nonplated hole"
+            );
+        }
         let mut field = field.clone();
         let bottom = placed.value("layer")? == "B.Cu";
         if tag == "zone" {
@@ -900,7 +914,14 @@ fn localized_footprint(
                         "nonplated hole has a net"
                     );
                 }
-                children.retain(|f| !matches!(f.atom(0), Ok("net" | "pintype" | "pinfunction")));
+                // Placed tenting belongs to the PCB occurrence. The original pad is
+                // validated and read in its physical frame during conversion.
+                children.retain(|f| {
+                    !matches!(
+                        f.atom(0),
+                        Ok("net" | "pintype" | "pinfunction" | "tenting" | "padstack")
+                    )
+                });
             }
             for child in children {
                 if child.atom(0).ok() != Some("at") {

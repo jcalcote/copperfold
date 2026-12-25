@@ -215,6 +215,13 @@ impl DesktopApp {
             return;
         };
         let pdf = f.pdf.is_some();
+        let schedule = eda_engine::export::protection::planned_schedule(s, &f.links);
+        if schedule.is_some() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                eda_engine::export::protection::WARNING,
+            );
+        }
         if self
             .output_ui
             .selected
@@ -692,6 +699,9 @@ impl DesktopApp {
                     planned(s, *g)
                 }
             ));
+        }
+        if let Some(name) = schedule {
+            ui.label(format!("Via process schedule   {name}"));
         }
         self.output_dialog(ui, &p, &j.name, s);
         self.print_dialog(ui, s);

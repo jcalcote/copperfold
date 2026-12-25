@@ -939,7 +939,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_annotate","Assign available references to unannotated components and optionally duplicate designators in one transaction.",vec!["expected_revision","reset_duplicates"]),
         ("eda.schematic_break_wire","Open an interior gap in a wire segment using the specified center and positive half-gap in native units.",vec!["expected_revision","wire_id","segment_index","position","half_gap_native"]),
         ("eda.pcb_move_board_edge","Slide one edge of a rectangular board.",vec!["expected_revision","edge_index","position"]),
-        ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi. Omit net_id for an unassigned through via. Pad, mask and paste rotation uses 0, 90, 180 or 270 degrees. Keepout fill takes opposite corners or four rectangle vertices. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y and optional text_width (zero for automatic). Mechanical dimension takes two endpoints and an offset point, optional axis (aligned/horizontal/vertical), units (auto/mm/mil/inch/cm), precision (0–6), text_position and references [C,D]. Each reference is null for free or {owner:UUID,feature:zero-based index} matching the endpoint. Use PCB document ID for board, 0 for centers or origins, 0/1/2 for arc center/start/end. Omitted references detach on complete replacement. Mechanical cutout takes polygon vertices and optional corner_radii (one per vertex, zero for sharp), slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
+        ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi. New vias inherit board tenting unless supplied explicitly. On edit omitted or unchanged tenting retains its source. Use eda.pcb_set_via_tenting to make a matching value explicit. Omit net_id for an unassigned through via. Pad, mask and paste rotation uses 0, 90, 180 or 270 degrees. Keepout fill takes opposite corners or four rectangle vertices. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y and optional text_width (zero for automatic). Mechanical dimension takes two endpoints and an offset point, optional axis (aligned/horizontal/vertical), units (auto/mm/mil/inch/cm), precision (0–6), text_position and references [C,D]. Each reference is null for free or {owner:UUID,feature:zero-based index} matching the endpoint. Use PCB document ID for board, 0 for centers or origins, 0/1/2 for arc center/start/end. Omitted references detach on complete replacement. Mechanical cutout takes polygon vertices and optional corner_radii (one per vertex, zero for sharp), slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (two opposite corners or four ordered rectangle corners including rotated fills) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
         ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
@@ -1398,6 +1398,37 @@ impl EdaMcp {
         if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
             return Err("Missing item (explicit null required for deletion)".into());
         }
+        let explicit_via = name == "eda.pcb_edit_primitive"
+            && !args.contains_key("object_id")
+            && args.get("item").is_some_and(|item| {
+                item.get("kind").and_then(Value::as_str) == Some("via")
+                    && item.get("tented").is_some()
+            });
+        if name == "eda.pcb_edit_primitive"
+            && let Some(item) = args.get("item").and_then(Value::as_object)
+            && item.get("kind").and_then(Value::as_str) == Some("via")
+            && !item.contains_key("tented")
+        {
+            let pcb = self.client.snapshot().map_err(|e| e.to_string())?.pcb;
+            let id = args
+                .get("object_id")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Id>().ok());
+            let tented = pcb
+                .vias
+                .iter()
+                .find(|v| Some(v.id) == id)
+                .map(|v| v.tented)
+                .or_else(|| {
+                    pcb.board
+                        .primitives
+                        .iter()
+                        .find(|v| Some(v.id) == id)
+                        .map(|v| v.tented)
+                })
+                .unwrap_or(pcb.board.via_tenting);
+            args.get_mut("item").unwrap()["tented"] = json!(tented);
+        }
         let response = match name {
  "eda.package_create"=>{
  let spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;
@@ -1812,6 +1843,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     "eda.schematic_annotate" => "annotate_schematic",
                     "eda.schematic_break_wire" => "break_wire",
                     "eda.pcb_move_board_edge" => "move_board_edge",
+                    "eda.pcb_edit_primitive" if explicit_via=>"place_via_with_tenting",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
                     "eda.routing_set_plan"=>"set_routing_plan","eda.routing_apply"=>"apply_route_trial","eda.routing_apply_guided"=>"apply_guided_routes","eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
@@ -2083,6 +2115,52 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn via_protection_mcp_preserves_explicit_equal_and_omitted_choices() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Test.edaproj");
+        let mut state = load_project(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        state.pcb.board.via_tenting = [true, false];
+        let via = &state.pcb.vias[0];
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+            assist: Default::default(),
+            update_review: Default::default(),
+        };
+        let mut rev = invoke(&mcp, "eda.project_open", json!({}))["project_revision"].clone();
+        for (x, explicit) in [(6_000_000, true), (7_000_000, false)] {
+            let mut item = json!({"kind":"via","face":"multi","points":[{"x":x,"y":6000000}],"width":via.diameter,"drill":via.drill,"net_id":via.net_id});
+            if explicit {
+                item["tented"] = json!([true, false]);
+            }
+            let mut args = json!({"item":item});
+            for edit in 0..3 {
+                args["expected_revision"] = rev;
+                let r = invoke(&mcp, "eda.pcb_edit_primitive", args.clone());
+                assert!(r["error_code"].is_null(), "{r}");
+                rev = r["project_revision"].clone();
+                let pcb = mcp.client.snapshot()?.pcb;
+                let added = pcb.vias.last().unwrap();
+                assert_eq!(added.tented, [true, false]);
+                assert_eq!(added.protection.inherit_tenting, [!explicit; 2]);
+                args["object_id"] = json!(added.id);
+                args["item"]["points"][0]["x"] = json!(x + edit + 1);
+                if edit == 0 {
+                    args["item"]["tented"] = json!([true, false]);
+                } else {
+                    args["item"].as_object_mut().unwrap().remove("tented");
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

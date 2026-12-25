@@ -232,6 +232,7 @@ fn through_via_follows_both_layers_until_a_branch_appears() {
     s.pcb.pads.clear();
     let net = s.pcb.nets[0].id;
     let v = Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,

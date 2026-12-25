@@ -512,6 +512,7 @@ impl DesktopApp {
         } else if self.tool == Tool::Select
             && !self.dragging
             && !self.selection.ids.is_empty()
+            && !self.free.docks.has_keyboard_focus()
             && key(M::NONE, Tab)
         {
             self.expand_routes();

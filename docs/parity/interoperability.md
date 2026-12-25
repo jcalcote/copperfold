@@ -70,6 +70,8 @@
 
 [M8K5 schematic images](../verification/013-m08k5.md) · [Acceptance](../specs/workflow-matrix.md#m8k5-schematic-images) · 2026-12-25. IO-001/002/005. Embedded raster placement and replacement, overlap, offline PDF and 26 import controls. Explicit replacement and size limits.
 
+[M8L via and pad protection](../verification/013-m08l.md) · [Acceptance](../specs/workflow-matrix.md#m8l-via-and-pad-protection) · 2026-12-25. IO-001/002/005. Board and object settings, independent mask and drill comparisons and process schedule. Pending stock blockers DC-435 and DC-449.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

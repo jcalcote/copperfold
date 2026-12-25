@@ -1141,8 +1141,13 @@ impl DockState {
             content.max.y -= STRIP_EXTENT + 2.;
         }
         if content.is_positive() {
+            let mut info = egui::UiStackInfo::default();
+            if focus {
+                info = info.with_tag("panel-activated");
+            }
             let mut region = ui.new_child(
                 egui::UiBuilder::new()
+                    .ui_stack_info(info)
                     .scope_id(egui::Id::unique(("panel contents", self.owner, t)))
                     .max_rect(content)
                     .layout(egui::Layout::top_down(egui::Align::Min)),

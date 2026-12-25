@@ -362,6 +362,7 @@ impl Step {
             let id = Id::new_v4();
             let (diameter_nm, drill_nm) = via.nanometres();
             s.pcb.vias.push(Via {
+                protection: eda_model::pcb::ViaProtection::inherited(),
                 diameter_nm,
                 drill_nm,
                 id,

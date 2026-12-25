@@ -12,6 +12,24 @@ use eda_model::{
 };
 use std::collections::HashMap;
 
+fn process_field(id: u16, value: &impl serde::Serialize) -> Result<Field, FormatError> {
+    Ok(field(
+        id,
+        5,
+        serde_json::to_vec(value).map_err(|e| FormatError::Invalid(e.to_string()))?,
+    ))
+}
+fn process_value<T: serde::de::DeserializeOwned + serde::Serialize>(
+    row: &Record,
+    id: u16,
+) -> Result<Option<T>, FormatError> {
+    if row.fields.iter().any(|f| f.id == id && !f.required) {
+        return Err(FormatError::Invalid(
+            "Fabrication attributes must be required".into(),
+        ));
+    }
+    optional(row, id, 5)?.map(library_json).transpose()
+}
 fn field(id: u16, wire_type: u8, bytes: Vec<u8>) -> Field {
     Field {
         id,
@@ -236,17 +254,17 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => {
             Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
         }
-        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5, 6]),
-        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23..=25) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
@@ -258,7 +276,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (4, "Footprints/Data", 33) => Some(&[1]),
         (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7]),
         (4, "Pads/Data", 31) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ]),
         _ => None,
     }
@@ -1600,6 +1618,12 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
                     },
                 ),
             ];
+            if pad.source_tenting != Default::default() {
+                fields.push(process_field(20, &pad.source_tenting)?);
+            }
+            if pad.mask_side != Default::default() {
+                fields.push(process_field(21, &pad.mask_side)?);
+            }
             if !pad.frame.is_default() {
                 fields.push(text(
                     19,
@@ -1756,6 +1780,8 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            mask_side: process_value(row, 21)?,
+            source_tenting: process_value(row, 20)?,
             frame: optional(row, 19, 5)?
                 .map(library_json)
                 .transpose()?
@@ -1848,6 +1874,13 @@ fn decode_faces(row: &Record) -> Result<[bool; 2], FormatError> {
     ])
 }
 fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
+    if p.vias.iter().any(|v| {
+        (0..2).any(|i| v.protection.inherit_tenting[i] && v.tented[i] != p.board.via_tenting[i])
+    }) {
+        return Err(FormatError::Invalid(
+            "Inherited via tenting disagrees with board".into(),
+        ));
+    }
     if p.applied_constraints.iter().any(|c| {
         c.rule_id == eda_model::requirements::GROUP
             || matches!(c.scope_kind.as_str(), "class" | "source_net")
@@ -1990,6 +2023,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
+        if model.board.via_process != Default::default() {
+            fields.push(process_field(22, &model.board.via_process)?);
+        }
         encode_faces(&mut fields, model.board.via_tenting);
         if !model.board.graphics.is_empty() {
             fields.push(field(
@@ -2108,6 +2144,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 fields.push(number(field, length));
             }
         }
+        if pad.source_tenting != Default::default() {
+            fields.push(process_field(13, &pad.source_tenting)?);
+        }
         if let Some(faces) = &pad.faces {
             fields.push(text(
                 12,
@@ -2160,6 +2199,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             number(5, via.drill),
             unsigned(6, via.layer_mask),
         ];
+        if via.protection != Default::default() {
+            fields.push(process_field(17, &via.protection)?);
+        }
         for (field, tented) in [(7, via.tented[0]), (8, via.tented[1])] {
             if tented {
                 fields.push(boolean(field, true));
@@ -2360,6 +2402,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         primitives,
         fixed_copper,
         via_tenting: decode_faces(board_rows[0])?,
+        via_process: process_value(board_rows[0], 22)?.unwrap_or_default(),
         graphics: optional(board_rows[0], 7, 5)?
             .map(serde_json::from_slice)
             .transpose()
@@ -2460,6 +2503,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         pads.push(PcbPad {
+            source_tenting: process_value(row, 13)?,
             faces: read_appearance(row, 12)?,
             assembly_accessible: read_optional_bool(row, 11)?.unwrap_or(false),
             testpoints: [
@@ -2520,6 +2564,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             ));
         }
         vias.push(Via {
+            protection: process_value(row, 17)?.unwrap_or_default(),
             diameter_nm: read_optional_number(row, 15)?,
             drill_nm: read_optional_number(row, 16)?,
             micro: read_optional_bool(row, 14)?,

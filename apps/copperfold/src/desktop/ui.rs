@@ -4644,7 +4644,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.collapsing("Testpoint", |ui| {
                             self.testpoint_properties(ui, &state, pad.id)
                         });
-                        ui.collapsing("Mask Expansion", |ui| self.pad_masks(ui, pad, surface));
+                        ui.collapsing("Mask Expansion", |ui| {
+                            pad_masks::inspect(ui, &state, pad);
+                            self.pad_masks(ui, pad, surface)
+                        });
                         if let Some(net) = state.pcb.nets.iter().find(|n| Some(n.id) == pad.net_id)
                         {
                             ui.label(&net.name);
@@ -4741,7 +4744,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 }
                             });
                         self.via_dimensions(ui, via);
-                        self.via_tenting(ui, &[via]);
+                        self.via_tenting(ui, board, &[via]);
                     }
                     if let Some(track) = state
                         .pcb
@@ -5906,6 +5909,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && !self.placement_paused
             && !self.command_help
             && !self.pcb_ui.popup_enabled
+            && !self.free.docks.has_keyboard_focus()
             && !ui.ctx().text_edit_focused()
             && let Some(pos) = response.hover_pos()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))

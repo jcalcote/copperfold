@@ -449,6 +449,7 @@ fn attempt(s: &mut ProjectState, b: &Bundle, shift: i64) -> Result<Vec<Id>> {
                 .max(diameter + r.copper_clearance + 2)
                 .max(drill + r.hole_clearance.unwrap_or(0) + 2);
             holes.push(Via {
+                protection: eda_model::pcb::ViaProtection::inherited(),
                 diameter_nm: Some(d.nm() as i64),
                 drill_nm: Some(h.nm() as i64),
                 micro: None,

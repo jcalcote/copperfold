@@ -562,6 +562,7 @@ fn net_and_all_preserve_persisted_testpoint_via_even_when_including_locks() {
     let t = s.pcb.tracks[0].clone();
     let id = Id::new_v4();
     s.pcb.vias.push(eda_model::Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,

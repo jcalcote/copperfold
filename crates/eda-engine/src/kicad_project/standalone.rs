@@ -78,9 +78,18 @@ pub(super) fn validate_route(item: &Node, tag: &str) -> Result<()> {
             Node::Atom(value) | Node::QuotedNet(value) => bail!("Unexpected {tag} token {value}"),
             Node::List(_) => {
                 let key = field.atom(0)?;
+                if tag == "via"
+                    && matches!(
+                        key,
+                        "tenting" | "covering" | "plugging" | "capping" | "filling"
+                    )
+                {
+                    continue;
+                }
                 let arity = match key {
                     "uuid" | "tstamp" | "net" | "locked" => 2,
-                    "size"
+                    "free"
+                    | "size"
                     | "drill"
                     | "remove_unused_layers"
                     | "keep_end_layers"
@@ -432,6 +441,7 @@ pub(super) fn board<'a>(
                 None
             };
             state.pcb.pads.push(PcbPad {
+                source_tenting: None,
                 id: pad_id,
                 component_id: id,
                 footprint_pad_id: land.id,
@@ -450,7 +460,13 @@ pub(super) fn board<'a>(
         setup.items().iter().skip(1).any(|entry| {
             !matches!(
                 entry.atom(0),
-                Ok("stackup" | "tenting" | "pad_to_mask_clearance")
+                Ok("stackup"
+                    | "tenting"
+                    | "covering"
+                    | "plugging"
+                    | "capping"
+                    | "filling"
+                    | "pad_to_mask_clearance")
             )
         })
     }) {

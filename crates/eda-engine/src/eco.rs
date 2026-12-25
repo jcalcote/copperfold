@@ -489,6 +489,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                                 .find(|old| old.number == pad.number)
                                 .map_or_else(
                                     || PcbPad {
+                                        source_tenting: None,
                                         faces: None,
                                         assembly_accessible: false,
                                         mask_expansion: pad.mask_expansion,
@@ -686,6 +687,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                     .iter()
                     .map(|pad| {
                         let pcb_pad = PcbPad {
+                            source_tenting: None,
                             faces: None,
                             assembly_accessible: false,
                             mask_expansion: pad.mask_expansion,

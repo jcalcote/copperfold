@@ -779,6 +779,7 @@ impl Command {
             | Self::ArrangeComponents { .. }
             | Self::SetProbeStyle { .. }
             | Self::SetProbeUsage { .. }
+            | Self::ResetViaTenting { .. }
             | Self::SetViaTenting { .. }
             | Self::SetPadFaces { .. }
             | Self::SetPadExpansions { .. }
@@ -789,6 +790,7 @@ impl Command {
             | Self::DrawStroke { .. }
             | Self::DrawingVisibility { .. }
             | Self::DrawingLayer { .. }
+            | Self::PlaceViaWithTenting { .. }
             | Self::EditPrimitive { .. }
             | Self::SetFixedCopper { .. }
             | Self::RemoveFixedCopper { .. }

@@ -84,6 +84,8 @@ fn pad(key: &str, c: &Coordinates, f: &[&str]) -> Result<FootprintPad> {
         None
     };
     Ok(FootprintPad {
+        source_tenting: None,
+        mask_side: None,
         frame: Default::default(),
         package_um: None,
         clearance: None,

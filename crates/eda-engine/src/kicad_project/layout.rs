@@ -437,12 +437,14 @@ pub fn convert_project_with_prior(
                 if pad.atom(2)? != "np_thru_hole" {
                     report.notices.insert(format!("{name}: unnumbered {} land retained without a net. Check mechanical and shield connections.",pad.atom(2)?));
                 }
-                continue;
+                if pad.atom(2)? == "np_thru_hole" || kicad::protection::pad(pad)?.is_none() {
+                    continue;
+                }
             }
             let local = xy(pad.one("at")?)?;
             let p = board
                 .pads
-                .iter()
+                .iter_mut()
                 .find(|p| {
                     p.component_id == c.id
                         && p.number == number
@@ -456,6 +458,18 @@ pub fn convert_project_with_prior(
                 })
                 .with_context(|| format!("Pad geometry mismatch {name}.{number}"))?;
             mapped.insert(p.id);
+            p.source_tenting = kicad::protection::pad(pad)?.map(|mut flags| {
+                if c.bottom {
+                    flags.reverse();
+                }
+                flags
+            });
+            if p.source_tenting.is_some() {
+                report.notices.insert("KiCad pad tenting is retained for inspection only. Mask layers and native overrides control openings.".into());
+            }
+            if number.is_empty() {
+                continue;
+            }
             let local = rotate(residual(pad.one("at")?)?, c.rotation, false);
             let part = residual(at)?;
             let delta = Point::new(part.x + local.x, part.y + local.y);
@@ -677,8 +691,53 @@ pub fn convert_project_with_prior(
                 max_height_um: 0,
             });
     }
+    let version = if doc.children("version").next().is_some() {
+        let value = doc.scalar("version")?;
+        ensure!(
+            value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()),
+            "Check PCB version before applying fabrication defaults"
+        );
+        value.parse::<u32>()?
+    } else {
+        0
+    };
+    if doc
+        .children("setup")
+        .chain(doc.children("via"))
+        .chain(doc.children("footprint").flat_map(|f| f.children("pad")))
+        .any(kicad::protection::split)
+    {
+        report
+            .notices
+            .insert(kicad::protection::SPLIT_NOTICE.into());
+    }
+    (board.board.via_tenting, board.board.via_process) =
+        kicad::protection::setup(doc.one("setup")?)?;
     let mut spans = std::collections::BTreeMap::new();
     for n in doc.children("via") {
+        let at = n.one("at")?;
+        let (tented, protection) =
+            kicad::protection::via(n, version < 20250228, board.board.via_tenting).with_context(
+                || {
+                    format!(
+                        "Check via at {}, {} mm and correct fabrication choices",
+                        at.atom(1).unwrap_or("?"),
+                        at.atom(2).unwrap_or("?")
+                    )
+                },
+            )?;
+        if n.children("free").next().is_some() {
+            match n.scalar("free")? {
+                "yes" => {
+                    report.notices.insert(
+                        "Free vias retain their assigned net. Check connections after rerouting."
+                            .into(),
+                    );
+                }
+                "no" => (),
+                _ => bail!("Check via free flag. Expected yes or no"),
+            }
+        }
         let mut micro = false;
         let span = n.one("layers")?;
         ensure!(
@@ -733,6 +792,7 @@ pub fn convert_project_with_prior(
         let size = scalar(n, "size")?;
         let drill = scalar(n, "drill")?;
         board.vias.push(Via {
+            protection,
             diameter_nm: Some(size.nm() as i64),
             drill_nm: Some(drill.nm() as i64),
             micro: Some(micro),
@@ -743,7 +803,7 @@ pub fn convert_project_with_prior(
             diameter: size.native(),
             drill: drill.native(),
             layer_mask,
-            tented: [false; 2],
+            tented,
             testpoints: [false; 4],
         });
     }
@@ -834,6 +894,7 @@ pub fn convert_project_with_prior(
             "Ambiguous KiCad net {name}"
         );
     }
+    crate::export::protection::review(&state, &mut report.notices);
     for note in report.notices.difference(&schematic_notes) {
         report
             .notice_sources
@@ -852,7 +913,7 @@ pub fn convert_project_with_prior(
     {
         source.residuals = residuals;
     }
-    read_masks(&mut state, &doc)?;
+    read_masks(&mut state, &doc, false)?;
     joins.check_contacts(&state)?;
     state.output_job.registration = crate::export::effective_registration(&state);
     state.output_job.gerber_layers = [

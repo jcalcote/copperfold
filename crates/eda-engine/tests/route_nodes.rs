@@ -88,6 +88,7 @@ fn via_drag_moves_both_layer_ends_and_rejects_a_blocked_drill() {
         track(net, Layer::BottomCopper, &[(12, 10), (12, 20)]),
     ];
     let via = Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,
@@ -166,6 +167,7 @@ fn physical_selection_stops_at_a_pad_and_only_crosses_layers_through_vias() {
     add(1, 2, eda_model::Layer::TopCopper, eda_model::Id::new_v4());
     let via = eda_model::Id::new_v4();
     s.pcb.vias.push(eda_model::Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,

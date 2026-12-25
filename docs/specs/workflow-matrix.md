@@ -3308,3 +3308,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Compare KiCad CLI XML, picture positions and overlapping pixel samples after source retirement. 26 standalone controls, offline linked sheets with edited R2, two embedded images and verified print dimensions. Paper and edge blending differ. Copperfold embeds files and uses explicit replacement. |
 | Interaction | [Graphic (Image)](https://www.altium.com/documentation/altium-designer/schematic/drawing-objects), REF-71. X11 and native Wayland Wizard, Place → Drawing Tools → Graphic (Image), Tab configuration, both corners, Enter, Cancel, repeat and Esc. Double-click, F11, replacement after bad file, frame handles, aspect, transform, lock, duplicate, delete, undo/redo and reopen. Linux fallback chooser tested. Native portal and other platforms unverified. DC-321 covers further primitives. |
+
+## M8L via and pad protection
+
+2026-12-25 · IO-001/002/005 · [Contract](013-m08l.md) · [Checks](../verification/013-m08l.md) · [ADR 0171](../adr/0171-via-process-intent.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Reopen without sources, compare both faces, copper and drills to KiCad CLI, including mirrored blind and buried spans, inherited and explicit states, versioned zero margins and TP101. 338 file comparisons. Check provenance through edit history. Schedule and manifest include span and process details, inaccessible faces cannot request a coating. J1 units and H104 zone connections still block complete paired examples. |
+| Interaction | [Pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), REF-72. X11 and native Wayland, File → Import Wizard, Back, Next, Finish, overlap chooser, pinned Properties, Shift-selection, Top-only reset, Tab, Undo/Redo and save. Mask Expansion invalid value, Cancel, Esc and Apply. F9 with visible schedule in Output Job. Copperfold uses a schedule for imported process settings. Full mask rules DC-129 and process type authoring DC-448. Other entries and untested interactions in review. |

@@ -190,6 +190,7 @@ fn smd_exit_and_drills() {
     esc.first_bend_um = 500;
     esc.axial = true;
     s.pcb.vias.push(Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         micro: None,
@@ -387,6 +388,7 @@ fn plane_reach_counts_bends_and_requires_actual_contact() {
     s.pcb.board.routing.planning.max_plane_um = Some(5080);
     assert!(bad(&s).unwrap().measured.is_none());
     s.pcb.vias.push(Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         id: Id::new_v4(),
@@ -881,6 +883,7 @@ fn daisy_via_transition_excludes_barrel_and_respects_ordered_ends() {
     s.pcb.tracks[2].layer = Layer::BottomCopper;
     let via = Id::new_v4();
     s.pcb.vias.push(Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         id: via,

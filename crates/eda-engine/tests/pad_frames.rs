@@ -436,3 +436,88 @@ fn registration_preserves_submicron_contacts_and_gaps() {
         }
     }
 }
+
+#[test]
+fn physical_tenting_and_process_overrides_survive_offline_batch_reset() -> anyhow::Result<()> {
+    let src = pair();
+    let path = src.path().join("Pair.kicad_pcb");
+    let mut pcb = fs::read_to_string(&path)?
+        .replace("20241229", "20250228")
+        .replace(
+            "(tenting front back)",
+            "(tenting(front yes)(back no))(plugging(back yes))(capping yes)(pad_to_mask_clearance 0.05)",
+        )
+        .replacen(
+            "(pad \"1\" thru_hole oval",
+            "(pad \"1\" thru_hole oval(tenting(front yes)(back none))",
+            1,
+        );
+    pcb.pop();
+    pcb.push_str("(via(at 53 50)(layers F.Cu B.Cu)(free yes)(net 1)(size 0.8)(drill 0.4)(capping no))
+        (via(at 55 50)(layers B.Cu F.Cu)(net 1)(size 0.8)(drill 0.4)(tenting(front yes)(back yes))(filling yes)))");
+    fs::write(&path, &pcb)?;
+    for ext in ["pro", "pcb"] {
+        let (s, report) = convert_project(&path.with_extension(format!("kicad_{ext}")))?;
+        assert!(report.notices.iter().any(|n| n.contains("via-process.csv")));
+        let pad = s
+            .pcb
+            .pads
+            .iter()
+            .find(|p| p.source_tenting.is_some())
+            .unwrap();
+        assert_eq!(pad.source_tenting, Some([Some(true), None]));
+        for face in [1, 2] {
+            assert!(
+                eda_engine::solder_mask::openings(&s, &geometry::lands(&s), face, 0)
+                    .iter()
+                    .any(|c| c.object_id == pad.id)
+            );
+        }
+        let before = s.pcb.vias.clone();
+        assert_eq!(before[0].protection.inherit_tenting, [true, true]);
+        assert_eq!(before[1].protection.inherit_tenting, [false, false]);
+        assert_eq!(before[0].tented, [true, false]);
+        let ids = before.iter().map(|v| v.id).collect::<Vec<_>>();
+        let mut engine = Engine::new(s);
+        let revision = engine.revision();
+        let reset = || Command::ResetViaTenting {
+            via_ids: ids.clone(),
+            bottom: false,
+        };
+        let mut locked = engine.snapshot().clone();
+        locked.pcb.vias[1].locked = true;
+        let mut blocked = Engine::new(locked.clone());
+        assert!(blocked.execute(blocked.revision(), reset()).is_err());
+        assert_eq!(blocked.snapshot().pcb, locked.pcb);
+        let tx = engine.execute(revision, reset())?.transaction_id.unwrap();
+        assert!(engine.execute(revision, reset()).is_err());
+        assert_eq!(
+            engine.snapshot().pcb.vias[1].protection.inherit_tenting,
+            [true, false]
+        );
+        assert_eq!(engine.snapshot().pcb.vias[1].tented, [true, true]);
+        engine.execute(engine.revision(), Command::Undo { transaction_id: tx })?;
+        assert_eq!(engine.snapshot().pcb.vias, before);
+        engine.execute(engine.revision(), Command::Redo { transaction_id: tx })?;
+        let out = tempfile::tempdir()?;
+        let file = out.path().join("Pair.cfproj");
+        save_all(&file, engine.snapshot())?;
+        let saved = load_project(&file)?;
+        assert_eq!(saved.pcb, engine.snapshot().pcb);
+        let destination = out.path().join("cam");
+        let manifest = export::generate(&saved, engine.revision(), &destination)?;
+        assert!(manifest.files.iter().any(|f| f.path == "via-process.csv"));
+        let schedule = fs::read_to_string(destination.join("via-process.csv"))?;
+        assert!(schedule.contains(
+            "15.000000,10.000000,0.400000,L1-L2,Mechanical,Span,Filling,Explicit,On,Required"
+        ));
+        assert_eq!(schedule.matches("Capping,Board,On,Required").count(), 1);
+        assert_eq!(
+            schedule
+                .matches("Bottom,Plugging,Board,On,Required")
+                .count(),
+            2
+        );
+    }
+    Ok(())
+}

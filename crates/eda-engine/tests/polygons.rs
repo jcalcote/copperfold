@@ -33,6 +33,7 @@ fn board() -> ProjectState {
     pcb.vias = [(5, net), (25, net), (15, pcb.nets[1].id)]
         .into_iter()
         .map(|(x, net_id)| Via {
+            protection: Default::default(),
             diameter_nm: None,
             drill_nm: None,
             micro: None,
@@ -266,6 +267,9 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
         source.replace("(drill 3.2)", "(drill 3.2 (offset 0 1))"),
         source.replace("(size 3.2", "(size 3.200001"),
         source.replace("(setup", "(via (tenting back))(setup"),
+        source.replace("(setup", "(setup(filling yes)"),
+        source.replace("(setup", "(via (capping no))(setup"),
+        source.replace("(layers", "(tenting back)(layers"),
         source.replace("(size 3.2", "(size 3.3"),
     ] {
         std::fs::write(&pcb, bad).unwrap();
@@ -346,6 +350,7 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
     .unwrap();
     let first = e.snapshot().pcb.vias.last().unwrap();
     assert_eq!(first.tented, [true, false]);
+    assert_eq!(first.protection.inherit_tenting, [true; 2]);
     let first = first.id;
     e.execute(
         e.revision(),
@@ -365,6 +370,21 @@ fn mask_transfer_is_atomic_and_preserves_independent_faces_on_reopen() {
     assert_eq!(routed.pcb.vias.len(), 5);
     assert_eq!(routed.pcb.board.via_tenting, [true, false]);
     let second = routed.pcb.vias.last().unwrap().id;
+    assert_eq!(
+        routed
+            .pcb
+            .vias
+            .iter()
+            .find(|v| v.id == first)
+            .unwrap()
+            .protection
+            .inherit_tenting,
+        [false; 2]
+    );
+    assert_eq!(
+        routed.pcb.vias.last().unwrap().protection.inherit_tenting,
+        [true; 2]
+    );
     for (layer, visible, hidden) in [(1, first, second), (2, second, first)] {
         let marks = eda_engine::solder_mask::openings(routed, &geometry::copper(routed), layer, 0);
         assert!(marks.iter().any(|m| m.object_id == visible));

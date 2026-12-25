@@ -38,6 +38,7 @@ fn board() -> ProjectState {
         vertices: vec![mm(2, 7), mm(27, 7)],
     }];
     b.vias = vec![Via {
+        protection: Default::default(),
         diameter_nm: None,
         drill_nm: None,
         id: Id::new_v4(),
@@ -182,6 +183,7 @@ fn rotated_slot_caps_and_both_foils() {
         designator: "J1".into(),
     });
     s.pcb.pads.push(eda_model::PcbPad {
+        source_tenting: None,
         id: Id::new_v4(),
         component_id: id,
         footprint_pad_id: pad.id,
@@ -273,6 +275,7 @@ fn fabrication_and_linked_crop_open_only_the_physical_foil() {
     let mut s = board();
     s.pcb.vias[0].layer_mask = 10; // Bottom to inner 2
     s.pcb.vias.push(Via {
+        protection: Default::default(),
         id: Id::new_v4(),
         layer_mask: 3,
         position: mm(15, 12),

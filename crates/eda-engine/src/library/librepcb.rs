@@ -239,6 +239,8 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
         _ => bail!("unsupported corner radius"),
     };
     Ok(FootprintPad {
+        source_tenting: None,
+        mask_side: None,
         frame: Default::default(),
         package_um: None,
         clearance: None,
